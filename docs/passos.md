@@ -10,8 +10,8 @@ por último Android/APK.
 - [x] Detalhe completo: episódios, marcar assistido, minha lista
 - [x] Descobrir completo: filtros combináveis (ano, gênero, país, tipo,
       nota, temporada) com paginação total
-- [ ] Minha Lista: tela com as listas do Simkl
-- [ ] Calendário: tela própria da semana
+- [x] Minha Lista: tela com as listas do Simkl
+- [x] Calendário: tela própria da semana
 - [ ] Configurações de verdade: tema (vidro/Material), cores, fonte,
       tamanho de texto, layout manual
 - [ ] Perfis de família (conta do app, PIN, idade)

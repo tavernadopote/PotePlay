@@ -568,13 +568,38 @@ class SimklApi {
     return data;
   }
 
+  /// Calendário da semana (anime, CDN público, sem login): todos os
+  /// episódios de hoje até daqui a 7 dias, ordenados por data/hora.
+  /// O arquivo de séries tem ~2 MB e fica de fora por leveza (TV 1 GB).
+  Future<List<MediaItem>> calendarWeek() async {
+    final data = await _getCdn('/calendar/v2/anime.json');
+    return parseCalendarWeek(data, DateTime.now());
+  }
+
+  /// Parse testável do calendário da semana: sem dedupe (o mesmo anime
+  /// pode sair mais de uma vez na semana), janela [hoje, hoje+7d).
+  static List<MediaItem> parseCalendarWeek(dynamic data, DateTime now) {
+    final start = DateTime(now.year, now.month, now.day);
+    return _parseCalendar(
+      data,
+      'anime',
+      start,
+      dedupe: false,
+      limit: 400,
+      window: const Duration(days: 7),
+    );
+  }
+
   /// Calendário v2: {calendar:[{simkl_id,date,episode}], metadata:{id:{...}}}
-  /// Mantém o próximo episódio de cada anime nos próximos 7 dias.
+  /// Home: próximo episódio de cada anime nos próximos 7 dias (dedupe).
   static List<MediaItem> _parseCalendar(
     dynamic data,
     String type,
-    DateTime now,
-  ) {
+    DateTime now, {
+    bool dedupe = true,
+    int limit = 20,
+    Duration window = const Duration(days: 7),
+  }) {
     if (data is! Map) return const [];
     final meta = (data['metadata'] as Map?) ?? const {};
     final entries = ((data['calendar'] as List?) ?? const [])
@@ -584,12 +609,15 @@ class SimklApi {
       ..sort((a, b) => '${a['date']}'.compareTo('${b['date']}'));
     final seen = <String>{};
     final out = <MediaItem>[];
-    final limit = now.add(const Duration(days: 7));
+    final end = now.add(window);
     for (final e in entries) {
       final date = DateTime.tryParse('${e['date']}')?.toLocal();
-      if (date == null || date.isBefore(now) || date.isAfter(limit)) continue;
+      if (date == null || date.isAfter(end)) continue;
+      // Home: a partir de agora. Semana: [now] já é o início de hoje,
+      // então episódios de mais cedo hoje também entram.
+      if (date.isBefore(now)) continue;
       final id = '${e['simkl_id']}';
-      if (!seen.add(id)) continue;
+      if (dedupe && !seen.add(id)) continue;
       final m = meta[id];
       if (m is! Map) continue;
       final ep = (e['episode'] as Map?)?.cast<String, dynamic>();
@@ -614,13 +642,15 @@ class SimklApi {
           status: base.status,
           ids: base.ids,
           fanartPath: base.fanartPath,
+          network: base.network,
+          studios: base.studios,
           airDate: date,
           episodeLabel: epNum == null
               ? null
               : (season == null ? 'Ep. $epNum' : 'T$season E$epNum'),
         ),
       );
-      if (out.length >= 20) break;
+      if (out.length >= limit) break;
     }
     return out;
   }
@@ -670,57 +700,87 @@ class SimklApi {
   }
 
 
+  /// Parse de um balde do sync (GET /sync/all-items/{tipo}/{status}):
+  /// {shows|anime|movies:[{status,last_watched_at,next_to_watch,
+  /// show|anime|movie:{...}}]}. Devolve (quando, item) p/ ordenar.
+  static List<(DateTime, MediaItem)> parseLibraryBucket(
+    dynamic data,
+    String type,
+  ) {
+    const keys = {'tv': 'shows', 'anime': 'anime', 'movies': 'movies'};
+    final list = data is Map
+        ? (data[keys[type]] ?? data[type] ?? data.values.firstOrNull)
+        : data;
+    final out = <(DateTime, MediaItem)>[];
+    for (final e in (list is List ? list : const []).whereType<Map>()) {
+      final entry = e.cast<String, dynamic>();
+      final block =
+          (entry['show'] ?? entry['movie'] ?? entry['anime'] ?? entry) as Map;
+      final item = MediaItem.fromSimkl(
+        block.cast<String, dynamic>(),
+        fallbackType: type,
+      );
+      final when =
+          DateTime.tryParse('${entry['last_watched_at']}') ??
+          DateTime.tryParse('${entry['added_at']}') ??
+          DateTime.fromMillisecondsSinceEpoch(0);
+      final next = entry['next_to_watch'];
+      out.add((
+        when,
+        MediaItem(
+          title: item.title,
+          simklId: item.simklId,
+          year: item.year,
+          endpointType: item.endpointType,
+          animeType: item.animeType,
+          posterPath: item.posterPath,
+          fanartPath: item.fanartPath,
+          rating: item.rating,
+          overview: item.overview,
+          genres: item.genres,
+          epCount: item.epCount,
+          status: entry['status']?.toString() ?? item.status,
+          ids: item.ids,
+          network: item.network,
+          studios: item.studios,
+          episodeLabel: next is Map
+              ? 'Próximo: T${next['season']} E${next['episode']}'
+              : null,
+        ),
+      ));
+    }
+    return out;
+  }
+
+  /// Minha Lista: um status (plantowatch|watching|completed|hold|
+  /// dropped) de um tipo (movies|tv|anime) ou de todos ('all', 3
+  /// chamadas em paralelo). Exige login. Ordena por atividade recente.
+  Future<List<MediaItem>> library(String status, String type) async {
+    final types = type == 'all' ? const ['movies', 'tv', 'anime'] : [type];
+    final buckets = await Future.wait([
+      for (final t in types)
+        _get(_uri('/sync/all-items/$t/$status'), needsAuth: true),
+    ]);
+    final parsed = <(DateTime, MediaItem)>[
+      for (var i = 0; i < types.length; i++)
+        ...parseLibraryBucket(buckets[i], types[i]),
+    ];
+    parsed.sort((a, b) => b.$1.compareTo(a.$1));
+    return parsed.map((e) => e.$2).toList();
+  }
+
   /// Últimos assistidos / assistindo do usuário (exige login).
-  /// GET /sync/all-items/{type}/{status} — leitura do histórico.
   Future<List<MediaItem>> history() async {
     final buckets = await Future.wait([
       _get(_uri('/sync/all-items/tv/watching'), needsAuth: true),
       _get(_uri('/sync/all-items/anime/watching'), needsAuth: true),
       _get(_uri('/sync/all-items/movies/completed'), needsAuth: true),
     ]);
-    final parsed = <(DateTime, MediaItem)>[];
     const types = ['tv', 'anime', 'movies'];
-    const keys = ['shows', 'anime', 'movies'];
-    for (var i = 0; i < buckets.length; i++) {
-      final data = buckets[i];
-      final list = data is Map
-          ? (data[keys[i]] ?? data[types[i]] ?? data.values.firstOrNull)
-          : data;
-      for (final e in (list is List ? list : const []).whereType<Map>()) {
-        final entry = e.cast<String, dynamic>();
-        final block =
-            (entry['show'] ?? entry['movie'] ?? entry['anime'] ?? entry)
-                as Map;
-        final item = MediaItem.fromSimkl(
-          block.cast<String, dynamic>(),
-          fallbackType: types[i],
-        );
-        final when =
-            DateTime.tryParse('${entry['last_watched_at']}') ??
-            DateTime.fromMillisecondsSinceEpoch(0);
-        final next = entry['next_to_watch'];
-        parsed.add((
-          when,
-          MediaItem(
-            title: item.title,
-            simklId: item.simklId,
-            year: item.year,
-            endpointType: item.endpointType,
-            animeType: item.animeType,
-            posterPath: item.posterPath,
-            fanartPath: item.fanartPath,
-            rating: item.rating,
-            genres: item.genres,
-            epCount: item.epCount,
-            status: entry['status']?.toString(),
-            ids: item.ids,
-            episodeLabel: next is Map
-                ? 'Próximo: T${next['season']} E${next['episode']}'
-                : null,
-          ),
-        ));
-      }
-    }
+    final parsed = <(DateTime, MediaItem)>[
+      for (var i = 0; i < types.length; i++)
+        ...parseLibraryBucket(buckets[i], types[i]),
+    ];
     parsed.sort((a, b) => b.$1.compareTo(a.$1));
     return parsed.take(20).map((e) => e.$2).toList();
   }

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:ui' show Size;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -168,6 +169,10 @@ void main() {
 
   testWidgets('app abre na tela inicial; busca sem login é convite',
       (tester) async {
+    // Janela estreita = celular: barra inferior com rótulos.
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
     await tester.pumpWidget(const PotePlayApp());
     await tester.pump();
     expect(find.text('PotePlay'), findsWidgets);
@@ -176,6 +181,8 @@ void main() {
       find.text('Faça login no Simkl para ver seu histórico e favoritos'),
       findsWidgets,
     );
+    // Minha Lista é aba própria (5 destinos, celular não lota).
+    expect(find.text('Minha Lista'), findsWidgets);
   });
 
   test('episódios: parse TV/anime, especiais e still pequeno', () {
@@ -349,5 +356,102 @@ void main() {
       fallbackType: 'anime',
     );
     expect(item.network, 'Fuji TV');
+  });
+  test('minha lista: status x tipo, todos = 3 chamadas', () async {
+    SharedPreferences.setMockInitialValues({
+      'simkl_access_token': 'simkl_at_teste',
+      'simkl_refresh_token': 'simkl_rt_teste',
+      'simkl_token_expires_at': DateTime.now()
+          .add(const Duration(days: 1))
+          .millisecondsSinceEpoch,
+    });
+    final auth = SimklAuth(client: MockClient((_) async => _json({})));
+    await auth.load();
+    final paths = <String>[];
+    final api = SimklApi(
+      'meu-client',
+      auth: auth,
+      client: MockClient((req) async {
+        paths.add(req.url.path);
+        if (req.url.path == '/sync/all-items/anime/plantowatch') {
+          return _json({
+            'anime': [
+              {
+                'status': 'plantowatch',
+                'added_at': '2026-12-13T10:00:00Z',
+                'show': {
+                  'title': 'Anime Na Fila',
+                  'poster': '1/a',
+                  'ids': {'simkl': 20, 'mal': '8'},
+                },
+              },
+            ],
+          });
+        }
+        if (req.url.path == '/sync/all-items/movies/plantowatch') {
+          return _json({
+            'movies': [
+              {
+                'status': 'plantowatch',
+                'added_at': '2026-12-14T10:00:00Z',
+                'movie': {
+                  'title': 'Filme Na Fila',
+                  'ids': {'simkl': 21, 'imdb': 'tt21'},
+                },
+              },
+            ],
+          });
+        }
+        return _json({'shows': []});
+      }),
+    );
+    final all = await api.library('plantowatch', 'all');
+    expect(paths.toSet(), {
+      '/sync/all-items/movies/plantowatch',
+      '/sync/all-items/tv/plantowatch',
+      '/sync/all-items/anime/plantowatch',
+    });
+    // Mais recente primeiro; tipo preservado p/ detalhe/ponte.
+    expect(all.map((e) => e.title), ['Filme Na Fila', 'Anime Na Fila']);
+    expect(all.last.endpointType, 'anime');
+    expect(all.last.malId, '8');
+    final onlyAnime = await api.library('plantowatch', 'anime');
+    expect(onlyAnime.single.title, 'Anime Na Fila');
+  });
+
+  test('calendário da semana: sem dedupe, janela de hoje a +7d', () {
+    final now = DateTime(2026, 12, 14, 15, 30); // segunda
+    String iso(DateTime d) => d.toUtc().toIso8601String();
+    final items = SimklApi.parseCalendarWeek({
+      'calendar': [
+        {
+          'simkl_id': 2,
+          'date': iso(DateTime(2026, 12, 14, 9)), // hoje mais cedo
+          'episode': {'episode': 5},
+        },
+        {
+          'simkl_id': 2,
+          'date': iso(DateTime(2026, 12, 16, 22)),
+          'episode': {'episode': 6},
+        },
+        {
+          'simkl_id': 3,
+          'date': iso(DateTime(2026, 12, 13, 22)), // ontem
+          'episode': {'episode': 1},
+        },
+        {
+          'simkl_id': 4,
+          'date': iso(DateTime(2026, 12, 22, 22)), // fora da janela
+          'episode': {'episode': 2},
+        },
+      ],
+      'metadata': {
+        '2': {'title': 'Anime Semana', 'ids': {'simkl_id': 2}},
+        '3': {'title': 'Ontem', 'ids': {'simkl_id': 3}},
+        '4': {'title': 'Longe', 'ids': {'simkl_id': 4}},
+      },
+    }, now);
+    expect(items.map((e) => e.episodeLabel), ['Ep. 5', 'Ep. 6']);
+    expect(items.first.airDate!.day, 14);
   });
 }

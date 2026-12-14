@@ -76,6 +76,7 @@ class _ShellState extends State<Shell> {
     (Icons.home_outlined, Icons.home, 'Início'),
     (Icons.search_outlined, Icons.search, 'Busca'),
     (Icons.explore_outlined, Icons.explore, 'Descobrir'),
+    (Icons.bookmark_border, Icons.bookmark, 'Minha Lista'),
     (Icons.settings_outlined, Icons.settings, 'Configurações'),
   ];
 
@@ -85,6 +86,7 @@ class _ShellState extends State<Shell> {
       HomePage(onSearch: () => setState(() => _index = 1)),
       const SearchPage(),
       const DiscoverPage(),
+      const LibraryPage(),
       const SettingsPage(),
     ];
     final wide = MediaQuery.sizeOf(context).width >= 720;
@@ -333,6 +335,10 @@ class PosterGrid extends StatelessWidget {
 class HomePage extends StatefulWidget {
   const HomePage({super.key, required this.onSearch});
   final VoidCallback onSearch;
+
+  void _openCalendar(BuildContext context) => Navigator.of(context).push(
+    MaterialPageRoute(builder: (_) => const CalendarPage()),
+  );
   @override
   State<HomePage> createState() => _HomePageState();
 }
@@ -366,6 +372,11 @@ class _HomePageState extends State<HomePage> {
             icon: const Icon(Icons.refresh),
             tooltip: 'Atualizar',
             onPressed: _reload,
+          ),
+          IconButton(
+            icon: const Icon(Icons.calendar_month_outlined),
+            tooltip: 'Calendário da semana',
+            onPressed: () => widget._openCalendar(context),
           ),
           IconButton(
             icon: const Icon(Icons.search),
@@ -416,6 +427,7 @@ class _HomePageState extends State<HomePage> {
                 _Carousel(
                   title: 'Calendário · Anime da semana',
                   items: home.calendarAnime,
+                  onTitleTap: () => widget._openCalendar(context),
                 ),
               ],
             );
@@ -510,14 +522,15 @@ class _Banner extends StatelessWidget {
                   style: const TextStyle(color: Colors.white70, fontSize: 12),
                 ),
                 const SizedBox(height: 10),
-                Row(
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
                   children: [
                     FilledButton.icon(
                       onPressed: null,
                       icon: const Icon(Icons.play_arrow, size: 18),
                       label: const Text('Assistir (em breve)'),
                     ),
-                    const SizedBox(width: 8),
                     OutlinedButton(
                       onPressed: () => Navigator.of(context).push(
                         MaterialPageRoute(builder: (_) => DetailPage(item: item)),
@@ -536,9 +549,10 @@ class _Banner extends StatelessWidget {
 }
 
 class _Carousel extends StatefulWidget {
-  const _Carousel({required this.title, required this.items});
+  const _Carousel({required this.title, required this.items, this.onTitleTap});
   final String title;
   final List<MediaItem> items;
+  final VoidCallback? onTitleTap;
   @override
   State<_Carousel> createState() => _CarouselState();
 }
@@ -572,9 +586,23 @@ class _CarouselState extends State<_Carousel> {
       children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(12, 18, 12, 8),
-          child: Text(
-            widget.title,
-            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+          child: InkWell(
+            onTap: widget.onTitleTap,
+            borderRadius: BorderRadius.circular(6),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  widget.title,
+                  style: const TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                if (widget.onTitleTap != null)
+                  const Icon(Icons.chevron_right, size: 18),
+              ],
+            ),
           ),
         ),
         MouseRegion(
@@ -1132,6 +1160,288 @@ class _DiscoverPageState extends State<DiscoverPage> {
                   ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// Minha Lista: as listas do Simkl do usuário (status × tipo).
+class LibraryPage extends StatefulWidget {
+  const LibraryPage({super.key});
+  @override
+  State<LibraryPage> createState() => _LibraryPageState();
+}
+
+class _LibraryPageState extends State<LibraryPage> {
+  static const _statuses = [
+    ('watching', 'Assistindo'),
+    ('plantowatch', 'Quero assistir'),
+    ('completed', 'Assistido'),
+    ('hold', 'Em pausa'),
+    ('dropped', 'Abandonado'),
+  ];
+  static const _types = [
+    ('all', 'Todos'),
+    ('movies', 'Filmes'),
+    ('tv', 'Séries'),
+    ('anime', 'Anime'),
+  ];
+
+  String _status = 'watching';
+  String _type = 'all';
+  Future<List<MediaItem>>? _future;
+  bool _wasLoggedIn = simklAuth.isLoggedIn;
+
+  @override
+  void initState() {
+    super.initState();
+    simklAuth.addListener(_onAuth);
+    if (_wasLoggedIn) _load();
+  }
+
+  @override
+  void dispose() {
+    simklAuth.removeListener(_onAuth);
+    super.dispose();
+  }
+
+  void _onAuth() {
+    if (!mounted) return;
+    final logged = simklAuth.isLoggedIn;
+    if (logged != _wasLoggedIn) {
+      _wasLoggedIn = logged;
+      setState(() {
+        _future = logged ? api.library(_status, _type) : null;
+      });
+    }
+  }
+
+  void _load() => setState(() => _future = api.library(_status, _type));
+
+  Widget _chips(
+    List<(String, String)> options,
+    String selected,
+    ValueChanged<String> onPick,
+  ) {
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      child: Row(
+        children: [
+          for (final o in options)
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: ChoiceChip(
+                label: Text(o.$2),
+                selected: selected == o.$1,
+                visualDensity: VisualDensity.compact,
+                onSelected: (_) {
+                  onPick(o.$1);
+                  if (simklAuth.isLoggedIn) _load();
+                },
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        backgroundColor: Colors.black,
+        title: const Text('Minha Lista'),
+        actions: [
+          if (simklAuth.isLoggedIn)
+            IconButton(
+              icon: const Icon(Icons.refresh),
+              tooltip: 'Atualizar',
+              onPressed: _load,
+            ),
+        ],
+      ),
+      body: ListenableBuilder(
+        listenable: simklAuth,
+        builder: (context, _) {
+          if (!simklAuth.isLoggedIn) {
+            return ListView(
+              children: const [
+                LoginInvite(
+                  text:
+                      'Suas listas ficam na sua conta do Simkl: '
+                      'assistindo, quero assistir, assistidos e mais.',
+                ),
+              ],
+            );
+          }
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const SizedBox(height: 8),
+              _chips(_statuses, _status, (v) => _status = v),
+              const SizedBox(height: 6),
+              _chips(_types, _type, (v) => _type = v),
+              Expanded(
+                child: FutureBuilder<List<MediaItem>>(
+                  future: _future,
+                  builder: (context, snap) {
+                    if (snap.connectionState != ConnectionState.done) {
+                      return const Center(child: CircularProgressIndicator());
+                    }
+                    if (snap.hasError) {
+                      return _HomeMessage(
+                        icon: Icons.cloud_off_outlined,
+                        text: '${snap.error}',
+                        onRetry: _load,
+                      );
+                    }
+                    final items = snap.data ?? const <MediaItem>[];
+                    if (items.isEmpty) {
+                      return const _HomeMessage(
+                        icon: Icons.bookmark_border,
+                        text: 'Nada nesta lista ainda.',
+                      );
+                    }
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
+                          child: Text(
+                            '${items.length} '
+                            '${items.length == 1 ? 'título' : 'títulos'}',
+                            style: const TextStyle(color: Colors.white60),
+                          ),
+                        ),
+                        Expanded(child: PosterGrid(items: items)),
+                      ],
+                    );
+                  },
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+/// Calendário da semana: episódios de anime de hoje até +7 dias,
+/// agrupados por dia (CDN público do Simkl, sem login).
+class CalendarPage extends StatefulWidget {
+  const CalendarPage({super.key});
+  @override
+  State<CalendarPage> createState() => _CalendarPageState();
+}
+
+class _CalendarPageState extends State<CalendarPage> {
+  late Future<List<MediaItem>> _future = api.calendarWeek();
+
+  void _reload() => setState(() => _future = api.calendarWeek());
+
+  static const _weekdays = [
+    'segunda-feira',
+    'terça-feira',
+    'quarta-feira',
+    'quinta-feira',
+    'sexta-feira',
+    'sábado',
+    'domingo',
+  ];
+
+  String _dayLabel(DateTime day) {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final diff = day.difference(today).inDays;
+    final dd = day.day.toString().padLeft(2, '0');
+    final mm = day.month.toString().padLeft(2, '0');
+    final name = switch (diff) {
+      0 => 'Hoje',
+      1 => 'Amanhã',
+      _ => _weekdays[day.weekday - 1],
+    };
+    return '$name · $dd/$mm';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        backgroundColor: Colors.black,
+        title: const Text('Calendário · Anime da semana'),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.refresh),
+            tooltip: 'Atualizar',
+            onPressed: _reload,
+          ),
+        ],
+      ),
+      body: FutureBuilder<List<MediaItem>>(
+        future: _future,
+        builder: (context, snap) {
+          if (snap.connectionState != ConnectionState.done) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          if (snap.hasError) {
+            return _HomeMessage(
+              icon: Icons.cloud_off_outlined,
+              text: 'Não deu para carregar o calendário agora.',
+              onRetry: _reload,
+            );
+          }
+          final items = snap.data ?? const <MediaItem>[];
+          if (items.isEmpty) {
+            return const _HomeMessage(
+              icon: Icons.calendar_month_outlined,
+              text: 'Nenhum episódio de anime nesta semana.',
+            );
+          }
+          final byDay = <DateTime, List<MediaItem>>{};
+          for (final item in items) {
+            final d = item.airDate;
+            if (d == null) continue;
+            byDay.putIfAbsent(DateTime(d.year, d.month, d.day), () => []).add(item);
+          }
+          final days = byDay.keys.toList()..sort();
+          final width = MediaQuery.sizeOf(context).width;
+          final cols = (width / 150).floor().clamp(2, 8);
+          return CustomScrollView(
+            slivers: [
+              for (final day in days) ...[
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 18, 12, 8),
+                    child: Text(
+                      '${_dayLabel(day)} · ${byDay[day]!.length} episódios',
+                      style: const TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ),
+                SliverPadding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  sliver: SliverGrid.builder(
+                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: cols,
+                      mainAxisSpacing: 14,
+                      crossAxisSpacing: 12,
+                      childAspectRatio: 0.52,
+                    ),
+                    itemCount: byDay[day]!.length,
+                    itemBuilder: (context, i) =>
+                        PosterCard(item: byDay[day]![i]),
+                  ),
+                ),
+              ],
+              const SliverToBoxAdapter(child: SizedBox(height: 24)),
+            ],
+          );
+        },
       ),
     );
   }
