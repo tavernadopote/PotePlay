@@ -3,9 +3,16 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'auth.dart';
 import 'simkl.dart';
+import 'tmdb.dart';
 
 /// client_id do Simkl (padrão embutido; trocável em Configurações).
 final clientIdNotifier = ValueNotifier<String>(defaultClientId);
+
+/// Idioma da sinopse: pt (TMDB, exige chave do usuário) ou en (Simkl).
+final overviewLangNotifier = ValueNotifier<String>('pt');
+
+/// Chave TMDB do próprio usuário (opcional; sem ela, sinopse do Simkl).
+final tmdbKeyNotifier = ValueNotifier<String>('');
 
 /// Sessão do Simkl (AUTH V2).
 final simklAuth = SimklAuth();
@@ -19,6 +26,8 @@ Future<void> main() async {
   final prefs = await SharedPreferences.getInstance();
   final saved = prefs.getString('simkl_client_id')?.trim() ?? '';
   clientIdNotifier.value = saved.isEmpty ? defaultClientId : saved;
+  overviewLangNotifier.value = prefs.getString('overview_lang') ?? 'pt';
+  tmdbKeyNotifier.value = prefs.getString('tmdb_api_key') ?? '';
   await simklAuth.load();
   runApp(const PotePlayApp());
 }
@@ -1138,6 +1147,9 @@ class _SettingsPageState extends State<SettingsPage> {
   late final TextEditingController _controller = TextEditingController(
     text: clientIdNotifier.value,
   );
+  late final TextEditingController _tmdbController = TextEditingController(
+    text: tmdbKeyNotifier.value,
+  );
 
   Future<void> _save() async {
     final value = _controller.text.trim();
@@ -1227,6 +1239,64 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
           const Divider(height: 40),
           const Text(
+            'Sinopse e elenco',
+            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: 8),
+          const Text(
+            'O Simkl só entrega sinopse em inglês e não tem elenco. '
+            'Com uma chave gratuita do TMDB (themoviedb.org/settings/api), '
+            'o PotePlay busca a sinopse em português e o elenco. '
+            'Sem chave, fica a sinopse do Simkl.',
+          ),
+          const SizedBox(height: 12),
+          ValueListenableBuilder<String>(
+            valueListenable: overviewLangNotifier,
+            builder: (context, lang, _) => SegmentedButton<String>(
+              segments: const [
+                ButtonSegment(value: 'pt', label: Text('Português')),
+                ButtonSegment(value: 'en', label: Text('Inglês')),
+              ],
+              selected: {lang},
+              onSelectionChanged: (v) async {
+                overviewLangNotifier.value = v.first;
+                final prefs = await SharedPreferences.getInstance();
+                await prefs.setString('overview_lang', v.first);
+              },
+            ),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _tmdbController,
+            obscureText: true,
+            decoration: const InputDecoration(
+              labelText: 'Chave do TMDB (opcional)',
+              border: OutlineInputBorder(),
+              isDense: true,
+            ),
+          ),
+          const SizedBox(height: 12),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: FilledButton(
+              onPressed: () async {
+                final value = _tmdbController.text.trim();
+                final prefs = await SharedPreferences.getInstance();
+                await prefs.setString('tmdb_api_key', value);
+                tmdbKeyNotifier.value = value;
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('Chave do TMDB salva neste aparelho.'),
+                    ),
+                  );
+                }
+              },
+              child: const Text('Salvar chave'),
+            ),
+          ),
+          const Divider(height: 40),
+          const Text(
             'Sobre',
             style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
           ),
@@ -1260,6 +1330,8 @@ class _DetailPageState extends State<DetailPage> {
   Set<String> _watched = {};
   final Set<String> _busyEps = {};
   bool _busyList = false;
+  TmdbExtras? _extras;
+  String? _season; // temporada selecionada no carrossel de episódios
 
   bool get _isSeries => _item.endpointType != 'movies';
   bool get _loggedIn => simklAuth.isLoggedIn;
@@ -1272,13 +1344,26 @@ class _DetailPageState extends State<DetailPage> {
 
   Future<void> _load() async {
     final a = api;
-    if (_item.simklId != null && _item.overview == null) {
+    if (_item.simklId != null) {
       setState(() => _loading = true);
       try {
         final full = await a.detail(_item);
         if (mounted && full != null) setState(() => _item = full);
       } catch (_) {}
       if (mounted) setState(() => _loading = false);
+    }
+    // Sinopse localizada + elenco via TMDB (chave do usuário; sem
+    // chave ou sem id tmdb, fica a sinopse em inglês do Simkl).
+    final tmdbKey = tmdbKeyNotifier.value.trim();
+    if (tmdbKey.isNotEmpty && _item.tmdbId != null) {
+      try {
+        final extras = await TmdbApi(tmdbKey).extras(
+          _item.endpointType,
+          _item.tmdbId!,
+          language: overviewLangNotifier.value == 'pt' ? 'pt-BR' : 'en-US',
+        );
+        if (mounted && extras != null) setState(() => _extras = extras);
+      } catch (_) {}
     }
     if (_isSeries && _item.simklId != null) {
       setState(() => _loadingEps = true);
@@ -1348,6 +1433,10 @@ class _DetailPageState extends State<DetailPage> {
       if (mounted) setState(() => _busyList = false);
     }
   }
+
+  void _searchFor(String term) => Navigator.of(context).push(
+    MaterialPageRoute(builder: (_) => SearchPage(initialQuery: term)),
+  );
 
   String get _statusLabel => switch (_item.status) {
     'ended' => 'Finalizado',
@@ -1450,6 +1539,48 @@ class _DetailPageState extends State<DetailPage> {
                       ].join(' · '),
                       style: const TextStyle(color: Colors.white70, fontSize: 12),
                     ),
+                    if (_item.network != null ||
+                        (_extras?.networks.isNotEmpty ?? false) ||
+                        _item.studios.isNotEmpty ||
+                        _item.director != null) ...[
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          // Serviço, estúdio e diretor clicáveis igual
+                          // ao gênero: abre a Busca com o nome (a API
+                          // não filtra catálogo por pessoa/estúdio).
+                          for (final n in <String>{
+                            if (_item.network != null) _item.network!,
+                            ...?_extras?.networks,
+                          })
+                            ActionChip(
+                              avatar: const Icon(Icons.tv, size: 14),
+                              label: Text(n, style: const TextStyle(fontSize: 12)),
+                              visualDensity: VisualDensity.compact,
+                              onPressed: () => _searchFor(n),
+                            ),
+                          for (final st in _item.studios)
+                            ActionChip(
+                              avatar: const Icon(Icons.business_outlined, size: 14),
+                              label: Text(st, style: const TextStyle(fontSize: 12)),
+                              visualDensity: VisualDensity.compact,
+                              onPressed: () => _searchFor(st),
+                            ),
+                          if (_item.director != null)
+                            ActionChip(
+                              avatar: const Icon(Icons.movie_outlined, size: 14),
+                              label: Text(
+                                _item.director!,
+                                style: const TextStyle(fontSize: 12),
+                              ),
+                              visualDensity: VisualDensity.compact,
+                              onPressed: () => _searchFor(_item.director!),
+                            ),
+                        ],
+                      ),
+                    ],
                     if (_item.genres.isNotEmpty) ...[
                       const SizedBox(height: 10),
                       Wrap(
@@ -1529,7 +1660,79 @@ class _DetailPageState extends State<DetailPage> {
           ),
           const SizedBox(height: 16),
           if (_loading) const LinearProgressIndicator(minHeight: 2),
-          Text(_item.overview ?? 'Sem sinopse por aqui ainda.'),
+          Text(
+            _extras?.overview ??
+                _item.overview ??
+                'Sem sinopse por aqui ainda.',
+          ),
+          if (_extras != null && _extras!.cast.isNotEmpty) ...[
+            const SizedBox(height: 20),
+            const Text(
+              'Elenco',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 10),
+            SizedBox(
+              height: 148,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: _extras!.cast.length,
+                separatorBuilder: (_, _) => const SizedBox(width: 12),
+                itemBuilder: (context, i) {
+                  final c = _extras!.cast[i];
+                  return InkWell(
+                    onTap: () => _searchFor(c.name),
+                    borderRadius: BorderRadius.circular(8),
+                    child: SizedBox(
+                    width: 84,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(8),
+                          child: Container(
+                            width: 84,
+                            height: 84,
+                            color: const Color(0xFF161616),
+                            child: c.photoUrl == null
+                                ? const Center(
+                                    child: Icon(Icons.person_outline, size: 36),
+                                  )
+                                : Image.network(
+                                    c.photoUrl!,
+                                    fit: BoxFit.cover,
+                                    cacheWidth: 185,
+                                    errorBuilder: (_, _, _) => const Center(
+                                      child: Icon(Icons.person_outline, size: 36),
+                                    ),
+                                  ),
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          c.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                        if (c.character != null)
+                          Text(
+                            c.character!,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 11,
+                              color: Colors.white54,
+                            ),
+                          ),
+                      ],
+                    ),
+                    ),
+                  );
+                },
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -1544,6 +1747,8 @@ class _DetailPageState extends State<DetailPage> {
     _ => s,
   };
 
+  /// Episódios somente em carrossel horizontal de cards maiores,
+  /// com seletor de temporada (decisão do Leandro testando).
   List<Widget> _episodeSlivers(BuildContext context) {
     if (_loadingEps) {
       return const [
@@ -1566,7 +1771,6 @@ class _DetailPageState extends State<DetailPage> {
       ];
     }
     if (_episodes.isEmpty) return const [];
-    // Agrupa por temporada; anime regular é grupo único, especiais à parte.
     final groups = <String, List<EpisodeItem>>{};
     for (final ep in _episodes) {
       final name = ep.isSpecial
@@ -1576,11 +1780,15 @@ class _DetailPageState extends State<DetailPage> {
                 : 'Temporada ${ep.season ?? 1}');
       groups.putIfAbsent(name, () => []).add(ep);
     }
+    final selected = groups.containsKey(_season) ? _season! : groups.keys.first;
+    final eps = groups[selected]!;
     final watchedCount = _episodes.where((e) => _watched.contains(e.key)).length;
+    final wide = MediaQuery.sizeOf(context).width >= 720;
+    final cardW = wide ? 280.0 : 240.0;
     return [
       SliverToBoxAdapter(
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 24, 16, 4),
+          padding: const EdgeInsets.fromLTRB(16, 24, 16, 8),
           child: Text(
             _loggedIn
                 ? 'Episódios · $watchedCount de ${_episodes.length} assistidos'
@@ -1589,91 +1797,133 @@ class _DetailPageState extends State<DetailPage> {
           ),
         ),
       ),
-      for (final group in groups.entries) ...[
+      if (groups.length > 1)
         SliverToBoxAdapter(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
-            child: Text(
-              group.key,
-              style: TextStyle(
-                color: Theme.of(context).colorScheme.primary,
-                fontWeight: FontWeight.w600,
-                fontSize: 13,
-              ),
+          child: SizedBox(
+            height: 36,
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              children: [
+                for (final name in groups.keys)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: ChoiceChip(
+                      label: Text(name, style: const TextStyle(fontSize: 12)),
+                      visualDensity: VisualDensity.compact,
+                      selected: name == selected,
+                      onSelected: (_) => setState(() => _season = name),
+                    ),
+                  ),
+              ],
             ),
           ),
         ),
-        SliverList.builder(
-          itemCount: group.value.length,
-          itemBuilder: (context, i) => _episodeTile(context, group.value[i]),
+      SliverToBoxAdapter(
+        child: SizedBox(
+          height: cardW * 9 / 16 + 86,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+            itemCount: eps.length,
+            separatorBuilder: (_, _) => const SizedBox(width: 12),
+            itemBuilder: (context, i) => _episodeCard(context, eps[i], cardW),
+          ),
         ),
-      ],
+      ),
     ];
   }
 
-  Widget _episodeTile(BuildContext context, EpisodeItem ep) {
+  Widget _episodeCard(BuildContext context, EpisodeItem ep, double cardW) {
     final watched = _watched.contains(ep.key);
     final busy = _busyEps.contains(ep.key);
     final date = ep.date;
-    return ListTile(
-      dense: true,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
-      leading: ClipRRect(
-        borderRadius: BorderRadius.circular(6),
-        child: Container(
-          width: 96,
-          height: 54,
-          color: const Color(0xFF161616),
-          child: ep.imgUrl == null
-              ? Center(
-                  child: Text(
-                    '${ep.number}',
-                    style: TextStyle(color: Theme.of(context).colorScheme.primary),
-                  ),
-                )
-              : Image.network(
-                  ep.imgUrl!,
-                  fit: BoxFit.cover,
-                  cacheWidth: 210,
-                  errorBuilder: (_, _, _) => Center(child: Text('${ep.number}')),
+    final primary = Theme.of(context).colorScheme.primary;
+    return SizedBox(
+      width: cardW,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Stack(
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(10),
+                child: Container(
+                  width: cardW,
+                  height: cardW * 9 / 16,
+                  color: const Color(0xFF161616),
+                  child: ep.imgUrl == null
+                      ? Center(
+                          child: Text(
+                            '${ep.number}',
+                            style: TextStyle(color: primary, fontSize: 28),
+                          ),
+                        )
+                      : Image.network(
+                          ep.imgUrl!,
+                          fit: BoxFit.cover,
+                          cacheWidth: 420,
+                          errorBuilder: (_, _, _) =>
+                              Center(child: Text('${ep.number}')),
+                        ),
                 ),
-        ),
-      ),
-      title: Text(
-        '${ep.number}. ${ep.title ?? 'Episódio ${ep.number}'}',
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: TextStyle(
-          fontSize: 13,
-          color: watched ? Colors.white54 : null,
-        ),
-      ),
-      subtitle: Text(
-        [
-          if (!ep.aired) 'Ainda não saiu',
-          if (date != null)
-            '${date.day.toString().padLeft(2, '0')}/${date.month.toString().padLeft(2, '0')}/${date.year}',
-          if (ep.runtime != null) '${ep.runtime} min',
-          if (ep.description != null) ep.description!,
-        ].join(' · '),
-        maxLines: 2,
-        overflow: TextOverflow.ellipsis,
-        style: const TextStyle(fontSize: 11, color: Colors.white54),
-      ),
-      trailing: busy
-          ? const SizedBox(
-              width: 24,
-              height: 24,
-              child: CircularProgressIndicator(strokeWidth: 2),
-            )
-          : IconButton(
-              tooltip: watched ? 'Desmarcar assistido' : 'Marcar assistido',
-              icon: Icon(
-                watched ? Icons.check_circle : Icons.check_circle_outline,
-                color: watched ? Theme.of(context).colorScheme.primary : Colors.white38,
               ),
-              onPressed: ep.aired ? () => _toggleEpisode(ep) : null,
+              Positioned(
+                right: 6,
+                bottom: 6,
+                child: Material(
+                  color: Colors.black54,
+                  shape: const CircleBorder(),
+                  child: busy
+                      ? const Padding(
+                          padding: EdgeInsets.all(8),
+                          child: SizedBox(
+                            width: 20,
+                            height: 20,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          ),
+                        )
+                      : IconButton(
+                          visualDensity: VisualDensity.compact,
+                          tooltip: watched
+                              ? 'Desmarcar assistido'
+                              : 'Marcar assistido',
+                          icon: Icon(
+                            watched
+                                ? Icons.check_circle
+                                : Icons.check_circle_outline,
+                            color: watched ? primary : Colors.white70,
+                          ),
+                          onPressed: ep.aired ? () => _toggleEpisode(ep) : null,
+                        ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            '${ep.number}. ${ep.title ?? 'Episódio ${ep.number}'}',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+              color: watched ? Colors.white54 : null,
             ),
+          ),
+          Text(
+            [
+              if (!ep.aired) 'Ainda não saiu',
+              if (date != null)
+                '${date.day.toString().padLeft(2, '0')}/${date.month.toString().padLeft(2, '0')}/${date.year}',
+              if (ep.runtime != null) '${ep.runtime} min',
+            ].join(' · '),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontSize: 11, color: Colors.white54),
+          ),
+        ],
+      ),
     );
   }
 }

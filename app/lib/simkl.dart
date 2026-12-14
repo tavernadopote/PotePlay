@@ -30,6 +30,9 @@ class MediaItem {
     this.airDate,
     this.episodeLabel,
     this.fanartPath,
+    this.network,
+    this.studios = const [],
+    this.director,
   });
 
   final String title;
@@ -55,6 +58,12 @@ class MediaItem {
   final DateTime? airDate;
   final String? episodeLabel;
   final String? fanartPath;
+  /// Rede/plataforma onde sai (campo `network` do Simkl: HBO, Fuji TV...).
+  final String? network;
+
+  /// Estúdios (anime: lista {id,name} do Simkl) e diretor (filme).
+  final List<String> studios;
+  final String? director;
 
   /// Backdrop do banner, pequeno (960px) por leveza.
   String? get fanartUrl => fanartPath == null
@@ -104,6 +113,12 @@ class MediaItem {
       animeType: (j['anime_type'] ?? j['type'])?.toString(),
       posterPath: j['poster']?.toString(),
       fanartPath: j['fanart']?.toString(),
+      network: j['network']?.toString(),
+      studios: ((j['studios'] as List?) ?? const [])
+          .map((e) => e is Map ? '${e['name'] ?? ''}' : '$e')
+          .where((n) => n.isNotEmpty)
+          .toList(),
+      director: j['director']?.toString(),
       rating: rating,
       overview: j['overview']?.toString(),
       genres: ((j['genres'] as List?) ?? const [])
@@ -138,6 +153,9 @@ class MediaItem {
     // União: detalhe costuma trazer mais IDs; nenhum dos dois perde.
     ids: {...ids, ...other.ids},
     fanartPath: fanartPath ?? other.fanartPath,
+    network: other.network ?? network,
+    studios: other.studios.isNotEmpty ? other.studios : studios,
+    director: other.director ?? director,
     airDate: airDate ?? other.airDate,
     episodeLabel: episodeLabel ?? other.episodeLabel,
   );

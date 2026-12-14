@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:poteplay/auth.dart';
 import 'package:poteplay/main.dart';
 import 'package:poteplay/simkl.dart';
+import 'package:poteplay/tmdb.dart';
 
 http.Response _json(Object body, [int status = 200]) =>
     http.Response(jsonEncode(body), status);
@@ -324,5 +325,29 @@ void main() {
         {'ids': {'simkl': 42, 'mal': '7'}, 'to': 'plantowatch'},
       ],
     });
+  });
+
+  test('TMDB: sinopse pt, elenco e rede; Simkl: network', () {
+    final extras = TmdbApi.parse({
+      'overview': 'Sinopse em português.',
+      'networks': [
+        {'name': 'HBO'},
+      ],
+      'credits': {
+        'cast': [
+          {'name': 'Ator Um', 'character': 'Herói', 'profile_path': '/a.jpg'},
+          {'name': 'Atriz Dois', 'character': 'Rainha'},
+        ],
+      },
+    });
+    expect(extras.overview, 'Sinopse em português.');
+    expect(extras.networks, ['HBO']);
+    expect(extras.cast.first.character, 'Herói');
+    expect(extras.cast.first.photoUrl, contains('/w185/a.jpg'));
+    final item = MediaItem.fromSimkl(
+      {'title': 'X', 'network': 'Fuji TV', 'ids': {'simkl': 1}},
+      fallbackType: 'anime',
+    );
+    expect(item.network, 'Fuji TV');
   });
 }
