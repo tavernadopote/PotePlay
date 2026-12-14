@@ -1,0 +1,37 @@
+# PotePlay — passo a passo até o app finalizado
+
+Ordem decidida em 14/12/2026: interface e usabilidade primeiro (testando
+pelo AppImage, redimensionando a janela), depois extensões, depois canais,
+por último Android/APK.
+
+## Fase 1 — Interface e usabilidade (agora)
+- [x] Protótipo: login Simkl, busca, detalhe
+- [x] Home real: banner, em alta, calendário, histórico
+- [x] Detalhe completo: episódios, marcar assistido, minha lista
+- [ ] Descobrir completo: filtros combináveis (ano, gênero, país, tipo,
+      nota, temporada) com paginação total
+- [ ] Minha Lista: tela com as listas do Simkl
+- [ ] Calendário: tela própria da semana
+- [ ] Configurações de verdade: tema (vidro/Material), cores, fonte,
+      tamanho de texto, layout manual
+- [ ] Perfis de família (conta do app, PIN, idade)
+- [ ] Polimento: animações, foco de teclado/controle, acessibilidade
+
+## Fase 2 — Extensões e player
+- [ ] Instalar extensão por endereço (protocolo Stremio)
+- [ ] Botões Assistir (automático) e Fontes (manual, filtro por extensão)
+- [ ] Tradução de episódios (anime corrido x temporada)
+- [ ] Player: Media3 no Android, libmpv no PC, pular abertura/encerramento
+- [ ] Repositórios instaláveis de extensões
+- [ ] Esportes ao vivo via extensão
+
+## Fase 3 — Canais
+- [ ] Listas M3U/M3U8, Xtream, Stalker (do usuário)
+- [ ] Grade com EPG, numeração editável, favoritos, prévia ligável/desligável
+- [ ] Aba TV aberta (ponte pro app do sistema)
+
+## Fase 4 — Android e distribuição
+- [ ] APK celular e TV (armeabi-v7a), testes na TCL de 1 GB
+- [ ] Login por código na TV (registro Simkl tipo TV)
+- [ ] Keystore próprio, releases no GitHub, AppImage/Flatpak
+- [ ] Abrir o repositório ao público
