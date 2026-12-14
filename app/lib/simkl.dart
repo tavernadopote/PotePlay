@@ -181,6 +181,71 @@ class MediaItem {
 }
 
 
+
+/// Um episódio de série/anime (GET /tv|anime/episodes/{id}, público).
+class EpisodeItem {
+  const EpisodeItem({
+    required this.number,
+    this.season,
+    this.title,
+    this.description,
+    this.runtime,
+    this.date,
+    this.imgPath,
+    this.isSpecial = false,
+    this.aired = true,
+    this.tvdbSeason,
+    this.tvdbEpisode,
+  });
+
+  final int number;
+  final int? season; // anime: null nos regulares, 0 nos especiais
+  final String? title;
+  final String? description;
+  final int? runtime;
+  final DateTime? date;
+  final String? imgPath;
+  final bool isSpecial;
+  final bool aired;
+  final int? tvdbSeason;
+  final int? tvdbEpisode;
+
+  /// Chave estável p/ estado assistido: temporada (1 p/ anime) + número.
+  String get key => '${season ?? 1}:$number';
+
+  /// Still pequeno (_c = 210x118) por leveza na TV de 1 GB.
+  String? get imgUrl {
+    final img = imgPath;
+    if (img == null || img.isEmpty) return null;
+    if (img.startsWith('http')) return img;
+    return 'https://wsrv.nl/?url=simkl.in/episodes/${img}_c.webp&q=80';
+  }
+
+  factory EpisodeItem.fromSimkl(Map<String, dynamic> j) {
+    final tvdb = (j['tvdb'] as Map?)?.cast<String, dynamic>();
+    return EpisodeItem(
+      number: (j['episode'] as num?)?.toInt() ?? 0,
+      season: (j['season'] as num?)?.toInt(),
+      title: j['title']?.toString(),
+      description: j['description']?.toString(),
+      runtime: (j['runtime'] as num?)?.toInt(),
+      date: DateTime.tryParse(j['date']?.toString() ?? '')?.toLocal(),
+      imgPath: j['img']?.toString(),
+      isSpecial: j['type']?.toString() == 'special',
+      aired: j['aired'] != false,
+      tvdbSeason: (tvdb?['season'] as num?)?.toInt(),
+      tvdbEpisode: (tvdb?['episode'] as num?)?.toInt(),
+    );
+  }
+}
+
+/// Estado do usuário num título (POST /sync/watched, exige login).
+class WatchState {
+  const WatchState({this.list, this.watchedEpisodes = const {}});
+  final String? list; // watching|plantowatch|completed|hold|dropped
+  final Set<String> watchedEpisodes; // chaves "temporada:numero"
+}
+
 /// Dados da Home: em alta + calendário (arquivos públicos do CDN).
 class HomeData {
   const HomeData({
@@ -269,7 +334,7 @@ class SimklApi {
         'client_id recusado pelo Simkl. Confira em Configurações.',
       );
     }
-    if (res.statusCode != 200) {
+    if (res.statusCode != 200 && res.statusCode != 201) {
       throw SimklException('Simkl respondeu ${res.statusCode}. Tente de novo.');
     }
     return res;
@@ -347,7 +412,7 @@ class SimklApi {
     final res = await _client
         .get(_cdn(path), headers: {'User-Agent': 'PotePlay/0.1.0'})
         .timeout(const Duration(seconds: 20));
-    if (res.statusCode != 200) {
+    if (res.statusCode != 200 && res.statusCode != 201) {
       throw SimklException('Simkl respondeu ${res.statusCode}.');
     }
     return jsonDecode(utf8.decode(res.bodyBytes));
@@ -560,6 +625,138 @@ class SimklApi {
     parsed.sort((a, b) => b.$1.compareTo(a.$1));
     return parsed.take(20).map((e) => e.$2).toList();
   }
+
+
+  // --- Detalhe: episódios + estado do usuário + escrita ---
+
+  Map<String, dynamic> _idsPayload(MediaItem item) => {
+    if (item.simklId != null) 'simkl': item.simklId,
+    for (final e in item.ids.entries)
+      if (e.key != 'slug' && e.key != 'simkl_id' && e.key != 'simkl')
+        e.key: e.value,
+  };
+
+  String _syncKey(MediaItem item) => switch (item.endpointType) {
+    'anime' => 'anime',
+    'tv' => 'shows',
+    _ => 'movies',
+  };
+
+  /// Lista de episódios (séries/anime). Pública mesmo no V2
+  /// (catálogo por ID); manda token se houver.
+  Future<List<EpisodeItem>> episodes(MediaItem item) async {
+    if (item.simklId == null || item.endpointType == 'movies') return const [];
+    final path = item.endpointType == 'anime'
+        ? '/anime/episodes/${item.simklId}'
+        : '/tv/episodes/${item.simklId}';
+    final data = await _get(_uri(path));
+    if (data is! List) return const [];
+    final eps = data
+        .whereType<Map>()
+        .map((e) => EpisodeItem.fromSimkl(e.cast<String, dynamic>()))
+        .where((e) => e.number > 0)
+        .toList();
+    eps.sort((a, b) {
+      final sa = a.isSpecial ? 999 : (a.season ?? 1);
+      final sb = b.isSpecial ? 999 : (b.season ?? 1);
+      return sa != sb ? sa.compareTo(sb) : a.number.compareTo(b.number);
+    });
+    return eps;
+  }
+
+  /// Estado na lista + episódios assistidos (exige login).
+  Future<WatchState> watchState(MediaItem item) async {
+    final res = await _send(
+      (h) => _client.post(
+        _uri('/sync/watched', {'extended': 'episodes,specials'}),
+        headers: {...h, 'Content-Type': 'application/json'},
+        body: jsonEncode([
+          {'ids': _idsPayload(item)},
+        ]),
+      ),
+      needsAuth: true,
+    );
+    final data = jsonDecode(utf8.decode(res.bodyBytes));
+    if (data is! List || data.isEmpty || data.first is! Map) {
+      return const WatchState();
+    }
+    final entry = (data.first as Map).cast<String, dynamic>();
+    final watched = <String>{};
+    for (final s in ((entry['seasons'] as List?) ?? const []).whereType<Map>()) {
+      final season = (s['number'] as num?)?.toInt() ?? 1;
+      for (final e in ((s['episodes'] as List?) ?? const []).whereType<Map>()) {
+        if (e['watched'] == true) watched.add('$season:${e['number']}');
+      }
+    }
+    return WatchState(list: entry['list']?.toString(), watchedEpisodes: watched);
+  }
+
+  Future<void> _postSync(String path, Map<String, dynamic> body) async {
+    final res = await _send(
+      (h) => _client.post(
+        _uri(path),
+        headers: {...h, 'Content-Type': 'application/json'},
+        body: jsonEncode(body),
+      ),
+      needsAuth: true,
+    );
+    final data = jsonDecode(utf8.decode(res.bodyBytes));
+    if (data is Map) {
+      final nf = data['not_found'];
+      if (nf is Map && nf.values.any((v) => v is List && v.isNotEmpty)) {
+        throw SimklException('O Simkl não reconheceu este título.');
+      }
+    }
+  }
+
+  /// Marca/desmarca um episódio (POST /sync/history[/remove]).
+  /// Anime vai em numeração corrida, sem temporada (modelo AniDB).
+  Future<void> setEpisodeWatched(
+    MediaItem item,
+    EpisodeItem ep,
+    bool watched,
+  ) {
+    final entry = <String, dynamic>{
+      'ids': _idsPayload(item),
+      if (item.endpointType == 'anime')
+        'episodes': [
+          {'number': ep.number},
+        ]
+      else
+        'seasons': [
+          {
+            'number': ep.season ?? 1,
+            'episodes': [
+              {'number': ep.number},
+            ],
+          },
+        ],
+    };
+    return _postSync(watched ? '/sync/history' : '/sync/history/remove', {
+      _syncKey(item): [entry],
+    });
+  }
+
+  /// Filme: marca assistido / desmarca.
+  Future<void> setMovieWatched(MediaItem item, bool watched) => _postSync(
+    watched ? '/sync/history' : '/sync/history/remove',
+    {
+      'movies': [
+        {'ids': _idsPayload(item)},
+      ],
+    },
+  );
+
+  /// Manda o título p/ um status da lista (POST /sync/add-to-list):
+  /// plantowatch | watching | completed | hold | dropped.
+  Future<void> setListStatus(MediaItem item, String status) => _postSync(
+    '/sync/add-to-list',
+    {
+      _syncKey(item): [
+        {'ids': _idsPayload(item), 'to': status},
+      ],
+    },
+  );
 
   /// Descobrir: sorteio filtrado do Simkl (POST /search/random).
   Future<List<MediaItem>> random({

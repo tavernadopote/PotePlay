@@ -624,14 +624,23 @@ class _CarouselState extends State<_Carousel> {
 }
 
 class SearchPage extends StatefulWidget {
-  const SearchPage({super.key});
+  const SearchPage({super.key, this.initialQuery});
+  final String? initialQuery;
   @override
   State<SearchPage> createState() => _SearchPageState();
 }
 
 class _SearchPageState extends State<SearchPage> {
-  final _controller = TextEditingController();
+  late final _controller = TextEditingController(text: widget.initialQuery ?? '');
   String _type = 'all';
+
+  @override
+  void initState() {
+    super.initState();
+    if ((widget.initialQuery ?? '').isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _search());
+    }
+  }
   List<MediaItem> _items = const [];
   int _page = 1;
   bool _loading = false;
@@ -1011,32 +1020,163 @@ class DetailPage extends StatefulWidget {
 class _DetailPageState extends State<DetailPage> {
   late MediaItem _item = widget.item;
   bool _loading = false;
+  List<EpisodeItem> _episodes = const [];
+  bool _loadingEps = false;
+  String? _epsError;
+  String? _listStatus;
+  Set<String> _watched = {};
+  final Set<String> _busyEps = {};
+  bool _busyList = false;
+
+  bool get _isSeries => _item.endpointType != 'movies';
+  bool get _loggedIn => simklAuth.isLoggedIn;
 
   @override
   void initState() {
     super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
     final a = api;
     if (_item.simklId != null && _item.overview == null) {
-      _loading = true;
-      a
-          .detail(_item)
-          .then((full) {
-            if (mounted && full != null) setState(() => _item = full);
-          })
-          .catchError((_) {})
-          .whenComplete(() {
-            if (mounted) setState(() => _loading = false);
+      setState(() => _loading = true);
+      try {
+        final full = await a.detail(_item);
+        if (mounted && full != null) setState(() => _item = full);
+      } catch (_) {}
+      if (mounted) setState(() => _loading = false);
+    }
+    if (_isSeries && _item.simklId != null) {
+      setState(() => _loadingEps = true);
+      try {
+        final eps = await a.episodes(_item);
+        if (mounted) setState(() => _episodes = eps);
+      } catch (e) {
+        if (mounted) setState(() => _epsError = e.toString());
+      }
+      if (mounted) setState(() => _loadingEps = false);
+    }
+    if (_loggedIn && _item.simklId != null) {
+      try {
+        final state = await a.watchState(_item);
+        if (mounted) {
+          setState(() {
+            _listStatus = state.list;
+            _watched = state.watchedEpisodes;
           });
+        }
+      } catch (_) {}
     }
   }
 
+  void _snack(String msg) {
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+    }
+  }
+
+  Future<void> _toggleEpisode(EpisodeItem ep) async {
+    if (!_loggedIn) {
+      _snack('Entre com sua conta do Simkl para marcar episódios.');
+      return;
+    }
+    final target = !_watched.contains(ep.key);
+    setState(() => _busyEps.add(ep.key));
+    try {
+      await api.setEpisodeWatched(_item, ep, target);
+      if (mounted) {
+        setState(() => target ? _watched.add(ep.key) : _watched.remove(ep.key));
+      }
+    } catch (e) {
+      _snack(e.toString());
+    } finally {
+      if (mounted) setState(() => _busyEps.remove(ep.key));
+    }
+  }
+
+  Future<void> _setStatus(String status, String label) async {
+    if (!_loggedIn) {
+      _snack('Entre com sua conta do Simkl para usar suas listas.');
+      return;
+    }
+    setState(() => _busyList = true);
+    try {
+      if (!_isSeries && status == 'completed') {
+        await api.setMovieWatched(_item, true);
+      } else {
+        await api.setListStatus(_item, status);
+      }
+      if (mounted) setState(() => _listStatus = status);
+      _snack('Marcado como $label no Simkl.');
+    } catch (e) {
+      _snack(e.toString());
+    } finally {
+      if (mounted) setState(() => _busyList = false);
+    }
+  }
+
+  String get _statusLabel => switch (_item.status) {
+    'ended' => 'Finalizado',
+    'airing' || 'returning series' => 'Em exibição',
+    'upcoming' => 'Em breve',
+    final s => s ?? '',
+  };
+
   @override
   Widget build(BuildContext context) {
-    final url = _item.posterUrl;
+    final wide = MediaQuery.sizeOf(context).width >= 720;
+    final fanart = _item.fanartUrl;
     return Scaffold(
-      appBar: AppBar(backgroundColor: Colors.black, title: Text(_item.title)),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
+      body: CustomScrollView(
+        slivers: [
+          SliverAppBar(
+            backgroundColor: Colors.black,
+            expandedHeight: fanart == null ? null : (wide ? 320 : 220),
+            pinned: true,
+            title: Text(_item.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+            flexibleSpace: fanart == null
+                ? null
+                : FlexibleSpaceBar(
+                    background: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        Image.network(
+                          fanart,
+                          fit: BoxFit.cover,
+                          cacheWidth: 960,
+                          errorBuilder: (_, _, _) =>
+                              const ColoredBox(color: Color(0xFF161616)),
+                        ),
+                        const DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              colors: [Colors.black45, Colors.transparent, Colors.black],
+                              stops: [0, 0.4, 1],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+          ),
+          SliverToBoxAdapter(child: _header(context, wide)),
+          if (_isSeries) ..._episodeSlivers(context),
+          const SliverToBoxAdapter(child: SizedBox(height: 32)),
+        ],
+      ),
+    );
+  }
+
+  Widget _header(BuildContext context, bool wide) {
+    final url = _item.posterUrl;
+    final posterW = wide ? 160.0 : 116.0;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -1044,14 +1184,18 @@ class _DetailPageState extends State<DetailPage> {
               ClipRRect(
                 borderRadius: BorderRadius.circular(10),
                 child: Container(
-                  width: 140,
-                  height: 210,
+                  width: posterW,
+                  height: posterW * 1.5,
                   color: const Color(0xFF161616),
                   child: url == null
-                      ? const Center(
-                          child: Icon(Icons.movie_outlined, size: 48),
-                        )
-                      : Image.network(url, fit: BoxFit.cover, cacheWidth: 280),
+                      ? const Center(child: Icon(Icons.movie_outlined, size: 48))
+                      : Image.network(
+                          url,
+                          fit: BoxFit.cover,
+                          cacheWidth: 320,
+                          errorBuilder: (_, _, _) =>
+                              const Center(child: Icon(Icons.image_not_supported_outlined)),
+                        ),
                 ),
               ),
               const SizedBox(width: 16),
@@ -1059,61 +1203,244 @@ class _DetailPageState extends State<DetailPage> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      _item.title,
-                      style: Theme.of(context).textTheme.titleLarge,
-                    ),
-                    const SizedBox(height: 8),
+                    Text(_item.title, style: Theme.of(context).textTheme.titleLarge),
+                    const SizedBox(height: 6),
                     Text(
                       [
                         if (_item.year != null) '${_item.year}',
                         _item.typeLabel,
-                        if (_item.rating != null)
-                          '★ ${_item.rating!.toStringAsFixed(1)}',
+                        if (_item.rating != null) '★ ${_item.rating!.toStringAsFixed(1)}',
                         if (_item.epCount != null) '${_item.epCount} episódios',
-                        if (_item.status != null) _item.status!,
+                        if (_statusLabel.isNotEmpty) _statusLabel,
+                        if (_listStatus != null) 'Na sua lista: ${_listLabel(_listStatus!)}',
                         if (_item.isSample) 'exemplo',
                       ].join(' · '),
+                      style: const TextStyle(color: Colors.white70, fontSize: 12),
                     ),
                     if (_item.genres.isNotEmpty) ...[
-                      const SizedBox(height: 8),
+                      const SizedBox(height: 10),
                       Wrap(
                         spacing: 6,
+                        runSpacing: 6,
                         children: [
                           for (final g in _item.genres)
-                            Chip(
-                              label: Text(g),
+                            ActionChip(
+                              label: Text(g, style: const TextStyle(fontSize: 12)),
                               visualDensity: VisualDensity.compact,
+                              onPressed: () => Navigator.of(context).push(
+                                MaterialPageRoute(
+                                  builder: (_) => SearchPage(initialQuery: g),
+                                ),
+                              ),
                             ),
                         ],
                       ),
                     ],
-                    const SizedBox(height: 16),
-                    Wrap(
-                      spacing: 8,
-                      children: [
-                        FilledButton.icon(
-                          onPressed: null,
-                          icon: const Icon(Icons.play_arrow),
-                          label: const Text('Assistir (em breve)'),
-                        ),
-                        FilledButton.tonalIcon(
-                          onPressed: null,
-                          icon: const Icon(Icons.list),
-                          label: const Text('Fontes (em breve)'),
-                        ),
-                      ],
-                    ),
                   ],
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 20),
+          const SizedBox(height: 16),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              FilledButton.icon(
+                onPressed: null,
+                icon: const Icon(Icons.play_arrow, size: 18),
+                label: const Text('Assistir (em breve)'),
+              ),
+              FilledButton.tonalIcon(
+                onPressed: null,
+                icon: const Icon(Icons.list, size: 18),
+                label: const Text('Fontes (em breve)'),
+              ),
+              PopupMenuButton<String>(
+                enabled: !_busyList,
+                tooltip: 'Adicionar à lista do Simkl',
+                onSelected: (v) => _setStatus(v, _listLabel(v)),
+                itemBuilder: (_) => [
+                  for (final s in const [
+                    ('plantowatch', 'Quero assistir'),
+                    ('watching', 'Assistindo'),
+                    ('completed', 'Assistido'),
+                    ('hold', 'Em pausa'),
+                    ('dropped', 'Abandonado'),
+                  ])
+                    PopupMenuItem(
+                      value: s.$1,
+                      child: Row(
+                        children: [
+                          Icon(
+                            _listStatus == s.$1 ? Icons.check : Icons.bookmark_border,
+                            size: 18,
+                          ),
+                          const SizedBox(width: 8),
+                          Text(s.$2),
+                        ],
+                      ),
+                    ),
+                ],
+                child: IgnorePointer(
+                  child: OutlinedButton.icon(
+                  onPressed: null,
+                  icon: const Icon(Icons.bookmark_add_outlined, size: 18),
+                    label: Text(
+                      _listStatus == null ? 'Minha lista' : _listLabel(_listStatus!),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
           if (_loading) const LinearProgressIndicator(minHeight: 2),
           Text(_item.overview ?? 'Sem sinopse por aqui ainda.'),
         ],
       ),
+    );
+  }
+
+  String _listLabel(String s) => switch (s) {
+    'plantowatch' => 'Quero assistir',
+    'watching' => 'Assistindo',
+    'completed' => 'Assistido',
+    'hold' => 'Em pausa',
+    'dropped' => 'Abandonado',
+    _ => s,
+  };
+
+  List<Widget> _episodeSlivers(BuildContext context) {
+    if (_loadingEps) {
+      return const [
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: EdgeInsets.all(24),
+            child: Center(child: CircularProgressIndicator()),
+          ),
+        ),
+      ];
+    }
+    if (_epsError != null) {
+      return [
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Text(_epsError!, style: const TextStyle(color: Colors.redAccent)),
+          ),
+        ),
+      ];
+    }
+    if (_episodes.isEmpty) return const [];
+    // Agrupa por temporada; anime regular é grupo único, especiais à parte.
+    final groups = <String, List<EpisodeItem>>{};
+    for (final ep in _episodes) {
+      final name = ep.isSpecial
+          ? 'Especiais'
+          : (_item.endpointType == 'anime'
+                ? 'Episódios'
+                : 'Temporada ${ep.season ?? 1}');
+      groups.putIfAbsent(name, () => []).add(ep);
+    }
+    final watchedCount = _episodes.where((e) => _watched.contains(e.key)).length;
+    return [
+      SliverToBoxAdapter(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 24, 16, 4),
+          child: Text(
+            _loggedIn
+                ? 'Episódios · $watchedCount de ${_episodes.length} assistidos'
+                : 'Episódios',
+            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+          ),
+        ),
+      ),
+      for (final group in groups.entries) ...[
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
+            child: Text(
+              group.key,
+              style: TextStyle(
+                color: Theme.of(context).colorScheme.primary,
+                fontWeight: FontWeight.w600,
+                fontSize: 13,
+              ),
+            ),
+          ),
+        ),
+        SliverList.builder(
+          itemCount: group.value.length,
+          itemBuilder: (context, i) => _episodeTile(context, group.value[i]),
+        ),
+      ],
+    ];
+  }
+
+  Widget _episodeTile(BuildContext context, EpisodeItem ep) {
+    final watched = _watched.contains(ep.key);
+    final busy = _busyEps.contains(ep.key);
+    final date = ep.date;
+    return ListTile(
+      dense: true,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
+      leading: ClipRRect(
+        borderRadius: BorderRadius.circular(6),
+        child: Container(
+          width: 96,
+          height: 54,
+          color: const Color(0xFF161616),
+          child: ep.imgUrl == null
+              ? Center(
+                  child: Text(
+                    '${ep.number}',
+                    style: TextStyle(color: Theme.of(context).colorScheme.primary),
+                  ),
+                )
+              : Image.network(
+                  ep.imgUrl!,
+                  fit: BoxFit.cover,
+                  cacheWidth: 210,
+                  errorBuilder: (_, _, _) => Center(child: Text('${ep.number}')),
+                ),
+        ),
+      ),
+      title: Text(
+        '${ep.number}. ${ep.title ?? 'Episódio ${ep.number}'}',
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(
+          fontSize: 13,
+          color: watched ? Colors.white54 : null,
+        ),
+      ),
+      subtitle: Text(
+        [
+          if (!ep.aired) 'Ainda não saiu',
+          if (date != null)
+            '${date.day.toString().padLeft(2, '0')}/${date.month.toString().padLeft(2, '0')}/${date.year}',
+          if (ep.runtime != null) '${ep.runtime} min',
+          if (ep.description != null) ep.description!,
+        ].join(' · '),
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+        style: const TextStyle(fontSize: 11, color: Colors.white54),
+      ),
+      trailing: busy
+          ? const SizedBox(
+              width: 24,
+              height: 24,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          : IconButton(
+              tooltip: watched ? 'Desmarcar assistido' : 'Marcar assistido',
+              icon: Icon(
+                watched ? Icons.check_circle : Icons.check_circle_outline,
+                color: watched ? Theme.of(context).colorScheme.primary : Colors.white38,
+              ),
+              onPressed: ep.aired ? () => _toggleEpisode(ep) : null,
+            ),
     );
   }
 }

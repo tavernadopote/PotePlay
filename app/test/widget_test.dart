@@ -176,4 +176,78 @@ void main() {
       findsWidgets,
     );
   });
+
+  test('episódios: parse TV/anime, especiais e still pequeno', () {
+    final tv = EpisodeItem.fromSimkl({
+      'title': 'Days Gone Bye', 'season': 1, 'episode': 1, 'type': 'episode',
+      'aired': true, 'runtime': 67, 'img': '33/33039065126ec2470',
+      'date': '2010-10-31T05:00:00.000Z', 'ids': {'simkl_id': 310766},
+    });
+    expect(tv.key, '1:1');
+    expect(tv.imgUrl, contains('episodes/33/33039065126ec2470_c.webp'));
+    final anime = EpisodeItem.fromSimkl({
+      'title': 'To You', 'episode': 1, 'type': 'episode', 'aired': true,
+      'tvdb': {'season': 1, 'episode': 1},
+    });
+    expect(anime.season, isNull);
+    expect(anime.key, '1:1');
+    expect(anime.tvdbSeason, 1);
+  });
+
+  test('marcar episódio e lista: payloads do sync', () async {
+    SharedPreferences.setMockInitialValues({
+      'simkl_access_token': 'simkl_at_teste',
+      'simkl_refresh_token': 'simkl_rt_teste',
+      'simkl_token_expires_at': DateTime.now()
+          .add(const Duration(days: 1))
+          .millisecondsSinceEpoch,
+    });
+    final auth = SimklAuth(client: MockClient((_) async => _json({})));
+    await auth.load();
+    final bodies = <String, dynamic>{};
+    final api = SimklApi(
+      'meu-client',
+      auth: auth,
+      client: MockClient((req) async {
+        bodies[req.url.path] = jsonDecode(req.body);
+        if (req.url.path == '/sync/watched') {
+          return _json([
+            {
+              'result': true, 'list': 'watching',
+              'seasons': [
+                {'number': 1, 'episodes': [
+                  {'number': 1, 'watched': true},
+                  {'number': 2, 'watched': false},
+                ]},
+              ],
+            },
+          ]);
+        }
+        return _json({'added': {}}, 201);
+      }),
+    );
+    const anime = MediaItem(
+      title: 'Anime', endpointType: 'anime', simklId: 42,
+      ids: {'simkl_id': '42', 'mal': '7', 'slug': 'anime'},
+    );
+    final state = await api.watchState(anime);
+    expect(state.list, 'watching');
+    expect(state.watchedEpisodes, {'1:1'});
+    await api.setEpisodeWatched(
+      anime,
+      const EpisodeItem(number: 3),
+      true,
+    );
+    expect(bodies['/sync/history'], {
+      'anime': [
+        {'ids': {'simkl': 42, 'mal': '7'}, 'episodes': [{'number': 3}]},
+      ],
+    });
+    await api.setListStatus(anime, 'plantowatch');
+    expect(bodies['/sync/add-to-list'], {
+      'anime': [
+        {'ids': {'simkl': 42, 'mal': '7'}, 'to': 'plantowatch'},
+      ],
+    });
+  });
 }
