@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'auth.dart';
+import 'settings.dart';
 import 'simkl.dart';
 import 'tmdb.dart';
 
@@ -13,6 +14,9 @@ final overviewLangNotifier = ValueNotifier<String>('pt');
 
 /// Chave TMDB do próprio usuário (opcional; sem ela, sinopse do Simkl).
 final tmdbKeyNotifier = ValueNotifier<String>('');
+
+/// Configurações (tema, layout, texto) aplicadas na hora.
+final appSettings = AppSettings();
 
 /// Sessão do Simkl (AUTH V2).
 final simklAuth = SimklAuth();
@@ -28,6 +32,7 @@ Future<void> main() async {
   clientIdNotifier.value = saved.isEmpty ? defaultClientId : saved;
   overviewLangNotifier.value = prefs.getString('overview_lang') ?? 'pt';
   tmdbKeyNotifier.value = prefs.getString('tmdb_api_key') ?? '';
+  await appSettings.load();
   await simklAuth.load();
   runApp(const PotePlayApp());
 }
@@ -39,27 +44,25 @@ class PotePlayApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = ColorScheme.fromSeed(
-      seedColor: const Color(0xFF2ECC71),
-      brightness: Brightness.dark,
-    );
-    return MaterialApp(
-      title: 'PotePlay',
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        useMaterial3: true,
-        colorScheme: scheme,
-        scaffoldBackgroundColor: Colors.black,
-        visualDensity: VisualDensity.compact,
-        textTheme: const TextTheme(
-          titleLarge: TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
-          titleMedium: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
-          bodyMedium: TextStyle(fontSize: 13),
-          bodySmall: TextStyle(fontSize: 12),
-          labelSmall: TextStyle(fontSize: 11),
-        ),
+    return ListenableBuilder(
+      listenable: appSettings,
+      builder: (context, _) => MaterialApp(
+        title: 'PotePlay',
+        debugShowCheckedModeBanner: false,
+        theme: appSettings.theme(Brightness.light),
+        darkTheme: appSettings.theme(Brightness.dark),
+        themeMode: appSettings.themeMode,
+        builder: (context, child) {
+          final mq = MediaQuery.of(context);
+          return MediaQuery(
+            data: mq.copyWith(
+              textScaler: TextScaler.linear(appSettings.uiScale),
+            ),
+            child: child!,
+          );
+        },
+        home: const Shell(),
       ),
-      home: const Shell(),
     );
   }
 }
@@ -80,6 +83,10 @@ class _ShellState extends State<Shell> {
     (Icons.settings_outlined, Icons.settings, 'Configurações'),
   ];
 
+  Widget _maybeGlass(Widget child) => appSettings.glassActive
+      ? GlassSurface(settings: appSettings, child: child)
+      : child;
+
   @override
   Widget build(BuildContext context) {
     final pages = [
@@ -89,22 +96,28 @@ class _ShellState extends State<Shell> {
       const LibraryPage(),
       const SettingsPage(),
     ];
-    final wide = MediaQuery.sizeOf(context).width >= 720;
+    final wide = switch (appSettings.layout) {
+      LayoutMode.pc => true,
+      LayoutMode.phone => false,
+      LayoutMode.auto => MediaQuery.sizeOf(context).width >= 720,
+    };
     final body = IndexedStack(index: _index, children: pages);
     if (!wide) {
       return Scaffold(
         body: SafeArea(child: body),
-        bottomNavigationBar: NavigationBar(
-          selectedIndex: _index,
-          onDestinationSelected: (i) => setState(() => _index = i),
-          destinations: [
-            for (final d in _destinations)
-              NavigationDestination(
-                icon: Icon(d.$1),
-                selectedIcon: Icon(d.$2),
-                label: d.$3,
-              ),
-          ],
+        bottomNavigationBar: _maybeGlass(
+          NavigationBar(
+            selectedIndex: _index,
+            onDestinationSelected: (i) => setState(() => _index = i),
+            destinations: [
+              for (final d in _destinations)
+                NavigationDestination(
+                  icon: Icon(d.$1),
+                  selectedIcon: Icon(d.$2),
+                  label: d.$3,
+                ),
+            ],
+          ),
         ),
       );
     }
@@ -112,30 +125,31 @@ class _ShellState extends State<Shell> {
     return Scaffold(
       body: Row(
         children: [
-          Container(
+          SizedBox(
             width: 64,
-            color: const Color(0xFF0A0A0A),
-            child: Column(
-              children: [
-                const SizedBox(height: 16),
-                Icon(
-                  Icons.sports_bar,
-                  color: Theme.of(context).colorScheme.primary,
-                  size: 28,
-                ),
-                const SizedBox(height: 24),
-                for (var i = 0; i < _destinations.length; i++)
-                  IconButton(
-                    tooltip: _destinations[i].$3,
-                    icon: Icon(
-                      _index == i ? _destinations[i].$2 : _destinations[i].$1,
-                    ),
-                    color: _index == i
-                        ? Theme.of(context).colorScheme.primary
-                        : null,
-                    onPressed: () => setState(() => _index = i),
+            child: _maybeGlass(
+              Column(
+                children: [
+                  const SizedBox(height: 16),
+                  Icon(
+                    Icons.sports_bar,
+                    color: Theme.of(context).colorScheme.primary,
+                    size: 28,
                   ),
-              ],
+                  const SizedBox(height: 24),
+                  for (var i = 0; i < _destinations.length; i++)
+                    IconButton(
+                      tooltip: _destinations[i].$3,
+                      icon: Icon(
+                        _index == i ? _destinations[i].$2 : _destinations[i].$1,
+                      ),
+                      color: _index == i
+                          ? Theme.of(context).colorScheme.primary
+                          : null,
+                      onPressed: () => setState(() => _index = i),
+                    ),
+                ],
+              ),
             ),
           ),
           const VerticalDivider(width: 1),
@@ -175,7 +189,6 @@ class NoClientBanner extends StatelessWidget {
   }
 }
 
-
 /// Convite de login: catálogo padrão é anônimo; só o pessoal
 /// (histórico/favoritos) e busca/descobrir pedem conta no Simkl.
 class LoginInvite extends StatelessWidget {
@@ -201,9 +214,7 @@ class LoginInvite extends StatelessWidget {
                   onPressed: simklAuth.busy ? null : () => loginSimkl(context),
                   icon: const Icon(Icons.key_outlined, size: 18),
                   label: Text(
-                    simklAuth.busy
-                        ? 'Abrindo…'
-                        : 'Faça login no Simkl para ver seu histórico e favoritos',
+                    simklAuth.busy ? 'Abrindo…' : 'Faça login no Simkl para ver seu histórico e favoritos',
                   ),
                 ),
               ],
@@ -336,9 +347,9 @@ class HomePage extends StatefulWidget {
   const HomePage({super.key, required this.onSearch});
   final VoidCallback onSearch;
 
-  void _openCalendar(BuildContext context) => Navigator.of(context).push(
-    MaterialPageRoute(builder: (_) => const CalendarPage()),
-  );
+  void _openCalendar(BuildContext context) =>
+      Navigator.of(context)
+          .push(MaterialPageRoute(builder: (_) => const CalendarPage()));
   @override
   State<HomePage> createState() => _HomePageState();
 }
@@ -365,7 +376,6 @@ class _HomePageState extends State<HomePage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        backgroundColor: Colors.black,
         title: const Text('PotePlay'),
         actions: [
           IconButton(
@@ -420,9 +430,15 @@ class _HomePageState extends State<HomePage> {
                         'guardados na sua conta do Simkl.',
                   ),
                 if (history.isNotEmpty)
-                  _Carousel(title: 'Continuar / últimos assistidos', items: history),
+                  _Carousel(
+                    title: 'Continuar / últimos assistidos',
+                    items: history,
+                  ),
                 _Carousel(title: 'Em alta · Anime', items: home.trendingAnime),
-                _Carousel(title: 'Em alta · Filmes', items: home.trendingMovies),
+                _Carousel(
+                  title: 'Em alta · Filmes',
+                  items: home.trendingMovies,
+                ),
                 _Carousel(title: 'Em alta · Séries', items: home.trendingTv),
                 _Carousel(
                   title: 'Calendário · Anime da semana',
@@ -453,7 +469,10 @@ class _HomeMessage extends StatelessWidget {
         Text(text, style: const TextStyle(color: Colors.white70)),
         if (onRetry != null) ...[
           const SizedBox(height: 12),
-          FilledButton.tonal(onPressed: onRetry, child: const Text('Tentar de novo')),
+          FilledButton.tonal(
+            onPressed: onRetry,
+            child: const Text('Tentar de novo'),
+          ),
         ],
       ],
     ),
@@ -465,7 +484,11 @@ class _Banner extends StatelessWidget {
   final MediaItem item;
   @override
   Widget build(BuildContext context) {
-    final wide = MediaQuery.sizeOf(context).width >= 720;
+    final wide = switch (appSettings.layout) {
+      LayoutMode.pc => true,
+      LayoutMode.phone => false,
+      LayoutMode.auto => MediaQuery.sizeOf(context).width >= 720,
+    };
     return Container(
       height: wide ? 300 : 210,
       margin: const EdgeInsets.fromLTRB(12, 12, 12, 4),
@@ -478,7 +501,8 @@ class _Banner extends StatelessWidget {
             item.fanartUrl!,
             fit: BoxFit.cover,
             cacheWidth: 960,
-            errorBuilder: (_, _, _) => const ColoredBox(color: Color(0xFF161616)),
+            errorBuilder: (_, _, _) =>
+                const ColoredBox(color: Color(0xFF161616)),
           ),
           const DecoratedBox(
             decoration: BoxDecoration(
@@ -509,7 +533,10 @@ class _Banner extends StatelessWidget {
                   item.title,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w700),
+                  style: const TextStyle(
+                    fontSize: 24,
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
                 Text(
                   [
@@ -533,7 +560,9 @@ class _Banner extends StatelessWidget {
                     ),
                     OutlinedButton(
                       onPressed: () => Navigator.of(context).push(
-                        MaterialPageRoute(builder: (_) => DetailPage(item: item)),
+                        MaterialPageRoute(
+                          builder: (_) => DetailPage(item: item),
+                        ),
                       ),
                       child: const Text('Detalhes'),
                     ),
@@ -562,10 +591,7 @@ class _CarouselState extends State<_Carousel> {
   bool _hover = false;
 
   void _scroll(double delta) => _controller.animateTo(
-    (_controller.offset + delta).clamp(
-      0,
-      _controller.position.maxScrollExtent,
-    ),
+    (_controller.offset + delta).clamp(0, _controller.position.maxScrollExtent),
     duration: const Duration(milliseconds: 350),
     curve: Curves.easeOut,
   );
@@ -579,7 +605,11 @@ class _CarouselState extends State<_Carousel> {
   @override
   Widget build(BuildContext context) {
     if (widget.items.isEmpty) return const SizedBox.shrink();
-    final wide = MediaQuery.sizeOf(context).width >= 720;
+    final wide = switch (appSettings.layout) {
+      LayoutMode.pc => true,
+      LayoutMode.phone => false,
+      LayoutMode.auto => MediaQuery.sizeOf(context).width >= 720,
+    };
     final cardW = wide ? 150.0 : 118.0;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -668,7 +698,9 @@ class SearchPage extends StatefulWidget {
 }
 
 class _SearchPageState extends State<SearchPage> {
-  late final _controller = TextEditingController(text: widget.initialQuery ?? '');
+  late final _controller = TextEditingController(
+    text: widget.initialQuery ?? '',
+  );
   String _type = 'all';
 
   @override
@@ -678,6 +710,7 @@ class _SearchPageState extends State<SearchPage> {
       WidgetsBinding.instance.addPostFrameCallback((_) => _search());
     }
   }
+
   List<MediaItem> _items = const [];
   int _page = 1;
   bool _loading = false;
@@ -714,7 +747,7 @@ class _SearchPageState extends State<SearchPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(backgroundColor: Colors.black, title: const Text('Busca')),
+      appBar: AppBar(title: const Text('Busca')),
       body: Column(
         children: [
           const LoginInvite(
@@ -820,51 +853,105 @@ class _DiscoverPageState extends State<DiscoverPage> {
 
   static const _genres = <String, List<(String, String)>>{
     'movie': [
-      ('all', 'Todos'), ('action', 'Ação'), ('adventure', 'Aventura'),
-      ('animation', 'Animação'), ('comedy', 'Comédia'), ('crime', 'Crime'),
-      ('documentary', 'Documentário'), ('drama', 'Drama'),
-      ('family', 'Família'), ('fantasy', 'Fantasia'), ('history', 'História'),
-      ('horror', 'Terror'), ('mystery', 'Mistério'), ('romance', 'Romance'),
-      ('science-fiction', 'Ficção científica'), ('thriller', 'Suspense'),
-      ('war', 'Guerra'), ('western', 'Faroeste'),
+      ('all', 'Todos'),
+      ('action', 'Ação'),
+      ('adventure', 'Aventura'),
+      ('animation', 'Animação'),
+      ('comedy', 'Comédia'),
+      ('crime', 'Crime'),
+      ('documentary', 'Documentário'),
+      ('drama', 'Drama'),
+      ('family', 'Família'),
+      ('fantasy', 'Fantasia'),
+      ('history', 'História'),
+      ('horror', 'Terror'),
+      ('mystery', 'Mistério'),
+      ('romance', 'Romance'),
+      ('science-fiction', 'Ficção científica'),
+      ('thriller', 'Suspense'),
+      ('war', 'Guerra'),
+      ('western', 'Faroeste'),
     ],
     'tv': [
-      ('all', 'Todos'), ('action', 'Ação'), ('adventure', 'Aventura'),
-      ('animation', 'Animação'), ('children', 'Infantil'),
-      ('comedy', 'Comédia'), ('crime', 'Crime'),
-      ('documentary', 'Documentário'), ('drama', 'Drama'),
-      ('family', 'Família'), ('fantasy', 'Fantasia'), ('horror', 'Terror'),
-      ('korean-drama', 'Dorama coreano'), ('mini-series', 'Minissérie'),
-      ('mystery', 'Mistério'), ('reality', 'Reality'),
-      ('romance', 'Romance'), ('science-fiction', 'Ficção científica'),
-      ('soap', 'Novela'), ('thriller', 'Suspense'), ('war', 'Guerra'),
+      ('all', 'Todos'),
+      ('action', 'Ação'),
+      ('adventure', 'Aventura'),
+      ('animation', 'Animação'),
+      ('children', 'Infantil'),
+      ('comedy', 'Comédia'),
+      ('crime', 'Crime'),
+      ('documentary', 'Documentário'),
+      ('drama', 'Drama'),
+      ('family', 'Família'),
+      ('fantasy', 'Fantasia'),
+      ('horror', 'Terror'),
+      ('korean-drama', 'Dorama coreano'),
+      ('mini-series', 'Minissérie'),
+      ('mystery', 'Mistério'),
+      ('reality', 'Reality'),
+      ('romance', 'Romance'),
+      ('science-fiction', 'Ficção científica'),
+      ('soap', 'Novela'),
+      ('thriller', 'Suspense'),
+      ('war', 'Guerra'),
       ('western', 'Faroeste'),
     ],
     'anime': [
-      ('all', 'Todos'), ('action', 'Ação'), ('adventure', 'Aventura'),
-      ('comedy', 'Comédia'), ('drama', 'Drama'), ('fantasy', 'Fantasia'),
-      ('horror', 'Terror'), ('isekai', 'Isekai'), ('josei', 'Josei'),
-      ('magic', 'Magia'), ('martial-arts', 'Artes marciais'),
-      ('mecha', 'Mecha'), ('military', 'Militar'), ('music', 'Música'),
-      ('mystery', 'Mistério'), ('parody', 'Paródia'),
-      ('psychological', 'Psicológico'), ('romance', 'Romance'),
-      ('samurai', 'Samurai'), ('school', 'Escolar'), ('sci-fi', 'Sci-fi'),
-      ('seinen', 'Seinen'), ('shoujo', 'Shoujo'), ('shounen', 'Shounen'),
-      ('slice-of-life', 'Slice of life'), ('space', 'Espaço'),
-      ('sports', 'Esporte'), ('super-power', 'Superpoder'),
-      ('supernatural', 'Sobrenatural'), ('thriller', 'Suspense'),
+      ('all', 'Todos'),
+      ('action', 'Ação'),
+      ('adventure', 'Aventura'),
+      ('comedy', 'Comédia'),
+      ('drama', 'Drama'),
+      ('fantasy', 'Fantasia'),
+      ('horror', 'Terror'),
+      ('isekai', 'Isekai'),
+      ('josei', 'Josei'),
+      ('magic', 'Magia'),
+      ('martial-arts', 'Artes marciais'),
+      ('mecha', 'Mecha'),
+      ('military', 'Militar'),
+      ('music', 'Música'),
+      ('mystery', 'Mistério'),
+      ('parody', 'Paródia'),
+      ('psychological', 'Psicológico'),
+      ('romance', 'Romance'),
+      ('samurai', 'Samurai'),
+      ('school', 'Escolar'),
+      ('sci-fi', 'Sci-fi'),
+      ('seinen', 'Seinen'),
+      ('shoujo', 'Shoujo'),
+      ('shounen', 'Shounen'),
+      ('slice-of-life', 'Slice of life'),
+      ('space', 'Espaço'),
+      ('sports', 'Esporte'),
+      ('super-power', 'Superpoder'),
+      ('supernatural', 'Sobrenatural'),
+      ('thriller', 'Suspense'),
       ('vampire', 'Vampiro'),
     ],
   };
 
   static const _countries = [
-    ('all', 'Qualquer país'), ('br', 'Brasil'), ('us', 'EUA'),
-    ('gb', 'Reino Unido'), ('jp', 'Japão'), ('kr', 'Coreia do Sul'),
-    ('cn', 'China'), ('tw', 'Taiwan'), ('hk', 'Hong Kong'),
-    ('th', 'Tailândia'), ('in', 'Índia'), ('fr', 'França'),
-    ('de', 'Alemanha'), ('es', 'Espanha'), ('it', 'Itália'),
-    ('mx', 'México'), ('ar', 'Argentina'), ('pt', 'Portugal'),
-    ('ca', 'Canadá'), ('au', 'Austrália'),
+    ('all', 'Qualquer país'),
+    ('br', 'Brasil'),
+    ('us', 'EUA'),
+    ('gb', 'Reino Unido'),
+    ('jp', 'Japão'),
+    ('kr', 'Coreia do Sul'),
+    ('cn', 'China'),
+    ('tw', 'Taiwan'),
+    ('hk', 'Hong Kong'),
+    ('th', 'Tailândia'),
+    ('in', 'Índia'),
+    ('fr', 'França'),
+    ('de', 'Alemanha'),
+    ('es', 'Espanha'),
+    ('it', 'Itália'),
+    ('mx', 'México'),
+    ('ar', 'Argentina'),
+    ('pt', 'Portugal'),
+    ('ca', 'Canadá'),
+    ('au', 'Austrália'),
   ];
 
   static const _sorts = [
@@ -965,14 +1052,11 @@ class _DiscoverPageState extends State<DiscoverPage> {
               '${_f.minRating != null ? ' (nota filtrada nos carregados)' : ''}';
     return Scaffold(
       appBar: AppBar(
-        backgroundColor: Colors.black,
         title: const Text('Descobrir'),
         actions: [
           if (!_f.isDefault)
             TextButton.icon(
-              onPressed: () => _apply(
-                DiscoverFilters(type: _f.type),
-              ),
+              onPressed: () => _apply(DiscoverFilters(type: _f.type)),
               icon: const Icon(Icons.filter_alt_off_outlined, size: 18),
               label: const Text('Limpar filtros'),
             ),
@@ -1001,9 +1085,8 @@ class _DiscoverPageState extends State<DiscoverPage> {
                     child: ChoiceChip(
                       label: Text(t.$2),
                       selected: _f.type == t.$1,
-                      onSelected: (_) => _apply(
-                        DiscoverFilters(type: t.$1, sort: _f.sort),
-                      ),
+                      onSelected: (_) =>
+                          _apply(DiscoverFilters(type: t.$1, sort: _f.sort)),
                     ),
                   ),
               ],
@@ -1068,22 +1151,23 @@ class _DiscoverPageState extends State<DiscoverPage> {
               padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
               child: Row(
                 children: [
-                  for (final t in (_f.type == 'anime'
-                      ? const [
-                          ('all', 'Todos os formatos'),
-                          ('tv', 'TV'),
-                          ('movies', 'Filme'),
-                          ('ovas', 'OVA'),
-                          ('onas', 'ONA'),
-                          ('specials', 'Especial'),
-                          ('music', 'Música'),
-                        ]
-                      : const [
-                          ('all', 'Todos os formatos'),
-                          ('series', 'Série'),
-                          ('mini-series', 'Minissérie'),
-                          ('specials', 'Especial'),
-                        ]))
+                  for (final t
+                      in (_f.type == 'anime'
+                          ? const [
+                              ('all', 'Todos os formatos'),
+                              ('tv', 'TV'),
+                              ('movies', 'Filme'),
+                              ('ovas', 'OVA'),
+                              ('onas', 'ONA'),
+                              ('specials', 'Especial'),
+                              ('music', 'Música'),
+                            ]
+                          : const [
+                              ('all', 'Todos os formatos'),
+                              ('series', 'Série'),
+                              ('mini-series', 'Minissérie'),
+                              ('specials', 'Especial'),
+                            ]))
                     Padding(
                       padding: const EdgeInsets.only(right: 8),
                       child: ChoiceChip(
@@ -1250,7 +1334,6 @@ class _LibraryPageState extends State<LibraryPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        backgroundColor: Colors.black,
         title: const Text('Minha Lista'),
         actions: [
           if (simklAuth.isLoggedIn)
@@ -1328,8 +1411,9 @@ class _LibraryPageState extends State<LibraryPage> {
   }
 }
 
-/// Calendário da semana: episódios de anime de hoje até +7 dias,
-/// agrupados por dia (CDN público do Simkl, sem login).
+/// Calendário de anime com alternância Semana/Mês (CDN público).
+/// Semana: 7 colunas domingo→sábado com listinha compacta por dia.
+/// Mês: grade dos dias com miniaturas; tocar no dia lista o dia.
 class CalendarPage extends StatefulWidget {
   const CalendarPage({super.key});
   @override
@@ -1337,41 +1421,328 @@ class CalendarPage extends StatefulWidget {
 }
 
 class _CalendarPageState extends State<CalendarPage> {
-  late Future<List<MediaItem>> _future = api.calendarWeek();
+  bool _month = false;
+  Future<List<MediaItem>> _weekFuture = api.calendarCurrentWeek();
+  Future<List<MediaItem>>? _monthFuture; // só carrega ao abrir o mês
+  DateTime? _selectedDay;
 
-  void _reload() => setState(() => _future = api.calendarWeek());
-
-  static const _weekdays = [
-    'segunda-feira',
-    'terça-feira',
-    'quarta-feira',
-    'quinta-feira',
-    'sexta-feira',
-    'sábado',
-    'domingo',
+  static const _names = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
+  static const _months = [
+    'janeiro',
+    'fevereiro',
+    'março',
+    'abril',
+    'maio',
+    'junho',
+    'julho',
+    'agosto',
+    'setembro',
+    'outubro',
+    'novembro',
+    'dezembro',
   ];
 
-  String _dayLabel(DateTime day) {
+  void _reload() => setState(() {
+    _weekFuture = api.calendarCurrentWeek();
+    if (_month) _monthFuture = api.calendarMonth();
+  });
+
+  Map<DateTime, List<MediaItem>> _byDay(List<MediaItem> items) {
+    final byDay = <DateTime, List<MediaItem>>{};
+    for (final item in items) {
+      final d = item.airDate;
+      if (d == null) continue;
+      byDay.putIfAbsent(DateTime(d.year, d.month, d.day), () => []).add(item);
+    }
+    return byDay;
+  }
+
+  Widget _miniRow(MediaItem item) {
+    final d = item.airDate;
+    final time = d == null
+        ? ''
+        : '${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
+    return InkWell(
+      onTap: () =>
+          Navigator.of(context)
+              .push(MaterialPageRoute(builder: (_) => DetailPage(item: item))),
+      borderRadius: BorderRadius.circular(6),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 3),
+        child: Row(
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(4),
+              child: SizedBox(
+                width: 30,
+                height: 42,
+                child: item.posterUrl == null
+                    ? const ColoredBox(color: Color(0xFF161616))
+                    : Image.network(
+                        item.posterUrl!,
+                        fit: BoxFit.cover,
+                        cacheWidth: 90,
+                        errorBuilder: (_, _, _) =>
+                            const ColoredBox(color: Color(0xFF161616)),
+                      ),
+              ),
+            ),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    item.title,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 11),
+                  ),
+                  Text(
+                    [time, item.episodeLabel].whereType<String>().join(' · '),
+                    style: TextStyle(
+                      fontSize: 10,
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _weekView(List<MediaItem> items) {
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
-    final diff = day.difference(today).inDays;
-    final dd = day.day.toString().padLeft(2, '0');
-    final mm = day.month.toString().padLeft(2, '0');
-    final name = switch (diff) {
-      0 => 'Hoje',
-      1 => 'Amanhã',
-      _ => _weekdays[day.weekday - 1],
-    };
-    return '$name · $dd/$mm';
+    // Domingo da semana atual (weekday: seg=1..dom=7).
+    final sunday = today.subtract(Duration(days: today.weekday % 7));
+    final byDay = _byDay(items);
+    final width = MediaQuery.sizeOf(context).width;
+    final colW = width >= 1000 ? (width - 80) / 7 : 168.0;
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      padding: const EdgeInsets.all(12),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          for (var i = 0; i < 7; i++)
+            Builder(
+              builder: (context) {
+                final day = sunday.add(Duration(days: i));
+                final dayItems = byDay[day] ?? const <MediaItem>[];
+                final isToday = day == today;
+                return Container(
+                  width: colW,
+                  margin: const EdgeInsets.only(right: 8),
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).colorScheme.surfaceContainer
+                        .withValues(alpha: 0.5),
+                    borderRadius: BorderRadius.circular(10),
+                    border: isToday
+                        ? Border.all(
+                            color: Theme.of(context).colorScheme.primary,
+                          )
+                        : null,
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '${_names[i]} ${day.day.toString().padLeft(2, '0')}/${day.month.toString().padLeft(2, '0')}',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: isToday
+                              ? Theme.of(context).colorScheme.primary
+                              : null,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      if (dayItems.isEmpty)
+                        Text(
+                          '—',
+                          style: TextStyle(
+                            color: Theme.of(context)
+                                .colorScheme
+                                .onSurfaceVariant,
+                          ),
+                        )
+                      else
+                        for (final item in dayItems) _miniRow(item),
+                    ],
+                  ),
+                );
+              },
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _monthView(List<MediaItem> items) {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final first = DateTime(now.year, now.month, 1);
+    final daysInMonth = DateTime(now.year, now.month + 1, 0).day;
+    final lead = first.weekday % 7; // espaços antes do dia 1 (dom=0)
+    final byDay = _byDay(items);
+    final selected = _selectedDay ?? today;
+    final selectedItems = byDay[selected] ?? const <MediaItem>[];
+    return ListView(
+      padding: const EdgeInsets.all(12),
+      children: [
+        Text(
+          '${_months[now.month - 1]} de ${now.year}',
+          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+        ),
+        const SizedBox(height: 10),
+        Row(
+          children: [
+            for (final n in _names)
+              Expanded(
+                child: Center(
+                  child: Text(
+                    n,
+                    style: const TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        GridView.builder(
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: 7,
+            mainAxisSpacing: 6,
+            crossAxisSpacing: 6,
+            childAspectRatio: 0.82,
+          ),
+          itemCount: lead + daysInMonth,
+          itemBuilder: (context, i) {
+            if (i < lead) return const SizedBox.shrink();
+            final day = DateTime(now.year, now.month, i - lead + 1);
+            final dayItems = byDay[day] ?? const <MediaItem>[];
+            final isToday = day == today;
+            final isSelected = day == selected;
+            return InkWell(
+              onTap: () => setState(() => _selectedDay = day),
+              borderRadius: BorderRadius.circular(8),
+              child: Container(
+                padding: const EdgeInsets.all(4),
+                decoration: BoxDecoration(
+                  color: Theme.of(context).colorScheme.surfaceContainer
+                      .withValues(alpha: 0.5),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: isSelected
+                        ? Theme.of(context).colorScheme.primary
+                        : (isToday
+                              ? Theme.of(context).colorScheme.primary
+                                    .withValues(alpha: 0.4)
+                              : Colors.transparent),
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '${day.day}',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: isToday
+                            ? Theme.of(context).colorScheme.primary
+                            : null,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    for (final item in dayItems.take(3))
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 2),
+                        child: Row(
+                          children: [
+                            ClipRRect(
+                              borderRadius: BorderRadius.circular(2),
+                              child: SizedBox(
+                                width: 14,
+                                height: 20,
+                                child: item.posterUrl == null
+                                    ? const ColoredBox(color: Color(0xFF161616))
+                                    : Image.network(
+                                        item.posterUrl!,
+                                        fit: BoxFit.cover,
+                                        cacheWidth: 42,
+                                        errorBuilder: (_, _, _) =>
+                                            const ColoredBox(
+                                              color: Color(0xFF161616),
+                                            ),
+                                      ),
+                              ),
+                            ),
+                            const SizedBox(width: 3),
+                            Expanded(
+                              child: Text(
+                                item.title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 9),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    if (dayItems.length > 3)
+                      Text(
+                        '+${dayItems.length - 3}',
+                        style: const TextStyle(fontSize: 9),
+                      ),
+                  ],
+                ),
+              ),
+            );
+          },
+        ),
+        const SizedBox(height: 16),
+        Text(
+          'Dia ${selected.day}/${selected.month} · '
+          '${selectedItems.length} episódios',
+          style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+        ),
+        const SizedBox(height: 6),
+        if (selectedItems.isEmpty)
+          const Text('Nada sai neste dia.')
+        else
+          for (final item in selectedItems) _miniRow(item),
+      ],
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        backgroundColor: Colors.black,
-        title: const Text('Calendário · Anime da semana'),
+        title: const Text('Calendário · Anime'),
         actions: [
+          SegmentedButton<bool>(
+            segments: const [
+              ButtonSegment(value: false, label: Text('Semana')),
+              ButtonSegment(value: true, label: Text('Mês')),
+            ],
+            selected: {_month},
+            onSelectionChanged: (v) => setState(() {
+              _month = v.first;
+              if (_month) _monthFuture ??= api.calendarMonth();
+            }),
+          ),
           IconButton(
             icon: const Icon(Icons.refresh),
             tooltip: 'Atualizar',
@@ -1380,7 +1751,7 @@ class _CalendarPageState extends State<CalendarPage> {
         ],
       ),
       body: FutureBuilder<List<MediaItem>>(
-        future: _future,
+        future: _month ? _monthFuture : _weekFuture,
         builder: (context, snap) {
           if (snap.connectionState != ConnectionState.done) {
             return const Center(child: CircularProgressIndicator());
@@ -1393,54 +1764,7 @@ class _CalendarPageState extends State<CalendarPage> {
             );
           }
           final items = snap.data ?? const <MediaItem>[];
-          if (items.isEmpty) {
-            return const _HomeMessage(
-              icon: Icons.calendar_month_outlined,
-              text: 'Nenhum episódio de anime nesta semana.',
-            );
-          }
-          final byDay = <DateTime, List<MediaItem>>{};
-          for (final item in items) {
-            final d = item.airDate;
-            if (d == null) continue;
-            byDay.putIfAbsent(DateTime(d.year, d.month, d.day), () => []).add(item);
-          }
-          final days = byDay.keys.toList()..sort();
-          final width = MediaQuery.sizeOf(context).width;
-          final cols = (width / 150).floor().clamp(2, 8);
-          return CustomScrollView(
-            slivers: [
-              for (final day in days) ...[
-                SliverToBoxAdapter(
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 18, 12, 8),
-                    child: Text(
-                      '${_dayLabel(day)} · ${byDay[day]!.length} episódios',
-                      style: const TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                ),
-                SliverPadding(
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  sliver: SliverGrid.builder(
-                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                      crossAxisCount: cols,
-                      mainAxisSpacing: 14,
-                      crossAxisSpacing: 12,
-                      childAspectRatio: 0.52,
-                    ),
-                    itemCount: byDay[day]!.length,
-                    itemBuilder: (context, i) =>
-                        PosterCard(item: byDay[day]![i]),
-                  ),
-                ),
-              ],
-              const SliverToBoxAdapter(child: SizedBox(height: 24)),
-            ],
-          );
+          return _month ? _monthView(items) : _weekView(items);
         },
       ),
     );
@@ -1461,162 +1785,388 @@ class _SettingsPageState extends State<SettingsPage> {
     text: tmdbKeyNotifier.value,
   );
 
-  Future<void> _save() async {
-    final value = _controller.text.trim();
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('simkl_client_id', value);
-    clientIdNotifier.value = value;
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('client_id salvo neste aparelho.')),
-      );
-    }
+  Widget _section(IconData icon, String title, List<Widget> children) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Icon(icon, size: 18, color: Theme.of(context).colorScheme.primary),
+            const SizedBox(width: 8),
+            Text(
+              title,
+              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        ...children,
+        const Divider(height: 36),
+      ],
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        backgroundColor: Colors.black,
-        title: const Text('Configurações'),
-      ),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          const Text(
-            'Simkl',
-            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-          ),
-          const SizedBox(height: 8),
-          ListenableBuilder(
-            listenable: simklAuth,
-            builder: (context, _) => Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  simklAuth.isLoggedIn
-                      ? 'Você está conectado ao Simkl.'
-                      : 'Buscar e descobrir exigem login no Simkl.',
+      appBar: AppBar(title: const Text('Configurações')),
+      body: ListenableBuilder(
+        listenable: appSettings,
+        builder: (context, _) => ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            _section(Icons.account_circle_outlined, 'Conta Simkl', [
+              ListenableBuilder(
+                listenable: simklAuth,
+                builder: (context, _) => Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      simklAuth.isLoggedIn
+                          ? 'Você está conectado ao Simkl.'
+                          : 'Buscar e descobrir exigem login no Simkl.',
+                    ),
+                    const SizedBox(height: 8),
+                    if (simklAuth.isLoggedIn)
+                      OutlinedButton.icon(
+                        onPressed: () async {
+                          await simklAuth.logout(clientIdNotifier.value.trim());
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text('Você saiu do Simkl.'),
+                              ),
+                            );
+                          }
+                        },
+                        icon: const Icon(Icons.logout),
+                        label: const Text('Sair do Simkl'),
+                      )
+                    else
+                      FilledButton.icon(
+                        onPressed: simklAuth.busy
+                            ? null
+                            : () => loginSimkl(context),
+                        icon: const Icon(Icons.login),
+                        label: Text(
+                          simklAuth.busy
+                              ? 'Abrindo o navegador…'
+                              : 'Entrar com Simkl',
+                        ),
+                      ),
+                  ],
                 ),
-                const SizedBox(height: 8),
-                if (simklAuth.isLoggedIn)
-                  OutlinedButton.icon(
-                    onPressed: () async {
-                      await simklAuth.logout(clientIdNotifier.value.trim());
-                      if (context.mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('Você saiu do Simkl.')),
-                        );
-                      }
-                    },
-                    icon: const Icon(Icons.logout),
-                    label: const Text('Sair do Simkl'),
-                  )
-                else
-                  FilledButton.icon(
-                    onPressed: simklAuth.busy
-                        ? null
-                        : () => loginSimkl(context),
-                    icon: const Icon(Icons.login),
-                    label: Text(
-                      simklAuth.busy
-                          ? 'Abrindo o navegador…'
-                          : 'Entrar com Simkl',
-                    ),
+              ),
+              const SizedBox(height: 16),
+              const Text(
+                'O client_id do PotePlay já vem embutido (ele é público). '
+                'Troque abaixo só se você registrou seu próprio aplicativo '
+                'em simkl.com/settings/developer.',
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _controller,
+                decoration: const InputDecoration(
+                  labelText: 'client_id do Simkl',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+              ),
+              const SizedBox(height: 12),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: FilledButton(
+                  onPressed: () async {
+                    final value = _controller.text.trim();
+                    final prefs = await SharedPreferences.getInstance();
+                    await prefs.setString('simkl_client_id', value);
+                    clientIdNotifier.value = value;
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('client_id salvo neste aparelho.'),
+                        ),
+                      );
+                    }
+                  },
+                  child: const Text('Salvar'),
+                ),
+              ),
+            ]),
+            _section(Icons.palette_outlined, 'Aparência', [
+              const Text('Estilo de interface'),
+              const SizedBox(height: 8),
+              SegmentedButton<UiStyle>(
+                segments: const [
+                  ButtonSegment(
+                    value: UiStyle.glass,
+                    icon: Icon(Icons.blur_on),
+                    label: Text('Vidro'),
                   ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 20),
-          const Text(
-            'O client_id do PotePlay já vem embutido (ele é público). '
-            'Troque abaixo só se você registrou seu próprio aplicativo '
-            'em simkl.com/settings/developer.',
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _controller,
-            decoration: const InputDecoration(
-              labelText: 'client_id do Simkl',
-              border: OutlineInputBorder(),
-              isDense: true,
-            ),
-          ),
-          const SizedBox(height: 12),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: FilledButton(onPressed: _save, child: const Text('Salvar')),
-          ),
-          const Divider(height: 40),
-          const Text(
-            'Sinopse e elenco',
-            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-          ),
-          const SizedBox(height: 8),
-          const Text(
-            'O Simkl só entrega sinopse em inglês e não tem elenco. '
-            'Com uma chave gratuita do TMDB (themoviedb.org/settings/api), '
-            'o PotePlay busca a sinopse em português e o elenco. '
-            'Sem chave, fica a sinopse do Simkl.',
-          ),
-          const SizedBox(height: 12),
-          ValueListenableBuilder<String>(
-            valueListenable: overviewLangNotifier,
-            builder: (context, lang, _) => SegmentedButton<String>(
-              segments: const [
-                ButtonSegment(value: 'pt', label: Text('Português')),
-                ButtonSegment(value: 'en', label: Text('Inglês')),
-              ],
-              selected: {lang},
-              onSelectionChanged: (v) async {
-                overviewLangNotifier.value = v.first;
-                final prefs = await SharedPreferences.getInstance();
-                await prefs.setString('overview_lang', v.first);
-              },
-            ),
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _tmdbController,
-            obscureText: true,
-            decoration: const InputDecoration(
-              labelText: 'Chave do TMDB (opcional)',
-              border: OutlineInputBorder(),
-              isDense: true,
-            ),
-          ),
-          const SizedBox(height: 12),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: FilledButton(
-              onPressed: () async {
-                final value = _tmdbController.text.trim();
-                final prefs = await SharedPreferences.getInstance();
-                await prefs.setString('tmdb_api_key', value);
-                tmdbKeyNotifier.value = value;
-                if (context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text('Chave do TMDB salva neste aparelho.'),
+                  ButtonSegment(
+                    value: UiStyle.material,
+                    icon: Icon(Icons.layers_outlined),
+                    label: Text('Material'),
+                  ),
+                ],
+                selected: {appSettings.style},
+                onSelectionChanged: (v) => appSettings.setStyle(v.first),
+              ),
+              if (appSettings.glassActive)
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Blur do vidro'),
+                  subtitle: const Text(
+                    'Desfoque de verdade custa processamento; '
+                    'desligado, o vidro fica só translúcido (TV fraca).',
+                  ),
+                  value: appSettings.blur,
+                  onChanged: appSettings.setBlur,
+                ),
+              const SizedBox(height: 12),
+              const Text('Tema'),
+              const SizedBox(height: 8),
+              SegmentedButton<ThemeMode>(
+                segments: const [
+                  ButtonSegment(
+                    value: ThemeMode.dark,
+                    icon: Icon(Icons.dark_mode_outlined),
+                    label: Text('Escuro'),
+                  ),
+                  ButtonSegment(
+                    value: ThemeMode.light,
+                    icon: Icon(Icons.light_mode_outlined),
+                    label: Text('Claro'),
+                  ),
+                  ButtonSegment(
+                    value: ThemeMode.system,
+                    icon: Icon(Icons.brightness_auto_outlined),
+                    label: Text('Sistema'),
+                  ),
+                ],
+                selected: {appSettings.themeMode},
+                onSelectionChanged: (v) => appSettings.setThemeMode(v.first),
+              ),
+              const SizedBox(height: 16),
+              const Text('Cor de destaque'),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final p in palettes)
+                    ChoiceChip(
+                      avatar: CircleAvatar(backgroundColor: p.seed, radius: 8),
+                      label: Text(p.name),
+                      selected: appSettings.paletteId == p.id,
+                      onSelected: (_) => appSettings.setPalette(p.id),
                     ),
-                  );
-                }
-              },
-              child: const Text('Salvar chave'),
+                ],
+              ),
+            ]),
+            _section(Icons.text_fields_outlined, 'Texto', [
+              Text(
+                'Tamanho da fonte: '
+                '${(appSettings.fontScale * 100).round()}%',
+              ),
+              Slider(
+                value: appSettings.fontScale,
+                min: 0.8,
+                max: 1.4,
+                divisions: 12,
+                onChanged: appSettings.setFontScale,
+              ),
+              Text(
+                'Escala da interface: '
+                '${(appSettings.uiScale * 100).round()}%',
+              ),
+              Slider(
+                value: appSettings.uiScale,
+                min: 0.8,
+                max: 1.3,
+                divisions: 10,
+                onChanged: appSettings.setUiScale,
+              ),
+            ]),
+            _section(Icons.dashboard_customize_outlined, 'Layout', [
+              SegmentedButton<LayoutMode>(
+                segments: const [
+                  ButtonSegment(
+                    value: LayoutMode.auto,
+                    icon: Icon(Icons.auto_awesome_outlined),
+                    label: Text('Automático'),
+                  ),
+                  ButtonSegment(
+                    value: LayoutMode.pc,
+                    icon: Icon(Icons.computer_outlined),
+                    label: Text('PC'),
+                  ),
+                  ButtonSegment(
+                    value: LayoutMode.phone,
+                    icon: Icon(Icons.smartphone_outlined),
+                    label: Text('Celular'),
+                  ),
+                ],
+                selected: {appSettings.layout},
+                onSelectionChanged: (v) => appSettings.setLayout(v.first),
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                'Automático: barra lateral no PC/TV, barra inferior '
+                'no celular, conforme a largura da janela.',
+              ),
+            ]),
+            _section(Icons.subtitles_outlined, 'Sinopse e elenco', [
+              const Text(
+                'O Simkl só entrega sinopse em inglês e não tem elenco. '
+                'Com uma chave gratuita do TMDB '
+                '(themoviedb.org/settings/api), o PotePlay busca a '
+                'sinopse em português e o elenco. Sem chave, fica a '
+                'sinopse do Simkl.',
+              ),
+              const SizedBox(height: 12),
+              ValueListenableBuilder<String>(
+                valueListenable: overviewLangNotifier,
+                builder: (context, lang, _) => SegmentedButton<String>(
+                  segments: const [
+                    ButtonSegment(value: 'pt', label: Text('Português')),
+                    ButtonSegment(value: 'en', label: Text('Inglês')),
+                  ],
+                  selected: {lang},
+                  onSelectionChanged: (v) async {
+                    overviewLangNotifier.value = v.first;
+                    final prefs = await SharedPreferences.getInstance();
+                    await prefs.setString('overview_lang', v.first);
+                  },
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _tmdbController,
+                obscureText: true,
+                decoration: const InputDecoration(
+                  labelText: 'Chave do TMDB (opcional)',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+              ),
+              const SizedBox(height: 12),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: FilledButton(
+                  onPressed: () async {
+                    final value = _tmdbController.text.trim();
+                    final prefs = await SharedPreferences.getInstance();
+                    await prefs.setString('tmdb_api_key', value);
+                    tmdbKeyNotifier.value = value;
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('Chave do TMDB salva neste aparelho.'),
+                        ),
+                      );
+                    }
+                  },
+                  child: const Text('Salvar chave'),
+                ),
+              ),
+            ]),
+            _section(Icons.info_outlined, 'Sobre', [
+              const Text(
+                'PotePlay 0.0.8 (beta) — da Taverna do Pote. Catálogo pelo Simkl; '
+                'extensões e player vêm depois. Feito para ser leve: '
+                'pôsteres pequenos, cache limitado e blur opcional, '
+                'pensando numa TV com 1 GB de RAM.',
+              ),
+              const SizedBox(height: 8),
+              const Text('Licença: GNU GPL v3 (código aberto).'),
+              const SizedBox(height: 4),
+              const SelectableText('github.com/tavernadopote/PotePlay'),
+            ]),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Carrossel horizontal com setas nos cantos (janela larga/PC),
+/// igual aos carrosséis da Home.
+class ArrowCarousel extends StatefulWidget {
+  const ArrowCarousel({super.key, required this.height, required this.child});
+  final double height;
+  final Widget Function(ScrollController controller) child;
+  @override
+  State<ArrowCarousel> createState() => _ArrowCarouselState();
+}
+
+class _ArrowCarouselState extends State<ArrowCarousel> {
+  final _controller = ScrollController();
+  bool _hover = false;
+
+  void _scroll(double delta) {
+    if (!_controller.hasClients) return;
+    _controller.animateTo(
+      (_controller.offset + delta).clamp(
+        0,
+        _controller.position.maxScrollExtent,
+      ),
+      duration: const Duration(milliseconds: 350),
+      curve: Curves.easeOut,
+    );
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final wide = switch (appSettings.layout) {
+      LayoutMode.pc => true,
+      LayoutMode.phone => false,
+      LayoutMode.auto => MediaQuery.sizeOf(context).width >= 720,
+    };
+    return MouseRegion(
+      onEnter: (_) => setState(() => _hover = true),
+      onExit: (_) => setState(() => _hover = false),
+      child: Stack(
+        children: [
+          SizedBox(height: widget.height, child: widget.child(_controller)),
+          if (wide) ...[
+            Positioned(
+              left: 4,
+              top: 0,
+              bottom: 0,
+              child: Center(
+                child: Opacity(
+                  opacity: _hover ? 1 : 0.55,
+                  child: IconButton.filledTonal(
+                    tooltip: 'Voltar',
+                    icon: const Icon(Icons.chevron_left),
+                    onPressed: () => _scroll(-560),
+                  ),
+                ),
+              ),
             ),
-          ),
-          const Divider(height: 40),
-          const Text(
-            'Sobre',
-            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-          ),
-          const SizedBox(height: 8),
-          const Text(
-            'PotePlay 0.1.0 — protótipo da Taverna do Pote. Catálogo pelo '
-            'Simkl; extensões e player vêm depois. Feito para ser leve: '
-            'pôsteres pequenos, cache limitado e nada de blur pesado, '
-            'pensando numa TV com 1 GB de RAM.',
-          ),
+            Positioned(
+              right: 4,
+              top: 0,
+              bottom: 0,
+              child: Center(
+                child: Opacity(
+                  opacity: _hover ? 1 : 0.55,
+                  child: IconButton.filledTonal(
+                    tooltip: 'Avançar',
+                    icon: const Icon(Icons.chevron_right),
+                    onPressed: () => _scroll(560),
+                  ),
+                ),
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -1744,9 +2294,8 @@ class _DetailPageState extends State<DetailPage> {
     }
   }
 
-  void _searchFor(String term) => Navigator.of(context).push(
-    MaterialPageRoute(builder: (_) => SearchPage(initialQuery: term)),
-  );
+  void _searchFor(String term) => Navigator.of(context)
+      .push(MaterialPageRoute(builder: (_) => SearchPage(initialQuery: term)));
 
   String get _statusLabel => switch (_item.status) {
     'ended' => 'Finalizado',
@@ -1757,16 +2306,26 @@ class _DetailPageState extends State<DetailPage> {
 
   @override
   Widget build(BuildContext context) {
-    final wide = MediaQuery.sizeOf(context).width >= 720;
+    final wide = switch (appSettings.layout) {
+      LayoutMode.pc => true,
+      LayoutMode.phone => false,
+      LayoutMode.auto => MediaQuery.sizeOf(context).width >= 720,
+    };
     final fanart = _item.fanartUrl;
     return Scaffold(
       body: CustomScrollView(
         slivers: [
           SliverAppBar(
             backgroundColor: Colors.black,
-            expandedHeight: fanart == null ? null : (wide ? 320 : 220),
+            expandedHeight: fanart == null ? null : (wide ? 360 : 260),
             pinned: true,
-            title: Text(_item.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+            title: fanart == null
+                ? Text(
+                    _item.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  )
+                : null,
             flexibleSpace: fanart == null
                 ? null
                 : FlexibleSpaceBar(
@@ -1780,15 +2339,25 @@ class _DetailPageState extends State<DetailPage> {
                           errorBuilder: (_, _, _) =>
                               const ColoredBox(color: Color(0xFF161616)),
                         ),
-                        const DecoratedBox(
+                        DecoratedBox(
                           decoration: BoxDecoration(
                             gradient: LinearGradient(
                               begin: Alignment.topCenter,
                               end: Alignment.bottomCenter,
-                              colors: [Colors.black45, Colors.transparent, Colors.black],
-                              stops: [0, 0.4, 1],
+                              colors: [
+                                Colors.black45,
+                                Colors.transparent,
+                                Theme.of(context).scaffoldBackgroundColor,
+                              ],
+                              stops: const [0, 0.45, 1],
                             ),
                           ),
+                        ),
+                        Positioned(
+                          left: 16,
+                          right: 16,
+                          bottom: 12,
+                          child: _posterTitle(context, wide, onBanner: true),
                         ),
                       ],
                     ),
@@ -1802,119 +2371,147 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
-  Widget _header(BuildContext context, bool wide) {
+  /// Pôster + título + meta. Sobre o banner (onBanner) ou no corpo.
+  Widget _posterTitle(
+    BuildContext context,
+    bool wide, {
+    required bool onBanner,
+  }) {
     final url = _item.posterUrl;
-    final posterW = wide ? 160.0 : 116.0;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
+    final posterW = wide ? 132.0 : 96.0;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        ClipRRect(
+          borderRadius: BorderRadius.circular(10),
+          child: Container(
+            width: posterW,
+            height: posterW * 1.5,
+            color: const Color(0xFF161616),
+            child: url == null
+                ? const Center(child: Icon(Icons.movie_outlined, size: 48))
+                : Image.network(
+                    url,
+                    fit: BoxFit.cover,
+                    cacheWidth: 320,
+                    errorBuilder: (_, _, _) => const Center(
+                      child: Icon(Icons.image_not_supported_outlined),
+                    ),
+                  ),
+          ),
+        ),
+        const SizedBox(width: 16),
+        Expanded(
+          child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              ClipRRect(
-                borderRadius: BorderRadius.circular(10),
-                child: Container(
-                  width: posterW,
-                  height: posterW * 1.5,
-                  color: const Color(0xFF161616),
-                  child: url == null
-                      ? const Center(child: Icon(Icons.movie_outlined, size: 48))
-                      : Image.network(
-                          url,
-                          fit: BoxFit.cover,
-                          cacheWidth: 320,
-                          errorBuilder: (_, _, _) =>
-                              const Center(child: Icon(Icons.image_not_supported_outlined)),
-                        ),
+              Text(
+                _item.title,
+                style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                  color: onBanner ? Colors.white : null,
+                  shadows: onBanner
+                      ? const [Shadow(blurRadius: 8, color: Colors.black)]
+                      : null,
                 ),
               ),
-              const SizedBox(width: 16),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(_item.title, style: Theme.of(context).textTheme.titleLarge),
-                    const SizedBox(height: 6),
-                    Text(
-                      [
-                        if (_item.year != null) '${_item.year}',
-                        _item.typeLabel,
-                        if (_item.rating != null) '★ ${_item.rating!.toStringAsFixed(1)}',
-                        if (_item.epCount != null) '${_item.epCount} episódios',
-                        if (_statusLabel.isNotEmpty) _statusLabel,
-                        if (_listStatus != null) 'Na sua lista: ${_listLabel(_listStatus!)}',
-                        if (_item.isSample) 'exemplo',
-                      ].join(' · '),
-                      style: const TextStyle(color: Colors.white70, fontSize: 12),
-                    ),
-                    if (_item.network != null ||
-                        (_extras?.networks.isNotEmpty ?? false) ||
-                        _item.studios.isNotEmpty ||
-                        _item.director != null) ...[
-                      const SizedBox(height: 10),
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 6,
-                        children: [
-                          // Serviço, estúdio e diretor clicáveis igual
-                          // ao gênero: abre a Busca com o nome (a API
-                          // não filtra catálogo por pessoa/estúdio).
-                          for (final n in <String>{
-                            if (_item.network != null) _item.network!,
-                            ...?_extras?.networks,
-                          })
-                            ActionChip(
-                              avatar: const Icon(Icons.tv, size: 14),
-                              label: Text(n, style: const TextStyle(fontSize: 12)),
-                              visualDensity: VisualDensity.compact,
-                              onPressed: () => _searchFor(n),
-                            ),
-                          for (final st in _item.studios)
-                            ActionChip(
-                              avatar: const Icon(Icons.business_outlined, size: 14),
-                              label: Text(st, style: const TextStyle(fontSize: 12)),
-                              visualDensity: VisualDensity.compact,
-                              onPressed: () => _searchFor(st),
-                            ),
-                          if (_item.director != null)
-                            ActionChip(
-                              avatar: const Icon(Icons.movie_outlined, size: 14),
-                              label: Text(
-                                _item.director!,
-                                style: const TextStyle(fontSize: 12),
-                              ),
-                              visualDensity: VisualDensity.compact,
-                              onPressed: () => _searchFor(_item.director!),
-                            ),
-                        ],
-                      ),
-                    ],
-                    if (_item.genres.isNotEmpty) ...[
-                      const SizedBox(height: 10),
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 6,
-                        children: [
-                          for (final g in _item.genres)
-                            ActionChip(
-                              label: Text(g, style: const TextStyle(fontSize: 12)),
-                              visualDensity: VisualDensity.compact,
-                              onPressed: () => Navigator.of(context).push(
-                                MaterialPageRoute(
-                                  builder: (_) => SearchPage(initialQuery: g),
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ],
-                  ],
+              const SizedBox(height: 6),
+              Text(
+                [
+                  if (_item.year != null) '${_item.year}',
+                  _item.typeLabel,
+                  if (_item.rating != null)
+                    '★ ${_item.rating!.toStringAsFixed(1)}',
+                  if (_item.epCount != null) '${_item.epCount} episódios',
+                  if (_statusLabel.isNotEmpty) _statusLabel,
+                  if (_listStatus != null)
+                    'Na sua lista: ${_listLabel(_listStatus!)}',
+                  if (_item.isSample) 'exemplo',
+                ].join(' · '),
+                style: TextStyle(
+                  color: onBanner
+                      ? Colors.white70
+                      : Theme.of(context).colorScheme.onSurfaceVariant,
+                  fontSize: 12,
                 ),
               ),
             ],
           ),
+        ),
+      ],
+    );
+  }
+
+  Widget _header(BuildContext context, bool wide) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (_item.fanartUrl == null) ...[
+            _posterTitle(context, wide, onBanner: false),
+            const SizedBox(height: 4),
+          ],
+          if (_item.network != null ||
+              (_extras?.networks.isNotEmpty ?? false) ||
+              _item.studios.isNotEmpty ||
+              _item.director != null) ...[
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                // Serviço, estúdio e diretor clicáveis igual
+                // ao gênero: abre a Busca com o nome (a API
+                // não filtra catálogo por pessoa/estúdio).
+                for (final n in <String>{
+                  if (_item.network != null) _item.network!,
+                  ...?_extras?.networks,
+                })
+                  ActionChip(
+                    avatar: const Icon(Icons.tv, size: 14),
+                    label: Text(n, style: const TextStyle(fontSize: 12)),
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () => _searchFor(n),
+                  ),
+                for (final st in _item.studios)
+                  ActionChip(
+                    avatar: const Icon(Icons.business_outlined, size: 14),
+                    label: Text(st, style: const TextStyle(fontSize: 12)),
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () => _searchFor(st),
+                  ),
+                if (_item.director != null)
+                  ActionChip(
+                    avatar: const Icon(Icons.movie_outlined, size: 14),
+                    label: Text(
+                      _item.director!,
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () => _searchFor(_item.director!),
+                  ),
+              ],
+            ),
+          ],
+          if (_item.genres.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final g in _item.genres)
+                  ActionChip(
+                    label: Text(g, style: const TextStyle(fontSize: 12)),
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () => Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => SearchPage(initialQuery: g),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ],
           const SizedBox(height: 16),
           Wrap(
             spacing: 8,
@@ -1947,7 +2544,9 @@ class _DetailPageState extends State<DetailPage> {
                       child: Row(
                         children: [
                           Icon(
-                            _listStatus == s.$1 ? Icons.check : Icons.bookmark_border,
+                            _listStatus == s.$1
+                                ? Icons.check
+                                : Icons.bookmark_border,
                             size: 18,
                           ),
                           const SizedBox(width: 8),
@@ -1958,10 +2557,12 @@ class _DetailPageState extends State<DetailPage> {
                 ],
                 child: IgnorePointer(
                   child: OutlinedButton.icon(
-                  onPressed: null,
-                  icon: const Icon(Icons.bookmark_add_outlined, size: 18),
+                    onPressed: null,
+                    icon: const Icon(Icons.bookmark_add_outlined, size: 18),
                     label: Text(
-                      _listStatus == null ? 'Minha lista' : _listLabel(_listStatus!),
+                      _listStatus == null
+                          ? 'Minha lista'
+                          : _listLabel(_listStatus!),
                     ),
                   ),
                 ),
@@ -1982,9 +2583,10 @@ class _DetailPageState extends State<DetailPage> {
               style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
             ),
             const SizedBox(height: 10),
-            SizedBox(
+            ArrowCarousel(
               height: 148,
-              child: ListView.separated(
+              child: (controller) => ListView.separated(
+                controller: controller,
                 scrollDirection: Axis.horizontal,
                 itemCount: _extras!.cast.length,
                 separatorBuilder: (_, _) => const SizedBox(width: 12),
@@ -1994,49 +2596,55 @@ class _DetailPageState extends State<DetailPage> {
                     onTap: () => _searchFor(c.name),
                     borderRadius: BorderRadius.circular(8),
                     child: SizedBox(
-                    width: 84,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(8),
-                          child: Container(
-                            width: 84,
-                            height: 84,
-                            color: const Color(0xFF161616),
-                            child: c.photoUrl == null
-                                ? const Center(
-                                    child: Icon(Icons.person_outline, size: 36),
-                                  )
-                                : Image.network(
-                                    c.photoUrl!,
-                                    fit: BoxFit.cover,
-                                    cacheWidth: 185,
-                                    errorBuilder: (_, _, _) => const Center(
-                                      child: Icon(Icons.person_outline, size: 36),
+                      width: 84,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(8),
+                            child: Container(
+                              width: 84,
+                              height: 84,
+                              color: const Color(0xFF161616),
+                              child: c.photoUrl == null
+                                  ? const Center(
+                                      child: Icon(
+                                        Icons.person_outline,
+                                        size: 36,
+                                      ),
+                                    )
+                                  : Image.network(
+                                      c.photoUrl!,
+                                      fit: BoxFit.cover,
+                                      cacheWidth: 185,
+                                      errorBuilder: (_, _, _) => const Center(
+                                        child: Icon(
+                                          Icons.person_outline,
+                                          size: 36,
+                                        ),
+                                      ),
                                     ),
-                                  ),
-                          ),
-                        ),
-                        const SizedBox(height: 6),
-                        Text(
-                          c.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 12),
-                        ),
-                        if (c.character != null)
-                          Text(
-                            c.character!,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 11,
-                              color: Colors.white54,
                             ),
                           ),
-                      ],
-                    ),
+                          const SizedBox(height: 6),
+                          Text(
+                            c.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                          if (c.character != null)
+                            Text(
+                              c.character!,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 11,
+                                color: Colors.white54,
+                              ),
+                            ),
+                        ],
+                      ),
                     ),
                   );
                 },
@@ -2075,7 +2683,10 @@ class _DetailPageState extends State<DetailPage> {
         SliverToBoxAdapter(
           child: Padding(
             padding: const EdgeInsets.all(16),
-            child: Text(_epsError!, style: const TextStyle(color: Colors.redAccent)),
+            child: Text(
+              _epsError!,
+              style: const TextStyle(color: Colors.redAccent),
+            ),
           ),
         ),
       ];
@@ -2092,8 +2703,14 @@ class _DetailPageState extends State<DetailPage> {
     }
     final selected = groups.containsKey(_season) ? _season! : groups.keys.first;
     final eps = groups[selected]!;
-    final watchedCount = _episodes.where((e) => _watched.contains(e.key)).length;
-    final wide = MediaQuery.sizeOf(context).width >= 720;
+    final watchedCount = _episodes
+        .where((e) => _watched.contains(e.key))
+        .length;
+    final wide = switch (appSettings.layout) {
+      LayoutMode.pc => true,
+      LayoutMode.phone => false,
+      LayoutMode.auto => MediaQuery.sizeOf(context).width >= 720,
+    };
     final cardW = wide ? 280.0 : 240.0;
     return [
       SliverToBoxAdapter(
@@ -2130,9 +2747,10 @@ class _DetailPageState extends State<DetailPage> {
           ),
         ),
       SliverToBoxAdapter(
-        child: SizedBox(
+        child: ArrowCarousel(
           height: cardW * 9 / 16 + 86,
-          child: ListView.separated(
+          child: (controller) => ListView.separated(
+            controller: controller,
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
             itemCount: eps.length,

@@ -1,12 +1,13 @@
 import 'dart:convert';
-import 'dart:ui' show Size;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:poteplay/auth.dart';
 import 'package:poteplay/main.dart';
+import 'package:poteplay/settings.dart';
 import 'package:poteplay/simkl.dart';
 import 'package:poteplay/tmdb.dart';
 
@@ -23,7 +24,12 @@ void main() {
       'endpoint_type': 'anime',
       'type': 'ova',
       'poster': '63/636830_0',
-      'ids': {'simkl_id': 123, 'imdb': 'tt1234567', 'kitsu': 1213, 'slug': 'teste'},
+      'ids': {
+        'simkl_id': 123,
+        'imdb': 'tt1234567',
+        'kitsu': 1213,
+        'slug': 'teste',
+      },
       'ratings': {
         'simkl': {'rating': 8.5},
       },
@@ -43,7 +49,6 @@ void main() {
     expect(challenge, isNot(contains('=')));
     expect(challenge.length, 43);
   });
-
 
   test('home: trending + calendário públicos, sem token', () async {
     final now = DateTime.now().toUtc();
@@ -113,62 +118,66 @@ void main() {
     expect(home.calendarAnime.single.malId, '7');
   });
 
-  test('histórico: watching + completed ordenado por last_watched_at', () async {
-    SharedPreferences.setMockInitialValues({
-      'simkl_access_token': 'simkl_at_teste',
-      'simkl_refresh_token': 'simkl_rt_teste',
-      'simkl_token_expires_at': DateTime.now()
-          .add(const Duration(days: 1))
-          .millisecondsSinceEpoch,
-    });
-    final auth = SimklAuth(client: MockClient((_) async => _json({})));
-    await auth.load();
-    final api = SimklApi(
-      'meu-client',
-      auth: auth,
-      client: MockClient((req) async {
-        expect(req.headers['Authorization'], 'Bearer simkl_at_teste');
-        if (req.url.path.contains('/anime/')) {
-          return _json({
-            'anime': [
-              {
-                'last_watched_at': '2026-12-14T10:00:00Z',
-                'status': 'watching',
-                'next_to_watch': {'season': 1, 'episode': 6},
-                'show': {
-                  'title': 'Anime Visto',
-                  'poster': '1/a',
-                  'ids': {'simkl': 10, 'mal': '5'},
+  test(
+    'histórico: watching + completed ordenado por last_watched_at',
+    () async {
+      SharedPreferences.setMockInitialValues({
+        'simkl_access_token': 'simkl_at_teste',
+        'simkl_refresh_token': 'simkl_rt_teste',
+        'simkl_token_expires_at': DateTime.now()
+            .add(const Duration(days: 1))
+            .millisecondsSinceEpoch,
+      });
+      final auth = SimklAuth(client: MockClient((_) async => _json({})));
+      await auth.load();
+      final api = SimklApi(
+        'meu-client',
+        auth: auth,
+        client: MockClient((req) async {
+          expect(req.headers['Authorization'], 'Bearer simkl_at_teste');
+          if (req.url.path.contains('/anime/')) {
+            return _json({
+              'anime': [
+                {
+                  'last_watched_at': '2026-12-14T10:00:00Z',
+                  'status': 'watching',
+                  'next_to_watch': {'season': 1, 'episode': 6},
+                  'show': {
+                    'title': 'Anime Visto',
+                    'poster': '1/a',
+                    'ids': {'simkl': 10, 'mal': '5'},
+                  },
                 },
-              },
-            ],
-          });
-        }
-        if (req.url.path.contains('/movies/')) {
-          return _json({
-            'movies': [
-              {
-                'last_watched_at': '2026-12-10T10:00:00Z',
-                'movie': {
-                  'title': 'Filme Visto',
-                  'ids': {'simkl': 11, 'imdb': 'tt11'},
+              ],
+            });
+          }
+          if (req.url.path.contains('/movies/')) {
+            return _json({
+              'movies': [
+                {
+                  'last_watched_at': '2026-12-10T10:00:00Z',
+                  'movie': {
+                    'title': 'Filme Visto',
+                    'ids': {'simkl': 11, 'imdb': 'tt11'},
+                  },
                 },
-              },
-            ],
-          });
-        }
-        return _json({'shows': []});
-      }),
-    );
-    final history = await api.history();
-    expect(history.map((e) => e.title), ['Anime Visto', 'Filme Visto']);
-    expect(history.first.episodeLabel, 'Próximo: T1 E6');
-    expect(history.first.simklId, 10);
-    expect(history.last.imdbId, 'tt11');
-  });
+              ],
+            });
+          }
+          return _json({'shows': []});
+        }),
+      );
+      final history = await api.history();
+      expect(history.map((e) => e.title), ['Anime Visto', 'Filme Visto']);
+      expect(history.first.episodeLabel, 'Próximo: T1 E6');
+      expect(history.first.simklId, 10);
+      expect(history.last.imdbId, 'tt11');
+    },
+  );
 
-  testWidgets('app abre na tela inicial; busca sem login é convite',
-      (tester) async {
+  testWidgets('app abre na tela inicial; busca sem login é convite', (
+    tester,
+  ) async {
     // Janela estreita = celular: barra inferior com rótulos.
     tester.view.physicalSize = const Size(400, 800);
     tester.view.devicePixelRatio = 1;
@@ -187,14 +196,23 @@ void main() {
 
   test('episódios: parse TV/anime, especiais e still pequeno', () {
     final tv = EpisodeItem.fromSimkl({
-      'title': 'Days Gone Bye', 'season': 1, 'episode': 1, 'type': 'episode',
-      'aired': true, 'runtime': 67, 'img': '33/33039065126ec2470',
-      'date': '2010-10-31T05:00:00.000Z', 'ids': {'simkl_id': 310766},
+      'title': 'Days Gone Bye',
+      'season': 1,
+      'episode': 1,
+      'type': 'episode',
+      'aired': true,
+      'runtime': 67,
+      'img': '33/33039065126ec2470',
+      'date': '2010-10-31T05:00:00.000Z',
+      'ids': {'simkl_id': 310766},
     });
     expect(tv.key, '1:1');
     expect(tv.imgUrl, contains('episodes/33/33039065126ec2470_c.webp'));
     final anime = EpisodeItem.fromSimkl({
-      'title': 'To You', 'episode': 1, 'type': 'episode', 'aired': true,
+      'title': 'To You',
+      'episode': 1,
+      'type': 'episode',
+      'aired': true,
       'tvdb': {'season': 1, 'episode': 1},
     });
     expect(anime.season, isNull);
@@ -204,11 +222,7 @@ void main() {
 
   test('descobrir: caminho dos filtros e contagem paginada', () async {
     // Critério do Leandro: anime de 2026 por data, ano inteiro.
-    const f = DiscoverFilters(
-      type: 'anime',
-      year: 2026,
-      sort: 'release-date',
-    );
+    const f = DiscoverFilters(type: 'anime', year: 2026, sort: 'release-date');
     expect(f.path, '/anime/genres/all/all/all/2026/release-date');
     expect(
       const DiscoverFilters(
@@ -220,8 +234,7 @@ void main() {
       '/tv/genres/drama/all/kr/all/2025/popular-this-month',
     );
     expect(
-      const DiscoverFilters(type: 'movie', genre: 'action', country: 'br')
-          .path,
+      const DiscoverFilters(type: 'movie', genre: 'action', country: 'br').path,
       '/movies/genres/action/movies/br/all/popular-this-month',
     );
     SharedPreferences.setMockInitialValues({
@@ -296,12 +309,16 @@ void main() {
         if (req.url.path == '/sync/watched') {
           return _json([
             {
-              'result': true, 'list': 'watching',
+              'result': true,
+              'list': 'watching',
               'seasons': [
-                {'number': 1, 'episodes': [
-                  {'number': 1, 'watched': true},
-                  {'number': 2, 'watched': false},
-                ]},
+                {
+                  'number': 1,
+                  'episodes': [
+                    {'number': 1, 'watched': true},
+                    {'number': 2, 'watched': false},
+                  ],
+                },
               ],
             },
           ]);
@@ -310,26 +327,32 @@ void main() {
       }),
     );
     const anime = MediaItem(
-      title: 'Anime', endpointType: 'anime', simklId: 42,
+      title: 'Anime',
+      endpointType: 'anime',
+      simklId: 42,
       ids: {'simkl_id': '42', 'mal': '7', 'slug': 'anime'},
     );
     final state = await api.watchState(anime);
     expect(state.list, 'watching');
     expect(state.watchedEpisodes, {'1:1'});
-    await api.setEpisodeWatched(
-      anime,
-      const EpisodeItem(number: 3),
-      true,
-    );
+    await api.setEpisodeWatched(anime, const EpisodeItem(number: 3), true);
     expect(bodies['/sync/history'], {
       'anime': [
-        {'ids': {'simkl': 42, 'mal': '7'}, 'episodes': [{'number': 3}]},
+        {
+          'ids': {'simkl': 42, 'mal': '7'},
+          'episodes': [
+            {'number': 3},
+          ],
+        },
       ],
     });
     await api.setListStatus(anime, 'plantowatch');
     expect(bodies['/sync/add-to-list'], {
       'anime': [
-        {'ids': {'simkl': 42, 'mal': '7'}, 'to': 'plantowatch'},
+        {
+          'ids': {'simkl': 42, 'mal': '7'},
+          'to': 'plantowatch',
+        },
       ],
     });
   });
@@ -351,10 +374,11 @@ void main() {
     expect(extras.networks, ['HBO']);
     expect(extras.cast.first.character, 'Herói');
     expect(extras.cast.first.photoUrl, contains('/w185/a.jpg'));
-    final item = MediaItem.fromSimkl(
-      {'title': 'X', 'network': 'Fuji TV', 'ids': {'simkl': 1}},
-      fallbackType: 'anime',
-    );
+    final item = MediaItem.fromSimkl({
+      'title': 'X',
+      'network': 'Fuji TV',
+      'ids': {'simkl': 1},
+    }, fallbackType: 'anime');
     expect(item.network, 'Fuji TV');
   });
   test('minha lista: status x tipo, todos = 3 chamadas', () async {
@@ -446,12 +470,45 @@ void main() {
         },
       ],
       'metadata': {
-        '2': {'title': 'Anime Semana', 'ids': {'simkl_id': 2}},
-        '3': {'title': 'Ontem', 'ids': {'simkl_id': 3}},
-        '4': {'title': 'Longe', 'ids': {'simkl_id': 4}},
+        '2': {
+          'title': 'Anime Semana',
+          'ids': {'simkl_id': 2},
+        },
+        '3': {
+          'title': 'Ontem',
+          'ids': {'simkl_id': 3},
+        },
+        '4': {
+          'title': 'Longe',
+          'ids': {'simkl_id': 4},
+        },
       },
     }, now);
     expect(items.map((e) => e.episodeLabel), ['Ep. 5', 'Ep. 6']);
     expect(items.first.airDate!.day, 14);
+  });
+
+  test('configurações: paletas, tema e persistência', () async {
+    SharedPreferences.setMockInitialValues({
+      'ui_style': 'glass',
+      'palette': 'dracula',
+      'theme_mode': 'light',
+      'layout_mode': 'pc',
+      'font_scale': 1.2,
+    });
+    final settings = AppSettings();
+    await settings.load();
+    expect(settings.style, UiStyle.glass);
+    expect(settings.blur, isFalse); // leveza TV: blur fora por padrão
+    expect(settings.palette.name, 'Dracula');
+    expect(settings.themeMode.name, 'light');
+    expect(settings.layout, LayoutMode.pc);
+    expect(palettes.length, 9);
+    final dark = settings.theme(Brightness.dark);
+    expect(dark.scaffoldBackgroundColor, const Color(0xFF282A36));
+    settings.setPalette('verde');
+    final prefs = await SharedPreferences.getInstance();
+    await Future<void>.delayed(Duration.zero);
+    expect(prefs.getString('palette'), 'verde');
   });
 }

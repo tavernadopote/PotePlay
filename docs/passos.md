@@ -11,8 +11,8 @@ por último Android/APK.
 - [x] Descobrir completo: filtros combináveis (ano, gênero, país, tipo,
       nota, temporada) com paginação total
 - [x] Minha Lista: tela com as listas do Simkl
-- [x] Calendário: tela própria da semana
-- [ ] Configurações de verdade: tema (vidro/Material), cores, fonte,
+- [x] Calendário: tela própria Semana/Mês (colunas dom→sáb, grade do mês)
+- [x] Configurações de verdade: tema (vidro/Material), cores, fonte,
       tamanho de texto, layout manual
 - [ ] Perfis de família (conta do app, PIN, idade)
 - [ ] Polimento: animações, foco de teclado/controle, acessibilidade
@@ -35,3 +35,7 @@ por último Android/APK.
 - [ ] Login por código na TV (registro Simkl tipo TV)
 - [ ] Keystore próprio, releases no GitHub, AppImage/Flatpak
 - [ ] Abrir o repositório ao público
+
+## Versionamento
+Beta em **0.0.xxx**, subindo o xxx a cada entrega (AppImage). **1.0 só
+quando tudo estiver pronto, incluindo APK.**

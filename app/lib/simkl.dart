@@ -58,6 +58,7 @@ class MediaItem {
   final DateTime? airDate;
   final String? episodeLabel;
   final String? fanartPath;
+
   /// Rede/plataforma onde sai (campo `network` do Simkl: HBO, Fuji TV...).
   final String? network;
 
@@ -107,7 +108,8 @@ class MediaItem {
       simklId:
           ((ids['simkl_id'] ?? ids['simkl']) as num?)?.toInt() ??
           (j['simkl_id'] as num?)?.toInt(),
-      year: (j['year'] as num?)?.toInt() ??
+      year:
+          (j['year'] as num?)?.toInt() ??
           DateTime.tryParse(j['release_date']?.toString() ?? '')?.year,
       endpointType: (j['endpoint_type'] ?? fallbackType ?? 'movies').toString(),
       animeType: (j['anime_type'] ?? j['type'])?.toString(),
@@ -124,7 +126,8 @@ class MediaItem {
       genres: ((j['genres'] as List?) ?? const [])
           .map((e) => e.toString())
           .toList(),
-      epCount: (j['ep_count'] as num?)?.toInt() ??
+      epCount:
+          (j['ep_count'] as num?)?.toInt() ??
           (j['total_episodes'] as num?)?.toInt(),
       status: j['status']?.toString(),
       ids: {
@@ -189,16 +192,12 @@ class MediaItem {
     genres: ((j['genres'] as List?) ?? const []).map((e) => '$e').toList(),
     epCount: (j['epCount'] as num?)?.toInt(),
     status: j['status']?.toString(),
-    ids: ((j['ids'] as Map?) ?? const {}).map(
-      (k, v) => MapEntry('$k', '$v'),
-    ),
+    ids: ((j['ids'] as Map?) ?? const {}).map((k, v) => MapEntry('$k', '$v')),
     fanartPath: j['fanartPath']?.toString(),
     airDate: DateTime.tryParse(j['airDate']?.toString() ?? ''),
     episodeLabel: j['episodeLabel']?.toString(),
   );
 }
-
-
 
 /// Um episódio de série/anime (GET /tv|anime/episodes/{id}, público).
 class EpisodeItem {
@@ -361,7 +360,8 @@ class DiscoverResult {
   final int page;
   final int? totalItems;
   final int? pageCount;
-  bool get hasMore => pageCount != null ? page < pageCount! : items.length >= 60;
+  bool get hasMore =>
+      pageCount != null ? page < pageCount! : items.length >= 60;
 }
 
 class SimklException implements Exception {
@@ -493,7 +493,6 @@ class SimklApi {
     );
   }
 
-
   // --- Home: arquivos públicos data.simkl.in (sem token, mesmo no V2) ---
 
   static HomeData? _homeMemory;
@@ -578,6 +577,42 @@ class SimklApi {
 
   /// Parse testável do calendário da semana: sem dedupe (o mesmo anime
   /// pode sair mais de uma vez na semana), janela [hoje, hoje+7d).
+  /// Mês inteiro do mesmo arquivo do CDN (carregado só ao abrir o
+  /// modo mês; nada de arquivo maior).
+  /// Semana atual domingo→sábado (mesmo arquivo do CDN).
+  Future<List<MediaItem>> calendarCurrentWeek() async {
+    final data = await _getCdn('/calendar/v2/anime.json');
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final sunday = today.subtract(Duration(days: today.weekday % 7));
+    return _parseCalendar(
+      data,
+      'anime',
+      sunday,
+      dedupe: false,
+      limit: 1000,
+      window: const Duration(days: 7),
+    );
+  }
+
+  Future<List<MediaItem>> calendarMonth() async {
+    final data = await _getCdn('/calendar/v2/anime.json');
+    return parseCalendarMonth(data, DateTime.now());
+  }
+
+  static List<MediaItem> parseCalendarMonth(dynamic data, DateTime now) {
+    final start = DateTime(now.year, now.month, 1);
+    final end = DateTime(now.year, now.month + 1, 1);
+    return _parseCalendar(
+      data,
+      'anime',
+      start,
+      dedupe: false,
+      limit: 3000,
+      window: end.difference(start),
+    );
+  }
+
   static List<MediaItem> parseCalendarWeek(dynamic data, DateTime now) {
     final start = DateTime(now.year, now.month, now.day);
     return _parseCalendar(
@@ -602,11 +637,12 @@ class SimklApi {
   }) {
     if (data is! Map) return const [];
     final meta = (data['metadata'] as Map?) ?? const {};
-    final entries = ((data['calendar'] as List?) ?? const [])
-        .whereType<Map>()
-        .map((e) => e.cast<String, dynamic>())
-        .toList()
-      ..sort((a, b) => '${a['date']}'.compareTo('${b['date']}'));
+    final entries =
+        ((data['calendar'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => e.cast<String, dynamic>())
+            .toList()
+          ..sort((a, b) => '${a['date']}'.compareTo('${b['date']}'));
     final seen = <String>{};
     final out = <MediaItem>[];
     final end = now.add(window);
@@ -699,7 +735,6 @@ class SimklApi {
     }
   }
 
-
   /// Parse de um balde do sync (GET /sync/all-items/{tipo}/{status}):
   /// {shows|anime|movies:[{status,last_watched_at,next_to_watch,
   /// show|anime|movie:{...}}]}. Devolve (quando, item) p/ ordenar.
@@ -785,7 +820,6 @@ class SimklApi {
     return parsed.take(20).map((e) => e.$2).toList();
   }
 
-
   // --- Detalhe: episódios + estado do usuário + escrita ---
 
   Map<String, dynamic> _idsPayload(MediaItem item) => {
@@ -841,13 +875,17 @@ class SimklApi {
     }
     final entry = (data.first as Map).cast<String, dynamic>();
     final watched = <String>{};
-    for (final s in ((entry['seasons'] as List?) ?? const []).whereType<Map>()) {
+    for (final s
+        in ((entry['seasons'] as List?) ?? const []).whereType<Map>()) {
       final season = (s['number'] as num?)?.toInt() ?? 1;
       for (final e in ((s['episodes'] as List?) ?? const []).whereType<Map>()) {
         if (e['watched'] == true) watched.add('$season:${e['number']}');
       }
     }
-    return WatchState(list: entry['list']?.toString(), watchedEpisodes: watched);
+    return WatchState(
+      list: entry['list']?.toString(),
+      watchedEpisodes: watched,
+    );
   }
 
   Future<void> _postSync(String path, Map<String, dynamic> body) async {
@@ -870,11 +908,7 @@ class SimklApi {
 
   /// Marca/desmarca um episódio (POST /sync/history[/remove]).
   /// Anime vai em numeração corrida, sem temporada (modelo AniDB).
-  Future<void> setEpisodeWatched(
-    MediaItem item,
-    EpisodeItem ep,
-    bool watched,
-  ) {
+  Future<void> setEpisodeWatched(MediaItem item, EpisodeItem ep, bool watched) {
     final entry = <String, dynamic>{
       'ids': _idsPayload(item),
       if (item.endpointType == 'anime')
@@ -897,34 +931,27 @@ class SimklApi {
   }
 
   /// Filme: marca assistido / desmarca.
-  Future<void> setMovieWatched(MediaItem item, bool watched) => _postSync(
-    watched ? '/sync/history' : '/sync/history/remove',
-    {
-      'movies': [
-        {'ids': _idsPayload(item)},
-      ],
-    },
-  );
+  Future<void> setMovieWatched(MediaItem item, bool watched) =>
+      _postSync(watched ? '/sync/history' : '/sync/history/remove', {
+        'movies': [
+          {'ids': _idsPayload(item)},
+        ],
+      });
 
   /// Manda o título p/ um status da lista (POST /sync/add-to-list):
   /// plantowatch | watching | completed | hold | dropped.
-  Future<void> setListStatus(MediaItem item, String status) => _postSync(
-    '/sync/add-to-list',
-    {
-      _syncKey(item): [
-        {'ids': _idsPayload(item), 'to': status},
-      ],
-    },
-  );
+  Future<void> setListStatus(MediaItem item, String status) =>
+      _postSync('/sync/add-to-list', {
+        _syncKey(item): [
+          {'ids': _idsPayload(item), 'to': status},
+        ],
+      });
 
   /// Descobrir completo: navegação filtrada e paginada
   /// (GET /movies|tv|anime/genres/...). 60 por página, até 20 páginas
   /// (1.200 títulos) — o ano inteiro cabe sem cortar. Nota mínima é
   /// filtro local porque esse endpoint não filtra por nota.
-  Future<DiscoverResult> discover(
-    DiscoverFilters f, {
-    int page = 1,
-  }) async {
+  Future<DiscoverResult> discover(DiscoverFilters f, {int page = 1}) async {
     final res = await _send(
       (h) => _client.get(
         _uri(f.path, {'page': '$page', 'limit': '60'}),
@@ -944,12 +971,9 @@ class SimklApi {
         )
         .toList();
     if (f.minRating != null) {
-      items = items
-          .where((e) => (e.rating ?? 0) >= f.minRating!)
-          .toList();
+      items = items.where((e) => (e.rating ?? 0) >= f.minRating!).toList();
     }
-    int? headerInt(String name) =>
-        int.tryParse(res.headers[name] ?? '');
+    int? headerInt(String name) => int.tryParse(res.headers[name] ?? '');
     return DiscoverResult(
       items: items,
       page: headerInt('x-pagination-page') ?? page,
