@@ -1242,3 +1242,5 @@ talvez mangá via AniList.
   primeiro** (ele testa nos dois; TV depois, mais complicada de testar).
   Mesma interface adaptável/configurável. Protótipo inicial só com
   informações do Simkl, extensões e player depois. Tecnologia: **Flutter**.
+- **14/12/2026 (tarde)** — TV TCL do Leandro só instala APK **armeabi-v7a**
+  (arm64-v8a não instala): builds Android split-per-abi incluindo v7a.
