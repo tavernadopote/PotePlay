@@ -1244,3 +1244,7 @@ talvez mangá via AniList.
   informações do Simkl, extensões e player depois. Tecnologia: **Flutter**.
 - **14/12/2026 (tarde)** — TV TCL do Leandro só instala APK **armeabi-v7a**
   (arm64-v8a não instala): builds Android split-per-abi incluindo v7a.
+- **14/12/2026 (tarde)** — Hardware da TV: **1 GB de RAM** (quase toda
+  consumida pelo Android) e pouco mais de **2 GB de armazenamento** total.
+  Leveza extrema é a razão de existir do PotePlay: manter o acervo amplo
+  sem o peso que derruba o Arvio nessa TV.
