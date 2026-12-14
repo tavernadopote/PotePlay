@@ -1,10 +1,14 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'auth.dart';
 import 'simkl.dart';
 
-/// client_id do Simkl salvo localmente (Configurações).
-final clientIdNotifier = ValueNotifier<String>('');
+/// client_id do Simkl (padrão embutido; trocável em Configurações).
+final clientIdNotifier = ValueNotifier<String>(defaultClientId);
+
+/// Sessão do Simkl (AUTH V2).
+final simklAuth = SimklAuth();
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -13,13 +17,13 @@ Future<void> main() async {
     ..maximumSize = 100
     ..maximumSizeBytes = 16 << 20;
   final prefs = await SharedPreferences.getInstance();
-  clientIdNotifier.value = prefs.getString('simkl_client_id') ?? '';
+  final saved = prefs.getString('simkl_client_id')?.trim() ?? '';
+  clientIdNotifier.value = saved.isEmpty ? defaultClientId : saved;
+  await simklAuth.load();
   runApp(const PotePlayApp());
 }
 
-SimklApi? get api => clientIdNotifier.value.trim().isEmpty
-    ? null
-    : SimklApi(clientIdNotifier.value.trim());
+SimklApi get api => SimklApi(clientIdNotifier.value.trim(), auth: simklAuth);
 
 class PotePlayApp extends StatelessWidget {
   const PotePlayApp({super.key});
@@ -135,25 +139,43 @@ class NoClientBanner extends StatelessWidget {
   const NoClientBanner({super.key});
   @override
   Widget build(BuildContext context) {
-    return ValueListenableBuilder<String>(
-      valueListenable: clientIdNotifier,
-      builder: (context, value, _) {
-        if (value.trim().isNotEmpty) return const SizedBox.shrink();
+    return ListenableBuilder(
+      listenable: simklAuth,
+      builder: (context, _) {
+        if (simklAuth.isLoggedIn) return const SizedBox.shrink();
         return Card(
           color: const Color(0xFF1A1405),
           margin: const EdgeInsets.fromLTRB(12, 12, 12, 4),
-          child: const ListTile(
-            leading: Icon(Icons.key_outlined, color: Colors.amber),
-            title: Text('Sem client_id do Simkl'),
-            subtitle: Text(
-              'Mostrando dados de exemplo. Crie um app grátis em '
-              'simkl.com/settings/developer e cole o client_id em '
-              'Configurações para buscar de verdade.',
+          child: ListTile(
+            leading: const Icon(Icons.key_outlined, color: Colors.amber),
+            title: const Text('Entre com sua conta do Simkl'),
+            subtitle: const Text(
+              'No Simkl atual, buscar e descobrir exigem login. '
+              'Enquanto isso, mostramos dados de exemplo.',
+            ),
+            trailing: FilledButton(
+              onPressed: simklAuth.busy ? null : () => loginSimkl(context),
+              child: Text(simklAuth.busy ? 'Abrindo…' : 'Entrar'),
             ),
           ),
         );
       },
     );
+  }
+}
+
+Future<void> loginSimkl(BuildContext context) async {
+  try {
+    await simklAuth.login(clientIdNotifier.value.trim());
+    if (context.mounted) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('Login no Simkl feito!')));
+    }
+  } catch (e) {
+    if (context.mounted) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(e.toString())));
+    }
   }
 }
 
@@ -310,7 +332,7 @@ class _SearchPageState extends State<SearchPage> {
     final q = _controller.text.trim();
     if (q.isEmpty) return;
     final a = api;
-    if (a == null) {
+    if (!simklAuth.isLoggedIn) {
       setState(() {
         _items = sampleItems
             .where((e) => e.title.toLowerCase().contains(q.toLowerCase()))
@@ -445,7 +467,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
 
   Future<void> _discover() async {
     final a = api;
-    if (a == null) {
+    if (!simklAuth.isLoggedIn) {
       setState(() {
         _items = sampleItems.where((e) {
           final typeOk =
@@ -605,10 +627,50 @@ class _SettingsPageState extends State<SettingsPage> {
             style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
           ),
           const SizedBox(height: 8),
+          ListenableBuilder(
+            listenable: simklAuth,
+            builder: (context, _) => Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  simklAuth.isLoggedIn
+                      ? 'Você está conectado ao Simkl.'
+                      : 'Buscar e descobrir exigem login no Simkl.',
+                ),
+                const SizedBox(height: 8),
+                if (simklAuth.isLoggedIn)
+                  OutlinedButton.icon(
+                    onPressed: () async {
+                      await simklAuth.logout(clientIdNotifier.value.trim());
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text('Você saiu do Simkl.')),
+                        );
+                      }
+                    },
+                    icon: const Icon(Icons.logout),
+                    label: const Text('Sair do Simkl'),
+                  )
+                else
+                  FilledButton.icon(
+                    onPressed: simklAuth.busy
+                        ? null
+                        : () => loginSimkl(context),
+                    icon: const Icon(Icons.login),
+                    label: Text(
+                      simklAuth.busy
+                          ? 'Abrindo o navegador…'
+                          : 'Entrar com Simkl',
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 20),
           const Text(
-            'Crie um aplicativo grátis em simkl.com/settings/developer '
-            '(tipo: Mobile, desktop & browser apps) e cole o client_id '
-            'abaixo. Ele fica salvo só neste aparelho.',
+            'O client_id do PotePlay já vem embutido (ele é público). '
+            'Troque abaixo só se você registrou seu próprio aplicativo '
+            'em simkl.com/settings/developer.',
           ),
           const SizedBox(height: 12),
           TextField(
@@ -657,7 +719,7 @@ class _DetailPageState extends State<DetailPage> {
   void initState() {
     super.initState();
     final a = api;
-    if (a != null && _item.simklId != null && _item.overview == null) {
+    if (_item.simklId != null && _item.overview == null) {
       _loading = true;
       a
           .detail(_item)

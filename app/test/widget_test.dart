@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:poteplay/auth.dart';
 import 'package:poteplay/main.dart';
 import 'package:poteplay/simkl.dart';
 
@@ -21,10 +22,17 @@ void main() {
     expect(item.posterUrl, contains('w=240'));
   });
 
-  testWidgets('app abre na tela inicial com aviso de exemplo', (tester) async {
+  test('PKCE gera verifier válido e challenge S256', () {
+    final (verifier, challenge) = SimklAuth.pkcePair();
+    expect(verifier.length, inInclusiveRange(43, 128));
+    expect(challenge, isNot(contains('=')));
+    expect(challenge.length, 43);
+  });
+
+  testWidgets('app abre na tela inicial com aviso de login', (tester) async {
     await tester.pumpWidget(const PotePlayApp());
     await tester.pump();
     expect(find.text('PotePlay'), findsWidgets);
-    expect(find.text('Sem client_id do Simkl'), findsOneWidget);
+    expect(find.text('Entre com sua conta do Simkl'), findsOneWidget);
   });
 }

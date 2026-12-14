@@ -2,6 +2,14 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
+import 'auth.dart';
+
+/// client_id público do PotePlay no Simkl (doc oficial: seguro embutir;
+/// sozinho ele não abre nada — busca exige login do usuário no AUTH V2).
+/// Pode ser trocado em Configurações.
+const defaultClientId =
+    '73af03f31353f43554764d4fd92553114dfcc9f4a604a7a143e547c356ce0e13';
+
 /// Um item de catálogo (filme, série ou anime) vindo do Simkl.
 class MediaItem {
   const MediaItem({
@@ -98,12 +106,14 @@ class SimklException implements Exception {
   String toString() => message;
 }
 
-/// Cliente mínimo da API pública do Simkl (só client_id, sem login ainda).
+/// Cliente da API do Simkl (AUTH V2): busca/descobrir exigem login
+/// (Bearer); detalhe por ID é público, mas manda o token se houver.
 class SimklApi {
-  SimklApi(this.clientId, {http.Client? client})
+  SimklApi(this.clientId, {http.Client? client, this.auth})
     : _client = client ?? http.Client();
 
   final String clientId;
+  final SimklAuth? auth;
   final http.Client _client;
 
   static const _base = 'https://api.simkl.com';
@@ -118,8 +128,41 @@ class SimklApi {
         },
       );
 
-  Future<dynamic> _get(Uri uri) async {
-    final res = await _client.get(uri).timeout(const Duration(seconds: 20));
+  Future<Map<String, String>> _headers({required bool needsAuth}) async {
+    final token = await auth?.validAccessToken(clientId);
+    if (needsAuth && token == null) {
+      throw SimklException(
+        'No Simkl atual, buscar exige login. Entre com sua conta do '
+        'Simkl em Configurações.',
+      );
+    }
+    return {
+      'User-Agent': 'PotePlay/0.1.0',
+      if (token != null) 'Authorization': 'Bearer $token',
+    };
+  }
+
+  /// Executa [send] com Bearer; em 401, renova o token e tenta uma vez.
+  Future<http.Response> _send(
+    Future<http.Response> Function(Map<String, String> headers) send, {
+    required bool needsAuth,
+  }) async {
+    var res = await send(await _headers(needsAuth: needsAuth))
+        .timeout(const Duration(seconds: 20));
+    if (res.statusCode == 401 && auth != null) {
+      final token = await auth!.refresh(clientId);
+      if (token != null) {
+        res = await send({
+          'User-Agent': 'PotePlay/0.1.0',
+          'Authorization': 'Bearer $token',
+        }).timeout(const Duration(seconds: 20));
+      }
+    }
+    if (res.statusCode == 401) {
+      throw SimklException(
+        'Sessão do Simkl expirada. Entre de novo em Configurações.',
+      );
+    }
     if (res.statusCode == 412) {
       throw SimklException(
         'client_id recusado pelo Simkl. Confira em Configurações.',
@@ -128,6 +171,14 @@ class SimklApi {
     if (res.statusCode != 200) {
       throw SimklException('Simkl respondeu ${res.statusCode}. Tente de novo.');
     }
+    return res;
+  }
+
+  Future<dynamic> _get(Uri uri, {bool needsAuth = false}) async {
+    final res = await _send(
+      (h) => _client.get(uri, headers: h),
+      needsAuth: needsAuth,
+    );
     return jsonDecode(utf8.decode(res.bodyBytes));
   }
 
@@ -144,6 +195,7 @@ class SimklApi {
         'limit': '50',
         'extended': 'full',
       }),
+      needsAuth: true,
     );
     if (data is! List) return const [];
     final fallback = type == 'movie' ? 'movies' : type;
@@ -184,27 +236,20 @@ class SimklApi {
     String? genre,
     int limit = 24,
   }) async {
-    final res = await _client
-        .post(
-          _uri('/search/random'),
-          headers: {'Content-Type': 'application/json'},
-          body: jsonEncode({
-            'limit': limit,
-            'type': ?type,
-            'year_from': ?yearFrom,
-            'year_to': ?yearTo,
-            'genre': ?genre,
-          }),
-        )
-        .timeout(const Duration(seconds: 20));
-    if (res.statusCode == 412) {
-      throw SimklException(
-        'client_id recusado pelo Simkl. Confira em Configurações.',
-      );
-    }
-    if (res.statusCode != 200) {
-      throw SimklException('Simkl respondeu ${res.statusCode}. Tente de novo.');
-    }
+    final res = await _send(
+      (h) => _client.post(
+        _uri('/search/random'),
+        headers: {...h, 'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'limit': limit,
+          'type': ?type,
+          'year_from': ?yearFrom,
+          'year_to': ?yearTo,
+          'genre': ?genre,
+        }),
+      ),
+      needsAuth: true,
+    );
     final data = jsonDecode(utf8.decode(res.bodyBytes));
     final list = data is List ? data : (data is Map ? [data] : const []);
     var items = list
@@ -232,14 +277,14 @@ class SimklApi {
   }
 }
 
-/// Dados de exemplo, usados só enquanto não há client_id configurado.
+/// Dados de exemplo, usados só enquanto não há login no Simkl.
 const sampleItems = <MediaItem>[
   MediaItem(
     title: 'Exemplo: Filme da Taverna',
     year: 2024,
     rating: 8.1,
     isSample: true,
-    overview: 'Item de exemplo. Configure o client_id do Simkl em Configurações para ver o catálogo de verdade.',
+    overview: 'Item de exemplo. Entre com sua conta do Simkl em Configurações para ver o catálogo de verdade.',
   ),
   MediaItem(
     title: 'Exemplo: Série do Pote',
