@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'auth.dart';
 
@@ -25,6 +26,10 @@ class MediaItem {
     this.epCount,
     this.status,
     this.isSample = false,
+    this.ids = const {},
+    this.airDate,
+    this.episodeLabel,
+    this.fanartPath,
   });
 
   final String title;
@@ -39,6 +44,30 @@ class MediaItem {
   final int? epCount;
   final String? status;
   final bool isSample;
+
+  /// Todos os IDs externos que o Simkl devolve em `ids{}` (imdb, tmdb,
+  /// mal, anidb, kitsu, tvdb, slug...), normalizados para texto.
+  /// É a ponte futura com extensões Stremio, que pedem imdb/kitsu —
+  /// o Simkl é o centro, mas nenhum ID é descartado.
+  final Map<String, String> ids;
+
+  /// Calendário: quando o próximo episódio/estreia sai (UTC do Simkl).
+  final DateTime? airDate;
+  final String? episodeLabel;
+  final String? fanartPath;
+
+  /// Backdrop do banner, pequeno (960px) por leveza.
+  String? get fanartUrl => fanartPath == null
+      ? null
+      : 'https://wsrv.nl/?url=simkl.in/fanart/${fanartPath}_medium.webp&w=960&q=75';
+
+  String? get imdbId => ids['imdb'];
+  String? get tmdbId => ids['tmdb'];
+  String? get malId => ids['mal'];
+  String? get anidbId => ids['anidb'];
+  String? get kitsuId => ids['kitsu'];
+  String? get tvdbId => ids['tvdb'];
+  String? get slug => ids['slug'];
 
   String get typeLabel => switch (endpointType) {
     'tv' => 'Série',
@@ -67,19 +96,29 @@ class MediaItem {
     return MediaItem(
       title: (j['title'] ?? j['en_title'] ?? 'Sem título').toString(),
       simklId:
-          (ids['simkl_id'] as num?)?.toInt() ??
+          ((ids['simkl_id'] ?? ids['simkl']) as num?)?.toInt() ??
           (j['simkl_id'] as num?)?.toInt(),
-      year: (j['year'] as num?)?.toInt(),
+      year: (j['year'] as num?)?.toInt() ??
+          DateTime.tryParse(j['release_date']?.toString() ?? '')?.year,
       endpointType: (j['endpoint_type'] ?? fallbackType ?? 'movies').toString(),
-      animeType: j['type']?.toString(),
+      animeType: (j['anime_type'] ?? j['type'])?.toString(),
       posterPath: j['poster']?.toString(),
+      fanartPath: j['fanart']?.toString(),
       rating: rating,
       overview: j['overview']?.toString(),
       genres: ((j['genres'] as List?) ?? const [])
           .map((e) => e.toString())
           .toList(),
-      epCount: (j['ep_count'] as num?)?.toInt(),
+      epCount: (j['ep_count'] as num?)?.toInt() ??
+          (j['total_episodes'] as num?)?.toInt(),
       status: j['status']?.toString(),
+      ids: {
+        for (final e in ids.entries)
+          if (e.value != null && e.value.toString().isNotEmpty)
+            e.key: e.value.toString(),
+        if (ids['simkl_id'] == null && j['simkl_id'] != null)
+          'simkl_id': j['simkl_id'].toString(),
+      },
     );
   }
 
@@ -96,7 +135,69 @@ class MediaItem {
     epCount: epCount ?? other.epCount,
     status: status ?? other.status,
     isSample: isSample,
+    // União: detalhe costuma trazer mais IDs; nenhum dos dois perde.
+    ids: {...ids, ...other.ids},
+    fanartPath: fanartPath ?? other.fanartPath,
+    airDate: airDate ?? other.airDate,
+    episodeLabel: episodeLabel ?? other.episodeLabel,
   );
+
+  /// Forma enxuta para cache local da Home (sem sinopse pesada).
+  Map<String, dynamic> toCacheJson() => {
+    'title': title,
+    'simklId': simklId,
+    'year': year,
+    'endpointType': endpointType,
+    'animeType': animeType,
+    'posterPath': posterPath,
+    'rating': rating,
+    'genres': genres,
+    'epCount': epCount,
+    'status': status,
+    'ids': ids,
+    'fanartPath': fanartPath,
+    'airDate': airDate?.toIso8601String(),
+    'episodeLabel': episodeLabel,
+  };
+
+  factory MediaItem.fromCacheJson(Map<String, dynamic> j) => MediaItem(
+    title: j['title']?.toString() ?? 'Sem título',
+    simklId: (j['simklId'] as num?)?.toInt(),
+    year: (j['year'] as num?)?.toInt(),
+    endpointType: j['endpointType']?.toString() ?? 'movies',
+    animeType: j['animeType']?.toString(),
+    posterPath: j['posterPath']?.toString(),
+    rating: (j['rating'] as num?)?.toDouble(),
+    genres: ((j['genres'] as List?) ?? const []).map((e) => '$e').toList(),
+    epCount: (j['epCount'] as num?)?.toInt(),
+    status: j['status']?.toString(),
+    ids: ((j['ids'] as Map?) ?? const {}).map(
+      (k, v) => MapEntry('$k', '$v'),
+    ),
+    fanartPath: j['fanartPath']?.toString(),
+    airDate: DateTime.tryParse(j['airDate']?.toString() ?? ''),
+    episodeLabel: j['episodeLabel']?.toString(),
+  );
+}
+
+
+/// Dados da Home: em alta + calendário (arquivos públicos do CDN).
+class HomeData {
+  const HomeData({
+    this.trendingMovies = const [],
+    this.trendingTv = const [],
+    this.trendingAnime = const [],
+    this.calendarAnime = const [],
+  });
+  final List<MediaItem> trendingMovies;
+  final List<MediaItem> trendingTv;
+  final List<MediaItem> trendingAnime;
+  final List<MediaItem> calendarAnime;
+  bool get isEmpty =>
+      trendingMovies.isEmpty &&
+      trendingTv.isEmpty &&
+      trendingAnime.isEmpty &&
+      calendarAnime.isEmpty;
 }
 
 class SimklException implements Exception {
@@ -226,6 +327,238 @@ class SimklApi {
         fallbackType: item.endpointType,
       ),
     );
+  }
+
+
+  // --- Home: arquivos públicos data.simkl.in (sem token, mesmo no V2) ---
+
+  static HomeData? _homeMemory;
+  static DateTime? _homeMemoryAt;
+
+  Uri _cdn(String path) => Uri.parse('https://data.simkl.in$path').replace(
+    queryParameters: {
+      'client_id': clientId,
+      'app-name': 'PotePlay',
+      'app-version': '0.1.0',
+    },
+  );
+
+  Future<dynamic> _getCdn(String path) async {
+    final res = await _client
+        .get(_cdn(path), headers: {'User-Agent': 'PotePlay/0.1.0'})
+        .timeout(const Duration(seconds: 20));
+    if (res.statusCode != 200) {
+      throw SimklException('Simkl respondeu ${res.statusCode}.');
+    }
+    return jsonDecode(utf8.decode(res.bodyBytes));
+  }
+
+  static List<MediaItem> _parseList(dynamic list, String type, int take) =>
+      (list is List ? list : const [])
+          .whereType<Map>()
+          .take(take)
+          .map(
+            (e) => MediaItem.fromSimkl(
+              e.cast<String, dynamic>(),
+              fallbackType: type,
+            ),
+          )
+          .toList();
+
+  /// Em alta de hoje (filmes/séries/anime num arquivo só) + calendário
+  /// de anime dos próximos 7 dias. Cache enxuto de 6 h (os arquivos do
+  /// CDN regeneram nesse ritmo); o de séries do calendário tem 2 MB e
+  /// fica de fora por leveza na TV de 1 GB.
+  Future<HomeData> home({bool force = false}) async {
+    final now = DateTime.now();
+    if (!force &&
+        _homeMemory != null &&
+        _homeMemoryAt != null &&
+        now.difference(_homeMemoryAt!) < const Duration(hours: 6)) {
+      return _homeMemory!;
+    }
+    if (!force) {
+      final cached = await _homeFromCache(now);
+      if (cached != null) {
+        _homeMemory = cached;
+        _homeMemoryAt = now;
+        return cached;
+      }
+    }
+    final results = await Future.wait([
+      _getCdn('/discover/trending/today_100.json'),
+      _getCdn('/calendar/v2/anime.json'),
+    ]);
+    final trend = results[0] is Map
+        ? (results[0] as Map).cast<String, dynamic>()
+        : const <String, dynamic>{};
+    final data = HomeData(
+      trendingMovies: _parseList(trend['movies'], 'movies', 20),
+      trendingTv: _parseList(trend['tv'], 'tv', 20),
+      trendingAnime: _parseList(trend['anime'], 'anime', 20),
+      calendarAnime: _parseCalendar(results[1], 'anime', now),
+    );
+    _homeMemory = data;
+    _homeMemoryAt = now;
+    await _homeToCache(data, now);
+    return data;
+  }
+
+  /// Calendário v2: {calendar:[{simkl_id,date,episode}], metadata:{id:{...}}}
+  /// Mantém o próximo episódio de cada anime nos próximos 7 dias.
+  static List<MediaItem> _parseCalendar(
+    dynamic data,
+    String type,
+    DateTime now,
+  ) {
+    if (data is! Map) return const [];
+    final meta = (data['metadata'] as Map?) ?? const {};
+    final entries = ((data['calendar'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => e.cast<String, dynamic>())
+        .toList()
+      ..sort((a, b) => '${a['date']}'.compareTo('${b['date']}'));
+    final seen = <String>{};
+    final out = <MediaItem>[];
+    final limit = now.add(const Duration(days: 7));
+    for (final e in entries) {
+      final date = DateTime.tryParse('${e['date']}')?.toLocal();
+      if (date == null || date.isBefore(now) || date.isAfter(limit)) continue;
+      final id = '${e['simkl_id']}';
+      if (!seen.add(id)) continue;
+      final m = meta[id];
+      if (m is! Map) continue;
+      final ep = (e['episode'] as Map?)?.cast<String, dynamic>();
+      final epNum = ep?['episode'];
+      final season = ep?['season'];
+      final base = MediaItem.fromSimkl(
+        m.cast<String, dynamic>(),
+        fallbackType: type,
+      );
+      out.add(
+        MediaItem(
+          title: base.title,
+          simklId: base.simklId,
+          year: base.year,
+          endpointType: base.endpointType,
+          animeType: base.animeType,
+          posterPath: base.posterPath,
+          rating: base.rating,
+          overview: base.overview,
+          genres: base.genres,
+          epCount: base.epCount,
+          status: base.status,
+          ids: base.ids,
+          fanartPath: base.fanartPath,
+          airDate: date,
+          episodeLabel: epNum == null
+              ? null
+              : (season == null ? 'Ep. $epNum' : 'T$season E$epNum'),
+        ),
+      );
+      if (out.length >= 20) break;
+    }
+    return out;
+  }
+
+  Future<HomeData?> _homeFromCache(DateTime now) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final at = prefs.getInt('home_cache_at');
+      final raw = prefs.getString('home_cache_json');
+      if (at == null || raw == null) return null;
+      if (now.millisecondsSinceEpoch - at >
+          const Duration(hours: 6).inMilliseconds) {
+        return null;
+      }
+      final j = (jsonDecode(raw) as Map).cast<String, dynamic>();
+      List<MediaItem> row(String k) => ((j[k] as List?) ?? const [])
+          .whereType<Map>()
+          .map((e) => MediaItem.fromCacheJson(e.cast<String, dynamic>()))
+          .toList();
+      return HomeData(
+        trendingMovies: row('movies'),
+        trendingTv: row('tv'),
+        trendingAnime: row('anime'),
+        calendarAnime: row('calendar'),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _homeToCache(HomeData d, DateTime now) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt('home_cache_at', now.millisecondsSinceEpoch);
+      await prefs.setString(
+        'home_cache_json',
+        jsonEncode({
+          'movies': d.trendingMovies.map((e) => e.toCacheJson()).toList(),
+          'tv': d.trendingTv.map((e) => e.toCacheJson()).toList(),
+          'anime': d.trendingAnime.map((e) => e.toCacheJson()).toList(),
+          'calendar': d.calendarAnime.map((e) => e.toCacheJson()).toList(),
+        }),
+      );
+    } catch (_) {
+      // Cache é otimização; falhar aqui não quebra a Home.
+    }
+  }
+
+
+  /// Últimos assistidos / assistindo do usuário (exige login).
+  /// GET /sync/all-items/{type}/{status} — leitura do histórico.
+  Future<List<MediaItem>> history() async {
+    final buckets = await Future.wait([
+      _get(_uri('/sync/all-items/tv/watching'), needsAuth: true),
+      _get(_uri('/sync/all-items/anime/watching'), needsAuth: true),
+      _get(_uri('/sync/all-items/movies/completed'), needsAuth: true),
+    ]);
+    final parsed = <(DateTime, MediaItem)>[];
+    const types = ['tv', 'anime', 'movies'];
+    const keys = ['shows', 'anime', 'movies'];
+    for (var i = 0; i < buckets.length; i++) {
+      final data = buckets[i];
+      final list = data is Map
+          ? (data[keys[i]] ?? data[types[i]] ?? data.values.firstOrNull)
+          : data;
+      for (final e in (list is List ? list : const []).whereType<Map>()) {
+        final entry = e.cast<String, dynamic>();
+        final block =
+            (entry['show'] ?? entry['movie'] ?? entry['anime'] ?? entry)
+                as Map;
+        final item = MediaItem.fromSimkl(
+          block.cast<String, dynamic>(),
+          fallbackType: types[i],
+        );
+        final when =
+            DateTime.tryParse('${entry['last_watched_at']}') ??
+            DateTime.fromMillisecondsSinceEpoch(0);
+        final next = entry['next_to_watch'];
+        parsed.add((
+          when,
+          MediaItem(
+            title: item.title,
+            simklId: item.simklId,
+            year: item.year,
+            endpointType: item.endpointType,
+            animeType: item.animeType,
+            posterPath: item.posterPath,
+            fanartPath: item.fanartPath,
+            rating: item.rating,
+            genres: item.genres,
+            epCount: item.epCount,
+            status: entry['status']?.toString(),
+            ids: item.ids,
+            episodeLabel: next is Map
+                ? 'Próximo: T${next['season']} E${next['episode']}'
+                : null,
+          ),
+        ));
+      }
+    }
+    parsed.sort((a, b) => b.$1.compareTo(a.$1));
+    return parsed.take(20).map((e) => e.$2).toList();
   }
 
   /// Descobrir: sorteio filtrado do Simkl (POST /search/random).

@@ -1,9 +1,19 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:poteplay/auth.dart';
 import 'package:poteplay/main.dart';
 import 'package:poteplay/simkl.dart';
 
+http.Response _json(Object body, [int status = 200]) =>
+    http.Response(jsonEncode(body), status);
+
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(() => SharedPreferences.setMockInitialValues({}));
   test('parse de item do Simkl com nota e pôster pequeno', () {
     final item = MediaItem.fromSimkl({
       'title': 'Teste',
@@ -11,7 +21,7 @@ void main() {
       'endpoint_type': 'anime',
       'type': 'ova',
       'poster': '63/636830_0',
-      'ids': {'simkl_id': 123},
+      'ids': {'simkl_id': 123, 'imdb': 'tt1234567', 'kitsu': 1213, 'slug': 'teste'},
       'ratings': {
         'simkl': {'rating': 8.5},
       },
@@ -20,6 +30,9 @@ void main() {
     expect(item.rating, 8.5);
     expect(item.typeLabel, 'Anime · OVA');
     expect(item.posterUrl, contains('w=240'));
+    expect(item.imdbId, 'tt1234567');
+    expect(item.kitsuId, '1213');
+    expect(item.slug, 'teste');
   });
 
   test('PKCE gera verifier válido e challenge S256', () {
@@ -29,10 +42,138 @@ void main() {
     expect(challenge.length, 43);
   });
 
-  testWidgets('app abre na tela inicial com aviso de login', (tester) async {
+
+  test('home: trending + calendário públicos, sem token', () async {
+    final now = DateTime.now().toUtc();
+    String iso(DateTime d) => d.toIso8601String();
+    final api = SimklApi(
+      'meu-client',
+      client: MockClient((req) async {
+        expect(req.headers.containsKey('Authorization'), isFalse);
+        if (req.url.path.contains('trending')) {
+          return _json({
+            'movies': [
+              {
+                'title': 'Filme Alta',
+                'poster': '1/abc',
+                'fanart': '2/def',
+                'release_date': '2026-01-01T00:00:00Z',
+                'ids': {'simkl_id': 1, 'imdb': 'tt1'},
+              },
+            ],
+            'tv': [],
+            'anime': [
+              {
+                'title': 'Anime Alta',
+                'anime_type': 'tv',
+                'ids': {'simkl_id': 2, 'kitsu': '99'},
+              },
+            ],
+          });
+        }
+        return _json({
+          'calendar': [
+            {
+              'simkl_id': 2,
+              'date': iso(now.add(const Duration(days: 2))),
+              'episode': {'episode': 5},
+            },
+            {
+              'simkl_id': 2,
+              'date': iso(now.add(const Duration(days: 3))),
+              'episode': {'episode': 6},
+            },
+            {
+              'simkl_id': 3,
+              'date': iso(now.subtract(const Duration(days: 1))),
+              'episode': {'episode': 1},
+            },
+          ],
+          'metadata': {
+            '2': {
+              'title': 'Anime Alta',
+              'ids': {'simkl_id': 2, 'mal': '7'},
+            },
+            '3': {
+              'title': 'Passado',
+              'ids': {'simkl_id': 3},
+            },
+          },
+        });
+      }),
+    );
+    final home = await api.home(force: true);
+    expect(home.trendingMovies.single.fanartUrl, contains('fanart/2/def'));
+    expect(home.trendingMovies.single.year, 2026);
+    expect(home.trendingAnime.single.kitsuId, '99');
+    expect(home.calendarAnime.length, 1); // dedupe + fora da janela
+    expect(home.calendarAnime.single.episodeLabel, 'Ep. 5');
+    expect(home.calendarAnime.single.malId, '7');
+  });
+
+  test('histórico: watching + completed ordenado por last_watched_at', () async {
+    SharedPreferences.setMockInitialValues({
+      'simkl_access_token': 'simkl_at_teste',
+      'simkl_refresh_token': 'simkl_rt_teste',
+      'simkl_token_expires_at': DateTime.now()
+          .add(const Duration(days: 1))
+          .millisecondsSinceEpoch,
+    });
+    final auth = SimklAuth(client: MockClient((_) async => _json({})));
+    await auth.load();
+    final api = SimklApi(
+      'meu-client',
+      auth: auth,
+      client: MockClient((req) async {
+        expect(req.headers['Authorization'], 'Bearer simkl_at_teste');
+        if (req.url.path.contains('/anime/')) {
+          return _json({
+            'anime': [
+              {
+                'last_watched_at': '2026-12-14T10:00:00Z',
+                'status': 'watching',
+                'next_to_watch': {'season': 1, 'episode': 6},
+                'show': {
+                  'title': 'Anime Visto',
+                  'poster': '1/a',
+                  'ids': {'simkl': 10, 'mal': '5'},
+                },
+              },
+            ],
+          });
+        }
+        if (req.url.path.contains('/movies/')) {
+          return _json({
+            'movies': [
+              {
+                'last_watched_at': '2026-12-10T10:00:00Z',
+                'movie': {
+                  'title': 'Filme Visto',
+                  'ids': {'simkl': 11, 'imdb': 'tt11'},
+                },
+              },
+            ],
+          });
+        }
+        return _json({'shows': []});
+      }),
+    );
+    final history = await api.history();
+    expect(history.map((e) => e.title), ['Anime Visto', 'Filme Visto']);
+    expect(history.first.episodeLabel, 'Próximo: T1 E6');
+    expect(history.first.simklId, 10);
+    expect(history.last.imdbId, 'tt11');
+  });
+
+  testWidgets('app abre na tela inicial; busca sem login é convite',
+      (tester) async {
     await tester.pumpWidget(const PotePlayApp());
     await tester.pump();
     expect(find.text('PotePlay'), findsWidgets);
-    expect(find.text('Entre com sua conta do Simkl'), findsOneWidget);
+    // Catálogo padrão é anônimo; busca pede login com convite, sem erro.
+    expect(
+      find.text('Faça login no Simkl para ver seu histórico e favoritos'),
+      findsWidgets,
+    );
   });
 }

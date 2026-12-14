@@ -164,6 +164,46 @@ class NoClientBanner extends StatelessWidget {
   }
 }
 
+
+/// Convite de login: catálogo padrão é anônimo; só o pessoal
+/// (histórico/favoritos) e busca/descobrir pedem conta no Simkl.
+class LoginInvite extends StatelessWidget {
+  const LoginInvite({super.key, required this.text});
+  final String text;
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: simklAuth,
+      builder: (context, _) {
+        if (simklAuth.isLoggedIn) return const SizedBox.shrink();
+        return Card(
+          color: const Color(0xFF101410),
+          margin: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(text, style: const TextStyle(color: Colors.white70)),
+                const SizedBox(height: 10),
+                FilledButton.icon(
+                  onPressed: simklAuth.busy ? null : () => loginSimkl(context),
+                  icon: const Icon(Icons.key_outlined, size: 18),
+                  label: Text(
+                    simklAuth.busy
+                        ? 'Abrindo…'
+                        : 'Faça login no Simkl para ver seu histórico e favoritos',
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
 Future<void> loginSimkl(BuildContext context) async {
   try {
     await simklAuth.login(clientIdNotifier.value.trim());
@@ -188,6 +228,8 @@ class PosterCard extends StatelessWidget {
     final url = item.posterUrl;
     return InkWell(
       borderRadius: BorderRadius.circular(10),
+      hoverColor: Theme.of(context).colorScheme.primary.withValues(alpha: 0.12),
+      focusColor: Theme.of(context).colorScheme.primary.withValues(alpha: 0.22),
       onTap: () =>
           Navigator.of(context)
               .push(MaterialPageRoute(builder: (_) => DetailPage(item: item))),
@@ -233,8 +275,11 @@ class PosterCard extends StatelessWidget {
           ),
           Text(
             [
-              if (item.year != null) '${item.year}',
-              item.typeLabel,
+              if (item.airDate != null)
+                '${item.airDate!.day.toString().padLeft(2, '0')}/${item.airDate!.month.toString().padLeft(2, '0')} ${item.airDate!.hour.toString().padLeft(2, '0')}:${item.airDate!.minute.toString().padLeft(2, '0')}',
+              if (item.episodeLabel != null) item.episodeLabel!,
+              if (item.airDate == null && item.year != null) '${item.year}',
+              if (item.airDate == null) item.typeLabel,
               if (item.rating != null) '★ ${item.rating!.toStringAsFixed(1)}',
               if (item.isSample) 'exemplo',
             ].join(' · '),
@@ -276,9 +321,30 @@ class PosterGrid extends StatelessWidget {
   }
 }
 
-class HomePage extends StatelessWidget {
+class HomePage extends StatefulWidget {
   const HomePage({super.key, required this.onSearch});
   final VoidCallback onSearch;
+  @override
+  State<HomePage> createState() => _HomePageState();
+}
+
+class _HomePageState extends State<HomePage> {
+  late Future<(HomeData, List<MediaItem>)> _future = _load();
+
+  Future<(HomeData, List<MediaItem>)> _load({bool force = false}) async {
+    final home = await api.home(force: force);
+    var history = const <MediaItem>[];
+    if (simklAuth.isLoggedIn) {
+      try {
+        history = await api.history();
+      } catch (_) {
+        history = const [];
+      }
+    }
+    return (home, history);
+  }
+
+  void _reload() => setState(() => _future = _load(force: true));
 
   @override
   Widget build(BuildContext context) {
@@ -288,26 +354,271 @@ class HomePage extends StatelessWidget {
         title: const Text('PotePlay'),
         actions: [
           IconButton(
+            icon: const Icon(Icons.refresh),
+            tooltip: 'Atualizar',
+            onPressed: _reload,
+          ),
+          IconButton(
             icon: const Icon(Icons.search),
             tooltip: 'Busca',
-            onPressed: onSearch,
+            onPressed: widget.onSearch,
           ),
         ],
       ),
-      body: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      body: ListenableBuilder(
+        listenable: simklAuth,
+        builder: (context, _) => FutureBuilder<(HomeData, List<MediaItem>)>(
+          future: _future,
+          builder: (context, snap) {
+            if (snap.connectionState != ConnectionState.done) {
+              return const Center(child: CircularProgressIndicator());
+            }
+            if (snap.hasError || snap.data == null || snap.data!.$1.isEmpty) {
+              return _HomeMessage(
+                icon: Icons.cloud_off_outlined,
+                text: snap.hasError
+                    ? 'Não deu para carregar o catálogo agora.'
+                    : 'Nada por aqui ainda.',
+                onRetry: _reload,
+              );
+            }
+            final (home, history) = snap.data!;
+            final banner = [
+              ...home.trendingAnime,
+              ...home.trendingMovies,
+              ...home.trendingTv,
+            ].where((e) => e.fanartUrl != null).firstOrNull;
+            return ListView(
+              padding: const EdgeInsets.only(bottom: 24),
+              children: [
+                if (banner != null) _Banner(item: banner),
+                if (!simklAuth.isLoggedIn)
+                  const LoginInvite(
+                    text:
+                        'O catálogo em alta e o calendário são abertos, '
+                        'sem conta. Seu histórico e favoritos ficam '
+                        'guardados na sua conta do Simkl.',
+                  ),
+                if (history.isNotEmpty)
+                  _Carousel(title: 'Continuar / últimos assistidos', items: history),
+                _Carousel(title: 'Em alta · Anime', items: home.trendingAnime),
+                _Carousel(title: 'Em alta · Filmes', items: home.trendingMovies),
+                _Carousel(title: 'Em alta · Séries', items: home.trendingTv),
+                _Carousel(
+                  title: 'Calendário · Anime da semana',
+                  items: home.calendarAnime,
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+class _HomeMessage extends StatelessWidget {
+  const _HomeMessage({required this.icon, required this.text, this.onRetry});
+  final IconData icon;
+  final String text;
+  final VoidCallback? onRetry;
+  @override
+  Widget build(BuildContext context) => Center(
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, size: 40, color: Colors.white38),
+        const SizedBox(height: 12),
+        Text(text, style: const TextStyle(color: Colors.white70)),
+        if (onRetry != null) ...[
+          const SizedBox(height: 12),
+          FilledButton.tonal(onPressed: onRetry, child: const Text('Tentar de novo')),
+        ],
+      ],
+    ),
+  );
+}
+
+class _Banner extends StatelessWidget {
+  const _Banner({required this.item});
+  final MediaItem item;
+  @override
+  Widget build(BuildContext context) {
+    final wide = MediaQuery.sizeOf(context).width >= 720;
+    return Container(
+      height: wide ? 300 : 210,
+      margin: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(borderRadius: BorderRadius.circular(14)),
+      child: Stack(
+        fit: StackFit.expand,
         children: [
-          const NoClientBanner(),
-          const Padding(
-            padding: EdgeInsets.fromLTRB(12, 12, 12, 0),
-            child: Text(
-              'Para começar',
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+          Image.network(
+            item.fanartUrl!,
+            fit: BoxFit.cover,
+            cacheWidth: 960,
+            errorBuilder: (_, _, _) => const ColoredBox(color: Color(0xFF161616)),
+          ),
+          const DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [Colors.transparent, Colors.black87],
+                stops: [0.35, 1],
+              ),
             ),
           ),
-          const Expanded(child: PosterGrid(items: sampleItems)),
+          Positioned(
+            left: 16,
+            right: 16,
+            bottom: 14,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Em alta',
+                  style: TextStyle(
+                    color: Theme.of(context).colorScheme.primary,
+                    fontWeight: FontWeight.w700,
+                    fontSize: 12,
+                  ),
+                ),
+                Text(
+                  item.title,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w700),
+                ),
+                Text(
+                  [
+                    if (item.year != null) '${item.year}',
+                    item.typeLabel,
+                    if (item.rating != null)
+                      '★ ${item.rating!.toStringAsFixed(1)}',
+                    ...item.genres.take(3),
+                  ].join(' · '),
+                  style: const TextStyle(color: Colors.white70, fontSize: 12),
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    FilledButton.icon(
+                      onPressed: null,
+                      icon: const Icon(Icons.play_arrow, size: 18),
+                      label: const Text('Assistir (em breve)'),
+                    ),
+                    const SizedBox(width: 8),
+                    OutlinedButton(
+                      onPressed: () => Navigator.of(context).push(
+                        MaterialPageRoute(builder: (_) => DetailPage(item: item)),
+                      ),
+                      child: const Text('Detalhes'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
         ],
       ),
+    );
+  }
+}
+
+class _Carousel extends StatefulWidget {
+  const _Carousel({required this.title, required this.items});
+  final String title;
+  final List<MediaItem> items;
+  @override
+  State<_Carousel> createState() => _CarouselState();
+}
+
+class _CarouselState extends State<_Carousel> {
+  final _controller = ScrollController();
+  bool _hover = false;
+
+  void _scroll(double delta) => _controller.animateTo(
+    (_controller.offset + delta).clamp(
+      0,
+      _controller.position.maxScrollExtent,
+    ),
+    duration: const Duration(milliseconds: 350),
+    curve: Curves.easeOut,
+  );
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.items.isEmpty) return const SizedBox.shrink();
+    final wide = MediaQuery.sizeOf(context).width >= 720;
+    final cardW = wide ? 150.0 : 118.0;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 18, 12, 8),
+          child: Text(
+            widget.title,
+            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+          ),
+        ),
+        MouseRegion(
+          onEnter: (_) => setState(() => _hover = true),
+          onExit: (_) => setState(() => _hover = false),
+          child: Stack(
+            children: [
+              SizedBox(
+                height: cardW / 0.62,
+                child: ListView.builder(
+                  controller: _controller,
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  itemCount: widget.items.length,
+                  itemBuilder: (context, i) => SizedBox(
+                    width: cardW,
+                    child: Padding(
+                      padding: const EdgeInsets.only(right: 12),
+                      child: PosterCard(item: widget.items[i]),
+                    ),
+                  ),
+                ),
+              ),
+              if (wide && _hover) ...[
+                Positioned(
+                  left: 4,
+                  top: 0,
+                  bottom: 0,
+                  child: Center(
+                    child: IconButton.filledTonal(
+                      tooltip: 'Voltar',
+                      icon: const Icon(Icons.chevron_left),
+                      onPressed: () => _scroll(-cardW * 4),
+                    ),
+                  ),
+                ),
+                Positioned(
+                  right: 4,
+                  top: 0,
+                  bottom: 0,
+                  child: Center(
+                    child: IconButton.filledTonal(
+                      tooltip: 'Avançar',
+                      icon: const Icon(Icons.chevron_right),
+                      onPressed: () => _scroll(cardW * 4),
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ],
     );
   }
 }
@@ -332,17 +643,7 @@ class _SearchPageState extends State<SearchPage> {
     final q = _controller.text.trim();
     if (q.isEmpty) return;
     final a = api;
-    if (!simklAuth.isLoggedIn) {
-      setState(() {
-        _items = sampleItems
-            .where((e) => e.title.toLowerCase().contains(q.toLowerCase()))
-            .toList();
-        if (_items.isEmpty) _items = sampleItems;
-        _hasMore = false;
-        _error = null;
-      });
-      return;
-    }
+    if (!simklAuth.isLoggedIn) return; // convite na tela, sem erro
     setState(() {
       _loading = true;
       _error = null;
@@ -370,7 +671,11 @@ class _SearchPageState extends State<SearchPage> {
       appBar: AppBar(backgroundColor: Colors.black, title: const Text('Busca')),
       body: Column(
         children: [
-          const NoClientBanner(),
+          const LoginInvite(
+            text:
+                'Buscar no catálogo do Simkl pede login (regra atual '
+                'do Simkl). Em alta e calendário na Início são abertos.',
+          ),
           Padding(
             padding: const EdgeInsets.all(12),
             child: TextField(
@@ -467,19 +772,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
 
   Future<void> _discover() async {
     final a = api;
-    if (!simklAuth.isLoggedIn) {
-      setState(() {
-        _items = sampleItems.where((e) {
-          final typeOk =
-              _type == null ||
-              e.endpointType == (_type == 'movie' ? 'movies' : _type);
-          final yearOk = _year == null || e.year == _year;
-          return typeOk && yearOk;
-        }).toList();
-        _error = null;
-      });
-      return;
-    }
+    if (!simklAuth.isLoggedIn) return; // convite na tela, sem erro
     setState(() {
       _loading = true;
       _error = null;
@@ -510,7 +803,11 @@ class _DiscoverPageState extends State<DiscoverPage> {
       body: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const NoClientBanner(),
+          const LoginInvite(
+            text:
+                'Descobrir com filtros pede login no Simkl. '
+                'Em alta e calendário na Início são abertos.',
+          ),
           Padding(
             padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
             child: Wrap(
