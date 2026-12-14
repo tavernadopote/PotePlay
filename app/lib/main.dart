@@ -772,28 +772,107 @@ class DiscoverPage extends StatefulWidget {
 }
 
 class _DiscoverPageState extends State<DiscoverPage> {
-  String? _type; // null = qualquer
-  int? _year;
-  String? _genre;
+  DiscoverFilters _f = const DiscoverFilters();
   List<MediaItem> _items = const [];
+  int _page = 0;
+  int? _total;
+  int? _pageCount;
   bool _loading = false;
+  bool _started = false;
   String? _error;
 
-  Future<void> _discover() async {
-    final a = api;
-    if (!simklAuth.isLoggedIn) return; // convite na tela, sem erro
+  static const _genres = <String, List<(String, String)>>{
+    'movie': [
+      ('all', 'Todos'), ('action', 'Ação'), ('adventure', 'Aventura'),
+      ('animation', 'Animação'), ('comedy', 'Comédia'), ('crime', 'Crime'),
+      ('documentary', 'Documentário'), ('drama', 'Drama'),
+      ('family', 'Família'), ('fantasy', 'Fantasia'), ('history', 'História'),
+      ('horror', 'Terror'), ('mystery', 'Mistério'), ('romance', 'Romance'),
+      ('science-fiction', 'Ficção científica'), ('thriller', 'Suspense'),
+      ('war', 'Guerra'), ('western', 'Faroeste'),
+    ],
+    'tv': [
+      ('all', 'Todos'), ('action', 'Ação'), ('adventure', 'Aventura'),
+      ('animation', 'Animação'), ('children', 'Infantil'),
+      ('comedy', 'Comédia'), ('crime', 'Crime'),
+      ('documentary', 'Documentário'), ('drama', 'Drama'),
+      ('family', 'Família'), ('fantasy', 'Fantasia'), ('horror', 'Terror'),
+      ('korean-drama', 'Dorama coreano'), ('mini-series', 'Minissérie'),
+      ('mystery', 'Mistério'), ('reality', 'Reality'),
+      ('romance', 'Romance'), ('science-fiction', 'Ficção científica'),
+      ('soap', 'Novela'), ('thriller', 'Suspense'), ('war', 'Guerra'),
+      ('western', 'Faroeste'),
+    ],
+    'anime': [
+      ('all', 'Todos'), ('action', 'Ação'), ('adventure', 'Aventura'),
+      ('comedy', 'Comédia'), ('drama', 'Drama'), ('fantasy', 'Fantasia'),
+      ('horror', 'Terror'), ('isekai', 'Isekai'), ('josei', 'Josei'),
+      ('magic', 'Magia'), ('martial-arts', 'Artes marciais'),
+      ('mecha', 'Mecha'), ('military', 'Militar'), ('music', 'Música'),
+      ('mystery', 'Mistério'), ('parody', 'Paródia'),
+      ('psychological', 'Psicológico'), ('romance', 'Romance'),
+      ('samurai', 'Samurai'), ('school', 'Escolar'), ('sci-fi', 'Sci-fi'),
+      ('seinen', 'Seinen'), ('shoujo', 'Shoujo'), ('shounen', 'Shounen'),
+      ('slice-of-life', 'Slice of life'), ('space', 'Espaço'),
+      ('sports', 'Esporte'), ('super-power', 'Superpoder'),
+      ('supernatural', 'Sobrenatural'), ('thriller', 'Suspense'),
+      ('vampire', 'Vampiro'),
+    ],
+  };
+
+  static const _countries = [
+    ('all', 'Qualquer país'), ('br', 'Brasil'), ('us', 'EUA'),
+    ('gb', 'Reino Unido'), ('jp', 'Japão'), ('kr', 'Coreia do Sul'),
+    ('cn', 'China'), ('tw', 'Taiwan'), ('hk', 'Hong Kong'),
+    ('th', 'Tailândia'), ('in', 'Índia'), ('fr', 'França'),
+    ('de', 'Alemanha'), ('es', 'Espanha'), ('it', 'Itália'),
+    ('mx', 'México'), ('ar', 'Argentina'), ('pt', 'Portugal'),
+    ('ca', 'Canadá'), ('au', 'Austrália'),
+  ];
+
+  static const _sorts = [
+    ('popular-this-month', 'Populares do mês'),
+    ('popular-this-week', 'Populares da semana'),
+    ('popular-all-time', 'Populares de sempre'),
+    ('release-date', 'Data de lançamento'),
+    ('rank', 'Melhor avaliados'),
+    ('voted', 'Mais votados'),
+    ('watched', 'Mais assistidos'),
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    simklAuth.addListener(_onAuth);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _load());
+  }
+
+  @override
+  void dispose() {
+    simklAuth.removeListener(_onAuth);
+    super.dispose();
+  }
+
+  void _onAuth() {
+    if (simklAuth.isLoggedIn && !_started) _load();
+  }
+
+  Future<void> _load({bool more = false}) async {
+    if (!simklAuth.isLoggedIn || _loading) return;
     setState(() {
       _loading = true;
       _error = null;
+      _started = true;
     });
     try {
-      final results = await a.random(
-        type: _type,
-        yearFrom: _year,
-        yearTo: _year,
-        genre: _genre,
-      );
-      if (mounted) setState(() => _items = results);
+      final r = await api.discover(_f, page: more ? _page + 1 : 1);
+      if (!mounted) return;
+      setState(() {
+        _items = more ? [..._items, ...r.items] : r.items;
+        _page = r.page;
+        _total = r.totalItems;
+        _pageCount = r.pageCount;
+      });
     } catch (e) {
       if (mounted) setState(() => _error = e.toString());
     } finally {
@@ -801,13 +880,66 @@ class _DiscoverPageState extends State<DiscoverPage> {
     }
   }
 
+  void _apply(DiscoverFilters f) {
+    setState(() => _f = f);
+    _load();
+  }
+
+  bool get _hasMore =>
+      _pageCount != null ? _page < _pageCount! : _items.length >= 60;
+
+  Widget _dropdown<T>({
+    required T value,
+    required List<(T, String)> options,
+    required ValueChanged<T> onChanged,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      decoration: BoxDecoration(
+        border: Border.all(color: Colors.white24),
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: DropdownButton<T>(
+        value: value,
+        isDense: true,
+        underline: const SizedBox.shrink(),
+        style: const TextStyle(fontSize: 13, color: Colors.white),
+        dropdownColor: const Color(0xFF141414),
+        items: [
+          for (final o in options)
+            DropdownMenuItem(value: o.$1, child: Text(o.$2)),
+        ],
+        onChanged: (v) {
+          if (v != null) onChanged(v);
+        },
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final years = [for (var y = 2026; y >= 1990; y--) y];
+    final years = <(int, String)>[
+      (0, 'Qualquer ano'),
+      for (var y = 2026; y >= 1960; y--) (y, '$y'),
+    ];
+    final countText = _total == null
+        ? '${_items.length} títulos'
+        : '${_items.length} de $_total títulos'
+              '${_f.minRating != null ? ' (nota filtrada nos carregados)' : ''}';
     return Scaffold(
       appBar: AppBar(
         backgroundColor: Colors.black,
         title: const Text('Descobrir'),
+        actions: [
+          if (!_f.isDefault)
+            TextButton.icon(
+              onPressed: () => _apply(
+                DiscoverFilters(type: _f.type),
+              ),
+              icon: const Icon(Icons.filter_alt_off_outlined, size: 18),
+              label: const Text('Limpar filtros'),
+            ),
+        ],
       ),
       body: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -817,77 +949,178 @@ class _DiscoverPageState extends State<DiscoverPage> {
                 'Descobrir com filtros pede login no Simkl. '
                 'Em alta e calendário na Início são abertos.',
           ),
-          Padding(
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
-            child: Wrap(
-              spacing: 8,
-              runSpacing: 8,
+            child: Row(
               children: [
                 for (final t in const [
-                  (null, 'Qualquer tipo'),
                   ('movie', 'Filmes'),
                   ('tv', 'Séries'),
                   ('anime', 'Anime'),
                 ])
-                  ChoiceChip(
-                    label: Text(t.$2),
-                    selected: _type == t.$1,
-                    onSelected: (_) => setState(() => _type = t.$1),
-                  ),
-                DropdownButton<int?>(
-                  value: _year,
-                  hint: const Text('Ano'),
-                  items: [
-                    const DropdownMenuItem(
-                      value: null,
-                      child: Text('Qualquer ano'),
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: ChoiceChip(
+                      label: Text(t.$2),
+                      selected: _f.type == t.$1,
+                      onSelected: (_) => _apply(
+                        DiscoverFilters(type: t.$1, sort: _f.sort),
+                      ),
                     ),
-                    for (final y in years)
-                      DropdownMenuItem(value: y, child: Text('$y')),
-                  ],
-                  onChanged: (v) => setState(() => _year = v),
-                ),
-                for (final g in const [
-                  (null, 'Qualquer gênero'),
-                  ('action', 'Ação'),
-                  ('comedy', 'Comédia'),
-                  ('drama', 'Drama'),
-                  ('animation', 'Animação'),
-                  ('horror', 'Terror'),
-                ])
-                  ChoiceChip(
-                    label: Text(g.$2),
-                    selected: _genre == g.$1,
-                    onSelected: (_) => setState(() => _genre = g.$1),
                   ),
               ],
             ),
           ),
-          Padding(
-            padding: const EdgeInsets.all(12),
-            child: FilledButton.icon(
-              onPressed: _loading ? null : _discover,
-              icon: const Icon(Icons.casino_outlined),
-              label: const Text('Descobrir títulos'),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+            child: Row(
+              children: [
+                _dropdown<String>(
+                  value: _f.genre,
+                  options: _genres[_f.type]!,
+                  onChanged: (v) => _apply(_f.copyWith(genre: v)),
+                ),
+                const SizedBox(width: 8),
+                _dropdown<int>(
+                  value: _f.year ?? 0,
+                  options: years,
+                  onChanged: (v) => _apply(
+                    v == 0
+                        ? _f.copyWith(clearYear: true)
+                        : _f.copyWith(year: v),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                if (_f.type != 'anime') ...[
+                  _dropdown<String>(
+                    value: _f.country,
+                    options: _countries,
+                    onChanged: (v) => _apply(_f.copyWith(country: v)),
+                  ),
+                  const SizedBox(width: 8),
+                ],
+                _dropdown<double>(
+                  value: _f.minRating ?? 0,
+                  options: const [
+                    (0.0, 'Qualquer nota'),
+                    (6.0, 'Nota 6+'),
+                    (7.0, 'Nota 7+'),
+                    (8.0, 'Nota 8+'),
+                    (9.0, 'Nota 9+'),
+                  ],
+                  onChanged: (v) => _apply(
+                    v == 0
+                        ? _f.copyWith(clearRating: true)
+                        : _f.copyWith(minRating: v),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                _dropdown<String>(
+                  value: _f.sort,
+                  options: _sorts,
+                  onChanged: (v) => _apply(_f.copyWith(sort: v)),
+                ),
+              ],
             ),
           ),
+          if (_f.type == 'anime' || _f.type == 'tv')
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+              child: Row(
+                children: [
+                  for (final t in (_f.type == 'anime'
+                      ? const [
+                          ('all', 'Todos os formatos'),
+                          ('tv', 'TV'),
+                          ('movies', 'Filme'),
+                          ('ovas', 'OVA'),
+                          ('onas', 'ONA'),
+                          ('specials', 'Especial'),
+                          ('music', 'Música'),
+                        ]
+                      : const [
+                          ('all', 'Todos os formatos'),
+                          ('series', 'Série'),
+                          ('mini-series', 'Minissérie'),
+                          ('specials', 'Especial'),
+                        ]))
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: ChoiceChip(
+                        label: Text(t.$2),
+                        selected:
+                            (_f.type == 'anime' ? _f.animeType : _f.tvType) ==
+                            t.$1,
+                        onSelected: (_) => _apply(
+                          _f.type == 'anime'
+                              ? _f.copyWith(animeType: t.$1)
+                              : _f.copyWith(tvType: t.$1),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
           if (_loading) const LinearProgressIndicator(minHeight: 2),
           if (_error != null)
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
+              padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      _error!,
+                      style: const TextStyle(color: Colors.redAccent),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: _load,
+                    child: const Text('Tentar de novo'),
+                  ),
+                ],
+              ),
+            ),
+          if (_started && _error == null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
               child: Text(
-                _error!,
-                style: const TextStyle(color: Colors.redAccent),
+                countText,
+                style: const TextStyle(color: Colors.white60, fontSize: 12),
               ),
             ),
           Expanded(
             child: _items.isEmpty
-                ? const Center(
+                ? Center(
                     child: Text(
-                      'Escolha filtros e toque em Descobrir títulos.',
+                      !simklAuth.isLoggedIn
+                          ? 'Entre com sua conta do Simkl para descobrir.'
+                          : _loading
+                          ? 'Carregando…'
+                          : 'Nada com esses filtros. Tente afrouxar um pouco.',
+                      textAlign: TextAlign.center,
                     ),
                   )
-                : PosterGrid(items: _items),
+                : PosterGrid(
+                    items: _items,
+                    footer: _hasMore
+                        ? Center(
+                            child: FilledButton.tonal(
+                              onPressed: _loading
+                                  ? null
+                                  : () => _load(more: true),
+                              child: Text(
+                                _loading
+                                    ? 'Carregando…'
+                                    : 'Carregar mais (página ${_page + 1}'
+                                          '${_pageCount != null ? ' de $_pageCount' : ''})',
+                              ),
+                            ),
+                          )
+                        : null,
+                  ),
           ),
         ],
       ),

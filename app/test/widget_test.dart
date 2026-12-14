@@ -194,6 +194,81 @@ void main() {
     expect(anime.tvdbSeason, 1);
   });
 
+  test('descobrir: caminho dos filtros e contagem paginada', () async {
+    // Critério do Leandro: anime de 2026 por data, ano inteiro.
+    const f = DiscoverFilters(
+      type: 'anime',
+      year: 2026,
+      sort: 'release-date',
+    );
+    expect(f.path, '/anime/genres/all/all/all/2026/release-date');
+    expect(
+      const DiscoverFilters(
+        type: 'tv',
+        genre: 'drama',
+        country: 'kr',
+        year: 2025,
+      ).path,
+      '/tv/genres/drama/all/kr/all/2025/popular-this-month',
+    );
+    expect(
+      const DiscoverFilters(type: 'movie', genre: 'action', country: 'br')
+          .path,
+      '/movies/genres/action/movies/br/all/popular-this-month',
+    );
+    SharedPreferences.setMockInitialValues({
+      'simkl_access_token': 'simkl_at_teste',
+      'simkl_refresh_token': 'simkl_rt_teste',
+      'simkl_token_expires_at': DateTime.now()
+          .add(const Duration(days: 1))
+          .millisecondsSinceEpoch,
+    });
+    final auth = SimklAuth(client: MockClient((_) async => _json({})));
+    await auth.load();
+    final api = SimklApi(
+      'meu-client',
+      auth: auth,
+      client: MockClient((req) async {
+        expect(req.headers['Authorization'], 'Bearer simkl_at_teste');
+        expect(req.url.queryParameters['limit'], '60');
+        return http.Response(
+          jsonEncode([
+            {
+              'title': 'Anime 2026',
+              'year': 2026,
+              'anime_type': 'tv',
+              'poster': '1/a',
+              'ids': {'simkl_id': 9, 'mal': '3'},
+              'ratings': {
+                'mal': {'rating': 8.2},
+              },
+            },
+            {
+              'title': 'Fraquinho',
+              'year': 2026,
+              'anime_type': 'ova',
+              'ids': {'simkl_id': 10},
+              'ratings': {
+                'mal': {'rating': 5.0},
+              },
+            },
+          ]),
+          200,
+          headers: {
+            'x-pagination-page': '1',
+            'x-pagination-page-count': '12',
+            'x-pagination-item-count': '700',
+          },
+        );
+      }),
+    );
+    final r = await api.discover(f.copyWith(minRating: 7));
+    expect(r.totalItems, 700);
+    expect(r.pageCount, 12);
+    expect(r.hasMore, isTrue);
+    expect(r.items.single.title, 'Anime 2026'); // nota mínima local
+  });
+
   test('marcar episódio e lista: payloads do sync', () async {
     SharedPreferences.setMockInitialValues({
       'simkl_access_token': 'simkl_at_teste',

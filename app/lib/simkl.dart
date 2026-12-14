@@ -265,6 +265,87 @@ class HomeData {
       calendarAnime.isEmpty;
 }
 
+/// Filtros do Descobrir (endpoints /{tipo}/genres/... do Simkl).
+class DiscoverFilters {
+  const DiscoverFilters({
+    this.type = 'anime', // movie | tv | anime
+    this.genre = 'all',
+    this.year, // null = qualquer
+    this.country = 'all', // filme/série; anime não tem país na API
+    this.animeType = 'all', // all|tv|movies|ovas|onas|specials|music
+    this.tvType = 'all', // all|series|mini-series|specials
+    this.sort = 'popular-this-month',
+    this.minRating, // filtro local: a API de navegação não filtra nota
+  });
+  final String type;
+  final String genre;
+  final int? year;
+  final String country;
+  final String animeType;
+  final String tvType;
+  final String sort;
+  final double? minRating;
+
+  bool get isDefault =>
+      genre == 'all' &&
+      year == null &&
+      country == 'all' &&
+      animeType == 'all' &&
+      tvType == 'all' &&
+      sort == 'popular-this-month' &&
+      minRating == null;
+
+  DiscoverFilters copyWith({
+    String? type,
+    String? genre,
+    int? year,
+    bool clearYear = false,
+    String? country,
+    String? animeType,
+    String? tvType,
+    String? sort,
+    double? minRating,
+    bool clearRating = false,
+  }) => DiscoverFilters(
+    type: type ?? this.type,
+    genre: genre ?? this.genre,
+    year: clearYear ? null : (year ?? this.year),
+    country: country ?? this.country,
+    animeType: animeType ?? this.animeType,
+    tvType: tvType ?? this.tvType,
+    sort: sort ?? this.sort,
+    minRating: clearRating ? null : (minRating ?? this.minRating),
+  );
+
+  /// Caminho do endpoint de navegação (segmentos obrigatórios, `all`
+  /// é o coringa). Ex.: anime 2026 por data =
+  /// /anime/genres/all/all/all/2026/release-date
+  String get path {
+    final y = year?.toString() ?? 'all';
+    return switch (type) {
+      'tv' => '/tv/genres/$genre/$tvType/$country/all/$y/$sort',
+      'anime' => '/anime/genres/$genre/$animeType/all/$y/$sort',
+      _ => '/movies/genres/$genre/movies/$country/$y/$sort',
+    };
+  }
+}
+
+/// Uma página do Descobrir com a contagem total do servidor
+/// (cabeçalhos X-Pagination-*; teto da API: 20 páginas × 60).
+class DiscoverResult {
+  const DiscoverResult({
+    required this.items,
+    required this.page,
+    this.totalItems,
+    this.pageCount,
+  });
+  final List<MediaItem> items;
+  final int page;
+  final int? totalItems;
+  final int? pageCount;
+  bool get hasMore => pageCount != null ? page < pageCount! : items.length >= 60;
+}
+
 class SimklException implements Exception {
   SimklException(this.message);
   final String message;
@@ -757,6 +838,47 @@ class SimklApi {
       ],
     },
   );
+
+  /// Descobrir completo: navegação filtrada e paginada
+  /// (GET /movies|tv|anime/genres/...). 60 por página, até 20 páginas
+  /// (1.200 títulos) — o ano inteiro cabe sem cortar. Nota mínima é
+  /// filtro local porque esse endpoint não filtra por nota.
+  Future<DiscoverResult> discover(
+    DiscoverFilters f, {
+    int page = 1,
+  }) async {
+    final res = await _send(
+      (h) => _client.get(
+        _uri(f.path, {'page': '$page', 'limit': '60'}),
+        headers: h,
+      ),
+      needsAuth: true,
+    );
+    final data = jsonDecode(utf8.decode(res.bodyBytes));
+    final fallback = f.type == 'movie' ? 'movies' : f.type;
+    var items = (data is List ? data : const [])
+        .whereType<Map>()
+        .map(
+          (e) => MediaItem.fromSimkl(
+            e.cast<String, dynamic>(),
+            fallbackType: fallback,
+          ),
+        )
+        .toList();
+    if (f.minRating != null) {
+      items = items
+          .where((e) => (e.rating ?? 0) >= f.minRating!)
+          .toList();
+    }
+    int? headerInt(String name) =>
+        int.tryParse(res.headers[name] ?? '');
+    return DiscoverResult(
+      items: items,
+      page: headerInt('x-pagination-page') ?? page,
+      totalItems: headerInt('x-pagination-item-count'),
+      pageCount: headerInt('x-pagination-page-count'),
+    );
+  }
 
   /// Descobrir: sorteio filtrado do Simkl (POST /search/random).
   Future<List<MediaItem>> random({

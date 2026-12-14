@@ -8,7 +8,7 @@ por último Android/APK.
 - [x] Protótipo: login Simkl, busca, detalhe
 - [x] Home real: banner, em alta, calendário, histórico
 - [x] Detalhe completo: episódios, marcar assistido, minha lista
-- [ ] Descobrir completo: filtros combináveis (ano, gênero, país, tipo,
+- [x] Descobrir completo: filtros combináveis (ano, gênero, país, tipo,
       nota, temporada) com paginação total
 - [ ] Minha Lista: tela com as listas do Simkl
 - [ ] Calendário: tela própria da semana
