@@ -1,0 +1,760 @@
+import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'simkl.dart';
+
+/// client_id do Simkl salvo localmente (Configurações).
+final clientIdNotifier = ValueNotifier<String>('');
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  // Leveza extrema: cache de imagens pequeno (TV alvo: 1 GB de RAM).
+  PaintingBinding.instance.imageCache
+    ..maximumSize = 100
+    ..maximumSizeBytes = 16 << 20;
+  final prefs = await SharedPreferences.getInstance();
+  clientIdNotifier.value = prefs.getString('simkl_client_id') ?? '';
+  runApp(const PotePlayApp());
+}
+
+SimklApi? get api => clientIdNotifier.value.trim().isEmpty
+    ? null
+    : SimklApi(clientIdNotifier.value.trim());
+
+class PotePlayApp extends StatelessWidget {
+  const PotePlayApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = ColorScheme.fromSeed(
+      seedColor: const Color(0xFF2ECC71),
+      brightness: Brightness.dark,
+    );
+    return MaterialApp(
+      title: 'PotePlay',
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(
+        useMaterial3: true,
+        colorScheme: scheme,
+        scaffoldBackgroundColor: Colors.black,
+        visualDensity: VisualDensity.compact,
+        textTheme: const TextTheme(
+          titleLarge: TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
+          titleMedium: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+          bodyMedium: TextStyle(fontSize: 13),
+          bodySmall: TextStyle(fontSize: 12),
+          labelSmall: TextStyle(fontSize: 11),
+        ),
+      ),
+      home: const Shell(),
+    );
+  }
+}
+
+class Shell extends StatefulWidget {
+  const Shell({super.key});
+  @override
+  State<Shell> createState() => _ShellState();
+}
+
+class _ShellState extends State<Shell> {
+  int _index = 0;
+  static const _destinations = [
+    (Icons.home_outlined, Icons.home, 'Início'),
+    (Icons.search_outlined, Icons.search, 'Busca'),
+    (Icons.explore_outlined, Icons.explore, 'Descobrir'),
+    (Icons.settings_outlined, Icons.settings, 'Configurações'),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final pages = [
+      HomePage(onSearch: () => setState(() => _index = 1)),
+      const SearchPage(),
+      const DiscoverPage(),
+      const SettingsPage(),
+    ];
+    final wide = MediaQuery.sizeOf(context).width >= 720;
+    final body = IndexedStack(index: _index, children: pages);
+    if (!wide) {
+      return Scaffold(
+        body: SafeArea(child: body),
+        bottomNavigationBar: NavigationBar(
+          selectedIndex: _index,
+          onDestinationSelected: (i) => setState(() => _index = i),
+          destinations: [
+            for (final d in _destinations)
+              NavigationDestination(
+                icon: Icon(d.$1),
+                selectedIcon: Icon(d.$2),
+                label: d.$3,
+              ),
+          ],
+        ),
+      );
+    }
+    // PC/TV: barra lateral estreita, só ícones.
+    return Scaffold(
+      body: Row(
+        children: [
+          Container(
+            width: 64,
+            color: const Color(0xFF0A0A0A),
+            child: Column(
+              children: [
+                const SizedBox(height: 16),
+                Icon(
+                  Icons.sports_bar,
+                  color: Theme.of(context).colorScheme.primary,
+                  size: 28,
+                ),
+                const SizedBox(height: 24),
+                for (var i = 0; i < _destinations.length; i++)
+                  IconButton(
+                    tooltip: _destinations[i].$3,
+                    icon: Icon(
+                      _index == i ? _destinations[i].$2 : _destinations[i].$1,
+                    ),
+                    color: _index == i
+                        ? Theme.of(context).colorScheme.primary
+                        : null,
+                    onPressed: () => setState(() => _index = i),
+                  ),
+              ],
+            ),
+          ),
+          const VerticalDivider(width: 1),
+          Expanded(child: body),
+        ],
+      ),
+    );
+  }
+}
+
+class NoClientBanner extends StatelessWidget {
+  const NoClientBanner({super.key});
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<String>(
+      valueListenable: clientIdNotifier,
+      builder: (context, value, _) {
+        if (value.trim().isNotEmpty) return const SizedBox.shrink();
+        return Card(
+          color: const Color(0xFF1A1405),
+          margin: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+          child: const ListTile(
+            leading: Icon(Icons.key_outlined, color: Colors.amber),
+            title: Text('Sem client_id do Simkl'),
+            subtitle: Text(
+              'Mostrando dados de exemplo. Crie um app grátis em '
+              'simkl.com/settings/developer e cole o client_id em '
+              'Configurações para buscar de verdade.',
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class PosterCard extends StatelessWidget {
+  const PosterCard({super.key, required this.item});
+  final MediaItem item;
+
+  @override
+  Widget build(BuildContext context) {
+    final url = item.posterUrl;
+    return InkWell(
+      borderRadius: BorderRadius.circular(10),
+      onTap: () =>
+          Navigator.of(context)
+              .push(MaterialPageRoute(builder: (_) => DetailPage(item: item))),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(10),
+              child: Container(
+                width: double.infinity,
+                color: const Color(0xFF161616),
+                child: url == null
+                    ? Center(
+                        child: Text(
+                          item.title
+                              .replaceFirst('Exemplo: ', '')
+                              .characters
+                              .first,
+                          style: TextStyle(
+                            fontSize: 40,
+                            color: Theme.of(context).colorScheme.primary,
+                          ),
+                        ),
+                      )
+                    : Image.network(
+                        url,
+                        fit: BoxFit.cover,
+                        cacheWidth: 240,
+                        errorBuilder: (_, _, _) => const Center(
+                          child: Icon(Icons.image_not_supported_outlined),
+                        ),
+                      ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            item.title,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(context).textTheme.bodyMedium,
+          ),
+          Text(
+            [
+              if (item.year != null) '${item.year}',
+              item.typeLabel,
+              if (item.rating != null) '★ ${item.rating!.toStringAsFixed(1)}',
+              if (item.isSample) 'exemplo',
+            ].join(' · '),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(context).textTheme.labelSmall
+                ?.copyWith(color: Colors.white60),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class PosterGrid extends StatelessWidget {
+  const PosterGrid({super.key, required this.items, this.footer});
+  final List<MediaItem> items;
+  final Widget? footer;
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, c) {
+        final cols = (c.maxWidth / 150).floor().clamp(2, 8);
+        return GridView.builder(
+          padding: const EdgeInsets.all(12),
+          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: cols,
+            mainAxisSpacing: 14,
+            crossAxisSpacing: 12,
+            childAspectRatio: 0.52,
+          ),
+          itemCount: items.length + (footer == null ? 0 : 1),
+          itemBuilder: (context, i) =>
+              i < items.length ? PosterCard(item: items[i]) : footer!,
+        );
+      },
+    );
+  }
+}
+
+class HomePage extends StatelessWidget {
+  const HomePage({super.key, required this.onSearch});
+  final VoidCallback onSearch;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        backgroundColor: Colors.black,
+        title: const Text('PotePlay'),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.search),
+            tooltip: 'Busca',
+            onPressed: onSearch,
+          ),
+        ],
+      ),
+      body: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const NoClientBanner(),
+          const Padding(
+            padding: EdgeInsets.fromLTRB(12, 12, 12, 0),
+            child: Text(
+              'Para começar',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+            ),
+          ),
+          const Expanded(child: PosterGrid(items: sampleItems)),
+        ],
+      ),
+    );
+  }
+}
+
+class SearchPage extends StatefulWidget {
+  const SearchPage({super.key});
+  @override
+  State<SearchPage> createState() => _SearchPageState();
+}
+
+class _SearchPageState extends State<SearchPage> {
+  final _controller = TextEditingController();
+  String _type = 'all';
+  List<MediaItem> _items = const [];
+  int _page = 1;
+  bool _loading = false;
+  bool _hasMore = false;
+  String? _error;
+  String _lastQuery = '';
+
+  Future<void> _search({bool more = false}) async {
+    final q = _controller.text.trim();
+    if (q.isEmpty) return;
+    final a = api;
+    if (a == null) {
+      setState(() {
+        _items = sampleItems
+            .where((e) => e.title.toLowerCase().contains(q.toLowerCase()))
+            .toList();
+        if (_items.isEmpty) _items = sampleItems;
+        _hasMore = false;
+        _error = null;
+      });
+      return;
+    }
+    setState(() {
+      _loading = true;
+      _error = null;
+      if (!more) _page = 1;
+    });
+    try {
+      final results = await a.search(_type, q, page: more ? _page + 1 : 1);
+      if (!mounted) return;
+      setState(() {
+        _lastQuery = q;
+        _items = more ? [..._items, ...results] : results;
+        if (more) _page++;
+        _hasMore = results.length >= 50 && _page < 20;
+      });
+    } catch (e) {
+      if (mounted) setState(() => _error = e.toString());
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(backgroundColor: Colors.black, title: const Text('Busca')),
+      body: Column(
+        children: [
+          const NoClientBanner(),
+          Padding(
+            padding: const EdgeInsets.all(12),
+            child: TextField(
+              controller: _controller,
+              textInputAction: TextInputAction.search,
+              onSubmitted: (_) => _search(),
+              decoration: InputDecoration(
+                hintText: 'Filme, série ou anime…',
+                prefixIcon: const Icon(Icons.search),
+                suffixIcon: IconButton(
+                  icon: const Icon(Icons.arrow_forward),
+                  tooltip: 'Buscar',
+                  onPressed: _search,
+                ),
+                border: const OutlineInputBorder(),
+                isDense: true,
+              ),
+            ),
+          ),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: Row(
+              children: [
+                for (final t in const [
+                  ('all', 'Todos'),
+                  ('movie', 'Filmes'),
+                  ('tv', 'Séries'),
+                  ('anime', 'Anime'),
+                ])
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: ChoiceChip(
+                      label: Text(t.$2),
+                      selected: _type == t.$1,
+                      onSelected: (_) {
+                        setState(() => _type = t.$1);
+                        if (_lastQuery.isNotEmpty) _search();
+                      },
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          if (_loading) const LinearProgressIndicator(minHeight: 2),
+          if (_error != null)
+            Padding(
+              padding: const EdgeInsets.all(12),
+              child: Text(
+                _error!,
+                style: const TextStyle(color: Colors.redAccent),
+              ),
+            ),
+          Expanded(
+            child: _items.isEmpty
+                ? const Center(
+                    child: Text(
+                      'Digite um título e busque no catálogo do Simkl.',
+                    ),
+                  )
+                : PosterGrid(
+                    items: _items,
+                    footer: _hasMore
+                        ? Center(
+                            child: FilledButton.tonal(
+                              onPressed: _loading
+                                  ? null
+                                  : () => _search(more: true),
+                              child: const Text('Carregar mais'),
+                            ),
+                          )
+                        : null,
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class DiscoverPage extends StatefulWidget {
+  const DiscoverPage({super.key});
+  @override
+  State<DiscoverPage> createState() => _DiscoverPageState();
+}
+
+class _DiscoverPageState extends State<DiscoverPage> {
+  String? _type; // null = qualquer
+  int? _year;
+  String? _genre;
+  List<MediaItem> _items = const [];
+  bool _loading = false;
+  String? _error;
+
+  Future<void> _discover() async {
+    final a = api;
+    if (a == null) {
+      setState(() {
+        _items = sampleItems.where((e) {
+          final typeOk =
+              _type == null ||
+              e.endpointType == (_type == 'movie' ? 'movies' : _type);
+          final yearOk = _year == null || e.year == _year;
+          return typeOk && yearOk;
+        }).toList();
+        _error = null;
+      });
+      return;
+    }
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final results = await a.random(
+        type: _type,
+        yearFrom: _year,
+        yearTo: _year,
+        genre: _genre,
+      );
+      if (mounted) setState(() => _items = results);
+    } catch (e) {
+      if (mounted) setState(() => _error = e.toString());
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final years = [for (var y = 2026; y >= 1990; y--) y];
+    return Scaffold(
+      appBar: AppBar(
+        backgroundColor: Colors.black,
+        title: const Text('Descobrir'),
+      ),
+      body: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const NoClientBanner(),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final t in const [
+                  (null, 'Qualquer tipo'),
+                  ('movie', 'Filmes'),
+                  ('tv', 'Séries'),
+                  ('anime', 'Anime'),
+                ])
+                  ChoiceChip(
+                    label: Text(t.$2),
+                    selected: _type == t.$1,
+                    onSelected: (_) => setState(() => _type = t.$1),
+                  ),
+                DropdownButton<int?>(
+                  value: _year,
+                  hint: const Text('Ano'),
+                  items: [
+                    const DropdownMenuItem(
+                      value: null,
+                      child: Text('Qualquer ano'),
+                    ),
+                    for (final y in years)
+                      DropdownMenuItem(value: y, child: Text('$y')),
+                  ],
+                  onChanged: (v) => setState(() => _year = v),
+                ),
+                for (final g in const [
+                  (null, 'Qualquer gênero'),
+                  ('action', 'Ação'),
+                  ('comedy', 'Comédia'),
+                  ('drama', 'Drama'),
+                  ('animation', 'Animação'),
+                  ('horror', 'Terror'),
+                ])
+                  ChoiceChip(
+                    label: Text(g.$2),
+                    selected: _genre == g.$1,
+                    onSelected: (_) => setState(() => _genre = g.$1),
+                  ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.all(12),
+            child: FilledButton.icon(
+              onPressed: _loading ? null : _discover,
+              icon: const Icon(Icons.casino_outlined),
+              label: const Text('Descobrir títulos'),
+            ),
+          ),
+          if (_loading) const LinearProgressIndicator(minHeight: 2),
+          if (_error != null)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Text(
+                _error!,
+                style: const TextStyle(color: Colors.redAccent),
+              ),
+            ),
+          Expanded(
+            child: _items.isEmpty
+                ? const Center(
+                    child: Text(
+                      'Escolha filtros e toque em Descobrir títulos.',
+                    ),
+                  )
+                : PosterGrid(items: _items),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class SettingsPage extends StatefulWidget {
+  const SettingsPage({super.key});
+  @override
+  State<SettingsPage> createState() => _SettingsPageState();
+}
+
+class _SettingsPageState extends State<SettingsPage> {
+  late final TextEditingController _controller = TextEditingController(
+    text: clientIdNotifier.value,
+  );
+
+  Future<void> _save() async {
+    final value = _controller.text.trim();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('simkl_client_id', value);
+    clientIdNotifier.value = value;
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('client_id salvo neste aparelho.')),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        backgroundColor: Colors.black,
+        title: const Text('Configurações'),
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          const Text(
+            'Simkl',
+            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: 8),
+          const Text(
+            'Crie um aplicativo grátis em simkl.com/settings/developer '
+            '(tipo: Mobile, desktop & browser apps) e cole o client_id '
+            'abaixo. Ele fica salvo só neste aparelho.',
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _controller,
+            decoration: const InputDecoration(
+              labelText: 'client_id do Simkl',
+              border: OutlineInputBorder(),
+              isDense: true,
+            ),
+          ),
+          const SizedBox(height: 12),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: FilledButton(onPressed: _save, child: const Text('Salvar')),
+          ),
+          const Divider(height: 40),
+          const Text(
+            'Sobre',
+            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: 8),
+          const Text(
+            'PotePlay 0.1.0 — protótipo da Taverna do Pote. Catálogo pelo '
+            'Simkl; extensões e player vêm depois. Feito para ser leve: '
+            'pôsteres pequenos, cache limitado e nada de blur pesado, '
+            'pensando numa TV com 1 GB de RAM.',
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class DetailPage extends StatefulWidget {
+  const DetailPage({super.key, required this.item});
+  final MediaItem item;
+  @override
+  State<DetailPage> createState() => _DetailPageState();
+}
+
+class _DetailPageState extends State<DetailPage> {
+  late MediaItem _item = widget.item;
+  bool _loading = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final a = api;
+    if (a != null && _item.simklId != null && _item.overview == null) {
+      _loading = true;
+      a
+          .detail(_item)
+          .then((full) {
+            if (mounted && full != null) setState(() => _item = full);
+          })
+          .catchError((_) {})
+          .whenComplete(() {
+            if (mounted) setState(() => _loading = false);
+          });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final url = _item.posterUrl;
+    return Scaffold(
+      appBar: AppBar(backgroundColor: Colors.black, title: Text(_item.title)),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(10),
+                child: Container(
+                  width: 140,
+                  height: 210,
+                  color: const Color(0xFF161616),
+                  child: url == null
+                      ? const Center(
+                          child: Icon(Icons.movie_outlined, size: 48),
+                        )
+                      : Image.network(url, fit: BoxFit.cover, cacheWidth: 280),
+                ),
+              ),
+              const SizedBox(width: 16),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      _item.title,
+                      style: Theme.of(context).textTheme.titleLarge,
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      [
+                        if (_item.year != null) '${_item.year}',
+                        _item.typeLabel,
+                        if (_item.rating != null)
+                          '★ ${_item.rating!.toStringAsFixed(1)}',
+                        if (_item.epCount != null) '${_item.epCount} episódios',
+                        if (_item.status != null) _item.status!,
+                        if (_item.isSample) 'exemplo',
+                      ].join(' · '),
+                    ),
+                    if (_item.genres.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 6,
+                        children: [
+                          for (final g in _item.genres)
+                            Chip(
+                              label: Text(g),
+                              visualDensity: VisualDensity.compact,
+                            ),
+                        ],
+                      ),
+                    ],
+                    const SizedBox(height: 16),
+                    Wrap(
+                      spacing: 8,
+                      children: [
+                        FilledButton.icon(
+                          onPressed: null,
+                          icon: const Icon(Icons.play_arrow),
+                          label: const Text('Assistir (em breve)'),
+                        ),
+                        FilledButton.tonalIcon(
+                          onPressed: null,
+                          icon: const Icon(Icons.list),
+                          label: const Text('Fontes (em breve)'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 20),
+          if (_loading) const LinearProgressIndicator(minHeight: 2),
+          Text(_item.overview ?? 'Sem sinopse por aqui ainda.'),
+        ],
+      ),
+    );
+  }
+}
