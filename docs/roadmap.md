@@ -1238,3 +1238,7 @@ talvez mangá via AniList.
 - **14/12/2026 (tarde)** — Licença **GPL-3.0** (pode usar/modificar, código
   continua aberto) e repositório tavernadopote/PotePlay criado; primeiro
   commit com README, licença, roadmap e índice de mockups.
+- **14/12/2026 (tarde)** — Começo do desenvolvimento: **PC + celular
+  primeiro** (ele testa nos dois; TV depois, mais complicada de testar).
+  Mesma interface adaptável/configurável. Protótipo inicial só com
+  informações do Simkl, extensões e player depois. Tecnologia: **Flutter**.
