@@ -1235,3 +1235,6 @@ talvez mangá via AniList.
 - **14/12/2026 (tarde)** — Nome do app: **PotePlay** (brincadeira com
   Taverna do Pote). Projeto vai para o GitHub do Leandro
   (tavernadopote/poteplay), commit a cada modificação.
+- **14/12/2026 (tarde)** — Licença **GPL-3.0** (pode usar/modificar, código
+  continua aberto) e repositório tavernadopote/PotePlay criado; primeiro
+  commit com README, licença, roadmap e índice de mockups.
