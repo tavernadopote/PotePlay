@@ -21,7 +21,12 @@ por último Android/APK.
 - [x] Instalar extensão por endereço (protocolo Stremio)
 - [x] Botões Assistir (automático) e Fontes (manual, filtro por extensão)
 - [x] Tradução de episódios (anime corrido x temporada)
-- [ ] Player: Media3 no Android, libmpv no PC, pular abertura/encerramento
+- [x] Player libmpv no PC (media_kit), interface minimalista aprovada,
+      pular abertura/encerramento, progresso salvo, marcar assistido
+- [ ] Player Android: Media3 ou libmpv, mesma interface
+- [x] Fontes em streaming (sequencial padrão/simultânea), hierarquia
+      de extensões, Loja via catálogo instalado, Configurar, atualizar
+      sem duplicar
 - [ ] Repositórios instaláveis de extensões
 - [ ] Esportes ao vivo via extensão
 

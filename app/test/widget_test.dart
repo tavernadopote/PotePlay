@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:poteplay/auth.dart';
 import 'package:poteplay/extensions.dart';
 import 'package:poteplay/main.dart';
+import 'package:poteplay/player.dart';
 import 'package:poteplay/profiles.dart';
 import 'package:poteplay/settings.dart';
 import 'package:poteplay/simkl.dart';
@@ -685,5 +686,77 @@ void main() {
     await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('Filme, série ou anime…'), findsOneWidget);
+  });
+
+  test('progresso do player salva, retoma e limpa no fim', () async {
+    SharedPreferences.setMockInitialValues({});
+    const item = MediaItem(title: 'Filme', simklId: 42);
+    await PlaybackProgress.save(
+        item, null, const Duration(minutes: 20), const Duration(hours: 2));
+    expect(await PlaybackProgress.load(item, null),
+        const Duration(minutes: 20));
+    // Passou de 95%: limpa pra próxima vez começar do zero.
+    await PlaybackProgress.save(item, null,
+        const Duration(hours: 1, minutes: 59), const Duration(hours: 2));
+    expect(await PlaybackProgress.load(item, null), isNull);
+    // Episódio tem chave própria.
+    const ep = EpisodeItem(number: 3, season: 1);
+    expect(PlaybackProgress.keyFor(item, ep),
+        isNot(PlaybackProgress.keyFor(item, null)));
+  });
+
+  test('fontes em streaming, hierarquia e configurável', () async {
+    SharedPreferences.setMockInitialValues({});
+    final order = <String>[];
+    final client = MockClient((req) async {
+      final host = req.url.host;
+      if (req.url.path.endsWith('/manifest.json')) {
+        return _json({
+          'id': 'com.$host',
+          'name': host,
+          'types': ['movie'],
+          'resources': ['stream'],
+          'behaviorHints': {'configurable': host == 'a.invalid'},
+        });
+      }
+      order.add(host);
+      // A lenta responde depois; no sequencial ela vai primeiro mesmo.
+      if (host == 'a.invalid') {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+      return _json({
+        'streams': [
+          {'name': host, 'url': 'https://$host/v.mp4'},
+        ],
+      });
+    });
+    final store = AddonStore(StremioClient(client));
+    await store.install('https://a.invalid/manifest.json');
+    await store.install('https://b.invalid/manifest.json');
+    expect(store.addons.first.manifest.configurable, isTrue);
+    expect(store.addons.first.configureUrl, 'https://a.invalid/configure');
+
+    const movie = MediaItem(title: 'Filme', ids: {'imdb': 'tt1'});
+    // Sequencial (padrão): lotes na ordem da hierarquia.
+    final batches = await store.fetchSourcesStream(movie).toList();
+    expect(batches.map((b) => b.addon.manifest.name),
+        ['a.invalid', 'b.invalid']);
+    expect(batches.last.done, 2);
+    expect(order, ['a.invalid', 'b.invalid']);
+
+    // Reordenar muda a prioridade.
+    await store.move(store.addons.last, -1);
+    expect(store.addons.first.manifest.name, 'b.invalid');
+    final result = await store.fetchSources(movie);
+    expect(result.sources.first.addonName, 'b.invalid');
+
+    // Reinstalar reconhece e atualiza sem duplicar.
+    final prepared =
+        await store.prepareInstall('https://a.invalid/manifest.json');
+    expect(prepared.existing, isNotNull);
+    final updated =
+        await store.installPrepared(prepared.url, prepared.manifest);
+    expect(updated.updated, isTrue);
+    expect(store.addons.length, 2);
   });
 }

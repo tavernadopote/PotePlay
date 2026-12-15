@@ -1,0 +1,634 @@
+import 'dart:async';
+
+import 'package:material_ui/material_ui.dart';
+import 'package:media_kit/media_kit.dart';
+import 'package:media_kit_video/media_kit_video.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'extensions.dart';
+import 'simkl.dart';
+
+/// Progresso local de reprodução (continuar de onde parou).
+/// Chave: título/episódio; valor: segundos assistidos + duração.
+class PlaybackProgress {
+  static String keyFor(MediaItem item, EpisodeItem? episode) {
+    final id = item.simklId?.toString() ?? item.title;
+    return 'progress_${item.endpointType}_${id}_${episode?.key ?? 'filme'}';
+  }
+
+  static Future<Duration?> load(MediaItem item, EpisodeItem? episode) async {
+    final p = await SharedPreferences.getInstance();
+    final secs = p.getInt(keyFor(item, episode));
+    if (secs == null || secs < 30) return null;
+    return Duration(seconds: secs);
+  }
+
+  static Future<void> save(
+    MediaItem item,
+    EpisodeItem? episode,
+    Duration position,
+    Duration duration,
+  ) async {
+    final p = await SharedPreferences.getInstance();
+    // Perto do fim: limpa, pra próxima vez começar do zero.
+    if (duration > Duration.zero &&
+        position.inSeconds > duration.inSeconds * 0.95) {
+      await p.remove(keyFor(item, episode));
+    } else {
+      await p.setInt(keyFor(item, episode), position.inSeconds);
+    }
+  }
+}
+
+/// Segmento de abertura/encerramento detectado dos capítulos do arquivo.
+class SkipSegment {
+  const SkipSegment(this.start, this.end, {required this.isEnding});
+  final Duration start;
+  final Duration end;
+  final bool isEnding;
+}
+
+/// Player do PotePlay. Interface aprovada: minimalista, controles
+/// pequenos nos cantos, cena ocupando quase tudo, botões acima da
+/// linha do tempo, timeline própria embaixo (tempo atual/restante e
+/// marcas de abertura/encerramento), botão flutuante translúcido de
+/// pular abertura, sombra só no topo atrás do título, fundo escuro
+/// fixo — só a cor de destaque segue o tema.
+///
+/// Motor: libmpv via media_kit (MIT; libmpv LGPL/GPL conforme build —
+/// compatível com a GPL-3.0 do PotePlay). Android depois: Media3 ou
+/// libmpv, mesma interface.
+class PlayerPage extends StatefulWidget {
+  const PlayerPage({
+    super.key,
+    required this.item,
+    required this.source,
+    this.episode,
+    this.onWatched,
+  });
+
+  final MediaItem item;
+  final StreamSource source;
+  final EpisodeItem? episode;
+
+  /// Chamado uma vez ao passar de ~90% (marcar assistido no Simkl).
+  final Future<void> Function()? onWatched;
+
+  @override
+  State<PlayerPage> createState() => _PlayerPageState();
+}
+
+class _PlayerPageState extends State<PlayerPage> {
+  late final Player _player;
+  late final VideoController _controller;
+  final List<StreamSubscription<dynamic>> _subs = [];
+
+  bool _playing = false;
+  bool _buffering = true;
+  bool _controlsVisible = true;
+  bool _watchedFired = false;
+  String? _error;
+  Duration _position = Duration.zero;
+  Duration _duration = Duration.zero;
+  Duration _buffer = Duration.zero;
+  double _volume = 100;
+  Tracks _tracks = const Tracks();
+  List<SkipSegment> _segments = const [];
+  Timer? _hideTimer;
+  Timer? _saveTimer;
+  bool _seeking = false;
+  double _seekValue = 0;
+
+  String get _title {
+    final ep = widget.episode;
+    if (ep == null) return widget.item.title;
+    final season = ep.season;
+    final label = season != null && season > 0
+        ? 'T$season E${ep.number}'
+        : 'Episódio ${ep.number}';
+    return '${widget.item.title} · $label';
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _player = Player();
+    _controller = VideoController(_player);
+    _listen();
+    _open();
+    _saveTimer = Timer.periodic(const Duration(seconds: 5), (_) => _save());
+    _scheduleHide();
+  }
+
+  void _listen() {
+    _subs.addAll([
+      _player.stream.playing.listen((v) {
+        if (mounted) setState(() => _playing = v);
+      }),
+      _player.stream.buffering.listen((v) {
+        if (mounted) setState(() => _buffering = v);
+      }),
+      _player.stream.position.listen((v) {
+        if (!mounted) return;
+        setState(() => _position = v);
+        _maybeWatched();
+      }),
+      _player.stream.duration.listen((v) {
+        if (mounted) setState(() => _duration = v);
+      }),
+      _player.stream.buffer.listen((v) {
+        if (mounted) setState(() => _buffer = v);
+      }),
+      _player.stream.volume.listen((v) {
+        if (mounted) setState(() => _volume = v);
+      }),
+      _player.stream.tracks.listen((v) {
+        if (mounted) setState(() => _tracks = v);
+      }),
+      _player.stream.error.listen((e) {
+        if (mounted) setState(() => _error = e);
+      }),
+    ]);
+  }
+
+  Future<void> _open() async {
+    final url = widget.source.url;
+    if (url == null || url.isEmpty) return;
+    try {
+      await _player.open(Media(url), play: false);
+      final resume = await PlaybackProgress.load(widget.item, widget.episode);
+      if (resume != null) await _player.seek(resume);
+      await _player.play();
+      _detectSegments();
+    } catch (e) {
+      if (mounted) setState(() => _error = '$e');
+    }
+  }
+
+  /// Abertura/encerramento a partir dos capítulos do arquivo
+  /// (títulos tipo OP/ED/Opening/Ending), quando existirem.
+  Future<void> _detectSegments() async {
+    try {
+      final native = _player.platform as dynamic;
+      final chapters = await native.getProperty('chapter-list/count');
+      final count = int.tryParse('$chapters') ?? 0;
+      final found = <SkipSegment>[];
+      final starts = <(Duration, String)>[];
+      for (var i = 0; i < count; i++) {
+        final time = await native.getProperty('chapter-list/$i/time');
+        final title = await native.getProperty('chapter-list/$i/title');
+        final secs = double.tryParse('$time');
+        if (secs != null) {
+          starts.add((Duration(milliseconds: (secs * 1000).round()), '$title'));
+        }
+      }
+      for (var i = 0; i < starts.length; i++) {
+        final (start, title) = starts[i];
+        final t = title.toLowerCase();
+        final isOpening =
+            t.contains('opening') || t == 'op' || t.contains('abertura');
+        final isEnding =
+            t.contains('ending') || t == 'ed' || t.contains('encerramento');
+        if (!isOpening && !isEnding) continue;
+        final end = i + 1 < starts.length
+            ? starts[i + 1].$1
+            : start + const Duration(seconds: 90);
+        found.add(SkipSegment(start, end, isEnding: isEnding));
+      }
+      if (mounted && found.isNotEmpty) setState(() => _segments = found);
+    } catch (_) {
+      // Sem capítulos: fica o botão de pular +90s no começo.
+    }
+  }
+
+  void _maybeWatched() {
+    if (_watchedFired || _duration == Duration.zero) return;
+    if (_position.inSeconds >= _duration.inSeconds * 0.9) {
+      _watchedFired = true;
+      widget.onWatched?.call();
+    }
+  }
+
+  Future<void> _save() => PlaybackProgress.save(
+    widget.item,
+    widget.episode,
+    _position,
+    _duration,
+  );
+
+  void _scheduleHide() {
+    _hideTimer?.cancel();
+    _hideTimer = Timer(const Duration(seconds: 4), () {
+      if (mounted && _playing) setState(() => _controlsVisible = false);
+    });
+  }
+
+  void _poke() {
+    if (!_controlsVisible) setState(() => _controlsVisible = true);
+    _scheduleHide();
+  }
+
+  @override
+  void dispose() {
+    _save();
+    _hideTimer?.cancel();
+    _saveTimer?.cancel();
+    for (final s in _subs) {
+      s.cancel();
+    }
+    _player.dispose();
+    super.dispose();
+  }
+
+  SkipSegment? get _activeSegment {
+    for (final s in _segments) {
+      if (_position >= s.start && _position < s.end) return s;
+    }
+    return null;
+  }
+
+  /// Sem capítulo de abertura: botão aparece nos primeiros 5 min e
+  /// pula 90 segundos (duração típica de abertura).
+  bool get _showGenericSkip =>
+      _segments.isEmpty &&
+      _duration > const Duration(minutes: 10) &&
+      _position < const Duration(minutes: 5);
+
+  String _fmt(Duration d) {
+    final h = d.inHours;
+    final m = d.inMinutes.remainder(60).toString().padLeft(2, '0');
+    final s = d.inSeconds.remainder(60).toString().padLeft(2, '0');
+    return h > 0 ? '$h:$m:$s' : '$m:$s';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = Theme.of(context).colorScheme.primary;
+    return Scaffold(
+      // Fundo escuro fixo: não segue o tema claro/escuro.
+      backgroundColor: Colors.black,
+      body: MouseRegion(
+        onHover: (_) => _poke(),
+        child: GestureDetector(
+          onTap: () {
+            setState(() => _controlsVisible = !_controlsVisible);
+            if (_controlsVisible) _scheduleHide();
+          },
+          onDoubleTap: () => _player.playOrPause(),
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              Video(controller: _controller, controls: NoVideoControls),
+              if (_buffering && _error == null)
+                Center(child: CircularProgressIndicator(color: accent)),
+              if (_error != null) _errorBox(),
+              AnimatedOpacity(
+                opacity: _controlsVisible ? 1 : 0,
+                duration: const Duration(milliseconds: 250),
+                child: IgnorePointer(
+                  ignoring: !_controlsVisible,
+                  child: Column(
+                    children: [
+                      _topBar(accent),
+                      const Spacer(),
+                      _bottomBar(accent),
+                    ],
+                  ),
+                ),
+              ),
+              if (_activeSegment != null || _showGenericSkip) _skipButton(),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _errorBox() {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.error_outline, color: Colors.white70, size: 40),
+            const SizedBox(height: 12),
+            const Text(
+              'Não consegui tocar esta fonte.',
+              style: TextStyle(color: Colors.white, fontSize: 15),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              _error ?? '',
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: Colors.white54, fontSize: 11),
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
+            ),
+            const SizedBox(height: 16),
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('Voltar e escolher outra fonte'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Topo: sombra/gradiente só atrás do título, pra contraste.
+  Widget _topBar(Color accent) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(8, 8, 16, 24),
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Colors.black87, Colors.transparent],
+        ),
+      ),
+      child: Row(
+        children: [
+          IconButton(
+            icon: const Icon(Icons.arrow_back, color: Colors.white, size: 20),
+            tooltip: 'Voltar',
+            onPressed: () => Navigator.of(context).pop(),
+          ),
+          Expanded(
+            child: Text(
+              _title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 14,
+                fontWeight: FontWeight.w600,
+                shadows: [Shadow(blurRadius: 6, color: Colors.black)],
+              ),
+            ),
+          ),
+          Text(
+            widget.source.addonName,
+            style: const TextStyle(color: Colors.white54, fontSize: 11),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Botão flutuante translúcido de pular abertura/encerramento,
+  /// à direita, acima da linha do tempo, sem faixa de fundo própria.
+  Widget _skipButton() {
+    final segment = _activeSegment;
+    return Positioned(
+      right: 16,
+      bottom: 96,
+      child: FilledButton.icon(
+        style: FilledButton.styleFrom(
+          backgroundColor: const Color(0xB32A2A2A),
+          foregroundColor: Colors.white,
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+          textStyle: const TextStyle(fontSize: 12),
+        ),
+        icon: const Icon(Icons.skip_next, size: 16),
+        label: Text(
+          segment?.isEnding == true
+              ? 'Pular encerramento'
+              : 'Pular abertura',
+        ),
+        onPressed: () {
+          if (segment != null) {
+            _player.seek(segment.end);
+          } else {
+            _player.seek(_position + const Duration(seconds: 90));
+          }
+          _poke();
+        },
+      ),
+    );
+  }
+
+  /// Rodapé fino: botões numa linha ACIMA da timeline (esquerda/direita
+  /// do controle não conflita com buscar), timeline na própria linha
+  /// embaixo com tempo atual e restante.
+  Widget _bottomBar(Color accent) {
+    final total = _duration.inMilliseconds.toDouble();
+    final pos = _seeking
+        ? _seekValue
+        : _position.inMilliseconds
+            .toDouble()
+            .clamp(0.0, total == 0 ? 1.0 : total);
+    final remaining = _duration - _position;
+    return Container(
+      color: const Color(0xCC0A0A0A),
+      padding: const EdgeInsets.fromLTRB(8, 2, 8, 6),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              _smallButton(
+                _playing ? Icons.pause : Icons.play_arrow,
+                _playing ? 'Pausar' : 'Tocar',
+                () => _player.playOrPause(),
+              ),
+              _smallButton(Icons.replay_10, 'Voltar 10s', () {
+                final target = _position - const Duration(seconds: 10);
+                _player.seek(target < Duration.zero ? Duration.zero : target);
+              }),
+              _smallButton(Icons.forward_10, 'Avançar 10s', () {
+                _player.seek(_position + const Duration(seconds: 10));
+              }),
+              const Spacer(),
+              if (_tracks.audio.length > 1)
+                _smallButton(
+                  Icons.audiotrack_outlined,
+                  'Áudio',
+                  () => _trackMenu(audio: true),
+                ),
+              if (_tracks.subtitle.isNotEmpty)
+                _smallButton(
+                  Icons.subtitles_outlined,
+                  'Legendas',
+                  () => _trackMenu(audio: false),
+                ),
+              Icon(
+                _volume == 0 ? Icons.volume_off : Icons.volume_up,
+                color: Colors.white70,
+                size: 18,
+              ),
+              SizedBox(
+                width: 90,
+                child: SliderTheme(
+                  data: SliderTheme.of(context).copyWith(
+                    trackHeight: 2,
+                    thumbShape: const RoundSliderThumbShape(
+                      enabledThumbRadius: 6,
+                    ),
+                    activeTrackColor: accent,
+                    inactiveTrackColor: Colors.white24,
+                    thumbColor: accent,
+                  ),
+                  child: Slider(
+                    value: _volume.clamp(0.0, 100.0),
+                    max: 100,
+                    onChanged: (v) => _player.setVolume(v),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          Row(
+            children: [
+              Text(
+                _fmt(_seeking
+                    ? Duration(milliseconds: _seekValue.round())
+                    : _position),
+                style: const TextStyle(color: Colors.white70, fontSize: 11),
+              ),
+              Expanded(child: _timeline(accent, total, pos)),
+              Text(
+                '-${_fmt(remaining < Duration.zero ? Duration.zero : remaining)}',
+                style: const TextStyle(color: Colors.white70, fontSize: 11),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _smallButton(IconData icon, String tooltip, VoidCallback onPressed) {
+    return IconButton(
+      icon: Icon(icon, color: Colors.white, size: 20),
+      tooltip: tooltip,
+      visualDensity: VisualDensity.compact,
+      onPressed: () {
+        onPressed();
+        _poke();
+      },
+    );
+  }
+
+  /// Timeline fina com buffer e marcas de abertura/encerramento.
+  Widget _timeline(Color accent, double total, double pos) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = constraints.maxWidth;
+        double x(Duration d) =>
+            total == 0 ? 0 : width * (d.inMilliseconds / total);
+        return Stack(
+          alignment: Alignment.center,
+          children: [
+            // Buffer
+            Positioned(
+              left: 24,
+              right: 24,
+              child: LinearProgressIndicator(
+                value: total == 0 ? 0 : _buffer.inMilliseconds / total,
+                minHeight: 2,
+                backgroundColor: Colors.white12,
+                valueColor: const AlwaysStoppedAnimation(Colors.white24),
+              ),
+            ),
+            // Marcas de abertura/encerramento
+            for (final s in _segments)
+              Positioned(
+                left: 24 + x(s.start) * ((width - 48) / width),
+                width: (x(s.end) - x(s.start)) * ((width - 48) / width),
+                child: Container(height: 4, color: accent.withValues(alpha: .55)),
+              ),
+            SliderTheme(
+              data: SliderTheme.of(context).copyWith(
+                trackHeight: 2,
+                thumbShape: const RoundSliderThumbShape(
+                  enabledThumbRadius: 6,
+                ),
+                activeTrackColor: accent,
+                inactiveTrackColor: Colors.transparent,
+                thumbColor: accent,
+                overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
+              ),
+              child: Slider(
+                value: pos.clamp(0.0, total == 0 ? 1.0 : total),
+                max: total == 0 ? 1 : total,
+                onChangeStart: (v) => setState(() {
+                  _seeking = true;
+                  _seekValue = v;
+                }),
+                onChanged: (v) => setState(() => _seekValue = v),
+                onChangeEnd: (v) {
+                  setState(() => _seeking = false);
+                  _player.seek(Duration(milliseconds: v.round()));
+                  _poke();
+                },
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Future<void> _trackMenu({required bool audio}) async {
+    final tracks = audio ? _tracks.audio : _tracks.subtitle;
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: const Color(0xFF141414),
+      builder: (context) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            ListTile(
+              title: Text(
+                audio ? 'Faixa de áudio' : 'Legendas',
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            if (!audio)
+              ListTile(
+                leading: const Icon(Icons.subtitles_off_outlined,
+                    color: Colors.white70),
+                title: const Text('Desligadas',
+                    style: TextStyle(color: Colors.white)),
+                onTap: () {
+                  _player.setSubtitleTrack(SubtitleTrack.no());
+                  Navigator.of(context).pop();
+                },
+              ),
+            for (final t in tracks)
+              ListTile(
+                leading: Icon(
+                  audio ? Icons.audiotrack_outlined : Icons.subtitles_outlined,
+                  color: Colors.white70,
+                ),
+                title: Text(
+                  _trackLabel(t.title, t.language, t.id),
+                  style: const TextStyle(color: Colors.white),
+                ),
+                onTap: () {
+                  if (audio) {
+                    _player.setAudioTrack(t as AudioTrack);
+                  } else {
+                    _player.setSubtitleTrack(t as SubtitleTrack);
+                  }
+                  Navigator.of(context).pop();
+                },
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  String _trackLabel(String? title, String? language, String id) {
+    final parts = [
+      if (title != null && title.isNotEmpty) title,
+      if (language != null && language.isNotEmpty) language.toUpperCase(),
+    ];
+    return parts.isEmpty ? 'Faixa $id' : parts.join(' · ');
+  }
+}

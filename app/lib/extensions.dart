@@ -80,6 +80,7 @@ class AddonManifest {
     this.resources = const [],
     this.catalogs = const [],
     this.idPrefixes = const [],
+    this.configurable = false,
   });
 
   final String id;
@@ -91,6 +92,9 @@ class AddonManifest {
   final List<AddonResource> resources;
   final List<AddonCatalog> catalogs;
   final List<String> idPrefixes;
+
+  /// behaviorHints.configurable: tem página /configure própria.
+  final bool configurable;
 
   factory AddonManifest.fromJson(Map<String, dynamic> j) {
     final id = j['id']?.toString() ?? '';
@@ -117,6 +121,8 @@ class AddonManifest {
       idPrefixes: ((j['idPrefixes'] as List?) ?? const [])
           .map((e) => '$e')
           .toList(),
+      configurable:
+          (j['behaviorHints'] as Map?)?['configurable'] == true,
     );
   }
 
@@ -130,6 +136,7 @@ class AddonManifest {
     'resources': resources.map((r) => r.toJson()).toList(),
     'catalogs': catalogs.map((c) => c.toJson()).toList(),
     'idPrefixes': idPrefixes,
+    if (configurable) 'behaviorHints': {'configurable': true},
   };
 
   /// A extensão atende esse recurso/tipo/id? Manifest antigo pode só
@@ -166,6 +173,9 @@ class InstalledAddon {
 
   String get baseUrl =>
       manifestUrl.substring(0, manifestUrl.length - 'manifest.json'.length);
+
+  /// Página de configuração da extensão (quando configurável).
+  String get configureUrl => '${baseUrl}configure';
 
   Map<String, dynamic> toJson() => {
     'manifestUrl': manifestUrl,
@@ -272,7 +282,7 @@ class StremioClient {
   StremioClient([http.Client? client]) : _client = client ?? http.Client();
   final http.Client _client;
 
-  static const _timeout = Duration(seconds: 20);
+  static const _timeout = Duration(seconds: 12);
 
   /// Aceita o que o usuário colar: com/sem https, stremio://,
   /// com/sem /manifest.json no fim.
@@ -293,7 +303,7 @@ class StremioClient {
 
   Future<Map<String, dynamic>> _getJson(String url) async {
     final res = await _client
-        .get(Uri.parse(url), headers: {'User-Agent': 'PotePlay/0.0.10'})
+        .get(Uri.parse(url), headers: {'User-Agent': 'PotePlay/0.0.12'})
         .timeout(_timeout);
     if (res.statusCode != 200) {
       throw Exception('Extensão respondeu ${res.statusCode} em $url');
@@ -411,6 +421,28 @@ List<String> streamIdCandidates(MediaItem item, [EpisodeItem? episode]) {
   return ids;
 }
 
+/// Como perguntar às extensões: uma por vez (padrão, respeita a
+/// hierarquia) ou todas ao mesmo tempo. Nos dois modos o resultado
+/// aparece assim que chega.
+enum SourceSearchMode { sequential, simultaneous }
+
+/// Um lote de resultado: o que uma extensão respondeu, com o
+/// progresso da busca (quantas já responderam de quantas).
+class SourceBatch {
+  const SourceBatch({
+    required this.addon,
+    required this.sources,
+    required this.done,
+    required this.total,
+    this.error,
+  });
+  final InstalledAddon addon;
+  final List<StreamSource> sources;
+  final int done;
+  final int total;
+  final String? error;
+}
+
 /// Resultado da busca de fontes num título/episódio.
 class SourcesResult {
   const SourcesResult({required this.sources, required this.errors});
@@ -456,21 +488,66 @@ class AddonStore extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<InstalledAddon> install(String rawUrl) async {
+  /// Busca o manifest sem instalar, pra reconhecer se já existe
+  /// (mesmo endereço ou mesmo id) e perguntar antes de atualizar.
+  Future<({String url, AddonManifest manifest, InstalledAddon? existing})>
+  prepareInstall(String rawUrl) async {
     final url = StremioClient.normalizeManifestUrl(rawUrl);
     final manifest = await client.fetchManifest(url);
+    InstalledAddon? existing;
+    for (final a in addons) {
+      if (a.manifestUrl == url || a.manifest.id == manifest.id) {
+        existing = a;
+        break;
+      }
+    }
+    return (url: url, manifest: manifest, existing: existing);
+  }
+
+  /// Instala ou atualiza no lugar (mantém posição na hierarquia e
+  /// ligada/desligada — configurações da extensão ficam nela mesma,
+  /// na página /configure; aqui nada se perde).
+  Future<({InstalledAddon addon, bool updated})> installPrepared(
+    String url,
+    AddonManifest manifest,
+  ) async {
     final existing = addons.indexWhere(
       (a) => a.manifestUrl == url || a.manifest.id == manifest.id,
     );
-    final addon = InstalledAddon(manifestUrl: url, manifest: manifest);
     if (existing >= 0) {
-      addon.enabled = addons[existing].enabled;
+      final addon = InstalledAddon(manifestUrl: url, manifest: manifest)
+        ..enabled = addons[existing].enabled;
       addons[existing] = addon;
-    } else {
-      addons.add(addon);
+      await _save();
+      return (addon: addon, updated: true);
     }
+    final addon = InstalledAddon(manifestUrl: url, manifest: manifest);
+    addons.add(addon);
     await _save();
-    return addon;
+    return (addon: addon, updated: false);
+  }
+
+  Future<InstalledAddon> install(String rawUrl) async {
+    final prepared = await prepareInstall(rawUrl);
+    return (await installPrepared(prepared.url, prepared.manifest)).addon;
+  }
+
+  /// Hierarquia = prioridade: sobe/desce na lista (Assistir
+  /// automático e busca sequencial respeitam essa ordem).
+  Future<void> move(InstalledAddon addon, int delta) async {
+    final i = addons.indexOf(addon);
+    final j = i + delta;
+    if (i < 0 || j < 0 || j >= addons.length) return;
+    addons.removeAt(i);
+    addons.insert(j, addon);
+    await _save();
+  }
+
+  Future<void> reorder(int oldIndex, int newIndex) async {
+    if (newIndex > oldIndex) newIndex--;
+    final addon = addons.removeAt(oldIndex);
+    addons.insert(newIndex, addon);
+    await _save();
   }
 
   Future<void> remove(InstalledAddon addon) async {
@@ -488,15 +565,80 @@ class AddonStore extends ChangeNotifier {
     await _save();
   }
 
-  /// Pergunta as fontes a todas as extensões ligadas, em paralelo.
-  /// Cada uma tenta os IDs candidatos em ordem até responder com algo.
+  /// Pergunta as fontes às extensões ligadas, entregando cada
+  /// resposta assim que chega (nunca espera todas pra mostrar).
+  /// Sequencial (padrão): uma por vez, na ordem da hierarquia.
+  /// Simultânea: todas ao mesmo tempo, na ordem que responderem.
+  Stream<SourceBatch> fetchSourcesStream(
+    MediaItem item, [
+    EpisodeItem? episode,
+    SourceSearchMode mode = SourceSearchMode.sequential,
+  ]) async* {
+    final type = stremioType(item);
+    final candidates = streamIdCandidates(item, episode);
+    final targets = enabled
+        .where(
+          (a) => candidates.any(
+            (id) => a.manifest.supports('stream', type, id),
+          ),
+        )
+        .toList();
+    var done = 0;
+
+    Future<SourceBatch> ask(InstalledAddon addon) async {
+      final usable = candidates
+          .where((id) => addon.manifest.supports('stream', type, id))
+          .toList();
+      Object? lastError;
+      for (final id in usable) {
+        try {
+          final found = await client.streams(addon, type, id);
+          if (found.isNotEmpty) {
+            return SourceBatch(
+              addon: addon,
+              sources: found,
+              done: ++done,
+              total: targets.length,
+            );
+          }
+        } catch (e) {
+          lastError = e;
+        }
+      }
+      return SourceBatch(
+        addon: addon,
+        sources: const [],
+        done: ++done,
+        total: targets.length,
+        error: lastError?.toString(),
+      );
+    }
+
+    if (mode == SourceSearchMode.sequential) {
+      for (final addon in targets) {
+        yield await ask(addon);
+      }
+    } else {
+      // Todas ao mesmo tempo; cada lote sai quando a sua chega.
+      final pending = targets.map(ask).toList();
+      while (pending.isNotEmpty) {
+        final batch = await Future.any(
+          pending.map((f) => f.then((b) => (future: f, batch: b))),
+        );
+        pending.remove(batch.future);
+        yield batch.batch;
+      }
+    }
+  }
+
+  /// Versão coletada (Assistir automático): espera todas, mas as
+  /// fontes voltam ordenadas pela hierarquia das extensões.
   Future<SourcesResult> fetchSources(
     MediaItem item, [
     EpisodeItem? episode,
+    SourceSearchMode mode = SourceSearchMode.sequential,
   ]) async {
-    final type = stremioType(item);
-    final candidates = streamIdCandidates(item, episode);
-    if (candidates.isEmpty) {
+    if (streamIdCandidates(item, episode).isEmpty) {
       return const SourcesResult(
         sources: [],
         errors: {
@@ -506,31 +648,17 @@ class AddonStore extends ChangeNotifier {
         },
       );
     }
+    final byAddon = <String, List<StreamSource>>{};
     final errors = <String, String>{};
-    final perAddon = await Future.wait([
-      for (final addon in enabled)
-        () async {
-          final usable = candidates
-              .where((id) => addon.manifest.supports('stream', type, id))
-              .toList();
-          if (usable.isEmpty) return const <StreamSource>[];
-          Object? lastError;
-          for (final id in usable) {
-            try {
-              final found = await client.streams(addon, type, id);
-              if (found.isNotEmpty) return found;
-            } catch (e) {
-              lastError = e;
-            }
-          }
-          if (lastError != null) {
-            errors[addon.manifest.name] = '$lastError';
-          }
-          return const <StreamSource>[];
-        }(),
-    ]);
+    await for (final batch in fetchSourcesStream(item, episode, mode)) {
+      byAddon[batch.addon.manifest.id] = batch.sources;
+      if (batch.error != null) errors[batch.addon.manifest.name] = batch.error!;
+    }
     return SourcesResult(
-      sources: [for (final list in perAddon) ...list],
+      sources: [
+        for (final addon in enabled)
+          ...?byAddon[addon.manifest.id],
+      ],
       errors: errors,
     );
   }

@@ -3,6 +3,8 @@ import 'dart:ui';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'extensions.dart';
+
 /// Estilo de interface: vidro (blur leve, pegada macOS/iOS) ou Material 3.
 enum UiStyle { glass, material }
 
@@ -85,6 +87,9 @@ class AppSettings extends ChangeNotifier {
   double uiScale = 1.0; // escala da interface
   LayoutMode layout = LayoutMode.auto;
 
+  /// Busca de fontes: uma por vez (padrão) ou simultânea.
+  SourceSearchMode sourceMode = SourceSearchMode.sequential;
+
   Palette get palette =>
       palettes.firstWhere((p) => p.id == paletteId, orElse: () => palettes[0]);
 
@@ -100,6 +105,7 @@ class AppSettings extends ChangeNotifier {
     fontScale = 1.0;
     uiScale = 1.0;
     layout = LayoutMode.auto;
+    sourceMode = SourceSearchMode.sequential;
     await load();
   }
 
@@ -117,6 +123,9 @@ class AppSettings extends ChangeNotifier {
     paletteId = p.getString('${keyPrefix}palette') ?? 'verde';
     fontScale = p.getDouble('${keyPrefix}font_scale') ?? 1.0;
     uiScale = p.getDouble('${keyPrefix}ui_scale') ?? 1.0;
+    sourceMode = p.getString('${keyPrefix}source_mode') == 'simultaneous'
+        ? SourceSearchMode.simultaneous
+        : SourceSearchMode.sequential;
     layout = switch (p.getString('${keyPrefix}layout_mode')) {
       'pc' => LayoutMode.pc,
       'phone' => LayoutMode.phone,
@@ -170,6 +179,12 @@ class AppSettings extends ChangeNotifier {
   void setUiScale(double v) {
     uiScale = v;
     _save('ui_scale', v);
+    notifyListeners();
+  }
+
+  void setSourceMode(SourceSearchMode v) {
+    sourceMode = v;
+    _save('source_mode', v.name);
     notifyListeners();
   }
 

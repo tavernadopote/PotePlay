@@ -1,9 +1,14 @@
+import 'dart:async';
+import 'dart:io' show Platform, Process;
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:media_kit/media_kit.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'auth.dart';
 import 'extensions.dart';
+import 'player.dart';
 import 'profiles.dart';
 import 'settings.dart';
 import 'simkl.dart';
@@ -38,6 +43,17 @@ final shellTabNotifier = ValueNotifier<int>(0);
 
 /// Pedido de foco no campo de busca.
 final searchFocusTick = ValueNotifier<int>(0);
+
+/// Abre uma página no navegador do sistema (ex.: /configure de
+/// uma extensão).
+Future<void> openExternalUrl(String url) async {
+  if (Platform.isLinux || Platform.isMacOS) {
+    await Process.start(Platform.isLinux ? 'xdg-open' : 'open', [url]);
+  } else {
+    await const MethodChannel('poteplay/auth')
+        .invokeMethod('openUrl', url);
+  }
+}
 
 void goToSearch() {
   shellTabNotifier.value = 1;
@@ -78,6 +94,7 @@ Future<void> switchProfile(String id) async {
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  MediaKit.ensureInitialized();
   // Leveza extrema: cache de imagens pequeno (TV alvo: 1 GB de RAM).
   PaintingBinding.instance.imageCache
     ..maximumSize = 100
@@ -2292,11 +2309,36 @@ class _SettingsPageState extends State<SettingsPage> {
                   ),
                 ),
               ),
+              const SizedBox(height: 8),
+              const Text(
+                'Busca de fontes: uma por vez respeita a hierarquia '
+                'das extensões; simultânea pergunta a todas ao mesmo '
+                'tempo. Nos dois modos, o resultado aparece assim '
+                'que chega.',
+              ),
+              const SizedBox(height: 8),
+              SegmentedButton<SourceSearchMode>(
+                segments: const [
+                  ButtonSegment(
+                    value: SourceSearchMode.sequential,
+                    icon: Icon(Icons.format_list_numbered),
+                    label: Text('Uma por vez'),
+                  ),
+                  ButtonSegment(
+                    value: SourceSearchMode.simultaneous,
+                    icon: Icon(Icons.bolt_outlined),
+                    label: Text('Simultânea'),
+                  ),
+                ],
+                selected: {appSettings.sourceMode},
+                onSelectionChanged: (v) =>
+                    appSettings.setSourceMode(v.first),
+              ),
             ]),
             _section(Icons.info_outlined, 'Sobre', [
               const Text(
-                'PotePlay 0.0.10 (beta) — da Taverna do Pote. Catálogo pelo Simkl; '
-                'player vem depois. Feito para ser leve: '
+                'PotePlay 0.0.12 (beta) — da Taverna do Pote. Catálogo pelo Simkl, '
+                'player libmpv. Feito para ser leve: '
                 'pôsteres pequenos, cache limitado e blur opcional, '
                 'pensando numa TV com 1 GB de RAM.',
               ),
@@ -2543,13 +2585,21 @@ class _DetailPageState extends State<DetailPage> {
       final result = await addonStore.fetchSources(
         _item,
         episode ?? _targetEpisode,
+        appSettings.sourceMode,
       );
       if (!mounted) return;
       if (result.sources.isEmpty) {
         _snack('Nenhuma fonte encontrada nas extensões instaladas.');
         await showSourcesSheet(context, _item, episode ?? _targetEpisode);
       } else {
-        await showSourceData(context, result.sources.first);
+        final http = result.sources.where((s) => !s.isP2p).toList();
+        if (http.isEmpty) {
+          _snack('Só fontes P2P por ora — torrent entra numa etapa própria.');
+          await showSourcesSheet(context, _item, episode ?? _targetEpisode);
+        } else {
+          await openPlayer(context, _item, http.first,
+              episode ?? _targetEpisode);
+        }
       }
     } finally {
       if (mounted) setState(() => _busyPlay = false);
@@ -3171,11 +3221,48 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
       _error = null;
     });
     try {
-      final addon = await addonStore.install(url);
+      final prepared = await addonStore.prepareInstall(url);
+      if (!mounted) return;
+      if (prepared.existing != null) {
+        final update = await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('Extensão já instalada'),
+            content: Text(
+              '${prepared.manifest.name} já está instalada'
+              '${prepared.existing!.manifest.version != null ? ' (v${prepared.existing!.manifest.version})' : ''}. '
+              'Quer atualizar para '
+              '${prepared.manifest.version != null ? 'v${prepared.manifest.version}' : 'a versão do endereço'}, '
+              'mantendo a posição na hierarquia e as configurações?',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(false),
+                child: const Text('Cancelar'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.of(context).pop(true),
+                child: const Text('Atualizar'),
+              ),
+            ],
+          ),
+        );
+        if (update != true) return;
+      }
+      final result = await addonStore.installPrepared(
+        prepared.url,
+        prepared.manifest,
+      );
       _controller.clear();
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Extensão ${addon.manifest.name} instalada.')),
+          SnackBar(
+            content: Text(
+              result.updated
+                  ? 'Extensão ${result.addon.manifest.name} atualizada.'
+                  : 'Extensão ${result.addon.manifest.name} instalada.',
+            ),
+          ),
         );
       }
     } catch (e) {
@@ -3236,6 +3323,25 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
                 style: const TextStyle(color: Colors.redAccent, fontSize: 12),
               ),
             ],
+            if (addonStore.addons.any((a) => a.manifest.catalogs.isNotEmpty)) ...[
+              const SizedBox(height: 16),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: FilledButton.icon(
+                  onPressed: () => Navigator.of(context).push(
+                    fadeSlideRoute(builder: (_) => const AddonStorePage()),
+                  ),
+                  icon: const Icon(Icons.storefront_outlined, size: 18),
+                  label: const Text('Loja'),
+                ),
+              ),
+              const SizedBox(height: 4),
+              const Text(
+                'Catálogo das extensões de loja que você instalou — '
+                'o PotePlay continua sem loja embutida.',
+                style: TextStyle(fontSize: 11, color: Colors.white54),
+              ),
+            ],
             const SizedBox(height: 20),
             if (addonStore.addons.isEmpty)
               const Card(
@@ -3258,6 +3364,13 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
                     children: [
                       Row(
                         children: [
+                          Text(
+                            '${addonStore.addons.indexOf(addon) + 1}. ',
+                            style: const TextStyle(
+                              fontSize: 13,
+                              color: Colors.white54,
+                            ),
+                          ),
                           Expanded(
                             child: Text(
                               addon.manifest.name,
@@ -3266,6 +3379,22 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
                                 fontWeight: FontWeight.w600,
                               ),
                             ),
+                          ),
+                          IconButton(
+                            icon: const Icon(Icons.arrow_upward, size: 16),
+                            tooltip: 'Subir na prioridade',
+                            visualDensity: VisualDensity.compact,
+                            onPressed: addonStore.addons.first == addon
+                                ? null
+                                : () => addonStore.move(addon, -1),
+                          ),
+                          IconButton(
+                            icon: const Icon(Icons.arrow_downward, size: 16),
+                            tooltip: 'Descer na prioridade',
+                            visualDensity: VisualDensity.compact,
+                            onPressed: addonStore.addons.last == addon
+                                ? null
+                                : () => addonStore.move(addon, 1),
                           ),
                           Switch(
                             value: addon.enabled,
@@ -3300,6 +3429,13 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
                       const SizedBox(height: 4),
                       Row(
                         children: [
+                          if (addon.manifest.configurable)
+                            TextButton.icon(
+                              onPressed: () =>
+                                  openExternalUrl(addon.configureUrl),
+                              icon: const Icon(Icons.tune_outlined, size: 16),
+                              label: const Text('Configurar'),
+                            ),
                           TextButton.icon(
                             onPressed: () async {
                               try {
@@ -3333,6 +3469,191 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
   }
 }
 
+
+/// Loja: lista os addons dos catálogos das extensões de loja que o
+/// usuário instalou. O PotePlay não tem loja embutida — sem uma
+/// extensão de catálogo instalada, esta tela nem aparece.
+class AddonStorePage extends StatefulWidget {
+  const AddonStorePage({super.key});
+  @override
+  State<AddonStorePage> createState() => _AddonStorePageState();
+}
+
+class _AddonStorePageState extends State<AddonStorePage> {
+  final List<Map<String, dynamic>> _metas = [];
+  bool _loading = true;
+  String? _error;
+  final Set<String> _busy = {};
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final errors = <String>[];
+    for (final addon in addonStore.addons) {
+      for (final catalog in addon.manifest.catalogs) {
+        try {
+          final metas = await addonStore.client.catalog(
+            addon,
+            catalog.type,
+            catalog.id,
+          );
+          if (mounted) setState(() => _metas.addAll(metas));
+        } catch (e) {
+          errors.add('${addon.manifest.name}: $e');
+        }
+      }
+    }
+    if (mounted) {
+      setState(() {
+        _loading = false;
+        if (_metas.isEmpty && errors.isNotEmpty) _error = errors.join('\n');
+      });
+    }
+  }
+
+  /// Endereço do manifest dentro de um item do catálogo, nos
+  /// campos que as lojas do protocolo usam.
+  String? _manifestUrlOf(Map<String, dynamic> meta) {
+    final hints = (meta['behaviorHints'] as Map?)?.cast<String, dynamic>();
+    for (final v in [
+      meta['manifestUrl'],
+      meta['transportUrl'],
+      hints?['manifestUrl'],
+      hints?['transportUrl'],
+      meta['url'],
+    ]) {
+      if (v is String && v.contains('manifest')) return v;
+    }
+    return null;
+  }
+
+  Future<void> _install(Map<String, dynamic> meta) async {
+    final url = _manifestUrlOf(meta);
+    if (url == null) return;
+    setState(() => _busy.add(url));
+    try {
+      final prepared = await addonStore.prepareInstall(url);
+      if (!mounted) return;
+      if (prepared.existing != null) {
+        final update = await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('Extensão já instalada'),
+            content: Text(
+              '${prepared.manifest.name} já está instalada. '
+              'Atualizar mantendo posição e configurações?',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(false),
+                child: const Text('Cancelar'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.of(context).pop(true),
+                child: const Text('Atualizar'),
+              ),
+            ],
+          ),
+        );
+        if (update != true) return;
+      }
+      final result = await addonStore.installPrepared(
+        prepared.url,
+        prepared.manifest,
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              result.updated
+                  ? '${result.addon.manifest.name} atualizada.'
+                  : '${result.addon.manifest.name} instalada.',
+            ),
+          ),
+        );
+        setState(() {});
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(e.toString())));
+      }
+    } finally {
+      if (mounted) setState(() => _busy.remove(url));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Loja')),
+      body: _loading && _metas.isEmpty
+          ? const Center(child: CircularProgressIndicator())
+          : _error != null
+          ? Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Text(_error!, textAlign: TextAlign.center),
+              ),
+            )
+          : ListView.separated(
+              padding: const EdgeInsets.all(16),
+              itemCount: _metas.length,
+              separatorBuilder: (_, _) => const Divider(height: 1),
+              itemBuilder: (context, i) {
+                final meta = _metas[i];
+                final url = _manifestUrlOf(meta);
+                final installed =
+                    url != null &&
+                    addonStore.addons.any(
+                      (a) =>
+                          a.manifestUrl ==
+                              StremioClient.normalizeManifestUrl(url) ||
+                          a.manifest.id == meta['id'],
+                    );
+                final poster = meta['poster']?.toString();
+                return ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: poster == null
+                      ? const Icon(Icons.extension_outlined)
+                      : ClipRRect(
+                          borderRadius: BorderRadius.circular(6),
+                          child: Image.network(
+                            poster,
+                            width: 40,
+                            height: 40,
+                            cacheWidth: 80,
+                            errorBuilder: (_, _, _) =>
+                                const Icon(Icons.extension_outlined),
+                          ),
+                        ),
+                  title: Text('${meta['name'] ?? 'Extensão'}'),
+                  subtitle: Text(
+                    '${meta['description'] ?? ''}',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 11),
+                  ),
+                  trailing: url == null
+                      ? null
+                      : FilledButton.tonal(
+                          onPressed: _busy.contains(url)
+                              ? null
+                              : () => _install(meta),
+                          child: Text(installed ? 'Atualizar' : 'Instalar'),
+                        ),
+                );
+              },
+            ),
+    );
+  }
+}
+
 /// Janela de fontes: pergunta às extensões instaladas e lista o que
 /// voltar, com filtro por extensão. Sem player ainda: tocar numa
 /// fonte mostra os dados dela.
@@ -3358,9 +3679,14 @@ class _SourcesSheet extends StatefulWidget {
 }
 
 class _SourcesSheetState extends State<_SourcesSheet> {
-  SourcesResult? _result;
+  final List<StreamSource> _sources = [];
+  final Map<String, String> _errors = {};
+  final Map<String, String> _status = {}; // addonId -> buscando/ok/erro
   String? _filter; // addonId; null = todas
-  bool _loading = true;
+  bool _searching = true;
+  int _done = 0;
+  int _total = 0;
+  StreamSubscription<SourceBatch>? _sub;
 
   @override
   void initState() {
@@ -3368,14 +3694,40 @@ class _SourcesSheetState extends State<_SourcesSheet> {
     _load();
   }
 
-  Future<void> _load() async {
-    final result = await addonStore.fetchSources(widget.item, widget.episode);
-    if (mounted) {
-      setState(() {
-        _result = result;
-        _loading = false;
-      });
-    }
+  @override
+  void dispose() {
+    _sub?.cancel();
+    super.dispose();
+  }
+
+  /// Resultado aparece assim que chega e vai adicionando conforme
+  /// a busca traz mais — nunca espera terminar pra mostrar.
+  void _load() {
+    _sub = addonStore
+        .fetchSourcesStream(
+          widget.item,
+          widget.episode,
+          appSettings.sourceMode,
+        )
+        .listen(
+          (batch) {
+            if (!mounted) return;
+            setState(() {
+              _done = batch.done;
+              _total = batch.total;
+              _sources.addAll(batch.sources);
+              _status[batch.addon.manifest.id] = batch.error != null
+                  ? 'erro'
+                  : '${batch.sources.length} fonte(s)';
+              if (batch.error != null) {
+                _errors[batch.addon.manifest.name] = batch.error!;
+              }
+            });
+          },
+          onDone: () {
+            if (mounted) setState(() => _searching = false);
+          },
+        );
   }
 
   String get _title {
@@ -3386,8 +3738,7 @@ class _SourcesSheetState extends State<_SourcesSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final result = _result;
-    final sources = result?.sources ?? const <StreamSource>[];
+    final sources = _sources;
     final addonNames = <String, String>{
       for (final s in sources) s.addonId: s.addonName,
     };
@@ -3408,20 +3759,7 @@ class _SourcesSheetState extends State<_SourcesSheet> {
               overflow: TextOverflow.ellipsis,
             ),
             const SizedBox(height: 10),
-            if (_loading)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 28),
-                child: Center(
-                  child: Column(
-                    children: [
-                      CircularProgressIndicator(),
-                      SizedBox(height: 12),
-                      Text('Perguntando às extensões…'),
-                    ],
-                  ),
-                ),
-              )
-            else if (addonStore.enabled.isEmpty) ...[
+            if (addonStore.enabled.isEmpty) ...[
               const Text(
                 'Nenhuma extensão instalada. Instale uma para o '
                 'PotePlay ter de onde tirar as fontes.',
@@ -3438,6 +3776,53 @@ class _SourcesSheetState extends State<_SourcesSheet> {
                 label: const Text('Instalar extensão'),
               ),
             ] else ...[
+              if (_searching)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Row(
+                    children: [
+                      const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          _total == 0
+                              ? 'Perguntando às extensões…'
+                              : 'Buscando fontes… $_done de $_total '
+                                    'extensões responderam',
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                children: [
+                  for (final addon in addonStore.enabled)
+                    Chip(
+                      visualDensity: VisualDensity.compact,
+                      avatar: Icon(
+                        _status[addon.manifest.id] == null
+                            ? Icons.hourglass_empty
+                            : _status[addon.manifest.id] == 'erro'
+                            ? Icons.error_outline
+                            : Icons.check,
+                        size: 14,
+                      ),
+                      label: Text(
+                        '${addon.manifest.name}'
+                        '${_status[addon.manifest.id] != null ? ' · ${_status[addon.manifest.id]}' : ''}',
+                        style: const TextStyle(fontSize: 11),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 8),
               if (addonNames.length > 1)
                 SingleChildScrollView(
                   scrollDirection: Axis.horizontal,
@@ -3467,7 +3852,7 @@ class _SourcesSheetState extends State<_SourcesSheet> {
                   ),
                 ),
               const SizedBox(height: 8),
-              if (visible.isEmpty)
+              if (visible.isEmpty && !_searching)
                 const Padding(
                   padding: EdgeInsets.symmetric(vertical: 20),
                   child: Text(
@@ -3484,9 +3869,9 @@ class _SourcesSheetState extends State<_SourcesSheet> {
                         _sourceTile(context, visible[i]),
                   ),
                 ),
-              if (result != null && result.errors.isNotEmpty) ...[
+              if (_errors.isNotEmpty) ...[
                 const SizedBox(height: 10),
-                for (final e in result.errors.entries)
+                for (final e in _errors.entries)
                   Text(
                     '${e.key}: ${e.value}',
                     style: const TextStyle(
@@ -3529,13 +3914,51 @@ class _SourcesSheetState extends State<_SourcesSheet> {
           ].join(' · '),
           style: const TextStyle(fontSize: 11),
         ),
-        onTap: () => showSourceData(context, s),
+        onTap: () {
+          if (s.isP2p) {
+            showSourceData(context, s);
+          } else {
+            Navigator.of(context).pop();
+            openPlayer(context, widget.item, s, widget.episode);
+          }
+        },
       ),
     );
   }
 }
 
-/// Sem player ainda: mostra os dados da fonte escolhida.
+/// Abre o player numa fonte HTTP. Ao passar de ~90%, marca
+/// assistido no Simkl se estiver logado.
+Future<void> openPlayer(
+  BuildContext context,
+  MediaItem item,
+  StreamSource source,
+  EpisodeItem? episode,
+) {
+  return Navigator.of(context).push(
+    fadeSlideRoute(
+      builder: (_) => PlayerPage(
+        item: item,
+        source: source,
+        episode: episode,
+        onWatched: () async {
+          if (!simklAuth.isLoggedIn) return;
+          try {
+            if (episode != null) {
+              await api.setEpisodeWatched(item, episode, true);
+            } else {
+              await api.setMovieWatched(item, true);
+            }
+          } catch (_) {
+            // Marcar assistido é best-effort; não interrompe o filme.
+          }
+        },
+      ),
+    ),
+  );
+}
+
+/// Fonte P2P: torrent é etapa própria; por ora mostra os dados.
 Future<void> showSourceData(BuildContext context, StreamSource s) {
   return showDialog<void>(
     context: context,
@@ -3559,8 +3982,8 @@ Future<void> showSourceData(BuildContext context, StreamSource s) {
             ),
             const SizedBox(height: 12),
             const Text(
-              'O player entra na próxima etapa; por ora, os dados '
-              'da fonte:',
+              'Fonte P2P (torrent) entra numa etapa própria; por '
+              'ora, os dados dela:',
               style: TextStyle(fontSize: 12),
             ),
             const SizedBox(height: 6),
