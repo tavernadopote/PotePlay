@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'auth.dart';
 import 'channels.dart';
 import 'extensions.dart';
+import 'languages.dart';
 import 'player.dart';
 import 'profiles.dart';
 import 'settings.dart';
@@ -2144,7 +2145,7 @@ class _SettingsPageState extends State<SettingsPage> {
       icon: Icons.info_outlined,
       title: 'Sobre',
       keywords: 'sobre versão licença gpl github codec libmpv diagnóstico',
-      summary: () => 'PotePlay 0.0.17 (beta)',
+      summary: () => 'PotePlay 0.0.18 (beta)',
       builder: _aboutContent,
     ),
   ];
@@ -2620,9 +2621,10 @@ class _SettingsPageState extends State<SettingsPage> {
         ),
         const SizedBox(height: 8),
         const Text(
-          'Placa de vídeo tira a decodificação do processador e '
-          'segura o FPS. Processador só se o vídeo der artefato '
-          'ou tela preta.',
+          'Placa de vídeo (recomendado) decodifica na GPU no modo '
+          'que fica fluido com o vídeo embutido. Placa (auto) tenta '
+          'o caminho direto e pode picotar. Processador só se o '
+          'vídeo der artefato ou tela preta.',
         ),
         const SizedBox(height: 16),
         const Text('Qualidade de reprodução'),
@@ -2724,29 +2726,32 @@ class _SettingsPageState extends State<SettingsPage> {
           'Idiomas preferidos',
           style: TextStyle(fontWeight: FontWeight.w600),
         ),
-        const SizedBox(height: 8),
-        const Text('Áudio'),
-        const SizedBox(height: 8),
-        SegmentedButton<String>(
-          segments: const [
-            ButtonSegment(value: 'pt,por,pob,eng', label: Text('Português')),
-            ButtonSegment(value: 'eng,pt,por,pob', label: Text('Inglês')),
-            ButtonSegment(value: 'jpn,eng,pt,por', label: Text('Japonês')),
-          ],
-          selected: {appSettings.audioLang},
-          onSelectionChanged: (v) => appSettings.setAudioLang(v.first),
+        const SizedBox(height: 4),
+        const Text(
+          'O player tenta o primário; se não houver essa faixa, '
+          'tenta o secundário. Sem nenhum marcado, usa a primeira.',
+          style: TextStyle(fontSize: 12),
         ),
-        const SizedBox(height: 12),
-        const Text('Legenda'),
         const SizedBox(height: 8),
-        SegmentedButton<String>(
-          segments: const [
-            ButtonSegment(value: 'pt,por,pob,eng', label: Text('Português')),
-            ButtonSegment(value: 'eng,pt,por,pob', label: Text('Inglês')),
-            ButtonSegment(value: 'jpn,eng,pt,por', label: Text('Japonês')),
-          ],
-          selected: {appSettings.subLang},
-          onSelectionChanged: (v) => appSettings.setSubLang(v.first),
+        _LanguageTile(
+          label: 'Áudio primário',
+          code: appSettings.audioPrimary,
+          onChanged: appSettings.setAudioPrimary,
+        ),
+        _LanguageTile(
+          label: 'Áudio secundário',
+          code: appSettings.audioSecondary,
+          onChanged: appSettings.setAudioSecondary,
+        ),
+        _LanguageTile(
+          label: 'Legenda primária',
+          code: appSettings.subPrimary,
+          onChanged: appSettings.setSubPrimary,
+        ),
+        _LanguageTile(
+          label: 'Legenda secundária',
+          code: appSettings.subSecondary,
+          onChanged: appSettings.setSubSecondary,
         ),
         const SizedBox(height: 20),
         const Text(
@@ -3058,55 +3063,9 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Widget _extensionsContent(BuildContext context) {
-    final hasStore = addonStore.addons.any(
-      (a) => a.manifest.catalogs.any(catalogIsAddonStore),
-    );
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        ListTile(
-          contentPadding: EdgeInsets.zero,
-          title: Text(
-            addonStore.addons.isEmpty
-                ? 'Nenhuma extensão instalada'
-                : '${addonStore.addons.length} extensão(ões), '
-                      '${addonStore.enabled.length} ligada(s)',
-          ),
-          subtitle: const Text(
-            'Fontes de vídeo vêm das extensões que você '
-            'instalar pelo endereço. Sem loja embutida.',
-          ),
-          trailing: FilledButton.tonal(
-            onPressed: () => Navigator.of(context)
-                .push(fadeSlideRoute(builder: (_) => const ExtensionsPage())),
-            child: const Text('Gerenciar'),
-          ),
-        ),
-        if (hasStore) ...[
-          const SizedBox(height: 12),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: FilledButton.icon(
-              onPressed: () => Navigator.of(context)
-                  .push(fadeSlideRoute(builder: (_) => const AddonStorePage())),
-              icon: const Icon(Icons.storefront_outlined, size: 18),
-              label: const Text('Loja'),
-            ),
-          ),
-          const SizedBox(height: 4),
-          const Text(
-            'Loja da extensão de addons que você instalou.',
-            style: TextStyle(fontSize: 11),
-          ),
-        ],
-        const SizedBox(height: 12),
-        const Text(
-          'Catálogos na tela inicial ficam em Configurações → '
-          'Tela inicial.',
-          style: TextStyle(fontSize: 11),
-        ),
-      ],
-    );
+    // Gerenciar direto aqui, sem camada de botão: a categoria já
+    // é a tela de extensões (lista, hierarquia, instalar, loja).
+    return const ExtensionsManager();
   }
 
   Widget _overviewContent(BuildContext context) {
@@ -3174,7 +3133,7 @@ class _SettingsPageState extends State<SettingsPage> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          'PotePlay 0.0.17 (beta) — da Taverna do Pote. Catálogo pelo Simkl, '
+          'PotePlay 0.0.18 (beta) — da Taverna do Pote. Catálogo pelo Simkl, '
           'player libmpv. Feito para ser leve: '
           'pôsteres pequenos, cache limitado e blur opcional, '
           'pensando numa TV com 1 GB de RAM.',
@@ -3502,60 +3461,91 @@ class _DetailPageState extends State<DetailPage> {
       LayoutMode.auto => MediaQuery.sizeOf(context).width >= 720,
     };
     final fanart = _item.fanartUrl;
+    final bg = Theme.of(context).scaffoldBackgroundColor;
+    // O fanart não morre no fim da AppBar (corte seco): ele segue como
+    // fundo atrás dos chips até perto dos botões Assistir/Fontes e some
+    // em degradê pra cor do fundo, claro ou escuro, antes da sinopse.
+    final bannerHeight = wide ? 360.0 : 260.0;
+    final fanartHeight = bannerHeight + (wide ? 190.0 : 175.0);
     return Scaffold(
-      body: CustomScrollView(
-        slivers: [
-          SliverAppBar(
-            backgroundColor: Colors.black,
-            expandedHeight: fanart == null ? null : (wide ? 360 : 260),
-            pinned: true,
-            title: fanart == null
-                ? Text(
-                    _item.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  )
-                : null,
-            flexibleSpace: fanart == null
-                ? null
-                : FlexibleSpaceBar(
-                    background: Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        Image.network(
-                          fanart,
-                          fit: BoxFit.cover,
-                          cacheWidth: 960,
-                          errorBuilder: (_, _, _) =>
-                              const ColoredBox(color: Color(0xFF161616)),
-                        ),
-                        DecoratedBox(
-                          decoration: BoxDecoration(
-                            gradient: LinearGradient(
-                              begin: Alignment.topCenter,
-                              end: Alignment.bottomCenter,
-                              colors: [
-                                Colors.black45,
-                                Colors.transparent,
-                                Theme.of(context).scaffoldBackgroundColor,
-                              ],
-                              stops: const [0, 0.45, 1],
-                            ),
-                          ),
-                        ),
-                        Positioned(
-                          left: 16,
-                          right: 16,
-                          bottom: 12,
-                          child: _posterTitle(context, wide, onBanner: true),
-                        ),
-                      ],
+      body: Stack(
+        children: [
+          if (fanart != null)
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              height: fanartHeight,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  Image.network(
+                    fanart,
+                    fit: BoxFit.cover,
+                    alignment: Alignment.topCenter,
+                    cacheWidth: 960,
+                    errorBuilder: (_, _, _) =>
+                        const ColoredBox(color: Color(0xFF161616)),
+                  ),
+                  DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [
+                          Colors.black45,
+                          Colors.transparent,
+                          Colors.transparent,
+                          bg.withValues(alpha: 0.55),
+                          bg,
+                        ],
+                        stops: const [0, 0.16, 0.58, 0.85, 1],
+                      ),
                     ),
                   ),
+                ],
+              ),
+            ),
+          CustomScrollView(
+            slivers: [
+              SliverAppBar(
+                backgroundColor: fanart == null ? null : Colors.transparent,
+                surfaceTintColor: Colors.transparent,
+                elevation: 0,
+                expandedHeight: fanart == null ? null : bannerHeight,
+                pinned: true,
+                title: fanart == null
+                    ? Text(
+                        _item.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      )
+                    : null,
+                flexibleSpace: fanart == null
+                    ? null
+                    : FlexibleSpaceBar(
+                        background: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            Positioned(
+                              left: 16,
+                              right: 16,
+                              bottom: 12,
+                              child: _posterTitle(
+                                context,
+                                wide,
+                                onBanner: true,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+              ),
+              SliverToBoxAdapter(child: _header(context, wide)),
+              if (_isSeries) ..._episodeSlivers(context),
+              const SliverToBoxAdapter(child: SizedBox(height: 32)),
+            ],
           ),
-          SliverToBoxAdapter(child: _header(context, wide)),
-          if (_isSeries) ..._episodeSlivers(context),
-          const SliverToBoxAdapter(child: SizedBox(height: 32)),
         ],
       ),
     );
@@ -3622,6 +3612,9 @@ class _DetailPageState extends State<DetailPage> {
                       ? Colors.white70
                       : Theme.of(context).colorScheme.onSurfaceVariant,
                   fontSize: 12,
+                  shadows: onBanner
+                      ? const [Shadow(blurRadius: 6, color: Colors.black)]
+                      : null,
                 ),
               ),
             ],
@@ -4075,26 +4068,142 @@ class _DetailPageState extends State<DetailPage> {
 }
 
 /// Extensões Stremio: instalar por endereço, listar, ligar/desligar,
-/// remover. Nenhuma vem embutida e não há loja — só o que o usuário
-/// colar aqui (decisão do projeto).
-class ExtensionsPage extends StatefulWidget {
-  const ExtensionsPage({super.key});
+/// hierarquia, configurar, remover e loja (só via extensão de loja
+/// que o usuário instalar). Nenhuma vem embutida (decisão do
+/// projeto). É uma Column sem Scaffold pra morar direto em
+/// Configurações → Extensões; [ExtensionsPage] é só a casca pra
+/// quem chega de fora das configurações (ex.: folha de Fontes).
+class ExtensionsManager extends StatefulWidget {
+  const ExtensionsManager({super.key});
   @override
-  State<ExtensionsPage> createState() => _ExtensionsPageState();
+  State<ExtensionsManager> createState() => _ExtensionsManagerState();
 }
 
-class _ExtensionsPageState extends State<ExtensionsPage> {
+/// Casca de página cheia do [ExtensionsManager].
+class ExtensionsPage extends StatelessWidget {
+  const ExtensionsPage({super.key});
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Extensões')),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: const [ExtensionsManager()],
+      ),
+    );
+  }
+}
+
+class _ExtensionsManagerState extends State<ExtensionsManager> {
   final _controller = TextEditingController();
   final _repoController = TextEditingController();
+  final _storeController = TextEditingController();
   bool _busy = false;
   bool _repoBusy = false;
+  bool _storeBusy = false;
+
+  /// Estado vazio da loja aberto (botão Loja sem loja instalada).
+  bool _showStoreEmpty = false;
   String? _error;
+
+  bool get _hasStore => addonStore.addons.any(
+    (a) => a.manifest.catalogs.any(catalogIsAddonStore),
+  );
 
   @override
   void dispose() {
     _controller.dispose();
     _repoController.dispose();
+    _storeController.dispose();
     super.dispose();
+  }
+
+  /// Adiciona a loja a partir do campo do estado vazio: aceita o
+  /// manifest de uma extensão de loja ou o endereço de um
+  /// repositório (aí a extensão de loja se instala da lista dele).
+  Future<void> _addStore() async {
+    final url = _storeController.text.trim();
+    if (url.isEmpty) return;
+    setState(() {
+      _storeBusy = true;
+      _error = null;
+    });
+    try {
+      // Primeiro tenta como manifest de extensão.
+      try {
+        final prepared = await addonStore.prepareInstall(url);
+        if (!mounted) return;
+        if (prepared.existing != null) {
+          final update = await showDialog<bool>(
+            context: context,
+            builder: (context) => AlertDialog(
+              title: const Text('Extensão já instalada'),
+              content: Text(
+                '${prepared.manifest.name} já está instalada. '
+                'Atualizar mantendo posição e configurações?',
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(context).pop(false),
+                  child: const Text('Cancelar'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.of(context).pop(true),
+                  child: const Text('Atualizar'),
+                ),
+              ],
+            ),
+          );
+          if (update != true) return;
+        }
+        final result = await addonStore.installPrepared(
+          prepared.url,
+          prepared.manifest,
+        );
+        _storeController.clear();
+        if (!mounted) return;
+        setState(() => _showStoreEmpty = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              result.updated
+                  ? '${result.addon.manifest.name} atualizada.'
+                  : '${result.addon.manifest.name} instalada.',
+            ),
+          ),
+        );
+        if (_hasStore) {
+          Navigator.of(context)
+              .push(fadeSlideRoute(builder: (_) => const AddonStorePage()));
+        }
+        return;
+      } catch (_) {
+        // Não era manifest: tenta como repositório abaixo.
+      }
+      final repo = await addonStore.addRepository(url);
+      _storeController.clear();
+      if (!mounted) return;
+      setState(() => _showStoreEmpty = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Repositório ${repo.name} adicionado: instale a extensão '
+            'de loja na lista de repositórios abaixo.',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (mounted) {
+        setState(
+          () => _error =
+              'Não consegui adicionar a loja desse endereço. Confira '
+              'se é o manifest de uma extensão de loja ou o endereço '
+              'de um repositório. ($e)',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _storeBusy = false);
+    }
   }
 
   Future<void> _addRepository() async {
@@ -4234,299 +4343,386 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('Extensões')),
-      body: ListenableBuilder(
-        listenable: addonStore,
-        builder: (context, _) => ListView(
-          padding: const EdgeInsets.all(16),
-          children: [
-            const Text(
-              'Cole o endereço de uma extensão (o manifest.json dela). '
-              'O PotePlay não traz nenhuma embutida nem tem loja: as '
-              'fontes de vídeo vêm só das extensões que você instalar.',
-            ),
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _controller,
-                    keyboardType: TextInputType.url,
-                    onSubmitted: (_) => _install(),
-                    decoration: const InputDecoration(
-                      labelText: 'Endereço da extensão',
-                      hintText: 'https://…/manifest.json',
-                      border: OutlineInputBorder(),
-                      isDense: true,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                FilledButton.icon(
-                  onPressed: _busy ? null : _install,
-                  icon: _busy
-                      ? const SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.add, size: 18),
-                  label: const Text('Instalar'),
-                ),
-              ],
-            ),
-            if (_error != null) ...[
-              const SizedBox(height: 10),
-              Text(
-                _error!,
-                style: const TextStyle(color: Colors.redAccent, fontSize: 12),
-              ),
-            ],
-            if (addonStore.addons.any(
-              (a) => a.manifest.catalogs.any(catalogIsAddonStore),
-            )) ...[
-              const SizedBox(height: 16),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: FilledButton.icon(
-                  onPressed: () => Navigator.of(context).push(
-                    fadeSlideRoute(builder: (_) => const AddonStorePage()),
-                  ),
-                  icon: const Icon(Icons.storefront_outlined, size: 18),
-                  label: const Text('Loja'),
-                ),
-              ),
-              const SizedBox(height: 4),
-              const Text(
-                'Catálogo das extensões de loja que você instalou — '
-                'o PotePlay continua sem loja embutida.',
-                style: TextStyle(fontSize: 11, color: Colors.white54),
-              ),
-            ],
-            const SizedBox(height: 24),
-            const Text(
-              'Repositórios de extensões',
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-            ),
-            const SizedBox(height: 4),
-            const Text(
-              'Um repositório é uma lista de extensões num endereço '
-              'que você adiciona. O PotePlay não embute nenhum.',
-            ),
-            const SizedBox(height: 10),
-            Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _repoController,
-                    keyboardType: TextInputType.url,
-                    onSubmitted: (_) => _addRepository(),
-                    decoration: const InputDecoration(
-                      labelText: 'Endereço do repositório',
-                      hintText: 'https://…/repositorio.json',
-                      border: OutlineInputBorder(),
-                      isDense: true,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                FilledButton.icon(
-                  onPressed: _repoBusy ? null : _addRepository,
-                  icon: _repoBusy
-                      ? const SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.add, size: 18),
-                  label: const Text('Adicionar'),
-                ),
-              ],
-            ),
-            for (final repo in addonStore.repositories)
-              Card(
-                margin: const EdgeInsets.only(top: 10),
-                child: ExpansionTile(
-                  title: Text(repo.name),
-                  subtitle: Text(
-                    '${repo.addons.length} extensões · ${repo.url}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 11),
-                  ),
+    return ListenableBuilder(
+      listenable: addonStore,
+      builder: (context, _) => Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // Resumo + Loja no topo, sempre visível.
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    for (final entry in repo.addons)
-                      ListTile(
-                        dense: true,
-                        leading: entry.logo == null
-                            ? const Icon(Icons.extension_outlined, size: 20)
-                            : ClipRRect(
-                                borderRadius: BorderRadius.circular(6),
-                                child: Image.network(
-                                  entry.logo!,
-                                  width: 32,
-                                  height: 32,
-                                  cacheWidth: 64,
-                                  errorBuilder: (_, _, _) => const Icon(
-                                    Icons.extension_outlined,
-                                    size: 20,
-                                  ),
-                                ),
-                              ),
-                        title: Text(entry.name),
-                        subtitle: entry.description == null
-                            ? null
-                            : Text(
-                                entry.description!,
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(fontSize: 11),
-                              ),
-                        trailing: FilledButton.tonal(
-                          onPressed: () => _installFromRepo(entry),
-                          child: Text(
-                            addonStore.addons.any(
-                                  (a) => a.manifestUrl == entry.manifestUrl,
-                                )
-                                ? 'Atualizar'
-                                : 'Instalar',
-                          ),
-                        ),
+                    Text(
+                      addonStore.addons.isEmpty
+                          ? 'Nenhuma extensão instalada'
+                          : '${addonStore.addons.length} extensão(ões), '
+                                '${addonStore.enabled.length} ligada(s)',
+                      style: const TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
                       ),
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: TextButton.icon(
-                        onPressed: () => addonStore.removeRepository(repo),
-                        icon: const Icon(Icons.delete_outline, size: 16),
-                        label: const Text('Remover repositório'),
-                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    const Text(
+                      'Fontes de vídeo vêm das extensões que você '
+                      'instalar pelo endereço. Sem loja embutida.',
+                      style: TextStyle(fontSize: 12),
                     ),
                   ],
                 ),
               ),
-            const SizedBox(height: 20),
-            if (addonStore.addons.isEmpty)
-              const Card(
-                child: Padding(
-                  padding: EdgeInsets.all(16),
-                  child: Text(
-                    'Nenhuma extensão instalada ainda. Sem extensão, '
-                    'os botões Assistir e Fontes não têm de onde tirar '
-                    'o vídeo — o catálogo do Simkl continua normal.',
-                  ),
-                ),
+              const SizedBox(width: 12),
+              FilledButton.icon(
+                onPressed: _hasStore
+                    ? () => Navigator.of(context).push(
+                        fadeSlideRoute(builder: (_) => const AddonStorePage()),
+                      )
+                    : () => setState(() => _showStoreEmpty = true),
+                icon: const Icon(Icons.storefront_outlined, size: 18),
+                label: const Text('Loja'),
               ),
-            for (final addon in addonStore.addons)
-              Card(
-                margin: const EdgeInsets.only(bottom: 10),
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(14, 10, 6, 10),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Text(
-                            '${addonStore.addons.indexOf(addon) + 1}. ',
-                            style: const TextStyle(
-                              fontSize: 13,
-                              color: Colors.white54,
+            ],
+          ),
+          if (!_hasStore && _showStoreEmpty) ...[
+            const SizedBox(height: 12),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Row(
+                      children: [
+                        Icon(Icons.storefront_outlined, size: 20),
+                        SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Nenhuma extensão de loja instalada',
+                            style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w600,
                             ),
                           ),
-                          Expanded(
-                            child: Text(
-                              addon.manifest.name,
-                              style: const TextStyle(
-                                fontSize: 15,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                          IconButton(
-                            icon: const Icon(Icons.arrow_upward, size: 16),
-                            tooltip: 'Subir na prioridade',
-                            visualDensity: VisualDensity.compact,
-                            onPressed: addonStore.addons.first == addon
-                                ? null
-                                : () => addonStore.move(addon, -1),
-                          ),
-                          IconButton(
-                            icon: const Icon(Icons.arrow_downward, size: 16),
-                            tooltip: 'Descer na prioridade',
-                            visualDensity: VisualDensity.compact,
-                            onPressed: addonStore.addons.last == addon
-                                ? null
-                                : () => addonStore.move(addon, 1),
-                          ),
-                          Switch(
-                            value: addon.enabled,
-                            onChanged: (v) => addonStore.setEnabled(addon, v),
-                          ),
-                        ],
-                      ),
-                      Text(
-                        [
-                          if (addon.manifest.version != null)
-                            'v${addon.manifest.version}',
-                          addon.manifest.types.join(', '),
-                          '${addon.manifest.catalogs.length} catálogos',
-                          addon.manifest.resources
-                              .map((r) => r.name)
-                              .join(', '),
-                        ].where((e) => e.isNotEmpty).join(' · '),
-                        style: const TextStyle(
-                          fontSize: 11,
-                          color: Colors.white54,
-                        ),
-                      ),
-                      if (addon.manifest.description != null) ...[
-                        const SizedBox(height: 6),
-                        Text(
-                          addon.manifest.description!,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 12),
                         ),
                       ],
-                      const SizedBox(height: 4),
-                      Row(
-                        children: [
-                          if (addon.manifest.configurable)
-                            TextButton.icon(
-                              onPressed: () =>
-                                  openExternalUrl(addon.configureUrl),
-                              icon: const Icon(Icons.tune_outlined, size: 16),
-                              label: const Text('Configurar'),
+                    ),
+                    const SizedBox(height: 8),
+                    const Text(
+                      'O PotePlay não tem loja embutida: a loja vem de '
+                      'uma extensão de loja que você adiciona. Cole '
+                      'abaixo o endereço dela (o manifest.json) ou o '
+                      'endereço de um repositório de extensões.',
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: _storeController,
+                            keyboardType: TextInputType.url,
+                            onSubmitted: (_) => _addStore(),
+                            decoration: const InputDecoration(
+                              labelText: 'Endereço da loja ou do repositório',
+                              hintText: 'https://…/manifest.json',
+                              border: OutlineInputBorder(),
+                              isDense: true,
                             ),
-                          TextButton.icon(
-                            onPressed: () async {
-                              try {
-                                await addonStore.refresh(addon);
-                              } catch (e) {
-                                if (context.mounted) {
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    SnackBar(content: Text(e.toString())),
-                                  );
-                                }
-                              }
-                            },
-                            icon: const Icon(Icons.refresh, size: 16),
-                            label: const Text('Atualizar'),
                           ),
-                          TextButton.icon(
-                            onPressed: () => addonStore.remove(addon),
-                            icon: const Icon(Icons.delete_outline, size: 16),
-                            label: const Text('Remover'),
-                          ),
-                        ],
-                      ),
-                    ],
+                        ),
+                        const SizedBox(width: 8),
+                        FilledButton.icon(
+                          onPressed: _storeBusy ? null : _addStore,
+                          icon: _storeBusy
+                              ? const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : const Icon(Icons.add, size: 18),
+                          label: const Text('Adicionar'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+          const SizedBox(height: 20),
+          const Text(
+            'Cole o endereço de uma extensão (o manifest.json dela). '
+            'O PotePlay não traz nenhuma embutida: as fontes de '
+            'vídeo vêm só das extensões que você instalar.',
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _controller,
+                  keyboardType: TextInputType.url,
+                  onSubmitted: (_) => _install(),
+                  decoration: const InputDecoration(
+                    labelText: 'Endereço da extensão',
+                    hintText: 'https://…/manifest.json',
+                    border: OutlineInputBorder(),
+                    isDense: true,
                   ),
                 ),
               ),
+              const SizedBox(width: 8),
+              FilledButton.icon(
+                onPressed: _busy ? null : _install,
+                icon: _busy
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.add, size: 18),
+                label: const Text('Instalar'),
+              ),
+            ],
+          ),
+          if (_error != null) ...[
+            const SizedBox(height: 10),
+            Text(
+              _error!,
+              style: const TextStyle(color: Colors.redAccent, fontSize: 12),
+            ),
           ],
-        ),
+          const SizedBox(height: 24),
+          const Text(
+            'Repositórios de extensões',
+            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: 4),
+          const Text(
+            'Um repositório é uma lista de extensões num endereço '
+            'que você adiciona. O PotePlay não embute nenhum.',
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _repoController,
+                  keyboardType: TextInputType.url,
+                  onSubmitted: (_) => _addRepository(),
+                  decoration: const InputDecoration(
+                    labelText: 'Endereço do repositório',
+                    hintText: 'https://…/repositorio.json',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              FilledButton.icon(
+                onPressed: _repoBusy ? null : _addRepository,
+                icon: _repoBusy
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.add, size: 18),
+                label: const Text('Adicionar'),
+              ),
+            ],
+          ),
+          for (final repo in addonStore.repositories)
+            Card(
+              margin: const EdgeInsets.only(top: 10),
+              child: ExpansionTile(
+                title: Text(repo.name),
+                subtitle: Text(
+                  '${repo.addons.length} extensões · ${repo.url}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 11),
+                ),
+                children: [
+                  for (final entry in repo.addons)
+                    ListTile(
+                      dense: true,
+                      leading: entry.logo == null
+                          ? const Icon(Icons.extension_outlined, size: 20)
+                          : ClipRRect(
+                              borderRadius: BorderRadius.circular(6),
+                              child: Image.network(
+                                entry.logo!,
+                                width: 32,
+                                height: 32,
+                                cacheWidth: 64,
+                                errorBuilder: (_, _, _) => const Icon(
+                                  Icons.extension_outlined,
+                                  size: 20,
+                                ),
+                              ),
+                            ),
+                      title: Text(entry.name),
+                      subtitle: entry.description == null
+                          ? null
+                          : Text(
+                              entry.description!,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 11),
+                            ),
+                      trailing: FilledButton.tonal(
+                        onPressed: () => _installFromRepo(entry),
+                        child: Text(
+                          addonStore.addons.any(
+                                (a) => a.manifestUrl == entry.manifestUrl,
+                              )
+                              ? 'Atualizar'
+                              : 'Instalar',
+                        ),
+                      ),
+                    ),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: TextButton.icon(
+                      onPressed: () => addonStore.removeRepository(repo),
+                      icon: const Icon(Icons.delete_outline, size: 16),
+                      label: const Text('Remover repositório'),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          const SizedBox(height: 20),
+          if (addonStore.addons.isEmpty)
+            const Card(
+              child: Padding(
+                padding: EdgeInsets.all(16),
+                child: Text(
+                  'Nenhuma extensão instalada ainda. Sem extensão, '
+                  'os botões Assistir e Fontes não têm de onde tirar '
+                  'o vídeo — o catálogo do Simkl continua normal.',
+                ),
+              ),
+            ),
+          for (final addon in addonStore.addons)
+            Card(
+              margin: const EdgeInsets.only(bottom: 10),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(14, 10, 6, 10),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Text(
+                          '${addonStore.addons.indexOf(addon) + 1}. ',
+                          style: const TextStyle(
+                            fontSize: 13,
+                            color: Colors.white54,
+                          ),
+                        ),
+                        Expanded(
+                          child: Text(
+                            addon.manifest.name,
+                            style: const TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.arrow_upward, size: 16),
+                          tooltip: 'Subir na prioridade',
+                          visualDensity: VisualDensity.compact,
+                          onPressed: addonStore.addons.first == addon
+                              ? null
+                              : () => addonStore.move(addon, -1),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.arrow_downward, size: 16),
+                          tooltip: 'Descer na prioridade',
+                          visualDensity: VisualDensity.compact,
+                          onPressed: addonStore.addons.last == addon
+                              ? null
+                              : () => addonStore.move(addon, 1),
+                        ),
+                        Switch(
+                          value: addon.enabled,
+                          onChanged: (v) => addonStore.setEnabled(addon, v),
+                        ),
+                      ],
+                    ),
+                    Text(
+                      [
+                        if (addon.manifest.version != null)
+                          'v${addon.manifest.version}',
+                        addon.manifest.types.join(', '),
+                        '${addon.manifest.catalogs.length} catálogos',
+                        addon.manifest.resources.map((r) => r.name).join(', '),
+                      ].where((e) => e.isNotEmpty).join(' · '),
+                      style: const TextStyle(
+                        fontSize: 11,
+                        color: Colors.white54,
+                      ),
+                    ),
+                    if (addon.manifest.description != null) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        addon.manifest.description!,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                    ],
+                    const SizedBox(height: 4),
+                    Row(
+                      children: [
+                        if (addon.manifest.configurable)
+                          TextButton.icon(
+                            onPressed: () =>
+                                openExternalUrl(addon.configureUrl),
+                            icon: const Icon(Icons.tune_outlined, size: 16),
+                            label: const Text('Configurar'),
+                          ),
+                        TextButton.icon(
+                          onPressed: () async {
+                            try {
+                              await addonStore.refresh(addon);
+                            } catch (e) {
+                              if (context.mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(content: Text(e.toString())),
+                                );
+                              }
+                            }
+                          },
+                          icon: const Icon(Icons.refresh, size: 16),
+                          label: const Text('Atualizar'),
+                        ),
+                        TextButton.icon(
+                          onPressed: () => addonStore.remove(addon),
+                          icon: const Icon(Icons.delete_outline, size: 16),
+                          label: const Text('Remover'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          const SizedBox(height: 12),
+          const Text(
+            'Catálogos na tela inicial ficam em Configurações → '
+            'Tela inicial.',
+            style: TextStyle(fontSize: 11),
+          ),
+        ],
       ),
     );
   }
@@ -5448,8 +5644,8 @@ class _ExtensionCatalogRow extends StatefulWidget {
 }
 
 class _ExtensionCatalogRowState extends State<_ExtensionCatalogRow> {
-  late final Future<({String title, bool sports, List<MediaItem> items})?> _future =
-      _load();
+  late final Future<({String title, bool sports, List<MediaItem> items})?>
+  _future = _load();
 
   Future<({String title, bool sports, List<MediaItem> items})?> _load() async {
     final parts = widget.rowKey.split('|');
@@ -5695,4 +5891,110 @@ class _DiagonalPainter extends CustomPainter {
   @override
   bool shouldRepaint(_DiagonalPainter old) =>
       old.left != left || old.right != right;
+}
+
+/// Seletor de idioma: abre lista grande rolável com busca.
+class _LanguageTile extends StatelessWidget {
+  const _LanguageTile({
+    required this.label,
+    required this.code,
+    required this.onChanged,
+  });
+  final String label;
+  final String? code;
+  final ValueChanged<String?> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListTile(
+      contentPadding: EdgeInsets.zero,
+      title: Text(label),
+      subtitle: Text(code == null ? 'Nenhum' : '${languageName(code)} ($code)'),
+      trailing: const Icon(Icons.arrow_drop_down),
+      onTap: () async {
+        final chosen = await showDialog<String?>(
+          context: context,
+          builder: (_) => _LanguagePickerDialog(title: label, current: code),
+        );
+        if (chosen != null) onChanged(chosen.isEmpty ? null : chosen);
+      },
+    );
+  }
+}
+
+class _LanguagePickerDialog extends StatefulWidget {
+  const _LanguagePickerDialog({required this.title, required this.current});
+  final String title;
+  final String? current;
+  @override
+  State<_LanguagePickerDialog> createState() => _LanguagePickerDialogState();
+}
+
+class _LanguagePickerDialogState extends State<_LanguagePickerDialog> {
+  String _query = '';
+
+  @override
+  Widget build(BuildContext context) {
+    final q = _query.toLowerCase();
+    final list = appLanguages
+        .where(
+          (l) =>
+              q.isEmpty ||
+              l.name.toLowerCase().contains(q) ||
+              l.code.contains(q),
+        )
+        .toList();
+    return AlertDialog(
+      title: Text(widget.title),
+      content: SizedBox(
+        width: 360,
+        height: 460,
+        child: Column(
+          children: [
+            TextField(
+              autofocus: true,
+              decoration: const InputDecoration(
+                hintText: 'Buscar idioma',
+                prefixIcon: Icon(Icons.search),
+              ),
+              onChanged: (v) => setState(() => _query = v),
+            ),
+            const SizedBox(height: 8),
+            Expanded(
+              child: ListView.builder(
+                itemCount: list.length + 1,
+                itemBuilder: (context, i) {
+                  if (i == 0) {
+                    return ListTile(
+                      leading: const Icon(Icons.block_outlined),
+                      title: const Text('Nenhum'),
+                      subtitle: const Text('Desativado'),
+                      selected: widget.current == null,
+                      onTap: () => Navigator.pop(context, ''),
+                    );
+                  }
+                  final lang = list[i - 1];
+                  return ListTile(
+                    title: Text(lang.name),
+                    subtitle: Text(lang.code),
+                    selected: widget.current == lang.code,
+                    trailing: widget.current == lang.code
+                        ? const Icon(Icons.check)
+                        : null,
+                    onTap: () => Navigator.pop(context, lang.code),
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancelar'),
+        ),
+      ],
+    );
+  }
 }

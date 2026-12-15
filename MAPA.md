@@ -2,7 +2,7 @@
 
 Documento enxuto para qualquer IA/pessoa pegar o projeto sem reler tudo.
 Atualizar a cada mudança estrutural. Última atualização: 15/12/2026,
-versão **0.0.17** (`app/pubspec.yaml`).
+versão **0.0.18** (`app/pubspec.yaml`).
 
 ## O que é
 
@@ -24,7 +24,7 @@ cache enxuto, blur desligável.
   de dados, filtros, canais, perfis, extensões, configurações, player,
   fases. Decisão nova entra aqui.
 - `docs/passos.md` — passo a passo por fases com o que já foi feito e
-  notas de cada versão (0.0.15, 0.0.16, 0.0.17...). Atualizar a cada
+  notas de cada versão (0.0.15, 0.0.16, 0.0.18...). Atualizar a cada
   entrega.
 - `docs/mockups-indice.md` — índice das 26 telas validadas pelo Leandro
   (estrutura/proporção contam; pôsteres e nomes fictícios dos mockups,
@@ -124,6 +124,6 @@ tool/smoke-test.sh           # OBRIGATÓRIO antes de entregar
 Fases 1–3 do `docs/passos.md` feitas (interface, extensões/player,
 canais). Falta a fase 4: APK celular/TV v7a e teste na TCL, login por
 código na TV, keystore/releases, abrir o repo. Pendente do teste dele
-na 0.0.17: vídeo em janela única, live da Pluto, configurações
+na 0.0.18: vídeo em janela única, live da Pluto, configurações
 reorganizadas. Conta do app/nuvem (Firebase candidato) é desenho no
 roadmap, ainda não implementada — perfis hoje são locais.

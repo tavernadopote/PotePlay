@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'extensions.dart';
+import 'languages.dart';
 
 /// Estilo de interface: vidro (blur leve, pegada macOS/iOS) ou Material 3.
 enum UiStyle { glass, material }
@@ -126,13 +127,31 @@ class AppSettings extends ChangeNotifier {
   String subFont = 'sans-serif';
   String subColor = '#FFFFFF';
   bool subBackground = false;
-  String audioLang = 'pt,por,pob,eng';
-  String subLang = 'pt,por,pob,eng';
+  /// Idiomas preferidos: primário e secundário (null = nenhum).
+  /// Player tenta o primário, depois o secundário, senão a
+  /// primeira faixa.
+  String? audioPrimary = 'pt';
+  String? audioSecondary;
+  String? subPrimary = 'pt';
+  String? subSecondary;
+  String get audioLang => mpvLangPreference(audioPrimary, audioSecondary);
+  String get subLang => mpvLangPreference(subPrimary, subSecondary);
   SkipMode skipMode = SkipMode.button;
   bool resumePlayback = true;
 
+  /// Valor do hwdec do mpv.
+  ///
+  /// 'Placa de vídeo' usa **auto-copy** (copy-back), não
+  /// auto-safe/auto: no Linux o media_kit embute o vídeo via
+  /// render API (vo=libmpv) numa textura do Flutter, e o
+  /// zero-copy do VAAPI (auto-safe/auto) picota muito nesse
+  /// caminho — visto no Ryzen 4600G do Leandro nas duas opções.
+  /// O copy-back decodifica na GPU e copia o frame pronto pra
+  /// textura: custo pequeno e estável numa APU com memória
+  /// compartilhada. 'Placa (auto)' fica como alternativa
+  /// zero-copy pra quem quiser testar.
   String get hwdecValue => switch (decoder) {
-    DecoderMode.gpuSafe => 'auto-safe',
+    DecoderMode.gpuSafe => 'auto-copy',
     DecoderMode.gpuAuto => 'auto',
     DecoderMode.cpu => 'no',
   };
@@ -170,8 +189,10 @@ class AppSettings extends ChangeNotifier {
     subFont = 'sans-serif';
     subColor = '#FFFFFF';
     subBackground = false;
-    audioLang = 'pt,por,pob,eng';
-    subLang = 'pt,por,pob,eng';
+    audioPrimary = 'pt';
+    audioSecondary = null;
+    subPrimary = 'pt';
+    subSecondary = null;
     skipMode = SkipMode.button;
     resumePlayback = true;
     videoQuality = VideoQuality.auto;
@@ -212,8 +233,18 @@ class AppSettings extends ChangeNotifier {
     subFont = p.getString('${keyPrefix}sub_font') ?? 'sans-serif';
     subColor = p.getString('${keyPrefix}sub_color') ?? '#FFFFFF';
     subBackground = p.getBool('${keyPrefix}sub_background') ?? false;
-    audioLang = p.getString('${keyPrefix}audio_lang') ?? 'pt,por,pob,eng';
-    subLang = p.getString('${keyPrefix}sub_lang') ?? 'pt,por,pob,eng';
+    // Migração: valor antigo era uma lista ('pt,por,pob,eng');
+    // o primeiro código vira o primário.
+    audioPrimary =
+        p.getString('${keyPrefix}audio_primary') ??
+        migrateOldLang(p.getString('${keyPrefix}audio_lang')) ??
+        'pt';
+    audioSecondary = p.getString('${keyPrefix}audio_secondary');
+    subPrimary =
+        p.getString('${keyPrefix}sub_primary') ??
+        migrateOldLang(p.getString('${keyPrefix}sub_lang')) ??
+        'pt';
+    subSecondary = p.getString('${keyPrefix}sub_secondary');
     skipMode = switch (p.getString('${keyPrefix}skip_mode')) {
       'auto' => SkipMode.auto,
       'off' => SkipMode.off,
@@ -386,15 +417,36 @@ class AppSettings extends ChangeNotifier {
     notifyListeners();
   }
 
-  void setAudioLang(String v) {
-    audioLang = v;
-    _save('audio_lang', v);
+  Future<void> _saveLang(String key, String? v) async {
+    final p = await SharedPreferences.getInstance();
+    if (v == null) {
+      await p.remove('$keyPrefix$key');
+    } else {
+      await p.setString('$keyPrefix$key', v);
+    }
+  }
+
+  void setAudioPrimary(String? v) {
+    audioPrimary = v;
+    _saveLang('audio_primary', v);
     notifyListeners();
   }
 
-  void setSubLang(String v) {
-    subLang = v;
-    _save('sub_lang', v);
+  void setAudioSecondary(String? v) {
+    audioSecondary = v;
+    _saveLang('audio_secondary', v);
+    notifyListeners();
+  }
+
+  void setSubPrimary(String? v) {
+    subPrimary = v;
+    _saveLang('sub_primary', v);
+    notifyListeners();
+  }
+
+  void setSubSecondary(String? v) {
+    subSecondary = v;
+    _saveLang('sub_secondary', v);
     notifyListeners();
   }
 

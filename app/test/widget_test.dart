@@ -518,64 +518,66 @@ void main() {
     expect(prefs.getString('palette'), 'verde');
   });
 
-  test('perfis: padrão adulto, criar infantil com PIN, filtro e troca',
-      () async {
-    final store = ProfileStore();
-    await store.load(); // primeira abertura, sem fricção
-    expect(store.profiles.length, 1);
-    expect(store.active.kid, isFalse);
+  test(
+    'perfis: padrão adulto, criar infantil com PIN, filtro e troca',
+    () async {
+      final store = ProfileStore();
+      await store.load(); // primeira abertura, sem fricção
+      expect(store.profiles.length, 1);
+      expect(store.active.kid, isFalse);
 
-    final kid = await store.create(
-      name: 'Filha',
-      emoji: '🦊',
-      kid: true,
-      ageCeiling: 10,
-      pin: '1234',
-    );
-    expect(kid.checkPin('1234'), isTrue);
-    expect(kid.checkPin('0000'), isFalse);
-    expect(kid.ageLabel, contains('10'));
+      final kid = await store.create(
+        name: 'Filha',
+        emoji: '🦊',
+        kid: true,
+        ageCeiling: 10,
+        pin: '1234',
+      );
+      expect(kid.checkPin('1234'), isTrue);
+      expect(kid.checkPin('0000'), isFalse);
+      expect(kid.ageLabel, contains('10'));
 
-    final adult = MediaItem.fromSimkl({
-      'title': 'Adulto',
-      'endpoint_type': 'anime',
-      'genres': ['Hentai'],
-      'ids': {'simkl_id': 9},
-    });
-    final teen = MediaItem.fromSimkl({
-      'title': 'Teen',
-      'endpoint_type': 'tv',
-      'certification': 'TV-14',
-      'ids': {'simkl_id': 10},
-    });
-    final livre = MediaItem.fromSimkl({
-      'title': 'Livre',
-      'endpoint_type': 'movies',
-      'certification': 'L',
-      'ids': {'simkl_id': 11},
-    });
-    expect(kid.allowsInRecommendations(adult), isFalse);
-    expect(kid.allowsInRecommendations(teen), isFalse);
-    expect(kid.allowsInRecommendations(livre), isTrue);
+      final adult = MediaItem.fromSimkl({
+        'title': 'Adulto',
+        'endpoint_type': 'anime',
+        'genres': ['Hentai'],
+        'ids': {'simkl_id': 9},
+      });
+      final teen = MediaItem.fromSimkl({
+        'title': 'Teen',
+        'endpoint_type': 'tv',
+        'certification': 'TV-14',
+        'ids': {'simkl_id': 10},
+      });
+      final livre = MediaItem.fromSimkl({
+        'title': 'Livre',
+        'endpoint_type': 'movies',
+        'certification': 'L',
+        'ids': {'simkl_id': 11},
+      });
+      expect(kid.allowsInRecommendations(adult), isFalse);
+      expect(kid.allowsInRecommendations(teen), isFalse);
+      expect(kid.allowsInRecommendations(livre), isTrue);
 
-    // Persistência + troca de perfil.
-    await store.setActive(kid.id);
-    final reloaded = ProfileStore();
-    await reloaded.load();
-    expect(reloaded.profiles.length, 2);
-    expect(reloaded.active.name, 'Filha');
+      // Persistência + troca de perfil.
+      await store.setActive(kid.id);
+      final reloaded = ProfileStore();
+      await reloaded.load();
+      expect(reloaded.profiles.length, 2);
+      expect(reloaded.active.name, 'Filha');
 
-    // Tema é por perfil: padrão usa chaves legadas, novo usa prefixo.
-    final settings = AppSettings();
-    await settings.loadForProfile(kid.id);
-    settings.setPalette('nord');
-    await Future<void>.delayed(Duration.zero);
-    final prefs = await SharedPreferences.getInstance();
-    expect(prefs.getString('profile_${kid.id}_palette'), 'nord');
-    expect(prefs.getString('palette'), isNull);
-    await settings.loadForProfile(ProfileStore.defaultId);
-    expect(settings.paletteId, 'verde');
-  });
+      // Tema é por perfil: padrão usa chaves legadas, novo usa prefixo.
+      final settings = AppSettings();
+      await settings.loadForProfile(kid.id);
+      settings.setPalette('nord');
+      await Future<void>.delayed(Duration.zero);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('profile_${kid.id}_palette'), 'nord');
+      expect(prefs.getString('palette'), isNull);
+      await settings.loadForProfile(ProfileStore.defaultId);
+      expect(settings.paletteId, 'verde');
+    },
+  );
 
   test('extensão: manifest, instalação e fontes com mock', () async {
     final requested = <String>[];
@@ -695,17 +697,29 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     const item = MediaItem(title: 'Filme', simklId: 42);
     await PlaybackProgress.save(
-        item, null, const Duration(minutes: 20), const Duration(hours: 2));
-    expect(await PlaybackProgress.load(item, null),
-        const Duration(minutes: 20));
+      item,
+      null,
+      const Duration(minutes: 20),
+      const Duration(hours: 2),
+    );
+    expect(
+      await PlaybackProgress.load(item, null),
+      const Duration(minutes: 20),
+    );
     // Passou de 95%: limpa pra próxima vez começar do zero.
-    await PlaybackProgress.save(item, null,
-        const Duration(hours: 1, minutes: 59), const Duration(hours: 2));
+    await PlaybackProgress.save(
+      item,
+      null,
+      const Duration(hours: 1, minutes: 59),
+      const Duration(hours: 2),
+    );
     expect(await PlaybackProgress.load(item, null), isNull);
     // Episódio tem chave própria.
     const ep = EpisodeItem(number: 3, season: 1);
-    expect(PlaybackProgress.keyFor(item, ep),
-        isNot(PlaybackProgress.keyFor(item, null)));
+    expect(
+      PlaybackProgress.keyFor(item, ep),
+      isNot(PlaybackProgress.keyFor(item, null)),
+    );
   });
 
   test('fontes em streaming, hierarquia e configurável', () async {
@@ -742,8 +756,10 @@ void main() {
     const movie = MediaItem(title: 'Filme', ids: {'imdb': 'tt1'});
     // Sequencial (padrão): lotes na ordem da hierarquia.
     final batches = await store.fetchSourcesStream(movie).toList();
-    expect(batches.map((b) => b.addon.manifest.name),
-        ['a.invalid', 'b.invalid']);
+    expect(batches.map((b) => b.addon.manifest.name), [
+      'a.invalid',
+      'b.invalid',
+    ]);
     expect(batches.last.done, 2);
     expect(order, ['a.invalid', 'b.invalid']);
 
@@ -754,23 +770,25 @@ void main() {
     expect(result.sources.first.addonName, 'b.invalid');
 
     // Reinstalar reconhece e atualiza sem duplicar.
-    final prepared =
-        await store.prepareInstall('https://a.invalid/manifest.json');
+    final prepared = await store.prepareInstall(
+      'https://a.invalid/manifest.json',
+    );
     expect(prepared.existing, isNotNull);
-    final updated =
-        await store.installPrepared(prepared.url, prepared.manifest);
+    final updated = await store.installPrepared(
+      prepared.url,
+      prepared.manifest,
+    );
     expect(updated.updated, isTrue);
     expect(store.addons.length, 2);
   });
 
-  testWidgets('configurações em categorias, busca e client_id oculto',
-      (tester) async {
+  testWidgets('configurações em categorias, busca e client_id oculto', (
+    tester,
+  ) async {
     tester.view.physicalSize = const Size(1280, 800);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
-    await tester.pumpWidget(
-      const MaterialApp(home: SettingsPage()),
-    );
+    await tester.pumpWidget(const MaterialApp(home: SettingsPage()));
     await tester.pump();
     // Lista de categorias com resumo; duas colunas na janela larga.
     for (final title in [
@@ -794,18 +812,76 @@ void main() {
     expect(find.byType(TextField), findsOneWidget); // só a busca
     await tester.tap(find.text('Avançado'));
     await tester.pumpAndSettle();
-    final field = tester.widget<TextField>(
-      find.byType(TextField).last,
-    );
+    final field = tester.widget<TextField>(find.byType(TextField).last);
     expect(field.obscureText, isTrue);
     // Busca filtra as categorias.
-    await tester.enterText(
-      find.byType(TextField).first,
-      'paleta',
-    );
+    await tester.enterText(find.byType(TextField).first, 'paleta');
     await tester.pump();
     expect(find.text('Aparência'), findsWidgets);
     expect(find.text('Canais'), findsNothing);
+  });
+
+  testWidgets('extensões gerencia direto nas configurações, loja no topo', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(const MaterialApp(home: SettingsPage()));
+    await tester.pump();
+    await tester.tap(find.text('Extensões').first);
+    await tester.pumpAndSettle();
+    // Sem camada intermediária: nada de botão Gerenciar, o
+    // gerenciador já está na tela (instalar por endereço etc.).
+    expect(find.text('Gerenciar'), findsNothing);
+    expect(find.byType(ExtensionsManager), findsOneWidget);
+    expect(find.text('Endereço da extensão'), findsOneWidget);
+    expect(find.text('Repositórios de extensões'), findsOneWidget);
+    // Botão Loja no topo; sem loja instalada, abre o estado
+    // vazio com campo pra colar manifest/repositório.
+    expect(find.text('Loja'), findsOneWidget);
+    expect(find.text('Nenhuma extensão de loja instalada'), findsNothing);
+    await tester.tap(find.text('Loja'));
+    await tester.pumpAndSettle();
+    expect(find.text('Nenhuma extensão de loja instalada'), findsOneWidget);
+    expect(find.text('Endereço da loja ou do repositório'), findsOneWidget);
+  });
+
+  testWidgets('detalhe: fanart estende além do banner e some em degradê', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    const item = MediaItem(
+      title: 'Nine to Six',
+      endpointType: 'tv',
+      fanartPath: '2/def',
+      genres: ['Comedy'],
+      overview: 'Sinopse.',
+    );
+    await tester.pumpWidget(
+      const MaterialApp(home: DetailPage(item: item)),
+    );
+    await tester.pump();
+    // Fundo do fanart mais alto que o banner (360): segue atrás dos
+    // chips até perto dos botões, sem corte seco no fim da AppBar.
+    final alturas = tester
+        .widgetList<Positioned>(find.byType(Positioned))
+        .where((p) => p.top == 0 && p.height != null)
+        .map((p) => p.height!);
+    expect(alturas.any((h) => h > 360), isTrue);
+    // Degradê termina exatamente na cor do fundo (tema claro aqui).
+    final ctx = tester.element(find.byType(DetailPage));
+    final bg = Theme.of(ctx).scaffoldBackgroundColor;
+    final gradientes = tester
+        .widgetList<DecoratedBox>(find.byType(DecoratedBox))
+        .map((d) => d.decoration)
+        .whereType<BoxDecoration>()
+        .map((d) => d.gradient)
+        .whereType<LinearGradient>();
+    expect(gradientes.any((g) => g.colors.last == bg), isTrue);
+    expect(find.text('Assistir'), findsOneWidget);
   });
 }
 
@@ -816,5 +892,16 @@ void _regressaoVo() {
     final src = File('lib/player.dart').readAsStringSync();
     expect(src.contains("'vo':"), isFalse);
     expect(src.contains('"vo":'), isFalse);
+  });
+
+  // Regressão FPS picotando embutido (0.0.17): zero-copy
+  // (auto-safe/auto) não presta com a textura do media_kit no
+  // Linux; o padrão tem que ser copy-back.
+  test('decodificador padrão é auto-copy (copy-back)', () {
+    final src = File('lib/settings.dart').readAsStringSync();
+    expect(src.contains("DecoderMode.gpuSafe => 'auto-copy'"), isTrue);
+    final player = File('lib/player.dart').readAsStringSync();
+    expect(player.contains("'vd-lavc-threads': '0'"), isTrue);
+    expect(player.contains("'framedrop': alta ? 'vo' : 'decoder+vo'"), isTrue);
   });
 }

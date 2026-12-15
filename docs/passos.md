@@ -103,3 +103,12 @@ quando tudo estiver pronto, incluindo APK.**
   reordenar/remover, por perfil); Extensões = só gerenciar + Loja.
 - BUG Loja corrigido: catálogo de mídia comum não é loja — botão
   e tela só com catálogo tipo addon e itens com manifest.
+
+## 0.0.18 (15/12/2026)
+- Idiomas: áudio/legenda primário e secundário com lista grande de
+  idiomas; sem primário cai pro secundário, sem nenhum usa a 1ª faixa.
+- FPS: hwdec auto-copy (copy-back) no modo placa de vídeo, textura com
+  teto na janela, HUD com throttle — vídeo embutido e fluido.
+- Configurações > Extensões gerencia direto (sem botão Gerenciar);
+  Loja no topo com estado vazio e campo de repositório.
+- Detalhe: fanart desce até perto dos botões e some em degradê pro fundo.

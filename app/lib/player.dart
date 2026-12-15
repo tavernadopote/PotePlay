@@ -6,6 +6,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'extensions.dart';
+import 'languages.dart';
 import 'settings.dart';
 import 'simkl.dart';
 
@@ -102,6 +103,36 @@ class _PlayerPageState extends State<PlayerPage> {
   bool _opened = false;
   bool _seeking = false;
   double _seekValue = 0;
+  DateTime _lastHudUpdate = DateTime.fromMillisecondsSinceEpoch(0);
+  int? _textureWidth;
+  int? _textureHeight;
+
+  /// Textura do vídeo no máximo no tamanho físico da janela:
+  /// renderizar 4K numa janela 1080p (e o Flutter reduzir
+  /// depois) é GPU jogada fora a cada frame. Alta mantém a
+  /// resolução cheia; Leve reduz mais 25%.
+  void _capTextureSize(VideoParams params) {
+    if (!mounted) return;
+    final dw = params.dw ?? 0;
+    final dh = params.dh ?? 0;
+    if (dw <= 0 || dh <= 0) return;
+    if (appSettings.videoQuality == VideoQuality.alta) return;
+    final physical = View.of(context).physicalSize;
+    if (physical.width <= 0 || physical.height <= 0) return;
+    var factor = physical.width / dw;
+    final byHeight = physical.height / dh;
+    if (byHeight < factor) factor = byHeight;
+    if (factor > 1) factor = 1;
+    if (appSettings.videoQuality == VideoQuality.leve) factor *= 0.75;
+    final w = (dw * factor).round().clamp(2, dw);
+    final h = (dh * factor).round().clamp(2, dh);
+    if (w == _textureWidth && h == _textureHeight) return;
+    _textureWidth = w;
+    _textureHeight = h;
+    unawaited(
+      _controller.setSize(width: w, height: h).catchError((_) {}),
+    );
+  }
 
   String get _title {
     final ep = widget.episode;
@@ -145,7 +176,15 @@ class _PlayerPageState extends State<PlayerPage> {
       }),
       _player.stream.position.listen((v) {
         if (!mounted) return;
-        setState(() => _position = v);
+        _position = v;
+        // setState no máximo 4x/s: posição chega em rajada e
+        // reconstruir o HUD inteiro a cada evento rouba frame
+        // do vídeo embutido. O campo fica sempre atual.
+        final now = DateTime.now();
+        if (now.difference(_lastHudUpdate).inMilliseconds >= 250) {
+          _lastHudUpdate = now;
+          setState(() {});
+        }
         _maybeWatched();
         // Pular automático: capítulo de abertura/encerramento é
         // pulado sozinho, uma vez por segmento.
@@ -161,13 +200,17 @@ class _PlayerPageState extends State<PlayerPage> {
         if (mounted) setState(() => _duration = v);
       }),
       _player.stream.buffer.listen((v) {
-        if (mounted) setState(() => _buffer = v);
+        // Sem setState próprio: o throttle da posição redesenha
+        // a barra com o buffer atual.
+        _buffer = v;
       }),
+      _player.stream.videoParams.listen(_capTextureSize),
       _player.stream.volume.listen((v) {
         if (mounted) setState(() => _volume = v);
       }),
       _player.stream.tracks.listen((v) {
         if (mounted) setState(() => _tracks = v);
+        _applyPreferredTracks(v);
       }),
       _player.stream.error.listen((e) {
         // Erro de stream nunca derruba o app: vira tela amigável
@@ -177,6 +220,35 @@ class _PlayerPageState extends State<PlayerPage> {
         }
       }, onError: (_) {}),
     ]);
+  }
+
+  bool _preferredApplied = false;
+
+  /// Seleção de faixas pela prioridade: primário, secundário,
+  /// senão a primeira. Só na primeira lista de faixas — depois
+  /// quem manda é a escolha manual do usuário.
+  void _applyPreferredTracks(Tracks tracks) {
+    if (_preferredApplied) return;
+    if (tracks.audio.isEmpty && tracks.subtitle.isEmpty) return;
+    _preferredApplied = true;
+    final ai = pickTrackIndex(
+      [for (final t in tracks.audio) t.language],
+      appSettings.audioPrimary,
+      appSettings.audioSecondary,
+    );
+    if (ai >= 0) {
+      _guard(() => _player.setAudioTrack(tracks.audio[ai]));
+    }
+    final si = pickTrackIndex(
+      [for (final t in tracks.subtitle) t.language],
+      appSettings.subPrimary,
+      appSettings.subSecondary,
+    );
+    if (si >= 0 &&
+        (appSettings.subPrimary != null ||
+            appSettings.subSecondary != null)) {
+      _guard(() => _player.setSubtitleTrack(tracks.subtitle[si]));
+    }
   }
 
   /// Erro do motor traduzido pra gente: o detalhe técnico fica
@@ -241,7 +313,7 @@ class _PlayerPageState extends State<PlayerPage> {
             Media(
               url,
               httpHeaders: {
-                'User-Agent': 'PotePlay/0.0.17',
+                'User-Agent': 'PotePlay/0.0.18',
                 ...widget.source.httpHeaders,
               },
             ),
@@ -278,8 +350,18 @@ class _PlayerPageState extends State<PlayerPage> {
       // lado do app — bug visto na 0.0.16. O hwdec continua:
       // decodifica na GPU e entrega o frame pra textura.
       'hwdec': appSettings.hwdecValue,
+      // Todos os codecs no hwdec (o padrão 'safe' deixa HEVC
+      // 10-bit e afins caírem na CPU sem avisar).
+      if (appSettings.decoder != DecoderMode.cpu) 'hwdec-codecs': 'all',
+      // Decode por CPU (fallback ou modo Processador) usando
+      // todos os núcleos + direct rendering: sem isso um
+      // 1080p HEVC satura um núcleo só e picota.
+      'vd-lavc-threads': '0',
+      'vd-lavc-dr': 'yes',
       'interpolation': 'no',
-      'framedrop': 'vo',
+      // Descartar frame atrasado também no decoder mantém a
+      // fluidez (áudio manda); Alta prioriza não descartar.
+      'framedrop': alta ? 'vo' : 'decoder+vo',
       'cache': 'yes',
       'cache-secs': '${appSettings.cacheSecs}',
       'demuxer-max-bytes': leve
@@ -288,10 +370,18 @@ class _PlayerPageState extends State<PlayerPage> {
       'demuxer-max-back-bytes': '50MiB',
       'demuxer-readahead-secs': '60',
       'network-timeout': '20',
+      // Filtros baratos fora do Alta: mitchell/spline36 e
+      // downscaling "correto" custam GPU a cada frame na APU.
       'scale': alta ? 'spline36' : 'bilinear',
       'cscale': alta ? 'spline36' : 'bilinear',
-      'dscale': 'mitchell',
+      'dscale': alta ? 'mitchell' : 'bilinear',
+      'tscale': 'bilinear',
+      'correct-downscaling': alta ? 'yes' : 'no',
+      'sigmoid-upscaling': 'no',
+      'linear-downscaling': 'no',
       'deband': alta ? 'yes' : 'no',
+      // Leve: desliga o caminho de shaders fancy do renderer.
+      'gpu-dumb-mode': leve ? 'yes' : 'no',
       if (leve) 'vd-lavc-skiploopfilter': 'all',
       // Legendas e idiomas preferidos (efeito real no motor).
       'sub-font-size': '${appSettings.subSize.round()}',
@@ -435,7 +525,9 @@ class _PlayerPageState extends State<PlayerPage> {
           child: Stack(
             fit: StackFit.expand,
             children: [
-              Video(controller: _controller, controls: NoVideoControls),
+              RepaintBoundary(
+                child: Video(controller: _controller, controls: NoVideoControls),
+              ),
               if (_buffering && _error == null)
                 Center(child: CircularProgressIndicator(color: accent)),
               if (_error != null) _errorBox(),
