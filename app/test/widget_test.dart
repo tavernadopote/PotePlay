@@ -888,7 +888,7 @@ void main() {
   });
 
   testWidgets(
-    'detalhe: banner proporção exata, nada sobre a capa, título abaixo',
+    'detalhe: banner largura inteira, título sobre a parte inferior',
     (tester) async {
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
@@ -903,36 +903,29 @@ void main() {
       );
       await tester.pumpWidget(const MaterialApp(home: DetailPage(item: item)));
       await tester.pump();
-      // Sem pilha antiga: nada de SliverAppBar/FlexibleSpaceBar,
-      // degradê ou véu sobre a capa.
+      // Sem pilha antiga: nada de SliverAppBar/FlexibleSpaceBar.
       expect(find.byType(SliverAppBar), findsNothing);
       expect(find.byType(FlexibleSpaceBar), findsNothing);
-      final gradientes = tester
-          .widgetList<DecoratedBox>(find.byType(DecoratedBox))
-          .map((d) => d.decoration)
-          .whereType<BoxDecoration>()
-          .map((d) => d.gradient)
-          .whereType<LinearGradient>();
-      expect(gradientes, isEmpty);
-      // Largo: proporção 21:9 exata, altura limitada pela janela
-      // (44% de 800 = 352) e largura acompanhando, centralizado
-      // sobre o fundo do tema.
+      // Largo: largura inteira da janela (nada de capa pequena
+      // centralizada com fundo dos lados), altura proporcional
+      // 21:9 com teto de 60% da janela (480 em 800).
       final banner = tester.getRect(
         find.byKey(const ValueKey('detail-banner')),
       );
-      expect(banner.height, closeTo(352, 0.1));
-      expect(banner.width / banner.height, closeTo(21 / 9, 0.01));
-      expect(banner.center.dx, closeTo(640, 0.1));
-      final fanartImg = tester.widget<Image>(
+      expect(banner.width, 1280);
+      expect(banner.left, 0);
+      expect(banner.height, closeTo(480, 0.1));
+      final fanartImg = tester.widgetList<Image>(
         find.descendant(
           of: find.byKey(const ValueKey('detail-banner')),
           matching: find.byType(Image),
         ),
-      );
+      ).first;
       expect(fanartImg.fit, BoxFit.cover);
-      // Título e pôster abaixo da capa, sem sobrepor.
+      // Título sobre a parte inferior do banner, dentro dele.
       final titulo = tester.getRect(find.text('Nine to Six'));
-      expect(titulo.top, greaterThanOrEqualTo(banner.bottom));
+      expect(titulo.top, greaterThan(banner.top));
+      expect(titulo.bottom, lessThanOrEqualTo(banner.bottom));
       expect(find.text('Assistir'), findsOneWidget);
       // Assistir visível sem rolar numa janela 1280x800.
       expect(tester.getRect(find.text('Assistir')).bottom, lessThan(800));
@@ -946,8 +939,8 @@ void main() {
       expect(bannerEstreito.width, 400);
       expect(bannerEstreito.height, closeTo(250, 0.1));
       expect(
-        tester.getRect(find.text('Nine to Six')).top,
-        greaterThanOrEqualTo(bannerEstreito.bottom),
+        tester.getRect(find.text('Nine to Six')).bottom,
+        lessThanOrEqualTo(bannerEstreito.bottom),
       );
     },
   );

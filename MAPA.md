@@ -2,7 +2,7 @@
 
 Documento enxuto para qualquer IA/pessoa pegar o projeto sem reler tudo.
 Atualizar a cada mudança estrutural. Última atualização: 15/12/2026,
-versão **0.0.23** (`app/pubspec.yaml`).
+versão **0.0.24** (`app/pubspec.yaml`).
 
 ## O que é
 
@@ -83,16 +83,20 @@ Dependências (`app/pubspec.yaml`): `http`, `shared_preferences`,
    **Fontes** (folha com filtro por extensão, aviso de quantas o
    filtro de qualidade escondeu + "mostrar mesmo assim", e a
    informação completa de cada fonte, sem cortar linha; busca
-   cacheada por título/episódio, Recarregar busca de novo). O
-   Detalhe foi refeito do zero na 0.0.23: fundo do tema atrás de
-   tudo (inclusive atrás do banner), banner acima dele sem nada
-   sobreposto à capa (sem véu/faixa/degradê/botão), proporção
-   exata 21:9 largo / 16:10 estreito com altura limitada pela
-   janela e largura acompanhando (centralizado sobre o fundo),
-   pôster/título/meta abaixo da imagem. Não voltar à pilha
-   SliverAppBar/FlexibleSpaceBar com teto fixo de altura: era ela
-   que quebrava a proporção no largo (foto virava faixinha +
-   blocão do fundo).
+   cacheada por título/episódio, Recarregar busca de novo; no
+   compacto/celular Fontes é tela própria, no largo é folha, e
+   dentro do player é o painel lateral). Emissoras/gêneros do
+   Detalhe têm limite de 6 chips + expandir. O
+   Banner do Detalhe: largura inteira da janela sempre (capa
+   pequena centralizada com fundo dos lados foi rejeitada pelo
+   Leandro), altura proporcional 21:9 largo / 16:10 estreito com
+   teto de 60%/50% da altura da janela (quando o teto morde, o
+   cover apara um pouco da vertical, sem faixinha nem blocão);
+   pôster/título/meta sobre a parte inferior da imagem, com
+   degradê dissolvendo pra cor do fundo atrás do texto. Não
+   voltar à pilha SliverAppBar/FlexibleSpaceBar com teto fixo de
+   altura: era ela que quebrava a proporção no largo (foto
+   virava faixinha + blocão do fundo).
    `extensions.dart` pergunta às extensões instaladas pelo ID da mídia
    (tradução de número de episódio anime corrido × temporada inclusa)
    e devolve `StreamSource`s em streaming.
@@ -148,10 +152,10 @@ Fases 1–3 do `docs/passos.md` feitas (interface, extensões/player,
 canais). Falta a fase 4: APK celular/TV v7a e teste na TCL, login por
 código na TV, keystore/releases, abrir o repo. Pendente do teste dele
 na 0.0.20: FPS do player interno (auditoria vs mpv puro + diagnóstico), live da Pluto, idiomas
-primário/secundário, título da janela com versão. **0.0.24 (observação
+primário/secundário, título da janela com versão. **Próxima versão (observação
 do Leandro, 15/12/2026): o vídeo na janela separada rodou perfeito, o
-embutido trava — foco da próxima versão é só isso** (fluidez não foi
-mexida na 0.0.23 de propósito). Conta do app/nuvem (Firebase candidato) é desenho no
+embutido trava — foco é só isso** (fluidez não foi mexida na
+0.0.23/0.0.24 de propósito). Conta do app/nuvem (Firebase candidato) é desenho no
 roadmap, ainda não implementada — perfis hoje são locais.
 
 Regra de fluxo (Leandro, 15/12/2026): se ele não disser que a leva acabou,

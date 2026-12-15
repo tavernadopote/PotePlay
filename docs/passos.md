@@ -222,3 +222,21 @@ quando tudo estiver pronto, incluindo APK.**
   propósito). Observação do Leandro pra 0.0.24: o vídeo na janela
   separada rodou perfeito, o embutido trava — foco da próxima
   versão é só isso.
+
+## 0.0.24 (15/12/2026)
+- Banner do Detalhe esticado: largura inteira da janela sempre,
+  altura proporcional (21:9 largo / 16:10 estreito, teto de
+  60%/50% da altura da janela; quando o teto morde, o cover apara
+  um pouco da vertical sem faixinha nem blocão). Pôster/título/meta
+  sobre a parte inferior da imagem, degradê dissolvendo pra cor do
+  fundo atrás do texto — atrás do texto aparece o banner, não o
+  fundo sólido.
+- Detalhe: emissoras/estúdios/diretor e gêneros com limite de 6
+  chips + botão "Mais N" com seta pra expandir/recolher, sem
+  inundar a tela.
+- Fontes fora do player no modo compacto/celular: tela própria
+  (filtros em cima, lista rolando embaixo), sem aba deslizante.
+  No largo continua folha; dentro do player o painel lateral fica
+  como estava (aprovado pelo Leandro).
+- Próxima versão: foco só no vídeo embutido travando (na janela
+  separada rodou perfeito, embutido trava).

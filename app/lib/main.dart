@@ -3505,6 +3505,49 @@ class _ArrowCarouselState extends State<ArrowCarousel> {
   }
 }
 
+
+/// Chips com limite: mostra os primeiros e um botão com seta pra
+/// expandir/recolher o resto (emissoras/gêneros não inundam a tela).
+class _CollapsibleChips extends StatefulWidget {
+  const _CollapsibleChips({required this.chips});
+  final List<Widget> chips;
+  static const int limit = 6;
+  @override
+  State<_CollapsibleChips> createState() => _CollapsibleChipsState();
+}
+
+class _CollapsibleChipsState extends State<_CollapsibleChips> {
+  bool _expanded = false;
+  @override
+  Widget build(BuildContext context) {
+    final total = widget.chips.length;
+    final hidden = total - _CollapsibleChips.limit;
+    final shown = (_expanded || hidden <= 0)
+        ? widget.chips
+        : widget.chips.take(_CollapsibleChips.limit).toList();
+    return Wrap(
+      spacing: 6,
+      runSpacing: 6,
+      children: [
+        ...shown,
+        if (hidden > 0)
+          ActionChip(
+            avatar: Icon(
+              _expanded ? Icons.expand_less : Icons.expand_more,
+              size: 14,
+            ),
+            label: Text(
+              _expanded ? 'Mostrar menos' : 'Mais $hidden',
+              style: const TextStyle(fontSize: 12),
+            ),
+            visualDensity: VisualDensity.compact,
+            onPressed: () => setState(() => _expanded = !_expanded),
+          ),
+      ],
+    );
+  }
+}
+
 class DetailPage extends StatefulWidget {
   const DetailPage({super.key, required this.item});
   final MediaItem item;
@@ -3714,80 +3757,121 @@ class _DetailPageState extends State<DetailPage> {
     };
     final fanart = _item.fanartUrl;
     final bg = Theme.of(context).scaffoldBackgroundColor;
-    // Detalhe refeito do zero (pedido do Leandro, 15/12/2026):
-    // fundo do tema atrás de tudo, inclusive atrás do banner;
-    // banner acima dele, sem nada sobreposto à capa — nem véu,
-    // nem faixa, nem degradê, nem pôster, nem botão. O fundo
-    // termina onde a imagem começa e recomeça colado abaixo
-    // dela; título/meta ficam abaixo, sobre o fundo.
-    //
-    // A pilha antiga (SliverAppBar + FlexibleSpaceBar + fundo
-    // sólido + degradê + pôster sobreposto) foi removida inteira:
-    // no largo a altura da capa era cortada num teto fixo, o que
-    // quebrava a proporção 21:9 e o cover reduzia a foto a uma
-    // faixinha, com o degradê e a área do título virando um
-    // blocão da cor do fundo logo abaixo. Agora a proporção é
-    // sempre exata (21:9 largo, 16:10 estreito): quem limita o
-    // tamanho é a altura da janela, e a largura do banner
-    // acompanha — centralizado sobre o fundo do tema quando a
-    // janela é larga demais pra proporção caber inteira.
+    // Banner do Detalhe (Leandro, 15/12/2026): largura inteira
+    // da janela, sempre — nada de capa pequena centralizada com
+    // fundo dos lados. A altura acompanha a largura na proporção
+    // 21:9 (largo) / 16:10 (estreito), com teto generoso da
+    // altura da janela; quando o teto morde, o cover apara só
+    // um pouco da vertical da foto, sem faixinha e sem blocão:
+    // a imagem continua preenchendo a largura toda. Título e
+    // pôster moram sobre a parte inferior da imagem, com
+    // degradê dissolvendo pra cor do fundo atrás do texto —
+    // atrás do texto aparece o banner, não o fundo sólido.
     final size = MediaQuery.sizeOf(context);
     final aspect = wide ? 21 / 9 : 16 / 10;
-    final maxBannerHeight = size.height * (wide ? 0.44 : 0.40);
-    final bannerWidth = size.width < maxBannerHeight * aspect
-        ? size.width
-        : maxBannerHeight * aspect;
-    final bannerHeight = bannerWidth / aspect;
+    final proportionalHeight = size.width / aspect;
+    final maxBannerHeight = size.height * (wide ? 0.60 : 0.50);
+    final bannerHeight = proportionalHeight < maxBannerHeight
+        ? proportionalHeight
+        : maxBannerHeight;
     return Scaffold(
       backgroundColor: bg,
-      appBar: AppBar(
-        backgroundColor: bg,
-        surfaceTintColor: Colors.transparent,
-        elevation: 0,
-        scrolledUnderElevation: 0,
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back, size: 20),
-          tooltip: 'Voltar',
-          onPressed: () => Navigator.of(context).maybePop(),
-        ),
-        // Com capa, o título mora abaixo dela; sem capa, vai aqui.
-        title: fanart == null
-            ? Text(_item.title, maxLines: 1, overflow: TextOverflow.ellipsis)
-            : null,
-      ),
+      appBar: fanart == null
+          ? AppBar(
+              backgroundColor: bg,
+              surfaceTintColor: Colors.transparent,
+              elevation: 0,
+              scrolledUnderElevation: 0,
+              leading: IconButton(
+                icon: const Icon(Icons.arrow_back, size: 20),
+                tooltip: 'Voltar',
+                onPressed: () => Navigator.of(context).maybePop(),
+              ),
+              title: Text(
+                _item.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            )
+          : null,
       body: CustomScrollView(
         slivers: [
           if (fanart != null)
             SliverToBoxAdapter(
-              child: Center(
-                child: SizedBox(
-                  key: const ValueKey('detail-banner'),
-                  width: bannerWidth,
-                  height: bannerHeight,
-                  child: Image.network(
-                    fanart,
-                    fit: BoxFit.cover,
-                    alignment: Alignment.center,
-                    cacheWidth: 1280,
-                    errorBuilder: (_, _, _) => const ColoredBox(
-                      color: Color(0xFF161616),
-                      child: Center(
-                        child: Icon(
-                          Icons.image_not_supported_outlined,
-                          color: Colors.white54,
+              child: SizedBox(
+                key: const ValueKey('detail-banner'),
+                width: size.width,
+                height: bannerHeight,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    Image.network(
+                      fanart,
+                      fit: BoxFit.cover,
+                      alignment: Alignment.center,
+                      cacheWidth: 1600,
+                      errorBuilder: (_, _, _) => const ColoredBox(
+                        color: Color(0xFF161616),
+                        child: Center(
+                          child: Icon(
+                            Icons.image_not_supported_outlined,
+                            color: Colors.white54,
+                          ),
                         ),
                       ),
                     ),
-                  ),
+                    // Degradê só na parte inferior: foto limpa
+                    // em cima, dissolve pra cor do fundo atrás
+                    // do pôster/título, sem linha de corte.
+                    DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          stops: const [0.42, 0.78, 1.0],
+                          colors: [
+                            Colors.transparent,
+                            bg.withValues(alpha: 0.72),
+                            bg,
+                          ],
+                        ),
+                      ),
+                    ),
+                    Positioned(
+                      left: 16,
+                      right: 16,
+                      bottom: 14,
+                      child: _posterTitle(context, wide, overlay: true),
+                    ),
+                    Positioned(
+                      top: 10,
+                      left: 10,
+                      child: Material(
+                        color: Colors.black.withValues(alpha: 0.45),
+                        shape: const CircleBorder(),
+                        child: IconButton(
+                          icon: const Icon(
+                            Icons.arrow_back,
+                            size: 20,
+                            color: Colors.white,
+                          ),
+                          tooltip: 'Voltar',
+                          onPressed: () =>
+                              Navigator.of(context).maybePop(),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
+            )
+          else
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+                child: _posterTitle(context, wide),
+              ),
             ),
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
-              child: _posterTitle(context, wide),
-            ),
-          ),
           SliverToBoxAdapter(child: _header(context, wide)),
           if (_isSeries) ..._episodeSlivers(context),
           const SliverToBoxAdapter(child: SizedBox(height: 32)),
@@ -3796,13 +3880,16 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
-  /// Pôster + título + meta, abaixo da capa e sobre o fundo do
-  /// tema — nada sobreposto à imagem, legível no claro e escuro.
-  Widget _posterTitle(BuildContext context, bool wide) {
+  /// Pôster + título + meta. Sobre o banner (overlay), alinhados
+  /// embaixo, sobre o degradê que dissolve pra cor do fundo —
+  /// legível no claro e no escuro. Sem capa, sobre o fundo.
+  Widget _posterTitle(BuildContext context, bool wide, {bool overlay = false}) {
     final url = _item.posterUrl;
     final posterW = wide ? 132.0 : 96.0;
     return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: overlay
+          ? CrossAxisAlignment.end
+          : CrossAxisAlignment.start,
       children: [
         ClipRRect(
           borderRadius: BorderRadius.circular(10),
@@ -3827,7 +3914,21 @@ class _DetailPageState extends State<DetailPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(_item.title, style: Theme.of(context).textTheme.titleLarge),
+              Text(
+                _item.title,
+                style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                  shadows: overlay
+                      ? [
+                          Shadow(
+                            color: Theme.of(
+                              context,
+                            ).scaffoldBackgroundColor,
+                            blurRadius: 10,
+                          ),
+                        ]
+                      : null,
+                ),
+              ),
               const SizedBox(height: 6),
               Text(
                 [
@@ -3864,10 +3965,8 @@ class _DetailPageState extends State<DetailPage> {
               _item.studios.isNotEmpty ||
               _item.director != null) ...[
             const SizedBox(height: 10),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
+            _CollapsibleChips(
+              chips: [
                 // Serviço, estúdio e diretor clicáveis igual
                 // ao gênero: abre a Busca com o nome (a API
                 // não filtra catálogo por pessoa/estúdio).
@@ -3903,10 +4002,8 @@ class _DetailPageState extends State<DetailPage> {
           ],
           if (_item.genres.isNotEmpty) ...[
             const SizedBox(height: 10),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
+            _CollapsibleChips(
+              chips: [
                 for (final g in _item.genres)
                   ActionChip(
                     label: Text(g, style: const TextStyle(fontSize: 12)),
@@ -5217,6 +5314,20 @@ Future<StreamSource?> showSourcesSheet(
   MediaItem item, [
   EpisodeItem? episode,
 ]) {
+  // Compacto/celular: tela própria (sem aba deslizante); largo:
+  // folha como antes. Dentro do player o painel lateral não muda.
+  final compact = switch (appSettings.layout) {
+    LayoutMode.phone => true,
+    LayoutMode.pc => false,
+    LayoutMode.auto => MediaQuery.sizeOf(context).width < 720,
+  };
+  if (compact) {
+    return Navigator.of(context).push<StreamSource>(
+      fadeSlideRoute(
+        builder: (_) => SourcesPage(item: item, episode: episode),
+      ),
+    );
+  }
   return showModalBottomSheet<StreamSource>(
     context: context,
     isScrollControlled: true,
@@ -5225,6 +5336,21 @@ Future<StreamSource?> showSourcesSheet(
       child: SourcesPanel(item: item, episode: episode),
     ),
   );
+}
+
+/// Fontes em tela própria (modo compacto): filtros em cima, lista
+/// rolando embaixo, voltar no topo.
+class SourcesPage extends StatelessWidget {
+  const SourcesPage({super.key, required this.item, this.episode});
+  final MediaItem item;
+  final EpisodeItem? episode;
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Fontes')),
+      body: SourcesPanel(item: item, episode: episode, fill: true),
+    );
+  }
 }
 
 /// Painel de fontes: lista o que as extensões devolveram, com
@@ -5242,12 +5368,16 @@ class SourcesPanel extends StatefulWidget {
     this.current,
     this.onChosen,
     this.onClose,
+    this.fill = false,
   });
   final MediaItem item;
   final EpisodeItem? episode;
   final StreamSource? current;
   final void Function(StreamSource source)? onChosen;
   final VoidCallback? onClose;
+
+  /// Tela própria: ocupa a altura toda, lista expandida.
+  final bool fill;
   @override
   State<SourcesPanel> createState() => _SourcesPanelState();
 }
@@ -5314,7 +5444,7 @@ class _SourcesPanelState extends State<SourcesPanel> {
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
         child: Column(
-          mainAxisSize: MainAxisSize.min,
+          mainAxisSize: widget.fill ? MainAxisSize.max : MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
