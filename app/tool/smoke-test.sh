@@ -26,6 +26,25 @@ for target in "$BIN/poteplay" "$BIN/lib/libmpv.so.2" "$BIN/lib/libavcodec.so.60"
 done
 [ "$FAIL" = 0 ] && echo "ldd: nenhuma lib faltando (poteplay, libmpv, libavcodec)"
 
+# Versão dentro do pacote: a 0.0.18 saiu com build antiga embutida
+# (libapp.so dizia 0.0.17). Nunca mais: a string da versão atual
+# (lib/app_version.dart) tem que estar no libapp.so extraído.
+VERSION="$(grep -oE "appVersion = '[^']+'" lib/app_version.dart | grep -oE "[0-9]+\.[0-9]+\.[0-9]+")"
+LIBAPP="$BIN/lib/libapp.so"
+if [ -z "$VERSION" ]; then
+  echo "SMOKE FALHOU: não li appVersion de lib/app_version.dart"
+  FAIL=1
+elif [ ! -f "$LIBAPP" ]; then
+  echo "SMOKE FALHOU: libapp.so ausente no pacote"
+  FAIL=1
+elif [ "$(strings "$LIBAPP" | grep -cF "PotePlay $VERSION")" -gt 0 ]; then
+  echo "versão no pacote confere: PotePlay $VERSION dentro do libapp.so"
+else
+  echo "SMOKE FALHOU: libapp.so não contém 'PotePlay $VERSION' (build antiga empacotada?)"
+  strings "$LIBAPP" | grep -oE "PotePlay 0\.[0-9]+\.[0-9]+" | sort -u | head -3
+  FAIL=1
+fi
+
 # Sobe no Xvfb e confere que fica vivo sem erro de lib/codec.
 LOG="$WORK/run.log"
 if command -v xvfb-run >/dev/null; then

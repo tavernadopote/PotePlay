@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'app_version.dart';
 import 'auth.dart';
 
 /// client_id público do PotePlay no Simkl (doc oficial: seguro embutir;
@@ -484,7 +485,7 @@ class SimklApi {
       );
     }
     return {
-      'User-Agent': 'PotePlay/0.1.0',
+      'User-Agent': appUserAgent,
       if (token != null) 'Authorization': 'Bearer $token',
     };
   }
@@ -500,7 +501,7 @@ class SimklApi {
       final token = await auth!.refresh(clientId);
       if (token != null) {
         res = await send({
-          'User-Agent': 'PotePlay/0.1.0',
+          'User-Agent': appUserAgent,
           'Authorization': 'Bearer $token',
         }).timeout(const Duration(seconds: 20));
       }
@@ -590,7 +591,7 @@ class SimklApi {
 
   Future<dynamic> _getCdn(String path) async {
     final res = await _client
-        .get(_cdn(path), headers: {'User-Agent': 'PotePlay/0.1.0'})
+        .get(_cdn(path), headers: {'User-Agent': appUserAgent})
         .timeout(const Duration(seconds: 20));
     if (res.statusCode != 200 && res.statusCode != 201) {
       throw SimklException('Simkl respondeu ${res.statusCode}.');

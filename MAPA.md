@@ -2,7 +2,7 @@
 
 Documento enxuto para qualquer IA/pessoa pegar o projeto sem reler tudo.
 Atualizar a cada mudança estrutural. Última atualização: 15/12/2026,
-versão **0.0.18** (`app/pubspec.yaml`).
+versão **0.0.19** (`app/pubspec.yaml`).
 
 ## O que é
 
@@ -16,7 +16,7 @@ adaptativo. Licença GPL-3.0. Repo: `tavernadopote/PotePlay`.
 Restrição que manda no projeto: a TV TCL do Leandro tem ~1 GB de RAM,
 pouco mais de 2 GB de armazenamento e só instala APK **armeabi-v7a**.
 Leveza é requisito, não enfeite: poucos pacotes, pôsteres pequenos,
-cache enxuto, blur desligável.
+cache enxuto.
 
 ## Onde ficam as decisões (não reinventar)
 
@@ -35,9 +35,11 @@ Regras de ouro: nenhuma configuração decorativa (o que aparece tem de
 funcionar de verdade); nenhuma fonte/lista embutida; nenhuma loja
 própria (loja só via catálogo de addon instalado); catálogo padrão é
 Simkl, catálogos de extensão são opt-in por perfil; player minimalista
-aprovado é fixo nos dois estilos de interface (vidro e Material 3).
+aprovado é fixo. Interface é só Material 3 — o tema Vidro foi
+descartado na 0.0.19 (nunca virou vidro de verdade; Material é
+mais leve, sem blur).
 
-## Código — `app/lib/` (9 arquivos, ~11,5 mil linhas)
+## Código — `app/lib/` (11 arquivos, ~11,5 mil linhas)
 
 | Arquivo | Linhas | O que faz |
 |---|---:|---|
@@ -46,9 +48,11 @@ aprovado é fixo nos dois estilos de interface (vidro e Material 3).
 | `simkl.dart` | 1181 | Cliente da API Simkl (`api.simkl.com`): busca, detalhe, Home (com cache), calendário semana/mês, biblioteca/histórico, episódios, estado assistido, marcar assistido/lista, Descobrir com filtros e paginação. Modelos `MediaItem`, `EpisodeItem`, `DiscoverFilters`. |
 | `extensions.dart` | 966 | Protocolo Stremio: manifesto, catálogos, busca de fontes em streaming (sequencial por hierarquia padrão, simultânea opcional), repositórios instaláveis, loja via catálogo tipo addon. `AddonStore` persiste instaladas/hierarquia. |
 | `player.dart` | 837 | Player libmpv (media_kit) na interface minimalista aprovada: controles pequenos, pular abertura/encerramento (capítulos), progresso salvo (`PlaybackProgress`), erro de live vira tela amigável com tentar de novo. |
-| `settings.dart` | 501 | `AppSettings` (shared_preferences, prefixo por perfil): estilo vidro/Material, paletas, fonte/tamanho, layout manual, qualidade/decodificador/cache do player, legendas, idiomas, pular abertura. `GlassSurface`. |
+| `settings.dart` | 501 | `AppSettings` (shared_preferences, prefixo por perfil): paletas Material, fonte/tamanho, layout manual, qualidade/decodificador/cache do player, legendas, idiomas, pular abertura. |
 | `auth.dart` | 317 | Login Simkl AUTH V2: authorization code + PKCE S256, escopo `media:read media:write`; redirects `poteplay://auth` (celular) e `http://127.0.0.1:8765/callback` (PC). Tokens por perfil. |
 | `profiles.dart` | 201 | Perfis de família locais: emoji, Adulto/Infantil com teto de idade, PIN opcional, tema e Simkl próprios por perfil. `ProfileStore`. |
+| `app_version.dart` | 14 | Constante única da versão (`appVersion`), título da janela e User-Agent. Subir versão = aqui + `pubspec.yaml` + título em `linux/runner/my_application.cc`. |
+| `languages.dart` | — | Lista de idiomas dos seletores primário/secundário. |
 | `tmdb.dart` | 107 | Extras que o Simkl não tem: sinopse pt-BR e elenco, com a chave TMDB do próprio usuário (opcional). |
 
 Fora de `lib/`: `app/android/` e `app/linux/` (plataformas Flutter),
@@ -101,9 +105,13 @@ tool/smoke-test.sh           # OBRIGATÓRIO antes de entregar
 ```
 
 - **Smoke test é regra**: nenhuma versão sai sem `tool/smoke-test.sh`
-  passar (extrai o AppImage, `ldd` sem "not found" em poteplay/libmpv/
-  libavcodec, sobe no Xvfb por 10s, sonda HLS público). Se falhar,
-  voltar e ajustar.
+  passar (extrai o AppImage, confere a string da versão dentro do
+  libapp.so — a 0.0.18 saiu com build antiga embutida por cache,
+  então build de entrega começa com `flutter clean` —, `ldd` sem
+  "not found" em poteplay/libmpv/libavcodec, sobe no Xvfb por 10s,
+  sonda HLS público). Se falhar, voltar e ajustar. AppImage de
+  entrega vai nomeado com a versão: `PotePlay-0.0.xxx-x86_64.AppImage`
+  (nome igual confundia os downloads do Leandro).
 - AppImage embute libmpv + ffmpeg/codecs **completos** e prefere o
   embutido. Enxugar para ~40 MB já quebrou codecs no PC do Leandro —
   não repetir. Não usar `vo: gpu` no player (quebra o embutimento do
@@ -124,6 +132,6 @@ tool/smoke-test.sh           # OBRIGATÓRIO antes de entregar
 Fases 1–3 do `docs/passos.md` feitas (interface, extensões/player,
 canais). Falta a fase 4: APK celular/TV v7a e teste na TCL, login por
 código na TV, keystore/releases, abrir o repo. Pendente do teste dele
-na 0.0.18: vídeo em janela única, live da Pluto, configurações
-reorganizadas. Conta do app/nuvem (Firebase candidato) é desenho no
+na 0.0.19: FPS com hwdec auto-copy, live da Pluto, idiomas
+primário/secundário, título da janela com versão. Conta do app/nuvem (Firebase candidato) é desenho no
 roadmap, ainda não implementada — perfis hoje são locais.

@@ -184,7 +184,7 @@ void main() {
   testWidgets('app abre na tela inicial; busca sem login é convite', (
     tester,
   ) async {
-    // Janela estreita = celular: barra inferior com rótulos.
+    // Janela estreita = celular: barra inferior só ícones.
     tester.view.physicalSize = const Size(400, 800);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -196,8 +196,12 @@ void main() {
       find.text('Faça login no Simkl para ver seu histórico e favoritos'),
       findsWidgets,
     );
-    // Minha Lista é aba própria (5 destinos, celular não lota).
-    expect(find.text('Minha Lista'), findsWidgets);
+    // Barra inferior só com ícones (texto comprimia com 6 destinos).
+    final bar = tester.widget<NavigationBar>(find.byType(NavigationBar));
+    expect(
+      bar.labelBehavior,
+      NavigationDestinationLabelBehavior.alwaysHide,
+    );
   });
 
   test('episódios: parse TV/anime, especiais e still pequeno', () {
@@ -504,8 +508,10 @@ void main() {
     });
     final settings = AppSettings();
     await settings.load();
-    expect(settings.style, UiStyle.glass);
-    expect(settings.blur, isFalse); // leveza TV: blur fora por padrão
+    // Tema Vidro descartado: quem estava em vidro migra pro
+    // Material e as chaves antigas são removidas.
+    final prefs0 = await SharedPreferences.getInstance();
+    expect(prefs0.getString('ui_style'), isNull);
     expect(settings.palette.name, 'Dracula');
     expect(settings.themeMode.name, 'light');
     expect(settings.layout, LayoutMode.pc);
@@ -860,9 +866,7 @@ void main() {
       genres: ['Comedy'],
       overview: 'Sinopse.',
     );
-    await tester.pumpWidget(
-      const MaterialApp(home: DetailPage(item: item)),
-    );
+    await tester.pumpWidget(const MaterialApp(home: DetailPage(item: item)));
     await tester.pump();
     // Fundo do fanart mais alto que o banner (360): segue atrás dos
     // chips até perto dos botões, sem corte seco no fim da AppBar.
@@ -870,7 +874,7 @@ void main() {
         .widgetList<Positioned>(find.byType(Positioned))
         .where((p) => p.top == 0 && p.height != null)
         .map((p) => p.height!);
-    expect(alturas.any((h) => h > 360), isTrue);
+    expect(alturas.any((h) => h >= 640), isTrue); // largo: 360+280
     // Degradê termina exatamente na cor do fundo (tema claro aqui).
     final ctx = tester.element(find.byType(DetailPage));
     final bg = Theme.of(ctx).scaffoldBackgroundColor;

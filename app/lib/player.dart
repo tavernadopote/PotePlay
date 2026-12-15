@@ -5,6 +5,7 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'app_version.dart';
 import 'extensions.dart';
 import 'languages.dart';
 import 'settings.dart';
@@ -313,7 +314,7 @@ class _PlayerPageState extends State<PlayerPage> {
             Media(
               url,
               httpHeaders: {
-                'User-Agent': 'PotePlay/0.0.18',
+                'User-Agent': appUserAgent,
                 ...widget.source.httpHeaders,
               },
             ),

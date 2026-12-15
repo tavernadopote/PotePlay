@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'app_version.dart';
 import 'simkl.dart';
 
 /// Extensões no protocolo de addon do Stremio.
@@ -327,7 +328,7 @@ class StremioClient {
 
   Future<Map<String, dynamic>> _getJson(String url) async {
     final res = await _client
-        .get(Uri.parse(url), headers: {'User-Agent': 'PotePlay/0.0.18'})
+        .get(Uri.parse(url), headers: {'User-Agent': appUserAgent})
         .timeout(_timeout);
     if (res.statusCode != 200) {
       throw Exception('Extensão respondeu ${res.statusCode} em $url');
@@ -534,7 +535,7 @@ class AddonStore extends ChangeNotifier {
     var url = rawUrl.trim();
     if (!url.contains('://')) url = 'https://$url';
     final res = await client._client
-        .get(Uri.parse(url), headers: {'User-Agent': 'PotePlay/0.0.18'})
+        .get(Uri.parse(url), headers: {'User-Agent': appUserAgent})
         .timeout(StremioClient._timeout);
     if (res.statusCode != 200) {
       throw Exception('Repositório respondeu ${res.statusCode}.');

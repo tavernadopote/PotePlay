@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'app_version.dart';
+
 import 'package:http/http.dart' as http;
 
 /// Um ator do elenco (TMDB credits).
@@ -72,7 +74,7 @@ class TmdbApi {
         .get(
           uri,
           headers: {
-            'User-Agent': 'PotePlay/0.1.0',
+            'User-Agent': appUserAgent,
             if (isBearer) 'Authorization': 'Bearer $apiKey',
           },
         )

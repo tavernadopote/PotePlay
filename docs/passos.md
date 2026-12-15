@@ -112,3 +112,18 @@ quando tudo estiver pronto, incluindo APK.**
 - Configurações > Extensões gerencia direto (sem botão Gerenciar);
   Loja no topo com estado vazio e campo de repositório.
 - Detalhe: fanart desce até perto dos botões e some em degradê pro fundo.
+
+## 0.0.19 (15/12/2026)
+- Detalhe em janela larga: fanart estende 280px além do banner e o
+  degradê dissolve até a cor do fundo, igual ao estreito.
+- Barra inferior (estreito): só ícones, sem texto comprimido.
+- Tema Vidro descartado: só Material (mais leve, sem blur); quem
+  estava em vidro migra automaticamente.
+- Versão no título da janela ("PotePlay 0.0.19") pra identificar a
+  build ao abrir (Gear Lever/CachyOS). Constante única em
+  `lib/app_version.dart` (título, Sobre, User-Agent); título Linux
+  em `linux/runner/my_application.cc` em sincronia manual.
+- A 0.0.18 saiu com build antiga embutida (libapp.so dizia 0.0.17,
+  cache de build). Correção: `flutter clean` antes do build e o
+  smoke test agora extrai o AppImage e confere a string da versão
+  dentro do libapp.so — pacote com build velha não passa mais.

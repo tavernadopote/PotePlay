@@ -9,6 +9,7 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'app_version.dart';
 import 'extensions.dart';
 import 'player.dart';
 import 'settings.dart';
@@ -436,7 +437,7 @@ class ChannelStore extends ChangeNotifier {
     var url = rawUrl.trim();
     if (!url.contains('://')) url = 'https://$url';
     final res = await _client
-        .get(Uri.parse(url), headers: {'User-Agent': 'PotePlay/0.0.18'})
+        .get(Uri.parse(url), headers: {'User-Agent': appUserAgent})
         .timeout(const Duration(seconds: 20));
     if (res.statusCode != 200) {
       throw Exception('A lista respondeu ${res.statusCode}.');
@@ -510,7 +511,7 @@ class ChannelStore extends ChangeNotifier {
 
   Future<dynamic> _getJson(Uri uri, {Map<String, String>? headers}) async {
     final res = await _client
-        .get(uri, headers: {'User-Agent': 'PotePlay/0.0.18', ...?headers})
+        .get(uri, headers: {'User-Agent': appUserAgent, ...?headers})
         .timeout(const Duration(seconds: 25));
     if (res.statusCode != 200) {
       throw Exception('O servidor respondeu ${res.statusCode}.');
@@ -777,7 +778,7 @@ class ChannelStore extends ChangeNotifier {
   Future<void> refreshEpg() async {
     if (epgUrl.isEmpty) return;
     final res = await _client
-        .get(Uri.parse(epgUrl), headers: {'User-Agent': 'PotePlay/0.0.18'})
+        .get(Uri.parse(epgUrl), headers: {'User-Agent': appUserAgent})
         .timeout(const Duration(seconds: 30));
     if (res.statusCode != 200) {
       throw Exception('O EPG respondeu ${res.statusCode}.');
@@ -1534,7 +1535,7 @@ class _ChannelPreviewState extends State<_ChannelPreview> {
             Media(
               widget.channel.url,
               httpHeaders: {
-                'User-Agent': 'PotePlay/0.0.18',
+                'User-Agent': appUserAgent,
                 ...widget.channel.httpHeaders,
               },
             ),

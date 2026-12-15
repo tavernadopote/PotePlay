@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'app_version.dart';
 import 'auth.dart';
 import 'channels.dart';
 import 'extensions.dart';
@@ -134,7 +135,7 @@ class PotePlayApp extends StatelessWidget {
       listenable: appSettings,
       builder: (context, _) => MaterialApp(
         navigatorKey: navigatorKey,
-        title: 'PotePlay',
+        title: appWindowTitle,
         debugShowCheckedModeBanner: false,
         theme: appSettings.theme(Brightness.light),
         darkTheme: appSettings.theme(Brightness.dark),
@@ -205,10 +206,6 @@ class _ShellState extends State<Shell> {
     (Icons.settings_outlined, Icons.settings, 'Configurações'),
   ];
 
-  Widget _maybeGlass(Widget child) => appSettings.glassActive
-      ? GlassSurface(settings: appSettings, child: child)
-      : child;
-
   @override
   Widget build(BuildContext context) {
     final pages = [
@@ -240,19 +237,21 @@ class _ShellState extends State<Shell> {
     if (!wide) {
       return Scaffold(
         body: SafeArea(child: body),
-        bottomNavigationBar: _maybeGlass(
-          NavigationBar(
-            selectedIndex: _index,
-            onDestinationSelected: _select,
-            destinations: [
-              for (final d in _destinations)
-                NavigationDestination(
-                  icon: Icon(d.$1),
-                  selectedIcon: Icon(d.$2),
-                  label: d.$3,
-                ),
-            ],
-          ),
+        bottomNavigationBar: NavigationBar(
+          // Só ícones: com 6 destinos o texto comprimia e
+          // desalinhava no estreito (print do Leandro).
+          labelBehavior: NavigationDestinationLabelBehavior.alwaysHide,
+          height: 64,
+          selectedIndex: _index,
+          onDestinationSelected: _select,
+          destinations: [
+            for (final d in _destinations)
+              NavigationDestination(
+                icon: Icon(d.$1),
+                selectedIcon: Icon(d.$2),
+                label: d.$3,
+              ),
+          ],
         ),
       );
     }
@@ -262,43 +261,41 @@ class _ShellState extends State<Shell> {
         children: [
           SizedBox(
             width: 64,
-            child: _maybeGlass(
-              Column(
-                children: [
-                  const SizedBox(height: 16),
-                  Icon(
-                    Icons.sports_bar,
-                    color: Theme.of(context).colorScheme.primary,
-                    size: 28,
-                  ),
-                  const SizedBox(height: 12),
-                  ListenableBuilder(
-                    listenable: profileStore,
-                    builder: (context, _) => IconButton(
-                      tooltip: 'Perfil: ${profileStore.active.name}',
-                      icon: Text(
-                        profileStore.active.emoji,
-                        style: const TextStyle(fontSize: 22),
-                      ),
-                      onPressed: () => Navigator.of(context).push(
-                        fadeSlideRoute(builder: (_) => const ProfilesPage()),
-                      ),
+            child: Column(
+              children: [
+                const SizedBox(height: 16),
+                Icon(
+                  Icons.sports_bar,
+                  color: Theme.of(context).colorScheme.primary,
+                  size: 28,
+                ),
+                const SizedBox(height: 12),
+                ListenableBuilder(
+                  listenable: profileStore,
+                  builder: (context, _) => IconButton(
+                    tooltip: 'Perfil: ${profileStore.active.name}',
+                    icon: Text(
+                      profileStore.active.emoji,
+                      style: const TextStyle(fontSize: 22),
+                    ),
+                    onPressed: () => Navigator.of(context).push(
+                      fadeSlideRoute(builder: (_) => const ProfilesPage()),
                     ),
                   ),
-                  const SizedBox(height: 12),
-                  for (var i = 0; i < _destinations.length; i++)
-                    IconButton(
-                      tooltip: _destinations[i].$3,
-                      icon: Icon(
-                        _index == i ? _destinations[i].$2 : _destinations[i].$1,
-                      ),
-                      color: _index == i
-                          ? Theme.of(context).colorScheme.primary
-                          : null,
-                      onPressed: () => _select(i),
+                ),
+                const SizedBox(height: 12),
+                for (var i = 0; i < _destinations.length; i++)
+                  IconButton(
+                    tooltip: _destinations[i].$3,
+                    icon: Icon(
+                      _index == i ? _destinations[i].$2 : _destinations[i].$1,
                     ),
-                ],
-              ),
+                    color: _index == i
+                        ? Theme.of(context).colorScheme.primary
+                        : null,
+                    onPressed: () => _select(i),
+                  ),
+              ],
             ),
           ),
           const VerticalDivider(width: 1),
@@ -2049,8 +2046,6 @@ class _SettingsPageState extends State<SettingsPage> {
     super.dispose();
   }
 
-  String get _styleLabel =>
-      appSettings.style == UiStyle.glass ? 'Vidro' : 'Material';
   String get _themeLabel => switch (appSettings.themeMode) {
     ThemeMode.dark => 'Escuro',
     ThemeMode.light => 'Claro',
@@ -2082,9 +2077,8 @@ class _SettingsPageState extends State<SettingsPage> {
     _SettingsCategory(
       icon: Icons.palette_outlined,
       title: 'Aparência',
-      keywords: 'tema cor paleta vidro material blur escuro claro destaque',
-      summary: () =>
-          '$_styleLabel · $_themeLabel · ${appSettings.palette.name}',
+      keywords: 'tema cor paleta material escuro claro destaque',
+      summary: () => 'Material · $_themeLabel · ${appSettings.palette.name}',
       builder: _appearanceContent,
     ),
     _SettingsCategory(
@@ -2145,7 +2139,7 @@ class _SettingsPageState extends State<SettingsPage> {
       icon: Icons.info_outlined,
       title: 'Sobre',
       keywords: 'sobre versão licença gpl github codec libmpv diagnóstico',
-      summary: () => 'PotePlay 0.0.18 (beta)',
+      summary: () => 'PotePlay $appVersion (beta)',
       builder: _aboutContent,
     ),
   ];
@@ -2439,36 +2433,6 @@ class _SettingsPageState extends State<SettingsPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Text('Estilo de interface'),
-        const SizedBox(height: 8),
-        SegmentedButton<UiStyle>(
-          segments: const [
-            ButtonSegment(
-              value: UiStyle.glass,
-              icon: Icon(Icons.blur_on),
-              label: Text('Vidro'),
-            ),
-            ButtonSegment(
-              value: UiStyle.material,
-              icon: Icon(Icons.layers_outlined),
-              label: Text('Material'),
-            ),
-          ],
-          selected: {appSettings.style},
-          onSelectionChanged: (v) => appSettings.setStyle(v.first),
-        ),
-        if (appSettings.glassActive)
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            title: const Text('Blur do vidro'),
-            subtitle: const Text(
-              'Desfoque de verdade custa processamento; '
-              'desligado, o vidro fica só translúcido (TV fraca).',
-            ),
-            value: appSettings.blur,
-            onChanged: appSettings.setBlur,
-          ),
-        const SizedBox(height: 20),
         const Text('Tema'),
         const SizedBox(height: 8),
         SegmentedButton<ThemeMode>(
@@ -3133,9 +3097,9 @@ class _SettingsPageState extends State<SettingsPage> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          'PotePlay 0.0.18 (beta) — da Taverna do Pote. Catálogo pelo Simkl, '
+          'PotePlay $appVersion (beta) — da Taverna do Pote. Catálogo pelo Simkl, '
           'player libmpv. Feito para ser leve: '
-          'pôsteres pequenos, cache limitado e blur opcional, '
+          'pôsteres pequenos e cache limitado, '
           'pensando numa TV com 1 GB de RAM.',
         ),
         SizedBox(height: 12),
@@ -3466,7 +3430,7 @@ class _DetailPageState extends State<DetailPage> {
     // fundo atrás dos chips até perto dos botões Assistir/Fontes e some
     // em degradê pra cor do fundo, claro ou escuro, antes da sinopse.
     final bannerHeight = wide ? 360.0 : 260.0;
-    final fanartHeight = bannerHeight + (wide ? 190.0 : 175.0);
+    final fanartHeight = bannerHeight + (wide ? 280.0 : 175.0);
     return Scaffold(
       body: Stack(
         children: [
@@ -3499,7 +3463,7 @@ class _DetailPageState extends State<DetailPage> {
                           bg.withValues(alpha: 0.55),
                           bg,
                         ],
-                        stops: const [0, 0.16, 0.58, 0.85, 1],
+                        stops: const [0, 0.14, 0.45, 0.78, 1],
                       ),
                     ),
                   ),

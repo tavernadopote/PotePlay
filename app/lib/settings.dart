@@ -1,13 +1,8 @@
-import 'dart:ui';
-
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'extensions.dart';
 import 'languages.dart';
-
-/// Estilo de interface: vidro (blur leve, pegada macOS/iOS) ou Material 3.
-enum UiStyle { glass, material }
 
 /// Layout forçado ou automático pela largura da janela.
 enum LayoutMode { auto, pc, phone }
@@ -90,8 +85,6 @@ class AppSettings extends ChangeNotifier {
   /// Prefixo das chaves do perfil ativo ('' = perfil padrão, legado).
   String keyPrefix = '';
 
-  UiStyle style = UiStyle.material;
-  bool blur = false; // leveza TV: blur fora por padrão
   ThemeMode themeMode = ThemeMode.dark;
   String paletteId = 'verde';
   double fontScale = 1.0; // tamanho do texto
@@ -127,6 +120,7 @@ class AppSettings extends ChangeNotifier {
   String subFont = 'sans-serif';
   String subColor = '#FFFFFF';
   bool subBackground = false;
+
   /// Idiomas preferidos: primário e secundário (null = nenhum).
   /// Player tenta o primário, depois o secundário, senão a
   /// primeira faixa.
@@ -166,13 +160,9 @@ class AppSettings extends ChangeNotifier {
   Palette get palette =>
       palettes.firstWhere((p) => p.id == paletteId, orElse: () => palettes[0]);
 
-  bool get glassActive => style == UiStyle.glass;
-
   Future<void> loadForProfile(String profileId) async {
     keyPrefix = profileId == 'padrao' ? '' : 'profile_${profileId}_';
     // Volta aos padrões antes de ler: perfil novo não herda o anterior.
-    style = UiStyle.material;
-    blur = false;
     themeMode = ThemeMode.dark;
     paletteId = 'verde';
     fontScale = 1.0;
@@ -201,10 +191,11 @@ class AppSettings extends ChangeNotifier {
 
   Future<void> load() async {
     final p = await SharedPreferences.getInstance();
-    style = p.getString('${keyPrefix}ui_style') == 'glass'
-        ? UiStyle.glass
-        : UiStyle.material;
-    blur = p.getBool('${keyPrefix}ui_blur') ?? false;
+    // Migração: o tema Vidro foi descartado (15/12/2026, decisão do
+    // Leandro — Material é mais leve, sem blur). Quem estava em
+    // vidro cai no Material e as chaves antigas somem.
+    await p.remove('${keyPrefix}ui_style');
+    await p.remove('${keyPrefix}ui_blur');
     themeMode = switch (p.getString('${keyPrefix}theme_mode')) {
       'light' => ThemeMode.light,
       'system' => ThemeMode.system,
@@ -276,18 +267,6 @@ class AppSettings extends ChangeNotifier {
       case int v:
         await p.setInt('$keyPrefix$key', v);
     }
-  }
-
-  void setStyle(UiStyle v) {
-    style = v;
-    _save('ui_style', v.name);
-    notifyListeners();
-  }
-
-  void setBlur(bool v) {
-    blur = v;
-    _save('ui_blur', v);
-    notifyListeners();
   }
 
   void setThemeMode(ThemeMode v) {
@@ -492,20 +471,9 @@ class AppSettings extends ChangeNotifier {
       scaffoldBackgroundColor: bg,
       visualDensity: VisualDensity.compact,
       appBarTheme: AppBarTheme(
-        backgroundColor: glassActive ? bg.withValues(alpha: 0.6) : bg,
+        backgroundColor: bg,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
-      ),
-      navigationBarTheme: NavigationBarThemeData(
-        backgroundColor: glassActive
-            ? scheme.surfaceContainer.withValues(alpha: 0.65)
-            : null,
-      ),
-      cardTheme: CardThemeData(
-        color: glassActive
-            ? scheme.surfaceContainer.withValues(alpha: 0.55)
-            : null,
-        elevation: glassActive ? 0 : null,
       ),
       textTheme: TextTheme(
         titleLarge: s(20, FontWeight.w600),
@@ -513,36 +481,6 @@ class AppSettings extends ChangeNotifier {
         bodyMedium: s(13),
         bodySmall: s(12),
         labelSmall: s(11),
-      ),
-    );
-  }
-}
-
-/// Superfície de vidro: translúcida sempre; blur só se ligado nas
-/// configurações (custa processamento — TV fraca agradece desligado).
-class GlassSurface extends StatelessWidget {
-  const GlassSurface({super.key, required this.settings, required this.child});
-  final AppSettings settings;
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final content = DecoratedBox(
-      decoration: BoxDecoration(
-        color: scheme.surfaceContainer.withValues(alpha: 0.65),
-        border: Border(
-          right: BorderSide(color: scheme.outlineVariant.withValues(alpha: .5)),
-          top: BorderSide(color: scheme.outlineVariant.withValues(alpha: .5)),
-        ),
-      ),
-      child: child,
-    );
-    if (!settings.blur) return content;
-    return ClipRect(
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
-        child: content,
       ),
     );
   }
