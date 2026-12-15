@@ -262,3 +262,13 @@ quando tudo estiver pronto, incluindo APK.**
   episódios fora do bloco, sobre o fundo.
 - Próxima versão: foco só no vídeo embutido travando (na janela
   separada rodou perfeito, embutido trava).
+
+## 0.0.27 (15/12/2026)
+- Detalhe sem outdoor/banner atrás do bloco superior (decisão
+  do Leandro: padrão sem outdoor). Layout limpo sobre o fundo
+  do tema: pôster à esquerda, título/meta e logo abaixo
+  emissoras/estúdios/diretor e gêneros aproveitando o espaço
+  ao lado do pôster, economizando espaço vertical.
+  Botões/sinopse/elenco/episódios em largura total embaixo.
+- Próxima versão: foco só no vídeo embutido travando (na janela
+  separada rodou perfeito, embutido trava).
