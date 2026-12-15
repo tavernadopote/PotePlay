@@ -1,0 +1,129 @@
+# PotePlay — mapa do projeto (leia isto em vez do código inteiro)
+
+Documento enxuto para qualquer IA/pessoa pegar o projeto sem reler tudo.
+Atualizar a cada mudança estrutural. Última atualização: 15/12/2026,
+versão **0.0.17** (`app/pubspec.yaml`).
+
+## O que é
+
+Catálogo de filmes, séries e anime estilo Stremio/Arvio com o **Simkl no
+centro** (catálogo, busca, descoberta com filtros combináveis e
+rastreamento). Fontes de vídeo só por extensões que o usuário instala
+(protocolo de addon do Stremio); canais ao vivo das listas do usuário;
+perfis de família. Flutter, um código para PC/celular/tablet/TV,
+adaptativo. Licença GPL-3.0. Repo: `tavernadopote/PotePlay`.
+
+Restrição que manda no projeto: a TV TCL do Leandro tem ~1 GB de RAM,
+pouco mais de 2 GB de armazenamento e só instala APK **armeabi-v7a**.
+Leveza é requisito, não enfeite: poucos pacotes, pôsteres pequenos,
+cache enxuto, blur desligável.
+
+## Onde ficam as decisões (não reinventar)
+
+- `docs/roadmap.md` — documento vivo de desenho: princípios, arquitetura
+  de dados, filtros, canais, perfis, extensões, configurações, player,
+  fases. Decisão nova entra aqui.
+- `docs/passos.md` — passo a passo por fases com o que já foi feito e
+  notas de cada versão (0.0.15, 0.0.16, 0.0.17...). Atualizar a cada
+  entrega.
+- `docs/mockups-indice.md` — índice das 26 telas validadas pelo Leandro
+  (estrutura/proporção contam; pôsteres e nomes fictícios dos mockups,
+  não).
+- `README.md` — apresentação pública e princípios.
+
+Regras de ouro: nenhuma configuração decorativa (o que aparece tem de
+funcionar de verdade); nenhuma fonte/lista embutida; nenhuma loja
+própria (loja só via catálogo de addon instalado); catálogo padrão é
+Simkl, catálogos de extensão são opt-in por perfil; player minimalista
+aprovado é fixo nos dois estilos de interface (vidro e Material 3).
+
+## Código — `app/lib/` (9 arquivos, ~11,5 mil linhas)
+
+| Arquivo | Linhas | O que faz |
+|---|---:|---|
+| `main.dart` | 5698 | App inteiro de telas: `Shell` (sidebar no PC, barra inferior no celular), Home (banner, carrosséis, catálogos de extensão, esportes), Busca, Descobrir (filtros), Minha Lista, Calendário, Detalhe, Extensões/Loja, folha de Fontes, Perfis, Configurações (categorias + subpáginas). |
+| `channels.dart` | 1702 | Canais ao vivo: listas M3U/M3U8 do usuário (URL/arquivo/colar), Xtream Codes, Stalker/MAG, EPG XMLTV (agora/a seguir), grupos, favoritos, numeração editável, prévia ligável (desligada padrão), página TV aberta (ponte). `ChannelStore` persiste. |
+| `simkl.dart` | 1181 | Cliente da API Simkl (`api.simkl.com`): busca, detalhe, Home (com cache), calendário semana/mês, biblioteca/histórico, episódios, estado assistido, marcar assistido/lista, Descobrir com filtros e paginação. Modelos `MediaItem`, `EpisodeItem`, `DiscoverFilters`. |
+| `extensions.dart` | 966 | Protocolo Stremio: manifesto, catálogos, busca de fontes em streaming (sequencial por hierarquia padrão, simultânea opcional), repositórios instaláveis, loja via catálogo tipo addon. `AddonStore` persiste instaladas/hierarquia. |
+| `player.dart` | 837 | Player libmpv (media_kit) na interface minimalista aprovada: controles pequenos, pular abertura/encerramento (capítulos), progresso salvo (`PlaybackProgress`), erro de live vira tela amigável com tentar de novo. |
+| `settings.dart` | 501 | `AppSettings` (shared_preferences, prefixo por perfil): estilo vidro/Material, paletas, fonte/tamanho, layout manual, qualidade/decodificador/cache do player, legendas, idiomas, pular abertura. `GlassSurface`. |
+| `auth.dart` | 317 | Login Simkl AUTH V2: authorization code + PKCE S256, escopo `media:read media:write`; redirects `poteplay://auth` (celular) e `http://127.0.0.1:8765/callback` (PC). Tokens por perfil. |
+| `profiles.dart` | 201 | Perfis de família locais: emoji, Adulto/Infantil com teto de idade, PIN opcional, tema e Simkl próprios por perfil. `ProfileStore`. |
+| `tmdb.dart` | 107 | Extras que o Simkl não tem: sinopse pt-BR e elenco, com a chave TMDB do próprio usuário (opcional). |
+
+Fora de `lib/`: `app/android/` e `app/linux/` (plataformas Flutter),
+`app/test/` (`widget_test.dart`, `channels_extensions_test.dart`),
+`app/tool/` (build/smoke, abaixo), `.github/workflows/build.yml`
+(APK via GitHub Actions — o Leandro sobe o workflow ele mesmo; a
+integração não empurra workflows).
+
+Dependências (`app/pubspec.yaml`): `http`, `shared_preferences`,
+`crypto`, `media_kit` + `media_kit_video` + `media_kit_libs_video`,
+`material_ui`, `cupertino_icons`. Só isso — manter enxuto.
+
+## Como as partes se conectam (fluxo)
+
+1. **Perfis primeiro**: `ProfileStore` define o perfil ativo; tema,
+   configurações, tokens Simkl e catálogos da Home são por perfil
+   (prefixo nas chaves do shared_preferences). Extensões, listas de
+   canais e fontes são globais.
+2. **Simkl**: `auth.dart` loga (AUTH V2 exige login até para busca;
+   só resumo por ID/episódios/em alta são anônimos) → `simkl.dart`
+   alimenta Home, Busca, Descobrir, Detalhe, Minha Lista, Calendário.
+   `client_id` público embutido como padrão, trocável em Configurações.
+   `tmdb.dart` só complementa sinopse/elenco se houver chave do usuário.
+3. **Detalhe → assistir**: botões **Assistir** (automático: primeira
+   fonte que funciona) e **Fontes** (folha com filtro por extensão).
+   `extensions.dart` pergunta às extensões instaladas pelo ID da mídia
+   (tradução de número de episódio anime corrido × temporada inclusa)
+   e devolve `StreamSource`s em streaming.
+4. **Player**: `player.dart` toca a fonte/canal com libmpv; salva
+   progresso local, marca assistido no Simkl ao terminar, pula
+   abertura/encerramento pelos capítulos. Headers/User-Agent da fonte
+   e do canal são respeitados (live).
+5. **Canais**: `channels.dart` lê as listas do usuário, monta grade
+   com EPG; tocar abre o mesmo player. Prévia desligada por padrão
+   (leveza na TV). TV aberta é ponte para o app do sistema.
+6. **Configurações**: categorias com subpáginas em `main.dart`,
+   valores em `settings.dart`; playlists de canais moram em
+   Configurações → Canais, carrosséis em → Tela inicial, Extensões =
+   gerenciar + Loja.
+
+## Build, teste e entrega
+
+```bash
+cd app
+flutter analyze
+flutter test
+flutter build linux --release
+tool/make-appimage.sh        # gera PotePlay-x86_64.AppImage (~101 MB)
+tool/smoke-test.sh           # OBRIGATÓRIO antes de entregar
+```
+
+- **Smoke test é regra**: nenhuma versão sai sem `tool/smoke-test.sh`
+  passar (extrai o AppImage, `ldd` sem "not found" em poteplay/libmpv/
+  libavcodec, sobe no Xvfb por 10s, sonda HLS público). Se falhar,
+  voltar e ajustar.
+- AppImage embute libmpv + ffmpeg/codecs **completos** e prefere o
+  embutido. Enxugar para ~40 MB já quebrou codecs no PC do Leandro —
+  não repetir. Não usar `vo: gpu` no player (quebra o embutimento do
+  media_kit e abre janela separada; há teste de regressão).
+- **Versionamento**: beta `0.0.xxx`, sobe o xxx a cada entrega;
+  1.0 só com tudo pronto, incluindo APK. Atualizar `app/pubspec.yaml`
+  e as notas em `docs/passos.md`.
+- **APK** (celular e TV armeabi-v7a) ainda não compila na VM: o
+  sandbox bloqueia o socket do daemon do Gradle. Caminho: workflow
+  do GitHub Actions pronto em `.github/workflows/build.yml` (Leandro
+  sobe) ou outra máquina. Foco atual é só o AppImage; ele testa
+  redimensionando a janela para ver o layout de celular.
+- **Commits**: Leandro deu aprovação permanente — toda modificação
+  vira commit no repo, sem perguntar.
+
+## Estado e próximos passos
+
+Fases 1–3 do `docs/passos.md` feitas (interface, extensões/player,
+canais). Falta a fase 4: APK celular/TV v7a e teste na TCL, login por
+código na TV, keystore/releases, abrir o repo. Pendente do teste dele
+na 0.0.17: vídeo em janela única, live da Pluto, configurações
+reorganizadas. Conta do app/nuvem (Firebase candidato) é desenho no
+roadmap, ainda não implementada — perfis hoje são locais.
