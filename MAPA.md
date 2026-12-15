@@ -2,7 +2,7 @@
 
 Documento enxuto para qualquer IA/pessoa pegar o projeto sem reler tudo.
 Atualizar a cada mudança estrutural. Última atualização: 15/12/2026,
-versão **0.0.25** (`app/pubspec.yaml`).
+versão **0.0.26** (`app/pubspec.yaml`).
 
 ## O que é
 
@@ -87,17 +87,15 @@ Dependências (`app/pubspec.yaml`): `http`, `shared_preferences`,
    compacto/celular Fontes é tela própria, no largo é folha, e
    dentro do player é o painel lateral). Emissoras/gêneros do
    Detalhe têm limite de 6 chips + expandir. O
-   Banner do Detalhe: padrão fixo independente do formato —
-   largura inteira da janela, altura só pela altura da janela
-   (52%, piso 360, teto 460; alargar a janela NÃO levanta a
-   borda inferior), imagem preenchendo o espaço todo (cover,
-   sem faixa estreita). Borda inferior na linha entre o pôster
-   e as emissoras: banner desce atrás do pôster/título/meta e
-   termina logo abaixo do pôster, antes dos chips, com degradê
-   dissolvendo pra cor do fundo atrás do texto. Não voltar à
-   altura proporcional à largura nem à pilha
-   SliverAppBar/FlexibleSpaceBar com teto fixo: era isso que
-   quebrava o banner no largo (faixinha + blocão do fundo).
+   Banner/outdoor do Detalhe (referência do Leandro,
+   15/12/2026): imagem grande atrás de TODO o bloco superior
+   — pôster à esquerda, título/meta/chips translúcidos/
+   botões/sinopse sobre a imagem — dissolvendo pra cor do
+   fundo só depois da sinopse (degradê transparente até 42%,
+   sólido só no fim do bloco). Faixa do fundo só embaixo;
+   elenco/episódios fora do bloco. Não voltar a banner de
+   altura fixa com degradê na metade: era a faixa preta
+   cortando a imagem no meio do pôster (0.0.25 no largo).
    `extensions.dart` pergunta às extensões instaladas pelo ID da mídia
    (tradução de número de episódio anime corrido × temporada inclusa)
    e devolve `StreamSource`s em streaming.

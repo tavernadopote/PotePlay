@@ -251,3 +251,14 @@ quando tudo estiver pronto, incluindo APK.**
   antes dos chips, nos dois formatos.
 - Próxima versão: foco só no vídeo embutido travando (na janela
   separada rodou perfeito, embutido trava).
+
+## 0.0.26 (15/12/2026)
+- Detalhe no desenho da referência do Leandro: outdoor grande
+  atrás de TODO o bloco superior — pôster à esquerda,
+  título/meta/chips (translúcidos)/botões/sinopse sobre a
+  imagem, degradê dissolvendo pra cor do fundo só depois da
+  sinopse. Faixa do fundo só embaixo, nada cortando a imagem
+  no meio do pôster (defeito da 0.0.25 no largo). Elenco e
+  episódios fora do bloco, sobre o fundo.
+- Próxima versão: foco só no vídeo embutido travando (na janela
+  separada rodou perfeito, embutido trava).

@@ -3505,7 +3505,6 @@ class _ArrowCarouselState extends State<ArrowCarousel> {
   }
 }
 
-
 /// Chips com limite: mostra os primeiros e um botão com seta pra
 /// expandir/recolher o resto (emissoras/gêneros não inundam a tela).
 class _CollapsibleChips extends StatefulWidget {
@@ -3757,21 +3756,14 @@ class _DetailPageState extends State<DetailPage> {
     };
     final fanart = _item.fanartUrl;
     final bg = Theme.of(context).scaffoldBackgroundColor;
-    // Banner do Detalhe (Leandro, 15/12/2026): largura inteira
-    // da janela, sempre — nada de capa pequena centralizada com
-    // fundo dos lados. Título e pôster moram sobre a parte
-    // inferior da imagem, com degradê dissolvendo pra cor do
-    // fundo atrás do texto — atrás do texto aparece o banner,
-    // não o fundo sólido.
-    final size = MediaQuery.sizeOf(context);
-    // Padrão fixo, independente do formato (Leandro, 15/12/2026):
-    // banner do topo até a borda entre o pôster e as emissoras.
-    // A altura NÃO depende da largura — alargar a janela não
-    // levanta a borda; ela só acompanha a altura da janela, com
-    // piso e teto controlados. A imagem preenche esse espaço
-    // inteiro (cover), sem virar faixa estreita no largo nem
-    // deixar o pôster sobre o fundo sólido no estreito.
-    final bannerHeight = (size.height * 0.52).clamp(360.0, 460.0);
+    // Banner/outdoor do Detalhe (referência do Leandro,
+    // 15/12/2026): a imagem ocupa o topo inteiro atrás de
+    // TODO o bloco superior — pôster, título, meta, chips,
+    // botões e sinopse — e dissolve pra cor do fundo só
+    // depois da sinopse. Nada de faixa preta cortando a
+    // imagem no meio do pôster: o fundo sólido só aparece
+    // embaixo, onde a imagem já dissolveu.
+    final topSpace = wide ? 240.0 : 180.0;
     return Scaffold(
       backgroundColor: bg,
       appBar: fanart == null
@@ -3796,17 +3788,15 @@ class _DetailPageState extends State<DetailPage> {
         slivers: [
           if (fanart != null)
             SliverToBoxAdapter(
-              child: SizedBox(
+              child: Stack(
                 key: const ValueKey('detail-banner'),
-                width: size.width,
-                height: bannerHeight,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    Image.network(
+                children: [
+                  // Outdoor atrás de todo o bloco superior.
+                  Positioned.fill(
+                    child: Image.network(
                       fanart,
                       fit: BoxFit.cover,
-                      alignment: Alignment.center,
+                      alignment: Alignment.topCenter,
                       cacheWidth: 1600,
                       errorBuilder: (_, _, _) => const ColoredBox(
                         color: Color(0xFF161616),
@@ -3818,59 +3808,78 @@ class _DetailPageState extends State<DetailPage> {
                         ),
                       ),
                     ),
-                    // Degradê só na parte inferior: foto limpa
-                    // em cima, dissolve pra cor do fundo atrás
-                    // do pôster/título, sem linha de corte.
-                    DecoratedBox(
+                  ),
+                  // Dissolve pra cor do fundo só na parte de
+                  // baixo do bloco (depois da sinopse): imagem
+                  // limpa no topo e atrás do pôster/título,
+                  // véu crescendo atrás de chips/botões/
+                  // sinopse pra leitura, fundo sólido no fim.
+                  Positioned.fill(
+                    child: DecoratedBox(
+                      key: const ValueKey('detail-banner-gradient'),
                       decoration: BoxDecoration(
                         gradient: LinearGradient(
                           begin: Alignment.topCenter,
                           end: Alignment.bottomCenter,
-                          stops: const [0.50, 0.86, 1.0],
+                          stops: const [0.42, 0.78, 1.0],
                           colors: [
                             Colors.transparent,
-                            bg.withValues(alpha: 0.55),
+                            bg.withValues(alpha: 0.72),
                             bg,
                           ],
                         ),
                       ),
                     ),
-                    Positioned(
-                      left: 16,
-                      right: 16,
-                      bottom: 14,
-                      child: _posterTitle(context, wide, overlay: true),
-                    ),
-                    Positioned(
-                      top: 10,
-                      left: 10,
-                      child: Material(
-                        color: Colors.black.withValues(alpha: 0.45),
-                        shape: const CircleBorder(),
-                        child: IconButton(
-                          icon: const Icon(
-                            Icons.arrow_back,
-                            size: 20,
-                            color: Colors.white,
-                          ),
-                          tooltip: 'Voltar',
-                          onPressed: () =>
-                              Navigator.of(context).maybePop(),
+                  ),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      SizedBox(height: topSpace),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                        child: _posterTitle(context, wide, overlay: true),
+                      ),
+                      _header(context, wide, overlay: true, includeCast: false),
+                      // Zona de dissolução depois da sinopse.
+                      const SizedBox(height: 36),
+                    ],
+                  ),
+                  Positioned(
+                    top: 10,
+                    left: 10,
+                    child: Material(
+                      color: Colors.black.withValues(alpha: 0.45),
+                      shape: const CircleBorder(),
+                      child: IconButton(
+                        icon: const Icon(
+                          Icons.arrow_back,
+                          size: 20,
+                          color: Colors.white,
                         ),
+                        tooltip: 'Voltar',
+                        onPressed: () => Navigator.of(context).maybePop(),
                       ),
                     ),
-                  ],
-                ),
+                  ),
+                ],
               ),
             )
-          else
+          else ...[
             SliverToBoxAdapter(
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
                 child: _posterTitle(context, wide),
               ),
             ),
-          SliverToBoxAdapter(child: _header(context, wide)),
+            SliverToBoxAdapter(child: _header(context, wide)),
+          ],
+          if (fanart != null && (_extras?.cast.isNotEmpty ?? false))
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 0),
+                child: _castSection(context),
+              ),
+            ),
           if (_isSeries) ..._episodeSlivers(context),
           const SliverToBoxAdapter(child: SizedBox(height: 32)),
         ],
@@ -3919,10 +3928,12 @@ class _DetailPageState extends State<DetailPage> {
                   shadows: overlay
                       ? [
                           Shadow(
-                            color: Theme.of(
-                              context,
-                            ).scaffoldBackgroundColor,
-                            blurRadius: 10,
+                            color: Theme.of(context).scaffoldBackgroundColor,
+                            blurRadius: 12,
+                          ),
+                          Shadow(
+                            color: Theme.of(context).scaffoldBackgroundColor,
+                            blurRadius: 4,
                           ),
                         ]
                       : null,
@@ -3944,6 +3955,18 @@ class _DetailPageState extends State<DetailPage> {
                 style: TextStyle(
                   color: Theme.of(context).colorScheme.onSurfaceVariant,
                   fontSize: 12,
+                  shadows: overlay
+                      ? [
+                          Shadow(
+                            color: Theme.of(context).scaffoldBackgroundColor,
+                            blurRadius: 8,
+                          ),
+                          Shadow(
+                            color: Theme.of(context).scaffoldBackgroundColor,
+                            blurRadius: 3,
+                          ),
+                        ]
+                      : null,
                 ),
               ),
             ],
@@ -3953,7 +3976,12 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
-  Widget _header(BuildContext context, bool wide) {
+  Widget _header(
+    BuildContext context,
+    bool wide, {
+    bool overlay = false,
+    bool includeCast = true,
+  }) {
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
       child: Column(
@@ -3974,6 +4002,9 @@ class _DetailPageState extends State<DetailPage> {
                   ...?_extras?.networks,
                 })
                   ActionChip(
+                    backgroundColor: overlay
+                        ? bgOf(context).withValues(alpha: 0.55)
+                        : null,
                     avatar: const Icon(Icons.tv, size: 14),
                     label: Text(n, style: const TextStyle(fontSize: 12)),
                     visualDensity: VisualDensity.compact,
@@ -3981,6 +4012,9 @@ class _DetailPageState extends State<DetailPage> {
                   ),
                 for (final st in _item.studios)
                   ActionChip(
+                    backgroundColor: overlay
+                        ? bgOf(context).withValues(alpha: 0.55)
+                        : null,
                     avatar: const Icon(Icons.business_outlined, size: 14),
                     label: Text(st, style: const TextStyle(fontSize: 12)),
                     visualDensity: VisualDensity.compact,
@@ -3988,6 +4022,9 @@ class _DetailPageState extends State<DetailPage> {
                   ),
                 if (_item.director != null)
                   ActionChip(
+                    backgroundColor: overlay
+                        ? bgOf(context).withValues(alpha: 0.55)
+                        : null,
                     avatar: const Icon(Icons.movie_outlined, size: 14),
                     label: Text(
                       _item.director!,
@@ -4005,6 +4042,9 @@ class _DetailPageState extends State<DetailPage> {
               chips: [
                 for (final g in _item.genres)
                   ActionChip(
+                    backgroundColor: overlay
+                        ? bgOf(context).withValues(alpha: 0.55)
+                        : null,
                     label: Text(g, style: const TextStyle(fontSize: 12)),
                     visualDensity: VisualDensity.compact,
                     onPressed: () => Navigator.of(context).push(
@@ -4090,90 +4130,107 @@ class _DetailPageState extends State<DetailPage> {
           ),
           const SizedBox(height: 16),
           if (_loading) const LinearProgressIndicator(minHeight: 2),
-          Text(
-            _extras?.overview ??
-                _item.overview ??
-                'Sem sinopse por aqui ainda.',
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 860),
+            child: Text(
+              _extras?.overview ??
+                  _item.overview ??
+                  'Sem sinopse por aqui ainda.',
+              style: overlay
+                  ? TextStyle(
+                      shadows: [
+                        Shadow(color: bgOf(context), blurRadius: 8),
+                        Shadow(color: bgOf(context), blurRadius: 3),
+                      ],
+                    )
+                  : null,
+            ),
           ),
-          if (_extras != null && _extras!.cast.isNotEmpty) ...[
+          if (includeCast && _extras != null && _extras!.cast.isNotEmpty) ...[
             const SizedBox(height: 20),
-            const Text(
-              'Elenco',
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-            ),
-            const SizedBox(height: 10),
-            ArrowCarousel(
-              height: 148,
-              child: (controller) => ListView.separated(
-                controller: controller,
-                scrollDirection: Axis.horizontal,
-                itemCount: _extras!.cast.length,
-                separatorBuilder: (_, _) => const SizedBox(width: 12),
-                itemBuilder: (context, i) {
-                  final c = _extras!.cast[i];
-                  return InkWell(
-                    onTap: () => _searchFor(c.name),
-                    borderRadius: BorderRadius.circular(8),
-                    child: SizedBox(
-                      width: 84,
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          ClipRRect(
-                            borderRadius: BorderRadius.circular(8),
-                            child: Container(
-                              width: 84,
-                              height: 84,
-                              color: const Color(0xFF161616),
-                              child: c.photoUrl == null
-                                  ? const Center(
-                                      child: Icon(
-                                        Icons.person_outline,
-                                        size: 36,
-                                      ),
-                                    )
-                                  : Image.network(
-                                      c.photoUrl!,
-                                      fit: BoxFit.cover,
-                                      cacheWidth: 185,
-                                      errorBuilder: (_, _, _) => const Center(
-                                        child: Icon(
-                                          Icons.person_outline,
-                                          size: 36,
-                                        ),
-                                      ),
-                                    ),
-                            ),
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            c.name,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontSize: 12),
-                          ),
-                          if (c.character != null)
-                            Text(
-                              c.character!,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: 11,
-                                color: Colors.white54,
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                  );
-                },
-              ),
-            ),
+            _castSection(context),
           ],
         ],
       ),
     );
   }
+
+  /// Elenco (fora do bloco do outdoor, sobre o fundo).
+  Widget _castSection(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text(
+          'Elenco',
+          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+        ),
+        const SizedBox(height: 10),
+        ArrowCarousel(
+          height: 148,
+          child: (controller) => ListView.separated(
+            controller: controller,
+            scrollDirection: Axis.horizontal,
+            itemCount: _extras!.cast.length,
+            separatorBuilder: (_, _) => const SizedBox(width: 12),
+            itemBuilder: (context, i) {
+              final c = _extras!.cast[i];
+              return InkWell(
+                onTap: () => _searchFor(c.name),
+                borderRadius: BorderRadius.circular(8),
+                child: SizedBox(
+                  width: 84,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(8),
+                        child: Container(
+                          width: 84,
+                          height: 84,
+                          color: const Color(0xFF161616),
+                          child: c.photoUrl == null
+                              ? const Center(
+                                  child: Icon(Icons.person_outline, size: 36),
+                                )
+                              : Image.network(
+                                  c.photoUrl!,
+                                  fit: BoxFit.cover,
+                                  cacheWidth: 185,
+                                  errorBuilder: (_, _, _) => const Center(
+                                    child: Icon(Icons.person_outline, size: 36),
+                                  ),
+                                ),
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        c.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                      if (c.character != null)
+                        Text(
+                          c.character!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 11,
+                            color: Colors.white54,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+
+  Color bgOf(BuildContext context) => Theme.of(context).scaffoldBackgroundColor;
 
   String _listLabel(String s) => switch (s) {
     'plantowatch' => 'Quero assistir',

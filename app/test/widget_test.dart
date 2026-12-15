@@ -888,7 +888,7 @@ void main() {
   });
 
   testWidgets(
-    'detalhe: banner largura inteira, título sobre a parte inferior',
+    'detalhe: outdoor atrás de todo o bloco superior, dissolve embaixo',
     (tester) async {
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
@@ -906,62 +906,67 @@ void main() {
       // Sem pilha antiga: nada de SliverAppBar/FlexibleSpaceBar.
       expect(find.byType(SliverAppBar), findsNothing);
       expect(find.byType(FlexibleSpaceBar), findsNothing);
-      // Largo: largura inteira da janela (nada de capa pequena
-      // centralizada com fundo dos lados). Altura fixa pelo
-      // padrão: 52% da altura da janela, piso 360, teto 460 —
-      // independente da largura (416 em janela de 800).
+      // Outdoor: largura inteira e altura do bloco superior
+      // todo (pôster+título+chips+botões+sinopse), não uma
+      // faixa — bem mais alto que o pôster.
       final banner = tester.getRect(
         find.byKey(const ValueKey('detail-banner')),
       );
       expect(banner.width, 1280);
       expect(banner.left, 0);
-      expect(banner.height, closeTo(416, 0.1));
-      final fanartImg = tester.widgetList<Image>(
-        find.descendant(
-          of: find.byKey(const ValueKey('detail-banner')),
-          matching: find.byType(Image),
-        ),
-      ).first;
-      expect(fanartImg.fit, BoxFit.cover);
-      // Título sobre a parte inferior do banner, dentro dele.
-      final titulo = tester.getRect(find.text('Nine to Six'));
-      expect(titulo.top, greaterThan(banner.top));
-      expect(titulo.bottom, lessThanOrEqualTo(banner.bottom));
-      // Borda inferior do banner entre o pôster e as emissoras:
-      // pôster inteiro dentro do banner, chips abaixo dele.
+      expect(banner.top, 0);
       final poster = tester.getRect(
         find.byKey(const ValueKey('detail-poster')),
       );
+      expect(banner.height, greaterThan(poster.height * 2));
+      final fanartImg = tester
+          .widgetList<Image>(
+            find.descendant(
+              of: find.byKey(const ValueKey('detail-banner')),
+              matching: find.byType(Image),
+            ),
+          )
+          .first;
+      expect(fanartImg.fit, BoxFit.cover);
+      // Pôster à esquerda, título/meta/chips/botões/sinopse
+      // TODOS sobre a imagem, dentro do bloco do outdoor.
+      expect(poster.left, lessThan(40));
       expect(poster.top, greaterThan(banner.top));
-      expect(poster.bottom, lessThanOrEqualTo(banner.bottom));
-      expect(
-        tester.getRect(find.text('Comedy')).top,
-        greaterThanOrEqualTo(banner.bottom),
+      for (final label in ['Nine to Six', 'Comedy', 'Assistir', 'Sinopse.']) {
+        final r = tester.getRect(find.text(label));
+        expect(r.top, greaterThan(banner.top), reason: label);
+        expect(r.bottom, lessThan(banner.bottom), reason: label);
+      }
+      // Degradê dissolve pra cor do fundo só na parte de
+      // baixo: transparente até ~42%, sólido só no fim —
+      // faixa do fundo só depois da sinopse.
+      final gradientBox = tester.widget<DecoratedBox>(
+        find.byKey(const ValueKey('detail-banner-gradient')),
       );
-      expect(find.text('Assistir'), findsOneWidget);
+      final gradient =
+          (gradientBox.decoration as BoxDecoration).gradient! as LinearGradient;
+      expect(gradient.stops!.first, greaterThanOrEqualTo(0.4));
+      expect(gradient.stops!.last, 1.0);
+      expect(gradient.colors.first, Colors.transparent);
+      expect(gradient.colors.last.a, 1.0);
       // Assistir visível sem rolar numa janela 1280x800.
       expect(tester.getRect(find.text('Assistir')).bottom, lessThan(800));
 
-      // Estreito: mesmo padrão fixo — alargar/estreitar a
-      // janela não move a borda inferior do banner.
+      // Estreito: mesmo desenho — outdoor atrás do bloco todo.
       tester.view.physicalSize = const Size(400, 800);
       await tester.pump();
       final bannerEstreito = tester.getRect(
         find.byKey(const ValueKey('detail-banner')),
       );
       expect(bannerEstreito.width, 400);
-      expect(bannerEstreito.height, closeTo(banner.height, 0.1));
-      expect(
-        tester.getRect(find.text('Nine to Six')).bottom,
-        lessThanOrEqualTo(bannerEstreito.bottom),
-      );
+      expect(bannerEstreito.top, 0);
       final posterEstreito = tester.getRect(
         find.byKey(const ValueKey('detail-poster')),
       );
-      expect(posterEstreito.bottom, lessThanOrEqualTo(bannerEstreito.bottom));
+      expect(posterEstreito.bottom, lessThan(bannerEstreito.bottom));
       expect(
-        tester.getRect(find.text('Comedy')).top,
-        greaterThanOrEqualTo(bannerEstreito.bottom),
+        tester.getRect(find.text('Sinopse.')).bottom,
+        lessThan(bannerEstreito.bottom),
       );
     },
   );
