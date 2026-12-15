@@ -1,0 +1,201 @@
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'simkl.dart';
+
+/// Um perfil de família local (sem conta na nuvem por enquanto).
+/// Cada perfil tem tema/cor/fonte/layout próprios (prefixo nas
+/// configurações), login Simkl próprio (tokens por perfil) e filtro
+/// adulto nas recomendações.
+class Profile {
+  const Profile({
+    required this.id,
+    required this.name,
+    this.emoji = '🍺',
+    this.kid = false,
+    this.ageCeiling, // Livre=0, 10, 12, 14, 16; adulto: null (vê tudo)
+    this.pinHash,
+    this.hideAdult = true,
+  });
+
+  final String id;
+  final String name;
+  final String emoji;
+  final bool kid;
+  final int? ageCeiling;
+  final String? pinHash; // SHA-256 com o id como sal; PIN nunca em claro
+  final bool hideAdult;
+
+  bool get hasPin => pinHash != null && pinHash!.isNotEmpty;
+
+  String get ageLabel => !kid
+      ? 'Adulto'
+      : ageCeiling == 0
+      ? 'Infantil · Livre'
+      : 'Infantil · até $ageCeiling anos';
+
+  static String hashPin(String id, String pin) =>
+      sha256.convert(utf8.encode('$id:$pin')).toString();
+
+  bool checkPin(String pin) => hasPin && hashPin(id, pin) == pinHash;
+
+  Profile copyWith({
+    String? name,
+    String? emoji,
+    bool? kid,
+    int? ageCeiling,
+    bool clearAgeCeiling = false,
+    String? pinHash,
+    bool clearPin = false,
+    bool? hideAdult,
+  }) => Profile(
+    id: id,
+    name: name ?? this.name,
+    emoji: emoji ?? this.emoji,
+    kid: kid ?? this.kid,
+    ageCeiling: clearAgeCeiling ? null : (ageCeiling ?? this.ageCeiling),
+    pinHash: clearPin ? null : (pinHash ?? this.pinHash),
+    hideAdult: hideAdult ?? this.hideAdult,
+  );
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'name': name,
+    'emoji': emoji,
+    'kid': kid,
+    'ageCeiling': ageCeiling,
+    'pinHash': pinHash,
+    'hideAdult': hideAdult,
+  };
+
+  factory Profile.fromJson(Map<String, dynamic> j) => Profile(
+    id: j['id'].toString(),
+    name: (j['name'] ?? 'Perfil').toString(),
+    emoji: (j['emoji'] ?? '🍺').toString(),
+    kid: j['kid'] == true,
+    ageCeiling: (j['ageCeiling'] as num?)?.toInt(),
+    pinHash: j['pinHash']?.toString(),
+    hideAdult: j['hideAdult'] != false,
+  );
+
+  /// Filtro adulto/idade nas recomendações (Home). Busca e histórico
+  /// não são filtrados. Sem classificação conhecida, só gêneros adultos
+  /// óbvios somem; com classificação, respeita o teto do perfil.
+  bool allowsInRecommendations(MediaItem item) {
+    final cert = item.certificationAge;
+    if (kid && cert != null && ageCeiling != null && cert > ageCeiling!) {
+      return false;
+    }
+    if ((kid || hideAdult) && item.looksAdult) return false;
+    return true;
+  }
+}
+
+const profileEmojis = [
+  '🍺', '🦊', '🐼', '🦉', '🐙', '🌙', '⭐', '🎲', '🍄', '🐲',
+  '🦄', '🐢', '🍓', '🎮', '📚', '🚀', '🌻', '🐱', '🐶', '👾',
+];
+
+/// Lista de perfis + perfil ativo, persistidos localmente.
+/// Primeira abertura: perfil padrão adulto, sem fricção — ele herda as
+/// configurações e o login que já existiam (chaves legadas sem prefixo).
+class ProfileStore extends ChangeNotifier {
+  static const defaultId = 'padrao';
+  List<Profile> profiles = const [Profile(id: defaultId, name: 'Principal')];
+  String activeId = defaultId;
+
+  Profile get active => profiles.firstWhere(
+    (p) => p.id == activeId,
+    orElse: () => profiles.first,
+  );
+
+  Future<void> load() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString('profiles_v1');
+    if (raw == null || raw.isEmpty) {
+      profiles = const [Profile(id: defaultId, name: 'Principal')];
+      activeId = defaultId;
+      await _save();
+    } else {
+      final list = (jsonDecode(raw) as List)
+          .map((e) => Profile.fromJson((e as Map).cast<String, dynamic>()))
+          .toList();
+      profiles = list.isEmpty
+          ? const [Profile(id: defaultId, name: 'Principal')]
+          : list;
+      activeId = prefs.getString('active_profile') ?? profiles.first.id;
+      if (!profiles.any((p) => p.id == activeId)) {
+        activeId = profiles.first.id;
+      }
+    }
+    notifyListeners();
+  }
+
+  Future<void> _save() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      'profiles_v1',
+      jsonEncode([for (final p in profiles) p.toJson()]),
+    );
+    await prefs.setString('active_profile', activeId);
+  }
+
+  Future<Profile> create({
+    required String name,
+    String emoji = '🍺',
+    bool kid = false,
+    int? ageCeiling,
+    String? pin,
+    bool hideAdult = true,
+  }) async {
+    final id = 'p${DateTime.now().millisecondsSinceEpoch}';
+    final profile = Profile(
+      id: id,
+      name: name.trim().isEmpty ? 'Perfil' : name.trim(),
+      emoji: emoji,
+      kid: kid,
+      ageCeiling: kid ? (ageCeiling ?? 0) : null,
+      pinHash: (pin == null || pin.isEmpty) ? null : Profile.hashPin(id, pin),
+      hideAdult: hideAdult,
+    );
+    profiles = [...profiles, profile];
+    await _save();
+    notifyListeners();
+    return profile;
+  }
+
+  Future<void> update(Profile profile) async {
+    profiles = [
+      for (final p in profiles) p.id == profile.id ? profile : p,
+    ];
+    await _save();
+    notifyListeners();
+  }
+
+  /// Exclui o perfil e seus dados locais (configurações e tokens Simkl
+  /// com o prefixo dele). Não exclui o último perfil.
+  Future<bool> delete(String id) async {
+    if (profiles.length <= 1) return false;
+    profiles = profiles.where((p) => p.id != id).toList();
+    if (activeId == id) activeId = profiles.first.id;
+    final prefs = await SharedPreferences.getInstance();
+    final prefix = id == defaultId ? '' : 'profile_${id}_';
+    if (prefix.isNotEmpty) {
+      for (final key in prefs.getKeys().where((k) => k.startsWith(prefix))) {
+        await prefs.remove(key);
+      }
+    }
+    await _save();
+    notifyListeners();
+    return true;
+  }
+
+  Future<void> setActive(String id) async {
+    activeId = id;
+    await _save();
+    notifyListeners();
+  }
+}

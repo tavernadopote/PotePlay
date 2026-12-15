@@ -33,6 +33,7 @@ class MediaItem {
     this.network,
     this.studios = const [],
     this.director,
+    this.certification,
   });
 
   final String title;
@@ -65,6 +66,25 @@ class MediaItem {
   /// Estúdios (anime: lista {id,name} do Simkl) e diretor (filme).
   final List<String> studios;
   final String? director;
+
+  /// Classificação indicativa bruta do Simkl (ex.: 'TV-MA', 'PG-13', '18').
+  final String? certification;
+
+  /// Idade mínima aproximada da classificação, quando reconhecível.
+  int? get certificationAge {
+    final c = certification?.toUpperCase().trim();
+    if (c == null || c.isEmpty) return null;
+    const map = {'L':0,'LIVRE':0,'G':0,'TV-Y':0,'TV-Y7':7,'TV-G':0,'PG':10,'TV-PG':10,'PG-13':13,'TV-14':14,'R':16,'TV-MA':18,'NC-17':18,'18':18,'16':16,'14':14,'12':12,'10':10};
+    if (map.containsKey(c)) return map[c];
+    return int.tryParse(c.replaceAll(RegExp(r'[^0-9]'), ''));
+  }
+
+  /// Gêneros adultos óbvios (hentai/ecchi/erótico) p/ filtro de perfil.
+  bool get looksAdult => genres.any((g) {
+    final x = g.toLowerCase();
+    return x.contains('hentai') || x.contains('ecchi') ||
+        x.contains('erotic') || x.contains('adult');
+  });
 
   /// Backdrop do banner, pequeno (960px) por leveza.
   String? get fanartUrl => fanartPath == null
@@ -121,6 +141,7 @@ class MediaItem {
           .where((n) => n.isNotEmpty)
           .toList(),
       director: j['director']?.toString(),
+      certification: (j['certification'] ?? j['age_rating'])?.toString(),
       rating: rating,
       overview: j['overview']?.toString(),
       genres: ((j['genres'] as List?) ?? const [])
@@ -159,6 +180,7 @@ class MediaItem {
     network: other.network ?? network,
     studios: other.studios.isNotEmpty ? other.studios : studios,
     director: other.director ?? director,
+    certification: other.certification ?? certification,
     airDate: airDate ?? other.airDate,
     episodeLabel: episodeLabel ?? other.episodeLabel,
   );

@@ -26,6 +26,8 @@ class SimklAuth extends ChangeNotifier {
   static const androidRedirect = 'poteplay://auth';
   static const desktopRedirect = 'http://127.0.0.1:8765/callback';
 
+  /// Prefixo das chaves do perfil ativo ('' = perfil padrão, legado).
+  String keyPrefix = '';
   String? _accessToken;
   String? _refreshToken;
   DateTime? _expiresAt;
@@ -37,11 +39,19 @@ class SimklAuth extends ChangeNotifier {
   // TODO(segurança): shared_preferences não é cofre. Antes de distribuir,
   // mover tokens para armazenamento seguro da plataforma (Keystore no
   // Android, libsecret no Linux). Tokens NUNCA vão para o Git.
+  Future<void> loadForProfile(String profileId) async {
+    keyPrefix = profileId == 'padrao' ? '' : 'profile_${profileId}_';
+    _accessToken = null;
+    _refreshToken = null;
+    _expiresAt = null;
+    await load();
+  }
+
   Future<void> load() async {
     final prefs = await SharedPreferences.getInstance();
-    _accessToken = prefs.getString('simkl_access_token');
-    _refreshToken = prefs.getString('simkl_refresh_token');
-    final exp = prefs.getInt('simkl_token_expires_at');
+    _accessToken = prefs.getString('${keyPrefix}simkl_access_token');
+    _refreshToken = prefs.getString('${keyPrefix}simkl_refresh_token');
+    final exp = prefs.getInt('${keyPrefix}simkl_token_expires_at');
     _expiresAt = exp == null ? null : DateTime.fromMillisecondsSinceEpoch(exp);
     notifyListeners();
   }
@@ -49,14 +59,14 @@ class SimklAuth extends ChangeNotifier {
   Future<void> _save() async {
     final prefs = await SharedPreferences.getInstance();
     if (_accessToken == null) {
-      await prefs.remove('simkl_access_token');
-      await prefs.remove('simkl_refresh_token');
-      await prefs.remove('simkl_token_expires_at');
+      await prefs.remove('${keyPrefix}simkl_access_token');
+      await prefs.remove('${keyPrefix}simkl_refresh_token');
+      await prefs.remove('${keyPrefix}simkl_token_expires_at');
     } else {
-      await prefs.setString('simkl_access_token', _accessToken!);
-      await prefs.setString('simkl_refresh_token', _refreshToken!);
+      await prefs.setString('${keyPrefix}simkl_access_token', _accessToken!);
+      await prefs.setString('${keyPrefix}simkl_refresh_token', _refreshToken!);
       await prefs.setInt(
-        'simkl_token_expires_at',
+        '${keyPrefix}simkl_token_expires_at',
         _expiresAt!.millisecondsSinceEpoch,
       );
     }

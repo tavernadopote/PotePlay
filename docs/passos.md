@@ -14,7 +14,7 @@ por último Android/APK.
 - [x] Calendário: tela própria Semana/Mês (colunas dom→sáb, grade do mês)
 - [x] Configurações de verdade: tema (vidro/Material), cores, fonte,
       tamanho de texto, layout manual
-- [ ] Perfis de família (conta do app, PIN, idade)
+- [x] Perfis de família locais (emoji, Adulto/Infantil, PIN, tema e Simkl por perfil)
 - [ ] Polimento: animações, foco de teclado/controle, acessibilidade
 
 ## Fase 2 — Extensões e player

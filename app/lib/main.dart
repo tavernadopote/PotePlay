@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'auth.dart';
+import 'profiles.dart';
 import 'settings.dart';
 import 'simkl.dart';
 import 'tmdb.dart';
@@ -18,8 +19,18 @@ final tmdbKeyNotifier = ValueNotifier<String>('');
 /// Configurações (tema, layout, texto) aplicadas na hora.
 final appSettings = AppSettings();
 
-/// Sessão do Simkl (AUTH V2).
+/// Sessão do Simkl (AUTH V2), tokens do perfil ativo.
 final simklAuth = SimklAuth();
+
+/// Perfis de família locais.
+final profileStore = ProfileStore();
+
+/// Troca o perfil ativo: tema/layout e login Simkl passam a ser os dele.
+Future<void> switchProfile(String id) async {
+  await profileStore.setActive(id);
+  await appSettings.loadForProfile(id);
+  await simklAuth.loadForProfile(id);
+}
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -32,8 +43,9 @@ Future<void> main() async {
   clientIdNotifier.value = saved.isEmpty ? defaultClientId : saved;
   overviewLangNotifier.value = prefs.getString('overview_lang') ?? 'pt';
   tmdbKeyNotifier.value = prefs.getString('tmdb_api_key') ?? '';
-  await appSettings.load();
-  await simklAuth.load();
+  await profileStore.load();
+  await appSettings.loadForProfile(profileStore.activeId);
+  await simklAuth.loadForProfile(profileStore.activeId);
   runApp(const PotePlayApp());
 }
 
@@ -136,7 +148,23 @@ class _ShellState extends State<Shell> {
                     color: Theme.of(context).colorScheme.primary,
                     size: 28,
                   ),
-                  const SizedBox(height: 24),
+                  const SizedBox(height: 12),
+                  ListenableBuilder(
+                    listenable: profileStore,
+                    builder: (context, _) => IconButton(
+                      tooltip: 'Perfil: ${profileStore.active.name}',
+                      icon: Text(
+                        profileStore.active.emoji,
+                        style: const TextStyle(fontSize: 22),
+                      ),
+                      onPressed: () => Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => const ProfilesPage(),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
                   for (var i = 0; i < _destinations.length; i++)
                     IconButton(
                       tooltip: _destinations[i].$3,
@@ -393,6 +421,19 @@ class _HomePageState extends State<HomePage> {
             tooltip: 'Busca',
             onPressed: widget.onSearch,
           ),
+          ListenableBuilder(
+            listenable: profileStore,
+            builder: (context, _) => IconButton(
+              tooltip: 'Perfil: ${profileStore.active.name}',
+              icon: Text(
+                profileStore.active.emoji,
+                style: const TextStyle(fontSize: 20),
+              ),
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => const ProfilesPage()),
+              ),
+            ),
+          ),
         ],
       ),
       body: ListenableBuilder(
@@ -413,10 +454,18 @@ class _HomePageState extends State<HomePage> {
               );
             }
             final (home, history) = snap.data!;
+            // Filtro adulto/idade do perfil só nas recomendações.
+            List<MediaItem> rec(List<MediaItem> items) => items
+                .where(profileStore.active.allowsInRecommendations)
+                .toList();
+            final trendingAnime = rec(home.trendingAnime);
+            final trendingMovies = rec(home.trendingMovies);
+            final trendingTv = rec(home.trendingTv);
+            final calendarAnime = rec(home.calendarAnime);
             final banner = [
-              ...home.trendingAnime,
-              ...home.trendingMovies,
-              ...home.trendingTv,
+              ...trendingAnime,
+              ...trendingMovies,
+              ...trendingTv,
             ].where((e) => e.fanartUrl != null).firstOrNull;
             return ListView(
               padding: const EdgeInsets.only(bottom: 24),
@@ -434,15 +483,15 @@ class _HomePageState extends State<HomePage> {
                     title: 'Continuar / últimos assistidos',
                     items: history,
                   ),
-                _Carousel(title: 'Em alta · Anime', items: home.trendingAnime),
+                _Carousel(title: 'Em alta · Anime', items: trendingAnime),
                 _Carousel(
                   title: 'Em alta · Filmes',
-                  items: home.trendingMovies,
+                  items: trendingMovies,
                 ),
-                _Carousel(title: 'Em alta · Séries', items: home.trendingTv),
+                _Carousel(title: 'Em alta · Séries', items: trendingTv),
                 _Carousel(
                   title: 'Calendário · Anime da semana',
-                  items: home.calendarAnime,
+                  items: calendarAnime,
                   onTitleTap: () => widget._openCalendar(context),
                 ),
               ],
@@ -1815,6 +1864,32 @@ class _SettingsPageState extends State<SettingsPage> {
         builder: (context, _) => ListView(
           padding: const EdgeInsets.all(16),
           children: [
+            _section(Icons.people_outline, 'Perfis', [
+              ListenableBuilder(
+                listenable: profileStore,
+                builder: (context, _) => ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Text(
+                    profileStore.active.emoji,
+                    style: const TextStyle(fontSize: 28),
+                  ),
+                  title: Text(profileStore.active.name),
+                  subtitle: Text(profileStore.active.ageLabel),
+                  trailing: FilledButton.tonal(
+                    onPressed: () => Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => const ProfilesPage(),
+                      ),
+                    ),
+                    child: const Text('Trocar / gerenciar'),
+                  ),
+                ),
+              ),
+              const Text(
+                'Tema, cor, fonte, layout e login do Simkl são de cada '
+                'perfil. Perfis ficam neste aparelho por enquanto.',
+              ),
+            ]),
             _section(Icons.account_circle_outlined, 'Conta Simkl', [
               ListenableBuilder(
                 listenable: simklAuth,
@@ -2073,7 +2148,7 @@ class _SettingsPageState extends State<SettingsPage> {
             ]),
             _section(Icons.info_outlined, 'Sobre', [
               const Text(
-                'PotePlay 0.0.8 (beta) — da Taverna do Pote. Catálogo pelo Simkl; '
+                'PotePlay 0.0.9 (beta) — da Taverna do Pote. Catálogo pelo Simkl; '
                 'extensões e player vêm depois. Feito para ser leve: '
                 'pôsteres pequenos, cache limitado e blur opcional, '
                 'pensando numa TV com 1 GB de RAM.',
@@ -2850,6 +2925,377 @@ class _DetailPageState extends State<DetailPage> {
             overflow: TextOverflow.ellipsis,
             style: const TextStyle(fontSize: 11, color: Colors.white54),
           ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Tela de perfis: limpa, só os cards de usuário (e o de adicionar).
+/// Toque troca de perfil (PIN se houver); segurar ou lápis edita.
+class ProfilesPage extends StatelessWidget {
+  const ProfilesPage({super.key});
+
+  Future<void> _select(BuildContext context, Profile profile) async {
+    if (profile.id == profileStore.activeId) {
+      Navigator.of(context).pop();
+      return;
+    }
+    if (profile.hasPin) {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (_) => _PinDialog(profile: profile),
+      );
+      if (ok != true || !context.mounted) return;
+    }
+    await switchProfile(profile.id);
+    if (context.mounted) Navigator.of(context).pop();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Quem vai assistir?')),
+      body: ListenableBuilder(
+        listenable: profileStore,
+        builder: (context, _) => GridView.builder(
+          padding: const EdgeInsets.all(20),
+          gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+            maxCrossAxisExtent: 170,
+            mainAxisSpacing: 16,
+            crossAxisSpacing: 16,
+            childAspectRatio: 0.82,
+          ),
+          itemCount: profileStore.profiles.length + 1,
+          itemBuilder: (context, i) {
+            if (i == profileStore.profiles.length) {
+              return _ProfileCard(
+                emoji: '➕',
+                name: 'Novo perfil',
+                subtitle: '',
+                selected: false,
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => const ProfileEditPage()),
+                ),
+              );
+            }
+            final profile = profileStore.profiles[i];
+            return _ProfileCard(
+              emoji: profile.emoji,
+              name: profile.name,
+              subtitle: profile.ageLabel,
+              selected: profile.id == profileStore.activeId,
+              hasPin: profile.hasPin,
+              onTap: () => _select(context, profile),
+              onEdit: () => Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) => ProfileEditPage(profile: profile),
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+class _ProfileCard extends StatelessWidget {
+  const _ProfileCard({
+    required this.emoji,
+    required this.name,
+    required this.subtitle,
+    required this.selected,
+    required this.onTap,
+    this.onEdit,
+    this.hasPin = false,
+  });
+  final String emoji;
+  final String name;
+  final String subtitle;
+  final bool selected;
+  final bool hasPin;
+  final VoidCallback onTap;
+  final VoidCallback? onEdit;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Card(
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: selected
+            ? BorderSide(color: scheme.primary, width: 2)
+            : BorderSide.none,
+      ),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: onTap,
+        onLongPress: onEdit,
+        child: Stack(
+          children: [
+            Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(emoji, style: const TextStyle(fontSize: 56)),
+                  const SizedBox(height: 10),
+                  Text(
+                    name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  if (subtitle.isNotEmpty)
+                    Text(subtitle, style: const TextStyle(fontSize: 12)),
+                  if (hasPin)
+                    const Padding(
+                      padding: EdgeInsets.only(top: 4),
+                      child: Icon(Icons.lock_outline, size: 16),
+                    ),
+                ],
+              ),
+            ),
+            if (onEdit != null)
+              Positioned(
+                top: 2,
+                right: 2,
+                child: IconButton(
+                  tooltip: 'Editar perfil',
+                  icon: const Icon(Icons.edit_outlined, size: 18),
+                  onPressed: onEdit,
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _PinDialog extends StatefulWidget {
+  const _PinDialog({required this.profile});
+  final Profile profile;
+  @override
+  State<_PinDialog> createState() => _PinDialogState();
+}
+
+class _PinDialogState extends State<_PinDialog> {
+  final _controller = TextEditingController();
+  bool _error = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text('${widget.profile.emoji} ${widget.profile.name}'),
+      content: TextField(
+        controller: _controller,
+        autofocus: true,
+        obscureText: true,
+        keyboardType: TextInputType.number,
+        maxLength: 8,
+        decoration: InputDecoration(
+          labelText: 'PIN do perfil',
+          errorText: _error ? 'PIN incorreto' : null,
+        ),
+        onSubmitted: (_) => _confirm(),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(false),
+          child: const Text('Cancelar'),
+        ),
+        FilledButton(onPressed: _confirm, child: const Text('Entrar')),
+      ],
+    );
+  }
+
+  void _confirm() {
+    if (widget.profile.checkPin(_controller.text.trim())) {
+      Navigator.of(context).pop(true);
+    } else {
+      setState(() => _error = true);
+    }
+  }
+}
+
+/// Criar/editar perfil: nome, emoji, Adulto/Infantil (+ faixa etária),
+/// PIN opcional e filtro adulto nas recomendações.
+class ProfileEditPage extends StatefulWidget {
+  const ProfileEditPage({super.key, this.profile});
+  final Profile? profile;
+  @override
+  State<ProfileEditPage> createState() => _ProfileEditPageState();
+}
+
+class _ProfileEditPageState extends State<ProfileEditPage> {
+  late final _name = TextEditingController(text: widget.profile?.name ?? '');
+  late String _emoji = widget.profile?.emoji ?? '🍺';
+  late bool _kid = widget.profile?.kid ?? false;
+  late int _ageCeiling = widget.profile?.ageCeiling ?? 0;
+  late bool _hideAdult = widget.profile?.hideAdult ?? true;
+  late bool _usePin = widget.profile?.hasPin ?? false;
+  final _pin = TextEditingController();
+
+  Future<void> _save() async {
+    final existing = widget.profile;
+    if (existing == null) {
+      await profileStore.create(
+        name: _name.text,
+        emoji: _emoji,
+        kid: _kid,
+        ageCeiling: _ageCeiling,
+        pin: _usePin ? _pin.text.trim() : null,
+        hideAdult: _hideAdult,
+      );
+    } else {
+      await profileStore.update(
+        existing.copyWith(
+          name: _name.text.trim().isEmpty ? existing.name : _name.text.trim(),
+          emoji: _emoji,
+          kid: _kid,
+          ageCeiling: _kid ? _ageCeiling : null,
+          clearAgeCeiling: !_kid,
+          pinHash: _usePin && _pin.text.trim().isNotEmpty
+              ? Profile.hashPin(existing.id, _pin.text.trim())
+              : null,
+          clearPin: !_usePin,
+          hideAdult: _hideAdult,
+        ),
+      );
+    }
+    if (mounted) Navigator.of(context).pop();
+  }
+
+  Future<void> _delete() async {
+    final profile = widget.profile!;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Excluir ${profile.name}?'),
+        content: const Text(
+          'O perfil, o tema dele e o login Simkl dele somem deste aparelho.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Excluir'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    final wasActive = profile.id == profileStore.activeId;
+    final deleted = await profileStore.delete(profile.id);
+    if (deleted && wasActive) await switchProfile(profileStore.activeId);
+    if (mounted) Navigator.of(context).pop();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final editing = widget.profile != null;
+    return Scaffold(
+      appBar: AppBar(title: Text(editing ? 'Editar perfil' : 'Novo perfil')),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Center(child: Text(_emoji, style: const TextStyle(fontSize: 64))),
+          const SizedBox(height: 12),
+          Wrap(
+            alignment: WrapAlignment.center,
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final e in profileEmojis)
+                ChoiceChip(
+                  label: Text(e, style: const TextStyle(fontSize: 20)),
+                  selected: _emoji == e,
+                  onSelected: (_) => setState(() => _emoji = e),
+                ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          TextField(
+            controller: _name,
+            decoration: const InputDecoration(
+              labelText: 'Nome',
+              border: OutlineInputBorder(),
+              isDense: true,
+            ),
+          ),
+          const SizedBox(height: 16),
+          SegmentedButton<bool>(
+            segments: const [
+              ButtonSegment(value: false, label: Text('Adulto')),
+              ButtonSegment(value: true, label: Text('Infantil')),
+            ],
+            selected: {_kid},
+            onSelectionChanged: (v) => setState(() => _kid = v.first),
+          ),
+          if (_kid) ...[
+            const SizedBox(height: 12),
+            const Text('Faixa etária máxima'),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              children: [
+                for (final age in [0, 10, 12, 14, 16])
+                  ChoiceChip(
+                    label: Text(age == 0 ? 'Livre' : '$age anos'),
+                    selected: _ageCeiling == age,
+                    onSelected: (_) => setState(() => _ageCeiling = age),
+                  ),
+              ],
+            ),
+          ],
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Esconder conteúdo adulto das recomendações'),
+            subtitle: const Text(
+              'Vale para a tela inicial; busca e histórico não são filtrados.',
+            ),
+            value: _kid || _hideAdult,
+            onChanged: _kid
+                ? null
+                : (v) => setState(() => _hideAdult = v),
+          ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('PIN para entrar neste perfil'),
+            value: _usePin,
+            onChanged: (v) => setState(() => _usePin = v),
+          ),
+          if (_usePin)
+            TextField(
+              controller: _pin,
+              obscureText: true,
+              keyboardType: TextInputType.number,
+              maxLength: 8,
+              decoration: InputDecoration(
+                labelText: editing && widget.profile!.hasPin
+                    ? 'Novo PIN (vazio mantém o atual)'
+                    : 'PIN (4 a 8 números)',
+                border: const OutlineInputBorder(),
+                isDense: true,
+              ),
+            ),
+          const SizedBox(height: 20),
+          FilledButton(onPressed: _save, child: const Text('Salvar perfil')),
+          if (editing && profileStore.profiles.length > 1) ...[
+            const SizedBox(height: 12),
+            OutlinedButton.icon(
+              onPressed: _delete,
+              icon: const Icon(Icons.delete_outline),
+              label: const Text('Excluir perfil'),
+            ),
+          ],
         ],
       ),
     );

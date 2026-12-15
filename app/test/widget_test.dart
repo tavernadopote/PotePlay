@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:poteplay/auth.dart';
 import 'package:poteplay/main.dart';
+import 'package:poteplay/profiles.dart';
 import 'package:poteplay/settings.dart';
 import 'package:poteplay/simkl.dart';
 import 'package:poteplay/tmdb.dart';
@@ -510,5 +511,64 @@ void main() {
     final prefs = await SharedPreferences.getInstance();
     await Future<void>.delayed(Duration.zero);
     expect(prefs.getString('palette'), 'verde');
+  });
+
+  test('perfis: padrão adulto, criar infantil com PIN, filtro e troca',
+      () async {
+    final store = ProfileStore();
+    await store.load(); // primeira abertura, sem fricção
+    expect(store.profiles.length, 1);
+    expect(store.active.kid, isFalse);
+
+    final kid = await store.create(
+      name: 'Filha',
+      emoji: '🦊',
+      kid: true,
+      ageCeiling: 10,
+      pin: '1234',
+    );
+    expect(kid.checkPin('1234'), isTrue);
+    expect(kid.checkPin('0000'), isFalse);
+    expect(kid.ageLabel, contains('10'));
+
+    final adult = MediaItem.fromSimkl({
+      'title': 'Adulto',
+      'endpoint_type': 'anime',
+      'genres': ['Hentai'],
+      'ids': {'simkl_id': 9},
+    });
+    final teen = MediaItem.fromSimkl({
+      'title': 'Teen',
+      'endpoint_type': 'tv',
+      'certification': 'TV-14',
+      'ids': {'simkl_id': 10},
+    });
+    final livre = MediaItem.fromSimkl({
+      'title': 'Livre',
+      'endpoint_type': 'movies',
+      'certification': 'L',
+      'ids': {'simkl_id': 11},
+    });
+    expect(kid.allowsInRecommendations(adult), isFalse);
+    expect(kid.allowsInRecommendations(teen), isFalse);
+    expect(kid.allowsInRecommendations(livre), isTrue);
+
+    // Persistência + troca de perfil.
+    await store.setActive(kid.id);
+    final reloaded = ProfileStore();
+    await reloaded.load();
+    expect(reloaded.profiles.length, 2);
+    expect(reloaded.active.name, 'Filha');
+
+    // Tema é por perfil: padrão usa chaves legadas, novo usa prefixo.
+    final settings = AppSettings();
+    await settings.loadForProfile(kid.id);
+    settings.setPalette('nord');
+    await Future<void>.delayed(Duration.zero);
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString('profile_${kid.id}_palette'), 'nord');
+    expect(prefs.getString('palette'), isNull);
+    await settings.loadForProfile(ProfileStore.defaultId);
+    expect(settings.paletteId, 'verde');
   });
 }

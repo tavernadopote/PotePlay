@@ -74,6 +74,9 @@ const palettes = <Palette>[
 
 /// Configurações do app, persistidas localmente e aplicadas na hora.
 class AppSettings extends ChangeNotifier {
+  /// Prefixo das chaves do perfil ativo ('' = perfil padrão, legado).
+  String keyPrefix = '';
+
   UiStyle style = UiStyle.material;
   bool blur = false; // leveza TV: blur fora por padrão
   ThemeMode themeMode = ThemeMode.dark;
@@ -87,21 +90,34 @@ class AppSettings extends ChangeNotifier {
 
   bool get glassActive => style == UiStyle.glass;
 
+  Future<void> loadForProfile(String profileId) async {
+    keyPrefix = profileId == 'padrao' ? '' : 'profile_${profileId}_';
+    // Volta aos padrões antes de ler: perfil novo não herda o anterior.
+    style = UiStyle.material;
+    blur = false;
+    themeMode = ThemeMode.dark;
+    paletteId = 'verde';
+    fontScale = 1.0;
+    uiScale = 1.0;
+    layout = LayoutMode.auto;
+    await load();
+  }
+
   Future<void> load() async {
     final p = await SharedPreferences.getInstance();
-    style = p.getString('ui_style') == 'glass'
+    style = p.getString('${keyPrefix}ui_style') == 'glass'
         ? UiStyle.glass
         : UiStyle.material;
-    blur = p.getBool('ui_blur') ?? false;
-    themeMode = switch (p.getString('theme_mode')) {
+    blur = p.getBool('${keyPrefix}ui_blur') ?? false;
+    themeMode = switch (p.getString('${keyPrefix}theme_mode')) {
       'light' => ThemeMode.light,
       'system' => ThemeMode.system,
       _ => ThemeMode.dark,
     };
-    paletteId = p.getString('palette') ?? 'verde';
-    fontScale = p.getDouble('font_scale') ?? 1.0;
-    uiScale = p.getDouble('ui_scale') ?? 1.0;
-    layout = switch (p.getString('layout_mode')) {
+    paletteId = p.getString('${keyPrefix}palette') ?? 'verde';
+    fontScale = p.getDouble('${keyPrefix}font_scale') ?? 1.0;
+    uiScale = p.getDouble('${keyPrefix}ui_scale') ?? 1.0;
+    layout = switch (p.getString('${keyPrefix}layout_mode')) {
       'pc' => LayoutMode.pc,
       'phone' => LayoutMode.phone,
       _ => LayoutMode.auto,
@@ -113,11 +129,11 @@ class AppSettings extends ChangeNotifier {
     final p = await SharedPreferences.getInstance();
     switch (value) {
       case String v:
-        await p.setString(key, v);
+        await p.setString('$keyPrefix$key', v);
       case bool v:
-        await p.setBool(key, v);
+        await p.setBool('$keyPrefix$key', v);
       case double v:
-        await p.setDouble(key, v);
+        await p.setDouble('$keyPrefix$key', v);
     }
   }
 
