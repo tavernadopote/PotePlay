@@ -192,3 +192,33 @@ quando tudo estiver pronto, incluindo APK.**
   (−0,5/−0,1/+0,1/+0,5 s, zerar), ao vivo no motor.
 - Legenda rápida no player: tamanho, fonte, cor e fundo ao vivo,
   salvos no perfil (mesmos valores das Configurações).
+
+## 0.0.23 (15/12/2026)
+- Player: botão de áudio SEMPRE visível, mesmo com uma faixa só —
+  o atraso de áudio mora nesse painel e antes ficava inalcançável
+  quando não havia escolha de faixa. Atraso de áudio e de legenda
+  conferidos presentes e funcionais nos painéis.
+- Player: Fontes, Áudio e Legendas agora são painel compacto
+  subindo do canto da barra, como extensão do fundo dela — nada de
+  folha no meio da tela. Fontes ganhou botão Recarregar: abrir o
+  painel reutiliza as fontes já buscadas (cache por título/
+  episódio, vale também pra folha do Detalhe); buscar de novo nas
+  extensões só quando ele pedir no Recarregar.
+- Banner do Detalhe refeito do zero, sem remendo na pilha antiga
+  (SliverAppBar/FlexibleSpaceBar/degradê/pôster sobreposto fora):
+  fundo do tema atrás de tudo, inclusive atrás do banner; banner
+  acima dele, nada sobreposto à capa — nem véu, nem faixa, nem
+  degradê, nem botão. Proporção sempre exata (21:9 largo, 16:10
+  estreito): a altura é limitada pela janela e a largura acompanha,
+  centralizado sobre o fundo quando a janela é larga demais.
+  Título/meta e pôster abaixo da imagem, sobre o fundo do tema.
+  Causa do defeito no largo: a altura da capa era cortada num teto
+  fixo (520px), quebrando a proporção 21:9 em janela larga — o
+  cover reduzia a foto a uma faixinha e o degradê + área do título
+  viravam um blocão da cor do fundo logo abaixo. No estreito o
+  teto não mordia, por isso funcionava. Teste de widget trava
+  proporção/altura, ausência de degradê e título abaixo da capa.
+- Fluidez/travamento do vídeo NÃO mexidos nesta versão (adiado de
+  propósito). Observação do Leandro pra 0.0.24: o vídeo na janela
+  separada rodou perfeito, o embutido trava — foco da próxima
+  versão é só isso.

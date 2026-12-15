@@ -887,58 +887,104 @@ void main() {
     expect(src.contains("'video-sync': appSettings.videoSync"), isTrue);
   });
 
-  testWidgets('detalhe: capa proporcional à largura, título fora da foto', (
+  testWidgets(
+    'detalhe: banner proporção exata, nada sobre a capa, título abaixo',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      const item = MediaItem(
+        title: 'Nine to Six',
+        endpointType: 'tv',
+        fanartPath: '2/def',
+        posterPath: '1/abc',
+        genres: ['Comedy'],
+        overview: 'Sinopse.',
+      );
+      await tester.pumpWidget(const MaterialApp(home: DetailPage(item: item)));
+      await tester.pump();
+      // Sem pilha antiga: nada de SliverAppBar/FlexibleSpaceBar,
+      // degradê ou véu sobre a capa.
+      expect(find.byType(SliverAppBar), findsNothing);
+      expect(find.byType(FlexibleSpaceBar), findsNothing);
+      final gradientes = tester
+          .widgetList<DecoratedBox>(find.byType(DecoratedBox))
+          .map((d) => d.decoration)
+          .whereType<BoxDecoration>()
+          .map((d) => d.gradient)
+          .whereType<LinearGradient>();
+      expect(gradientes, isEmpty);
+      // Largo: proporção 21:9 exata, altura limitada pela janela
+      // (44% de 800 = 352) e largura acompanhando, centralizado
+      // sobre o fundo do tema.
+      final banner = tester.getRect(
+        find.byKey(const ValueKey('detail-banner')),
+      );
+      expect(banner.height, closeTo(352, 0.1));
+      expect(banner.width / banner.height, closeTo(21 / 9, 0.01));
+      expect(banner.center.dx, closeTo(640, 0.1));
+      final fanartImg = tester.widget<Image>(
+        find.descendant(
+          of: find.byKey(const ValueKey('detail-banner')),
+          matching: find.byType(Image),
+        ),
+      );
+      expect(fanartImg.fit, BoxFit.cover);
+      // Título e pôster abaixo da capa, sem sobrepor.
+      final titulo = tester.getRect(find.text('Nine to Six'));
+      expect(titulo.top, greaterThanOrEqualTo(banner.bottom));
+      expect(find.text('Assistir'), findsOneWidget);
+      // Assistir visível sem rolar numa janela 1280x800.
+      expect(tester.getRect(find.text('Assistir')).bottom, lessThan(800));
+
+      // Estreito: capa 16:10 da largura inteira, mesmo desenho.
+      tester.view.physicalSize = const Size(400, 800);
+      await tester.pump();
+      final bannerEstreito = tester.getRect(
+        find.byKey(const ValueKey('detail-banner')),
+      );
+      expect(bannerEstreito.width, 400);
+      expect(bannerEstreito.height, closeTo(250, 0.1));
+      expect(
+        tester.getRect(find.text('Nine to Six')).top,
+        greaterThanOrEqualTo(bannerEstreito.bottom),
+      );
+    },
+  );
+
+  testWidgets('fontes: painel com recarregar, reutiliza busca feita', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(1280, 800);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
-    const item = MediaItem(
-      title: 'Nine to Six',
-      endpointType: 'tv',
-      fanartPath: '2/def',
-      genres: ['Comedy'],
-      overview: 'Sinopse.',
+    const item = MediaItem(title: 'Filme Painel', ids: {'imdb': 'tt123'});
+    // Painel compacto como o do player: largura fixa, altura
+    // limitada, botão Recarregar e fechar presentes.
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Align(
+            alignment: Alignment.bottomRight,
+            child: SizedBox(
+              width: 440,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 500),
+                child: SourcesPanel(item: item, onClose: () {}),
+              ),
+            ),
+          ),
+        ),
+      ),
     );
-    await tester.pumpWidget(const MaterialApp(home: DetailPage(item: item)));
     await tester.pump();
-    // Largo: altura da capa acompanha a largura (21:9, teto 520) +
-    // pôster abaixo dela. Altura fixa de 360 cortava a foto até
-    // sobrar só os olhos do personagem.
-    final appBar = tester.widget<SliverAppBar>(find.byType(SliverAppBar));
-    expect(appBar.expandedHeight, 520 + 132 * 1.5 - 56);
-    final ctx = tester.element(find.byType(DetailPage));
-    final bg = Theme.of(ctx).scaffoldBackgroundColor;
-    expect(appBar.backgroundColor, bg); // fundo sólido automático
-    // Degradê só no finalzinho da capa, dissolvendo pro fundo.
-    final gradientes = tester
-        .widgetList<DecoratedBox>(find.byType(DecoratedBox))
-        .map((d) => d.decoration)
-        .whereType<BoxDecoration>()
-        .map((d) => d.gradient)
-        .whereType<LinearGradient>()
-        .toList();
-    expect(gradientes, hasLength(1));
-    expect(gradientes.single.colors, [Colors.transparent, bg]);
-    expect(gradientes.single.stops, [0.82, 1]);
-    final fanartImg = tester
-        .widgetList<Image>(find.byType(Image))
-        .firstWhere((i) => i.alignment == Alignment.center);
-    expect(fanartImg.fit, BoxFit.cover);
-    // Título sobre o fundo sólido, abaixo da capa: cor do tema,
-    // sem faixa escura por cima da foto.
-    final titulo = tester.widget<Text>(find.text('Nine to Six'));
-    expect(titulo.style?.color, isNot(Colors.white));
-    expect(find.text('Assistir'), findsOneWidget);
-
-    // Estreito: capa 16:10 da largura, mesmo desenho.
-    tester.view.physicalSize = const Size(400, 800);
-    await tester.pump();
-    final appBarEstreito = tester.widget<SliverAppBar>(
-      find.byType(SliverAppBar),
-    );
-    expect(appBarEstreito.expandedHeight, 250 + 96 * 1.5 - 40);
-    expect(find.text('Nine to Six'), findsOneWidget);
+    expect(find.byTooltip('Recarregar fontes'), findsOneWidget);
+    expect(find.byTooltip('Fechar'), findsOneWidget);
+    expect(find.textContaining('Fontes · Filme Painel'), findsOneWidget);
+    // Sem extensões instaladas no teste: convite pra instalar,
+    // sem erro e sem folha modal.
+    expect(find.text('Instalar extensão'), findsOneWidget);
+    expect(find.byType(BottomSheet), findsNothing);
   });
 
   testWidgets('sidebar PC: configurações separada no fundo da coluna', (

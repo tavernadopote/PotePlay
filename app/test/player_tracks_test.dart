@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:poteplay/player.dart';
 
@@ -59,6 +61,33 @@ void main() {
       final label = trackDisplayLabel(audio: false, index: 3);
       expect(label.title, 'Legenda 3');
       expect(label.subtitle, isEmpty);
+    });
+  });
+
+  group('painéis compactos do player', () {
+    final src = File('lib/player.dart').readAsStringSync();
+
+    test('botão de áudio sempre visível, sem depender de faixas', () {
+      // Antes sumia com uma faixa só e o atraso de áudio ficava
+      // inalcançável.
+      expect(src.contains('Áudio SEMPRE visível'), isTrue);
+      expect(
+        src.contains('audio.where((t) => isRealTrackId(t.id)).length > 1'),
+        isFalse,
+      );
+    });
+
+    test('atraso de áudio e legenda mora no painel de faixas', () {
+      expect(src.contains('_delayRow(audio: audio'), isTrue);
+      expect(src.contains("'Atraso do áudio'"), isTrue);
+      expect(src.contains("'Atraso da legenda'"), isTrue);
+      expect(src.contains("'audio-delay'"), isTrue);
+    });
+
+    test('fontes/áudio/legenda são painel no canto, não folha modal', () {
+      expect(src.contains('showModalBottomSheet'), isFalse);
+      expect(src.contains('_panelBox'), isTrue);
+      expect(src.contains('sourcesPanelBuilder'), isTrue);
     });
   });
 }

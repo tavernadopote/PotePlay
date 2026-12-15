@@ -141,6 +141,9 @@ String _channelsLabel(String? channels, int? count) {
 /// Motor: libmpv via media_kit (MIT; libmpv LGPL/GPL conforme build —
 /// compatível com a GPL-3.0 do PotePlay). Android depois: Media3 ou
 /// libmpv, mesma interface.
+/// Painel compacto aberto sobre o canto da barra do player.
+enum _PlayerPanel { none, sources, audio, subtitles }
+
 class PlayerPage extends StatefulWidget {
   const PlayerPage({
     super.key,
@@ -148,7 +151,7 @@ class PlayerPage extends StatefulWidget {
     required this.source,
     this.episode,
     this.onWatched,
-    this.onPickSource,
+    this.sourcesPanelBuilder,
   });
 
   final MediaItem item;
@@ -158,15 +161,19 @@ class PlayerPage extends StatefulWidget {
   /// Chamado uma vez ao passar de ~90% (marcar assistido no Simkl).
   final Future<void> Function()? onWatched;
 
-  /// Abre a folha de Fontes por cima do player e devolve a fonte
-  /// escolhida (null = ficou na atual). Trocar não sai do vídeo:
-  /// a nova fonte abre na mesma posição. Null aqui = sem botão
-  /// Fontes (ex.: canal ao vivo).
-  final Future<StreamSource?> Function(
+  /// Monta o painel de Fontes que sobe compacto do canto da
+  /// barra do player (extensão do fundo da barra, não folha no
+  /// meio da tela). Recebe a fonte atual, o aviso de escolha
+  /// (trocar não sai do vídeo: a nova fonte abre na mesma
+  /// posição) e o fechar do painel. Null = sem botão Fontes
+  /// (ex.: canal ao vivo).
+  final Widget Function(
     BuildContext context,
     StreamSource current,
+    void Function(StreamSource chosen) onChosen,
+    VoidCallback onClose,
   )?
-  onPickSource;
+  sourcesPanelBuilder;
 
   @override
   State<PlayerPage> createState() => _PlayerPageState();
@@ -200,6 +207,7 @@ class _PlayerPageState extends State<PlayerPage> {
   String? _diagnostic;
   late StreamSource _source;
   Track _selected = const Track();
+  _PlayerPanel _panel = _PlayerPanel.none;
   double _audioDelay = 0; // segundos; + atrasa o áudio
   double _subDelay = 0;
   int? _textureWidth;
@@ -585,7 +593,10 @@ class _PlayerPageState extends State<PlayerPage> {
   void _scheduleHide() {
     _hideTimer?.cancel();
     _hideTimer = Timer(const Duration(seconds: 4), () {
-      if (mounted && _playing) setState(() => _controlsVisible = false);
+      // Painel aberto segura os controles na tela.
+      if (mounted && _playing && _panel == _PlayerPanel.none) {
+        setState(() => _controlsVisible = false);
+      }
     });
   }
 
@@ -668,6 +679,11 @@ class _PlayerPageState extends State<PlayerPage> {
         onHover: (_) => _poke(),
         child: GestureDetector(
           onTap: () {
+            if (_panel != _PlayerPanel.none) {
+              setState(() => _panel = _PlayerPanel.none);
+              _poke();
+              return;
+            }
             setState(() => _controlsVisible = !_controlsVisible);
             if (_controlsVisible) _scheduleHide();
           },
@@ -693,6 +709,7 @@ class _PlayerPageState extends State<PlayerPage> {
                     children: [
                       _topBar(accent),
                       const Spacer(),
+                      if (_panel != _PlayerPanel.none) _panelBox(accent),
                       _bottomBar(accent),
                     ],
                   ),
@@ -764,9 +781,9 @@ class _PlayerPageState extends State<PlayerPage> {
                   icon: const Icon(Icons.refresh, size: 16),
                   label: const Text('Tentar de novo'),
                 ),
-                if (widget.onPickSource != null)
+                if (widget.sourcesPanelBuilder != null)
                   OutlinedButton.icon(
-                    onPressed: _pickSource,
+                    onPressed: () => _togglePanel(_PlayerPanel.sources),
                     icon: const Icon(Icons.list_alt, size: 16),
                     label: const Text('Trocar de fonte'),
                   ),
@@ -912,18 +929,26 @@ class _PlayerPageState extends State<PlayerPage> {
                 );
               }),
               const Spacer(),
-              if (widget.onPickSource != null)
-                _smallButton(Icons.list_alt, 'Fontes', _pickSource),
-              if (_tracks.audio.where((t) => isRealTrackId(t.id)).length > 1)
+              if (widget.sourcesPanelBuilder != null)
                 _smallButton(
-                  Icons.audiotrack_outlined,
-                  'Áudio',
-                  () => _trackMenu(audio: true),
+                  Icons.list_alt,
+                  'Fontes',
+                  () => _togglePanel(_PlayerPanel.sources),
+                  active: _panel == _PlayerPanel.sources,
                 ),
+              // Áudio SEMPRE visível, mesmo com uma faixa só: o
+              // atraso de áudio mora nesse painel.
+              _smallButton(
+                Icons.audiotrack_outlined,
+                'Áudio',
+                () => _togglePanel(_PlayerPanel.audio),
+                active: _panel == _PlayerPanel.audio,
+              ),
               _smallButton(
                 Icons.subtitles_outlined,
                 'Legendas',
-                () => _trackMenu(audio: false),
+                () => _togglePanel(_PlayerPanel.subtitles),
+                active: _panel == _PlayerPanel.subtitles,
               ),
               Icon(
                 _volume == 0 ? Icons.volume_off : Icons.volume_up,
@@ -974,9 +999,21 @@ class _PlayerPageState extends State<PlayerPage> {
     );
   }
 
-  Widget _smallButton(IconData icon, String tooltip, VoidCallback onPressed) {
+  Widget _smallButton(
+    IconData icon,
+    String tooltip,
+    VoidCallback onPressed, {
+    bool active = false,
+  }) {
     return IconButton(
-      icon: Icon(icon, color: Colors.white, size: 20),
+      icon: Icon(
+        icon,
+        color: active ? Theme.of(context).colorScheme.primary : Colors.white,
+        size: 20,
+      ),
+      style: active
+          ? IconButton.styleFrom(backgroundColor: Colors.white12)
+          : null,
       tooltip: tooltip,
       visualDensity: VisualDensity.compact,
       onPressed: () {
@@ -1047,13 +1084,76 @@ class _PlayerPageState extends State<PlayerPage> {
     );
   }
 
-  /// Botão Fontes: folha por cima do vídeo; escolher outra fonte
-  /// troca sem sair do player, na mesma posição.
-  Future<void> _pickSource() async {
-    final pick = widget.onPickSource;
-    if (pick == null) return;
-    final chosen = await pick(context, _source);
-    if (!mounted || chosen == null) return;
+  void _togglePanel(_PlayerPanel panel) {
+    setState(() {
+      _panel = _panel == panel ? _PlayerPanel.none : panel;
+      _controlsVisible = true;
+    });
+    _poke();
+  }
+
+  void _closePanel() {
+    if (_panel != _PlayerPanel.none) {
+      setState(() => _panel = _PlayerPanel.none);
+    }
+    _poke();
+  }
+
+  /// Painel compacto subindo do canto direito da barra, como
+  /// extensão do fundo dela: mesmo fundo escuro da barra, colado
+  /// nela, cantos de cima arredondados. Nada de folha no meio
+  /// da tela. Fontes, áudio e legendas usam o mesmo padrão.
+  Widget _panelBox(Color accent) {
+    final size = MediaQuery.sizeOf(context);
+    final isSources = _panel == _PlayerPanel.sources;
+    final width = (isSources ? 440.0 : 380.0).clamp(0.0, size.width - 16);
+    final maxHeight = size.height * 0.62;
+    final Widget content = switch (_panel) {
+      _PlayerPanel.sources => widget.sourcesPanelBuilder!(
+        context,
+        _source,
+        _switchSource,
+        _closePanel,
+      ),
+      _PlayerPanel.audio => _trackPanel(audio: true, accent: accent),
+      _PlayerPanel.subtitles => _trackPanel(audio: false, accent: accent),
+      _PlayerPanel.none => const SizedBox.shrink(),
+    };
+    return Align(
+      alignment: Alignment.centerRight,
+      child: GestureDetector(
+        // Toque dentro do painel não fecha nem esconde controles.
+        onTap: _poke,
+        child: Container(
+          width: width,
+          constraints: BoxConstraints(maxHeight: maxHeight),
+          margin: const EdgeInsets.only(right: 8),
+          decoration: const BoxDecoration(
+            // Mesmo fundo da barra do player (um tiquinho mais
+            // opaco pra ler por cima de cena clara).
+            color: Color(0xE60A0A0A),
+            borderRadius: BorderRadius.vertical(top: Radius.circular(12)),
+          ),
+          child: Theme(
+            // Player é sempre escuro, mesmo com o app no claro.
+            data: ThemeData(
+              brightness: Brightness.dark,
+              useMaterial3: true,
+              colorScheme: ColorScheme.fromSeed(
+                seedColor: accent,
+                brightness: Brightness.dark,
+              ),
+            ),
+            child: content,
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Troca de fonte sem sair do vídeo, na mesma posição.
+  Future<void> _switchSource(StreamSource chosen) async {
+    _closePanel();
     if (chosen.url == _source.url && chosen.addonId == _source.addonId) {
       return; // mesma fonte: não reinicia nada
     }
@@ -1068,6 +1168,7 @@ class _PlayerPageState extends State<PlayerPage> {
       _preferredApplied = false;
       _error = null;
       _buffering = true;
+      _controlsVisible = true;
     });
     await _open(resumeAt: widget.item.isLive ? null : at);
     _poke();
@@ -1174,149 +1275,157 @@ class _PlayerPageState extends State<PlayerPage> {
     );
   }
 
-  Future<void> _trackMenu({required bool audio}) async {
-    final accent = Theme.of(context).colorScheme.primary;
-    await showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: const Color(0xFF141414),
-      isScrollControlled: true,
-      builder: (sheetContext) => StatefulBuilder(
-        builder: (sheetContext, sheetSetState) {
-          // Só faixas de verdade: 'auto'/'no' do mpv não são opção.
-          final audioTracks = _tracks.audio
-              .where((t) => isRealTrackId(t.id))
-              .toList();
-          final subTracks = _tracks.subtitle
-              .where((t) => isRealTrackId(t.id))
-              .toList();
-          final selectedId = audio ? _selected.audio.id : _selected.subtitle.id;
-          Widget tile({
-            required String id,
-            required IconData icon,
-            required String title,
-            String subtitle = '',
-            required VoidCallback onTap,
-          }) {
-            final selected = id == selectedId;
-            return ListTile(
-              leading: Icon(icon, color: selected ? accent : Colors.white70),
-              title: Text(
-                title,
-                style: TextStyle(
-                  color: Colors.white,
-                  fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
-                ),
+  /// Painel compacto de áudio/legendas (mesmo padrão visual do
+  /// painel de Fontes): faixas de verdade com idioma/codec/
+  /// canais, atraso sempre presente — no áudio mesmo com uma
+  /// faixa só ou nenhuma — e estilo rápido da legenda.
+  Widget _trackPanel({required bool audio, required Color accent}) {
+    // Só faixas de verdade: 'auto'/'no' do mpv não são opção.
+    final audioTracks = _tracks.audio
+        .where((t) => isRealTrackId(t.id))
+        .toList();
+    final subTracks = _tracks.subtitle
+        .where((t) => isRealTrackId(t.id))
+        .toList();
+    final selectedId = audio ? _selected.audio.id : _selected.subtitle.id;
+    // Ajustes dentro do painel redesenham o player (HUD já
+    // redesenha 4x/s; o vídeo fica no RepaintBoundary).
+    void panelSetState(VoidCallback fn) => setState(fn);
+    Widget tile({
+      required String id,
+      required IconData icon,
+      required String title,
+      String subtitle = '',
+      required VoidCallback onTap,
+    }) {
+      final selected = id == selectedId;
+      return ListTile(
+        dense: true,
+        visualDensity: VisualDensity.compact,
+        leading: Icon(icon, color: selected ? accent : Colors.white70),
+        title: Text(
+          title,
+          style: TextStyle(
+            color: Colors.white,
+            fontSize: 13,
+            fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
+          ),
+        ),
+        subtitle: subtitle.isEmpty
+            ? null
+            : Text(
+                subtitle,
+                style: const TextStyle(color: Colors.white54, fontSize: 11),
               ),
-              subtitle: subtitle.isEmpty
-                  ? null
-                  : Text(
-                      subtitle,
-                      style: const TextStyle(color: Colors.white54),
-                    ),
-              trailing: selected
-                  ? Icon(Icons.check, color: accent, size: 20)
-                  : null,
-              onTap: () {
-                onTap();
-                sheetSetState(() {});
-              },
-            );
-          }
+        trailing: selected ? Icon(Icons.check, color: accent, size: 20) : null,
+        onTap: () {
+          onTap();
+          _poke();
+        },
+      );
+    }
 
-          return SafeArea(
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  ListTile(
-                    title: Text(
-                      audio ? 'Áudio' : 'Legendas',
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.w600,
-                      ),
+    return SingleChildScrollView(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 8, 0),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    audio ? 'Áudio' : 'Legendas',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
-                  if (audio && audioTracks.isEmpty)
-                    const ListTile(
-                      title: Text(
-                        'Nenhuma faixa de áudio nesta fonte.',
-                        style: TextStyle(color: Colors.white70),
-                      ),
-                    ),
-                  if (!audio) ...[
-                    tile(
-                      id: 'no',
-                      icon: Icons.subtitles_off_outlined,
-                      title: 'Desligadas',
-                      onTap: () => _guard(
-                        () => _player.setSubtitleTrack(SubtitleTrack.no()),
-                      ),
-                    ),
-                    if (subTracks.isEmpty)
-                      const ListTile(
-                        title: Text(
-                          'Esta fonte não traz faixas de legenda.',
-                          style: TextStyle(color: Colors.white70),
-                        ),
-                      ),
-                  ],
-                  for (
-                    var i = 0;
-                    i < (audio ? audioTracks.length : subTracks.length);
-                    i++
-                  )
-                    Builder(
-                      builder: (_) {
-                        final t = audio ? audioTracks[i] : subTracks[i];
-                        final label = trackDisplayLabel(
-                          audio: audio,
-                          index: i + 1,
-                          title: t.title,
-                          language: t.language,
-                          codec: t.codec,
-                          channels: t.channels,
-                          channelsCount: t.channelscount,
-                          samplerate: t.samplerate,
-                          bitrate: t.bitrate,
-                          isDefault: t.isDefault,
-                        );
-                        return tile(
-                          id: t.id,
-                          icon: audio
-                              ? Icons.audiotrack_outlined
-                              : Icons.subtitles_outlined,
-                          title: label.title,
-                          subtitle: label.subtitle,
-                          onTap: () {
-                            if (audio) {
-                              _guard(
-                                () => _player.setAudioTrack(t as AudioTrack),
-                              );
-                            } else {
-                              _guard(
-                                () => _player.setSubtitleTrack(
-                                  t as SubtitleTrack,
-                                ),
-                              );
-                            }
-                          },
-                        );
-                      },
-                    ),
-                  const Divider(color: Colors.white12),
-                  _delayRow(audio: audio, sheetSetState: sheetSetState),
-                  if (!audio) _subtitleQuickSettings(sheetSetState, accent),
-                  const SizedBox(height: 8),
-                ],
+                ),
+                IconButton(
+                  icon: const Icon(Icons.close, size: 18, color: Colors.white),
+                  tooltip: 'Fechar',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: _closePanel,
+                ),
+              ],
+            ),
+          ),
+          if (audio && audioTracks.isEmpty)
+            const ListTile(
+              dense: true,
+              title: Text(
+                'Nenhuma faixa de áudio nesta fonte.',
+                style: TextStyle(color: Colors.white70, fontSize: 13),
               ),
             ),
-          );
-        },
+          if (!audio) ...[
+            tile(
+              id: 'no',
+              icon: Icons.subtitles_off_outlined,
+              title: 'Desligadas',
+              onTap: () =>
+                  _guard(() => _player.setSubtitleTrack(SubtitleTrack.no())),
+            ),
+            if (subTracks.isEmpty)
+              const ListTile(
+                dense: true,
+                title: Text(
+                  'Esta fonte não traz faixas de legenda.',
+                  style: TextStyle(color: Colors.white70, fontSize: 13),
+                ),
+              ),
+          ],
+          for (
+            var i = 0;
+            i < (audio ? audioTracks.length : subTracks.length);
+            i++
+          )
+            Builder(
+              builder: (_) {
+                final t = audio ? audioTracks[i] : subTracks[i];
+                final label = trackDisplayLabel(
+                  audio: audio,
+                  index: i + 1,
+                  title: t.title,
+                  language: t.language,
+                  codec: t.codec,
+                  channels: t.channels,
+                  channelsCount: t.channelscount,
+                  samplerate: t.samplerate,
+                  bitrate: t.bitrate,
+                  isDefault: t.isDefault,
+                );
+                return tile(
+                  id: t.id,
+                  icon: audio
+                      ? Icons.audiotrack_outlined
+                      : Icons.subtitles_outlined,
+                  title: label.title,
+                  subtitle: label.subtitle,
+                  onTap: () {
+                    if (audio) {
+                      _guard(() => _player.setAudioTrack(t as AudioTrack));
+                    } else {
+                      _guard(
+                        () => _player.setSubtitleTrack(t as SubtitleTrack),
+                      );
+                    }
+                  },
+                );
+              },
+            ),
+          const Divider(color: Colors.white12),
+          // Atraso sempre aqui, áudio ou legenda, com ou sem
+          // escolha de faixa.
+          _delayRow(audio: audio, sheetSetState: panelSetState),
+          if (!audio) _subtitleQuickSettings(panelSetState, accent),
+          const SizedBox(height: 8),
+        ],
       ),
     );
-    _poke();
   }
 
   /// Configurações rápidas de legenda dentro do player: tamanho,

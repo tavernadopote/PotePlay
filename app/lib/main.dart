@@ -3714,112 +3714,79 @@ class _DetailPageState extends State<DetailPage> {
     };
     final fanart = _item.fanartUrl;
     final bg = Theme.of(context).scaffoldBackgroundColor;
-    // Banner: fundo sólido do tema, capa NA FRENTE dele e
-    // pôster/título abaixo da capa, sobre o fundo sólido.
-    // Antes a capa ocupava o banner inteiro (360px fixos) com o
-    // título numa faixa escura por cima: em janela larga o cover
-    // cortava a foto na vertical até sobrar só os olhos do
-    // personagem, e a faixa do título cobria o resto. Agora a
-    // altura da capa acompanha a largura numa proporção
-    // cinematográfica (21:9 no largo, 16:10 no estreito), então
-    // o corte é mínimo nos dois formatos, e nada cobre a foto
-    // além do degradê de transição no finalzinho dela.
-    final width = MediaQuery.sizeOf(context).width;
-    final imageHeight = wide
-        ? (width * 9 / 21).clamp(300.0, 520.0)
-        : (width * 10 / 16).clamp(220.0, 340.0);
-    final posterW = wide ? 132.0 : 96.0;
-    final posterH = posterW * 1.5;
-    final overlap = wide ? 56.0 : 40.0; // pôster sobe sobre a capa
-    final bannerHeight = imageHeight + posterH - overlap;
+    // Detalhe refeito do zero (pedido do Leandro, 15/12/2026):
+    // fundo do tema atrás de tudo, inclusive atrás do banner;
+    // banner acima dele, sem nada sobreposto à capa — nem véu,
+    // nem faixa, nem degradê, nem pôster, nem botão. O fundo
+    // termina onde a imagem começa e recomeça colado abaixo
+    // dela; título/meta ficam abaixo, sobre o fundo.
+    //
+    // A pilha antiga (SliverAppBar + FlexibleSpaceBar + fundo
+    // sólido + degradê + pôster sobreposto) foi removida inteira:
+    // no largo a altura da capa era cortada num teto fixo, o que
+    // quebrava a proporção 21:9 e o cover reduzia a foto a uma
+    // faixinha, com o degradê e a área do título virando um
+    // blocão da cor do fundo logo abaixo. Agora a proporção é
+    // sempre exata (21:9 largo, 16:10 estreito): quem limita o
+    // tamanho é a altura da janela, e a largura do banner
+    // acompanha — centralizado sobre o fundo do tema quando a
+    // janela é larga demais pra proporção caber inteira.
+    final size = MediaQuery.sizeOf(context);
+    final aspect = wide ? 21 / 9 : 16 / 10;
+    final maxBannerHeight = size.height * (wide ? 0.44 : 0.40);
+    final bannerWidth = size.width < maxBannerHeight * aspect
+        ? size.width
+        : maxBannerHeight * aspect;
+    final bannerHeight = bannerWidth / aspect;
     return Scaffold(
       backgroundColor: bg,
+      appBar: AppBar(
+        backgroundColor: bg,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        scrolledUnderElevation: 0,
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back, size: 20),
+          tooltip: 'Voltar',
+          onPressed: () => Navigator.of(context).maybePop(),
+        ),
+        // Com capa, o título mora abaixo dela; sem capa, vai aqui.
+        title: fanart == null
+            ? Text(_item.title, maxLines: 1, overflow: TextOverflow.ellipsis)
+            : null,
+      ),
       body: CustomScrollView(
         slivers: [
-          SliverAppBar(
-            // Voltar com fundo atrás: visível sobre qualquer
-            // fanart, claro ou escuro.
-            leading: fanart == null
-                ? null
-                : Padding(
-                    padding: const EdgeInsets.all(8),
-                    child: IconButton(
-                      icon: const Icon(Icons.arrow_back, size: 20),
-                      color: Colors.white,
-                      style: IconButton.styleFrom(
-                        backgroundColor: Colors.black38,
-                      ),
-                      tooltip: 'Voltar',
-                      onPressed: () => Navigator.of(context).maybePop(),
-                    ),
-                  ),
-            backgroundColor: fanart == null ? null : bg,
-            surfaceTintColor: Colors.transparent,
-            elevation: 0,
-            expandedHeight: fanart == null ? null : bannerHeight,
-            pinned: true,
-            title: fanart == null
-                ? Text(
-                    _item.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  )
-                : null,
-            flexibleSpace: fanart == null
-                ? null
-                : FlexibleSpaceBar(
-                    collapseMode: CollapseMode.pin,
-                    background: ColoredBox(
-                      color: bg,
-                      child: Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          Positioned(
-                            top: 0,
-                            left: 0,
-                            right: 0,
-                            height: imageHeight,
-                            child: Stack(
-                              fit: StackFit.expand,
-                              children: [
-                                Image.network(
-                                  fanart,
-                                  fit: BoxFit.cover,
-                                  alignment: Alignment.center,
-                                  cacheWidth: 1280,
-                                  errorBuilder: (_, _, _) => const ColoredBox(
-                                    color: Color(0xFF161616),
-                                  ),
-                                ),
-                                // Transição suave da capa pro fundo
-                                // sólido, só no finalzinho dela.
-                                DecoratedBox(
-                                  decoration: BoxDecoration(
-                                    gradient: LinearGradient(
-                                      begin: Alignment.topCenter,
-                                      end: Alignment.bottomCenter,
-                                      colors: [Colors.transparent, bg],
-                                      stops: const [0.82, 1],
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          Positioned(
-                            left: 16,
-                            right: 16,
-                            bottom: 0,
-                            child: _posterTitle(
-                              context,
-                              wide,
-                              titleTopPadding: overlap + 10,
-                            ),
-                          ),
-                        ],
+          if (fanart != null)
+            SliverToBoxAdapter(
+              child: Center(
+                child: SizedBox(
+                  key: const ValueKey('detail-banner'),
+                  width: bannerWidth,
+                  height: bannerHeight,
+                  child: Image.network(
+                    fanart,
+                    fit: BoxFit.cover,
+                    alignment: Alignment.center,
+                    cacheWidth: 1280,
+                    errorBuilder: (_, _, _) => const ColoredBox(
+                      color: Color(0xFF161616),
+                      child: Center(
+                        child: Icon(
+                          Icons.image_not_supported_outlined,
+                          color: Colors.white54,
+                        ),
                       ),
                     ),
                   ),
+                ),
+              ),
+            ),
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+              child: _posterTitle(context, wide),
+            ),
           ),
           SliverToBoxAdapter(child: _header(context, wide)),
           if (_isSeries) ..._episodeSlivers(context),
@@ -3829,15 +3796,9 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
-  /// Pôster + título + meta. Com fanart, o pôster sobe um pouco
-  /// sobre a capa e o título fica abaixo dela, sobre o fundo
-  /// sólido do tema — sem faixa escura cobrindo a foto e legível
-  /// no claro e no escuro.
-  Widget _posterTitle(
-    BuildContext context,
-    bool wide, {
-    double titleTopPadding = 0,
-  }) {
+  /// Pôster + título + meta, abaixo da capa e sobre o fundo do
+  /// tema — nada sobreposto à imagem, legível no claro e escuro.
+  Widget _posterTitle(BuildContext context, bool wide) {
     final url = _item.posterUrl;
     final posterW = wide ? 132.0 : 96.0;
     return Row(
@@ -3863,35 +3824,29 @@ class _DetailPageState extends State<DetailPage> {
         ),
         const SizedBox(width: 16),
         Expanded(
-          child: Padding(
-            padding: EdgeInsets.only(top: titleTopPadding),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  _item.title,
-                  style: Theme.of(context).textTheme.titleLarge,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(_item.title, style: Theme.of(context).textTheme.titleLarge),
+              const SizedBox(height: 6),
+              Text(
+                [
+                  if (_item.year != null) '${_item.year}',
+                  _item.typeLabel,
+                  if (_item.rating != null)
+                    '★ ${_item.rating!.toStringAsFixed(1)}',
+                  if (_item.epCount != null) '${_item.epCount} episódios',
+                  if (_statusLabel.isNotEmpty) _statusLabel,
+                  if (_listStatus != null)
+                    'Na sua lista: ${_listLabel(_listStatus!)}',
+                  if (_item.isSample) 'exemplo',
+                ].join(' · '),
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  fontSize: 12,
                 ),
-                const SizedBox(height: 6),
-                Text(
-                  [
-                    if (_item.year != null) '${_item.year}',
-                    _item.typeLabel,
-                    if (_item.rating != null)
-                      '★ ${_item.rating!.toStringAsFixed(1)}',
-                    if (_item.epCount != null) '${_item.epCount} episódios',
-                    if (_statusLabel.isNotEmpty) _statusLabel,
-                    if (_listStatus != null)
-                      'Na sua lista: ${_listLabel(_listStatus!)}',
-                    if (_item.isSample) 'exemplo',
-                  ].join(' · '),
-                  style: TextStyle(
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                    fontSize: 12,
-                  ),
-                ),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
       ],
@@ -3904,10 +3859,6 @@ class _DetailPageState extends State<DetailPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (_item.fanartUrl == null) ...[
-            _posterTitle(context, wide),
-            const SizedBox(height: 4),
-          ],
           if (_item.network != null ||
               (_extras?.networks.isNotEmpty ?? false) ||
               _item.studios.isNotEmpty ||
@@ -5173,61 +5124,65 @@ class _AddonStorePageState extends State<AddonStorePage> {
   }
 }
 
-/// Janela de fontes: pergunta às extensões instaladas e lista o que
-/// voltar, com filtro por extensão. Tocar numa fonte HTTP abre o
-/// player; em [pickOnly] (botão Fontes dentro do player) só devolve
-/// a fonte escolhida, pra trocar sem sair do vídeo. [current] é a
-/// fonte tocando agora, marcada na lista.
-Future<StreamSource?> showSourcesSheet(
-  BuildContext context,
-  MediaItem item, [
-  EpisodeItem? episode,
-  bool pickOnly = false,
-  StreamSource? current,
-]) {
-  return showModalBottomSheet<StreamSource>(
-    context: context,
-    isScrollControlled: true,
-    showDragHandle: true,
-    builder: (_) => _SourcesSheet(
-      item: item,
-      episode: episode,
-      pickOnly: pickOnly,
-      current: current,
-    ),
-  );
-}
+/// Fontes já buscadas, por título/episódio. Abrir Fontes de novo
+/// (no Detalhe ou dentro do player) reutiliza o que já voltou das
+/// extensões — buscar de novo só pelo botão Recarregar, quando o
+/// Leandro pedir. A busca continua em segundo plano se o painel
+/// fechar no meio, e o resultado fica guardado aqui.
+class _SourcesCacheEntry extends ChangeNotifier {
+  _SourcesCacheEntry(this.item, this.episode);
 
-class _SourcesSheet extends StatefulWidget {
-  const _SourcesSheet({
-    required this.item,
-    this.episode,
-    this.pickOnly = false,
-    this.current,
-  });
   final MediaItem item;
   final EpisodeItem? episode;
-  final bool pickOnly;
-  final StreamSource? current;
-  @override
-  State<_SourcesSheet> createState() => _SourcesSheetState();
-}
-
-class _SourcesSheetState extends State<_SourcesSheet> {
-  final List<StreamSource> _sources = [];
-  final Map<String, String> _errors = {};
-  final Map<String, String> _status = {}; // addonId -> buscando/ok/erro
-  String? _filter; // addonId; null = todas
-  bool _showHidden = false; // mostrar também as fora do filtro
-  bool _searching = true;
-  int _done = 0;
-  int _total = 0;
+  final List<StreamSource> sources = [];
+  final Map<String, String> errors = {};
+  final Map<String, String> status = {}; // addonId -> ok/erro
+  bool searching = false;
+  bool _fetched = false;
+  int done = 0;
+  int total = 0;
   StreamSubscription<SourceBatch>? _sub;
 
-  @override
-  void initState() {
-    super.initState();
-    _load();
+  /// Busca nas extensões. Sem [force], só busca na primeira vez;
+  /// com [force] (botão Recarregar) limpa e pergunta de novo.
+  void load({bool force = false}) {
+    if (searching) return;
+    if (_fetched && !force) return;
+    _fetched = true;
+    searching = true;
+    done = 0;
+    total = 0;
+    if (force) {
+      sources.clear();
+      errors.clear();
+      status.clear();
+    }
+    notifyListeners();
+    _sub = addonStore
+        .fetchSourcesStream(item, episode, appSettings.sourceMode)
+        .listen(
+          (batch) {
+            done = batch.done;
+            total = batch.total;
+            sources.addAll(batch.sources);
+            status[batch.addon.manifest.id] = batch.error != null
+                ? 'erro'
+                : '${batch.sources.length} fonte(s)';
+            if (batch.error != null) {
+              errors[batch.addon.manifest.name] = batch.error!;
+            }
+            notifyListeners();
+          },
+          onDone: () {
+            searching = false;
+            notifyListeners();
+          },
+          onError: (Object e) {
+            searching = false;
+            errors['PotePlay'] = '$e';
+            notifyListeners();
+          },
+        );
   }
 
   @override
@@ -5235,31 +5190,87 @@ class _SourcesSheetState extends State<_SourcesSheet> {
     _sub?.cancel();
     super.dispose();
   }
+}
 
-  /// Resultado aparece assim que chega e vai adicionando conforme
-  /// a busca traz mais — nunca espera terminar pra mostrar.
-  void _load() {
-    _sub = addonStore
-        .fetchSourcesStream(widget.item, widget.episode, appSettings.sourceMode)
-        .listen(
-          (batch) {
-            if (!mounted) return;
-            setState(() {
-              _done = batch.done;
-              _total = batch.total;
-              _sources.addAll(batch.sources);
-              _status[batch.addon.manifest.id] = batch.error != null
-                  ? 'erro'
-                  : '${batch.sources.length} fonte(s)';
-              if (batch.error != null) {
-                _errors[batch.addon.manifest.name] = batch.error!;
-              }
-            });
-          },
-          onDone: () {
-            if (mounted) setState(() => _searching = false);
-          },
-        );
+final Map<String, _SourcesCacheEntry> _sourcesCache = {};
+
+_SourcesCacheEntry _sourcesEntryFor(MediaItem item, EpisodeItem? episode) {
+  final key =
+      '${item.endpointType}|${item.simklId ?? item.title}|${episode?.key ?? ''}';
+  final existing = _sourcesCache[key];
+  if (existing != null) return existing;
+  // Cache enxuto (TV fraca): guarda só os últimos títulos.
+  while (_sourcesCache.length >= 6) {
+    final oldest = _sourcesCache.keys.first;
+    _sourcesCache.remove(oldest)?.dispose();
+  }
+  final entry = _SourcesCacheEntry(item, episode);
+  _sourcesCache[key] = entry;
+  return entry;
+}
+
+/// Janela de fontes do Detalhe: folha com o painel de fontes.
+/// Tocar numa fonte HTTP abre o player. Dentro do player o mesmo
+/// painel sobe compacto do canto da barra (ver player.dart).
+Future<StreamSource?> showSourcesSheet(
+  BuildContext context,
+  MediaItem item, [
+  EpisodeItem? episode,
+]) {
+  return showModalBottomSheet<StreamSource>(
+    context: context,
+    isScrollControlled: true,
+    showDragHandle: true,
+    builder: (_) => SafeArea(
+      child: SourcesPanel(item: item, episode: episode),
+    ),
+  );
+}
+
+/// Painel de fontes: lista o que as extensões devolveram, com
+/// filtro por extensão, filtro de qualidade e botão Recarregar.
+/// Reutiliza a busca já feita (cache acima); só busca de novo no
+/// Recarregar. [current] é a fonte tocando agora, marcada na
+/// lista; [onChosen] recebe a fonte tocada quando o painel está
+/// embutido no player (sem ele, tocar abre o player). [onClose]
+/// mostra o botão de fechar do painel compacto.
+class SourcesPanel extends StatefulWidget {
+  const SourcesPanel({
+    super.key,
+    required this.item,
+    this.episode,
+    this.current,
+    this.onChosen,
+    this.onClose,
+  });
+  final MediaItem item;
+  final EpisodeItem? episode;
+  final StreamSource? current;
+  final void Function(StreamSource source)? onChosen;
+  final VoidCallback? onClose;
+  @override
+  State<SourcesPanel> createState() => _SourcesPanelState();
+}
+
+class _SourcesPanelState extends State<SourcesPanel> {
+  late _SourcesCacheEntry _entry;
+  String? _filter; // addonId; null = todas
+  bool _showHidden = false; // mostrar também as fora do filtro
+
+  @override
+  void initState() {
+    super.initState();
+    _entry = _sourcesEntryFor(widget.item, widget.episode)..load();
+  }
+
+  @override
+  void didUpdateWidget(SourcesPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final entry = _sourcesEntryFor(widget.item, widget.episode);
+    if (!identical(entry, _entry)) {
+      _entry = entry..load();
+      _filter = null;
+    }
   }
 
   String get _title {
@@ -5270,7 +5281,19 @@ class _SourcesSheetState extends State<_SourcesSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final sources = _sources;
+    return ListenableBuilder(
+      listenable: _entry,
+      builder: (context, _) => _buildPanel(context),
+    );
+  }
+
+  Widget _buildPanel(BuildContext context) {
+    final sources = _entry.sources;
+    final searching = _entry.searching;
+    final doneCount = _entry.done;
+    final totalCount = _entry.total;
+    final statusByAddon = _entry.status;
+    final errorsByAddon = _entry.errors;
     final addonNames = <String, String>{
       for (final s in sources) s.addonId: s.addonName,
     };
@@ -5289,16 +5312,46 @@ class _SourcesSheetState extends State<_SourcesSheet> {
     final hidden = ordered.hidden;
     return SafeArea(
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              'Fontes · $_title',
-              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'Fontes · $_title',
+                    style: const TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                // Recarregar: única forma de buscar de novo nas
+                // extensões; abrir o painel reutiliza o cache.
+                IconButton(
+                  icon: searching
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.refresh, size: 18),
+                  tooltip: 'Recarregar fontes',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: searching ? null : () => _entry.load(force: true),
+                ),
+                if (widget.onClose != null)
+                  IconButton(
+                    icon: const Icon(Icons.close, size: 18),
+                    tooltip: 'Fechar',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: widget.onClose,
+                  ),
+              ],
             ),
             const SizedBox(height: 10),
             if (addonStore.enabled.isEmpty) ...[
@@ -5309,7 +5362,11 @@ class _SourcesSheetState extends State<_SourcesSheet> {
               const SizedBox(height: 12),
               FilledButton.icon(
                 onPressed: () {
-                  Navigator.of(context).pop();
+                  if (widget.onClose != null) {
+                    widget.onClose!();
+                  } else {
+                    Navigator.of(context).pop();
+                  }
                   Navigator.of(context).push(
                     fadeSlideRoute(builder: (_) => const ExtensionsPage()),
                   );
@@ -5318,7 +5375,7 @@ class _SourcesSheetState extends State<_SourcesSheet> {
                 label: const Text('Instalar extensão'),
               ),
             ] else ...[
-              if (_searching)
+              if (searching)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 8),
                   child: Row(
@@ -5331,9 +5388,9 @@ class _SourcesSheetState extends State<_SourcesSheet> {
                       const SizedBox(width: 8),
                       Expanded(
                         child: Text(
-                          _total == 0
+                          totalCount == 0
                               ? 'Perguntando às extensões…'
-                              : 'Buscando fontes… $_done de $_total '
+                              : 'Buscando fontes… $doneCount de $totalCount '
                                     'extensões responderam',
                           style: const TextStyle(fontSize: 12),
                         ),
@@ -5349,16 +5406,16 @@ class _SourcesSheetState extends State<_SourcesSheet> {
                     Chip(
                       visualDensity: VisualDensity.compact,
                       avatar: Icon(
-                        _status[addon.manifest.id] == null
+                        statusByAddon[addon.manifest.id] == null
                             ? Icons.hourglass_empty
-                            : _status[addon.manifest.id] == 'erro'
+                            : statusByAddon[addon.manifest.id] == 'erro'
                             ? Icons.error_outline
                             : Icons.check,
                         size: 14,
                       ),
                       label: Text(
                         '${addon.manifest.name}'
-                        '${_status[addon.manifest.id] != null ? ' · ${_status[addon.manifest.id]}' : ''}',
+                        '${statusByAddon[addon.manifest.id] != null ? ' · ${statusByAddon[addon.manifest.id]}' : ''}',
                         style: const TextStyle(fontSize: 11),
                       ),
                     ),
@@ -5423,11 +5480,16 @@ class _SourcesSheetState extends State<_SourcesSheet> {
                     ],
                   ),
                 ),
-              if (visible.isEmpty && !_searching && hidden == 0)
-                const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 20),
+              if (visible.isEmpty && !searching && hidden == 0)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 20),
                   child: Text(
-                    'Nenhuma fonte encontrada nas extensões instaladas.',
+                    streamIdCandidates(widget.item, widget.episode).isEmpty
+                        ? 'Este título não tem ID imdb/kitsu no Simkl, '
+                              'então não dá pra pedir fontes às extensões.'
+                        : 'Nenhuma fonte encontrada nas extensões '
+                              'instaladas. Toque em Recarregar pra '
+                              'perguntar de novo.',
                   ),
                 )
               else if (visible.isNotEmpty)
@@ -5440,9 +5502,9 @@ class _SourcesSheetState extends State<_SourcesSheet> {
                         _sourceTile(context, visible[i]),
                   ),
                 ),
-              if (_errors.isNotEmpty) ...[
+              if (errorsByAddon.isNotEmpty) ...[
                 const SizedBox(height: 10),
-                for (final e in _errors.entries)
+                for (final e in errorsByAddon.entries)
                   Text(
                     '${e.key}: ${e.value}',
                     style: const TextStyle(
@@ -5536,8 +5598,9 @@ class _SourcesSheetState extends State<_SourcesSheet> {
         onTap: () {
           if (s.isP2p) {
             showSourceData(context, s);
-          } else if (widget.pickOnly) {
-            Navigator.of(context).pop(s);
+          } else if (widget.onChosen != null) {
+            // Dentro do player: troca sem sair do vídeo.
+            widget.onChosen!(s);
           } else {
             Navigator.of(context).pop();
             openPlayer(context, widget.item, s, widget.episode);
@@ -5626,8 +5689,13 @@ Future<void> openPlayer(
         item: item,
         source: source,
         episode: episode,
-        onPickSource: (ctx, current) =>
-            showSourcesSheet(ctx, item, episode, true, current),
+        sourcesPanelBuilder: (ctx, current, onChosen, onClose) => SourcesPanel(
+          item: item,
+          episode: episode,
+          current: current,
+          onChosen: onChosen,
+          onClose: onClose,
+        ),
         onWatched: () async {
           if (!simklAuth.isLoggedIn) return;
           try {
