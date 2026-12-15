@@ -24,8 +24,48 @@ class MainActivity : FlutterActivity() {
                 result.notImplemented()
             }
         }
+        // Ponte pra TV aberta: o Android não deixa app de terceiro usar
+        // o sintonizador embutido, então abrimos o app de TV do sistema.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "poteplay/tv")
+            .setMethodCallHandler { call, result ->
+                if (call.method == "openTvApp") {
+                    result.success(openSystemTvApp())
+                } else {
+                    result.notImplemented()
+                }
+            }
         // App aberto pelo retorno do login (processo novo).
         intent?.data?.let { channel?.invokeMethod("onCallback", it.toString()) }
+    }
+
+    private fun openSystemTvApp(): Boolean {
+        // Pacotes conhecidos de TV ao vivo (Google TV, TCL, Sony, Philips...).
+        val packages = listOf(
+            "com.google.android.tv",
+            "com.tcl.tv",
+            "com.tcl.ui_mediaCenter",
+            "com.sony.dtv.tvx",
+            "org.droidtv.playtv",
+            "com.mediatek.wwtv.tvcenter",
+            "com.android.tv",
+        )
+        for (pkg in packages) {
+            val intent = packageManager.getLaunchIntentForPackage(pkg)
+            if (intent != null) {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                startActivity(intent)
+                return true
+            }
+        }
+        // Último recurso: intent de assistir TV do framework.
+        return try {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse("tv://"))
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(intent)
+            true
+        } catch (e: Exception) {
+            false
+        }
     }
 
     override fun onNewIntent(intent: Intent) {

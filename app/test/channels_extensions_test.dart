@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:poteplay/channels.dart';
@@ -121,5 +123,61 @@ https://exemplo/bola.m3u8
     expect(reloaded.playlists.single.channels.single.name, 'Globo');
     expect(reloaded.favorites, contains(channel.key));
     expect(reloaded.numberOf(channel, 0), 11);
+  });
+
+  test('Xtream: canais com categoria, logo, número e EPG curto base64', () {
+    final channels = parseXtreamStreams(
+      [
+        {
+          'stream_id': 42,
+          'name': 'Globo HD',
+          'stream_icon': 'https://x/globo.png',
+          'category_id': '7',
+          'epg_channel_id': 'globo.br',
+          'num': 11,
+        },
+      ],
+      {'7': 'Abertos'},
+      server: 'http://srv:8080',
+      username: 'u',
+      password: 'p',
+      playlistId: 'pl1',
+    );
+    expect(channels.single.url, 'http://srv:8080/live/u/p/42.m3u8');
+    expect(channels.single.group, 'Abertos');
+    expect(channels.single.number, 11);
+    expect(channels.single.streamId, '42');
+    final epg = parseXtreamShortEpg({
+      'epg_listings': [
+        {'title': base64.encode(utf8.encode('Jornal'))},
+        {'title': base64.encode(utf8.encode('Novela'))},
+      ],
+    });
+    expect(epg.now, 'Jornal');
+    expect(epg.next, 'Novela');
+    expect(normalizeServer('srv:8080/'), 'http://srv:8080');
+  });
+
+  test('Stalker: portal normalizado, cmd sem ffmpeg, gêneros', () {
+    expect(normalizePortal('http://portal/c/'), 'http://portal');
+    expect(stripStalkerCmd('ffmpeg http://x/ch'), 'http://x/ch');
+    final channels = parseStalkerChannels(
+      [
+        {
+          'id': '9',
+          'name': 'Record',
+          'cmd': 'ffmpeg http://localhost/ch/9',
+          'logo': '',
+          'tv_genre_id': '3',
+          'number': '8',
+        },
+      ],
+      playlistId: 'pl2',
+      genres: {'3': 'Abertos'},
+    );
+    expect(channels.single.cmd, 'http://localhost/ch/9');
+    expect(channels.single.group, 'Abertos');
+    expect(channels.single.number, 8);
+    expect(channels.single.logo, isNull);
   });
 }

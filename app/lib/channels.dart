@@ -1,7 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io' show File;
+import 'dart:io' show File, Platform;
 
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
@@ -25,6 +26,9 @@ class Channel {
     this.group,
     this.tvgId,
     this.number,
+    this.playlistId,
+    this.cmd,
+    this.streamId,
   });
   final String name;
   final String url;
@@ -35,6 +39,18 @@ class Channel {
   /// Número da lista (tvg-chno) ou posição; editável pelo usuário.
   final int? number;
 
+  /// Lista de origem e dados pra resolver a URL na hora de abrir
+  /// (Stalker: [cmd] vira link via create_link; Xtream: [streamId]
+  /// serve pro EPG curto).
+  final String? playlistId;
+  final String? cmd;
+  final String? streamId;
+
+  Channel withUrl(String newUrl) => Channel(
+    name: name, url: newUrl, logo: logo, group: group, tvgId: tvgId,
+    number: number, playlistId: playlistId, cmd: cmd, streamId: streamId,
+  );
+
   String get key => url;
 
   Map<String, dynamic> toJson() => {
@@ -44,6 +60,9 @@ class Channel {
     if (group != null) 'group': group,
     if (tvgId != null) 'tvgId': tvgId,
     if (number != null) 'number': number,
+    if (playlistId != null) 'playlistId': playlistId,
+    if (cmd != null) 'cmd': cmd,
+    if (streamId != null) 'streamId': streamId,
   };
 
   factory Channel.fromJson(Map<String, dynamic> j) => Channel(
@@ -53,6 +72,9 @@ class Channel {
     group: j['group']?.toString(),
     tvgId: j['tvgId']?.toString(),
     number: (j['number'] as num?)?.toInt(),
+    playlistId: j['playlistId']?.toString(),
+    cmd: j['cmd']?.toString(),
+    streamId: j['streamId']?.toString(),
   );
 }
 
@@ -62,16 +84,47 @@ class ChannelPlaylist {
     required this.name,
     required this.channels,
     this.sourceUrl,
+    this.kind = 'm3u',
+    this.server,
+    this.username,
+    this.password,
+    this.mac,
   });
   final String id;
   final String name;
   final List<Channel> channels;
   final String? sourceUrl;
 
+  /// 'm3u' | 'xtream' | 'stalker'. Credenciais ficam SÓ no aparelho
+  /// (shared_preferences local), nunca no Git nem em log.
+  final String kind;
+  final String? server;
+  final String? username;
+  final String? password;
+  final String? mac;
+
+  String get kindLabel => switch (kind) {
+    'xtream' => 'Xtream',
+    'stalker' => 'Stalker',
+    _ => 'M3U',
+  };
+
+  /// Origem sem vazar credencial na tela.
+  String get originLabel {
+    if (kind == 'xtream') return '$kindLabel · ${server ?? ''}';
+    if (kind == 'stalker') return '$kindLabel · ${server ?? ''}';
+    return sourceUrl ?? kindLabel;
+  }
+
   Map<String, dynamic> toJson() => {
     'id': id,
     'name': name,
     if (sourceUrl != null) 'sourceUrl': sourceUrl,
+    'kind': kind,
+    if (server != null) 'server': server,
+    if (username != null) 'username': username,
+    if (password != null) 'password': password,
+    if (mac != null) 'mac': mac,
     'channels': channels.map((c) => c.toJson()).toList(),
   };
 
@@ -79,6 +132,11 @@ class ChannelPlaylist {
     id: '${j['id']}',
     name: '${j['name'] ?? 'Lista'}',
     sourceUrl: j['sourceUrl']?.toString(),
+    kind: '${j['kind'] ?? 'm3u'}',
+    server: j['server']?.toString(),
+    username: j['username']?.toString(),
+    password: j['password']?.toString(),
+    mac: j['mac']?.toString(),
     channels: ((j['channels'] as List?) ?? const [])
         .whereType<Map>()
         .map((e) => Channel.fromJson(e.cast<String, dynamic>()))
@@ -331,7 +389,7 @@ class ChannelStore extends ChangeNotifier {
     var url = rawUrl.trim();
     if (!url.contains('://')) url = 'https://$url';
     final res = await _client
-        .get(Uri.parse(url), headers: {'User-Agent': 'PotePlay/0.0.13'})
+        .get(Uri.parse(url), headers: {'User-Agent': 'PotePlay/0.0.14'})
         .timeout(const Duration(seconds: 20));
     if (res.statusCode != 200) {
       throw Exception('A lista respondeu ${res.statusCode}.');
@@ -374,10 +432,278 @@ class ChannelStore extends ChangeNotifier {
     if (epgUrl.isNotEmpty) await refreshEpg();
   }
 
+  // ----- Xtream / Stalker -----
+  final Map<String, ({String? now, String? next})> shortEpg = {};
+  final Map<String, String> _stalkerTokens = {};
+
+  Future<dynamic> _getJson(Uri uri, {Map<String, String>? headers}) async {
+    final res = await _client
+        .get(
+          uri,
+          headers: {'User-Agent': 'PotePlay/0.0.14', ...?headers},
+        )
+        .timeout(const Duration(seconds: 25));
+    if (res.statusCode != 200) {
+      throw Exception('O servidor respondeu ${res.statusCode}.');
+    }
+    return jsonDecode(utf8.decode(res.bodyBytes, allowMalformed: true));
+  }
+
+  Uri _xtreamUri(ChannelPlaylist p, String action, [Map<String, String>? extra]) =>
+      Uri.parse('${p.server}/player_api.php').replace(queryParameters: {
+        'username': p.username ?? '',
+        'password': p.password ?? '',
+        'action': action,
+        ...?extra,
+      });
+
+  Future<List<Channel>> _fetchXtream(ChannelPlaylist p) async {
+    final auth = await _getJson(
+      Uri.parse('${p.server}/player_api.php').replace(queryParameters: {
+        'username': p.username ?? '',
+        'password': p.password ?? '',
+      }),
+    );
+    final userInfo = (auth as Map?)?['user_info'] as Map?;
+    if (userInfo == null || '${userInfo['auth']}' != '1') {
+      throw Exception('Xtream recusou o login — confira usuário e senha.');
+    }
+    final cats = await _getJson(_xtreamUri(p, 'get_live_categories'));
+    final categories = <String, String>{
+      for (final e in (cats as List? ?? const []).whereType<Map>())
+        '${e['category_id']}': '${e['category_name'] ?? ''}',
+    };
+    final streams = await _getJson(_xtreamUri(p, 'get_live_streams'));
+    return parseXtreamStreams(
+      (streams as List?) ?? const [],
+      categories,
+      server: p.server!,
+      username: p.username!,
+      password: p.password!,
+      playlistId: p.id,
+    );
+  }
+
+  Future<ChannelPlaylist> addXtream(
+    String name,
+    String server,
+    String username,
+    String password,
+  ) async {
+    final playlist = ChannelPlaylist(
+      id: 'pl${DateTime.now().millisecondsSinceEpoch}',
+      name: name.trim().isEmpty ? 'Xtream' : name.trim(),
+      channels: const [],
+      kind: 'xtream',
+      server: normalizeServer(server),
+      username: username.trim(),
+      password: password.trim(),
+    );
+    final channels = await _fetchXtream(playlist);
+    if (channels.isEmpty) {
+      throw const FormatException('Nenhum canal ao vivo nessa conta Xtream.');
+    }
+    final full = ChannelPlaylist(
+      id: playlist.id,
+      name: playlist.name,
+      channels: channels,
+      kind: 'xtream',
+      server: playlist.server,
+      username: playlist.username,
+      password: playlist.password,
+    );
+    playlists.add(full);
+    await _save();
+    return full;
+  }
+
+  Map<String, String> _stalkerHeaders(ChannelPlaylist p, [String? token]) => {
+    'User-Agent':
+        'Mozilla/5.0 (QtEmbedded; U; Linux; C) AppleWebKit/533.3 '
+        '(KHTML, like Gecko) MAG200 stbapp ver: 2 rev: 250 Safari/533.3',
+    'X-User-Agent': 'Model: MAG250; Link: WiFi',
+    'Cookie': 'mac=${p.mac}; stb_lang=pt; timezone=America/Fortaleza',
+    if (token != null) 'Authorization': 'Bearer $token',
+  };
+
+  Uri _stalkerUri(ChannelPlaylist p, Map<String, String> params) =>
+      Uri.parse('${p.server}/server/load.php').replace(
+        queryParameters: {'JsHttpRequest': '1-xml', ...params},
+      );
+
+  Future<String> _stalkerToken(ChannelPlaylist p) async {
+    final cached = _stalkerTokens[p.id];
+    if (cached != null) return cached;
+    final hs = await _getJson(
+      _stalkerUri(p, {'type': 'stb', 'action': 'handshake', 'token': ''}),
+      headers: _stalkerHeaders(p),
+    );
+    final token = '${((hs as Map?)?['js'] as Map?)?['token'] ?? ''}';
+    if (token.isEmpty) {
+      throw Exception('Stalker recusou o handshake — confira portal e MAC.');
+    }
+    _stalkerTokens[p.id] = token;
+    // get_profile ativa a sessão em muitos portais.
+    try {
+      await _getJson(
+        _stalkerUri(p, {'type': 'stb', 'action': 'get_profile'}),
+        headers: _stalkerHeaders(p, token),
+      );
+    } catch (_) {}
+    return token;
+  }
+
+  Future<List<Channel>> _fetchStalker(ChannelPlaylist p) async {
+    final token = await _stalkerToken(p);
+    final genres = <String, String>{};
+    try {
+      final g = await _getJson(
+        _stalkerUri(p, {'type': 'itv', 'action': 'get_genres'}),
+        headers: _stalkerHeaders(p, token),
+      );
+      for (final e
+          in (((g as Map?)?['js'] as List?) ?? const []).whereType<Map>()) {
+        genres['${e['id']}'] = '${e['title'] ?? ''}';
+      }
+    } catch (_) {}
+    var data = const <dynamic>[];
+    try {
+      final all = await _getJson(
+        _stalkerUri(p, {'type': 'itv', 'action': 'get_all_channels'}),
+        headers: _stalkerHeaders(p, token),
+      );
+      data = (((all as Map?)?['js'] as Map?)?['data'] as List?) ?? const [];
+    } catch (_) {}
+    if (data.isEmpty) {
+      final ordered = await _getJson(
+        _stalkerUri(p, {
+          'type': 'itv',
+          'action': 'get_ordered_list',
+          'genre': '*',
+          'force_ch_link_check': '',
+          'fav': '0',
+          'sortby': 'number',
+          'hd': '0',
+          'p': '1',
+        }),
+        headers: _stalkerHeaders(p, token),
+      );
+      data =
+          (((ordered as Map?)?['js'] as Map?)?['data'] as List?) ?? const [];
+    }
+    return parseStalkerChannels(data, playlistId: p.id, genres: genres);
+  }
+
+  Future<ChannelPlaylist> addStalker(
+    String name,
+    String portal,
+    String mac,
+  ) async {
+    final playlist = ChannelPlaylist(
+      id: 'pl${DateTime.now().millisecondsSinceEpoch}',
+      name: name.trim().isEmpty ? 'Stalker' : name.trim(),
+      channels: const [],
+      kind: 'stalker',
+      server: normalizePortal(portal),
+      mac: mac.trim().toUpperCase(),
+    );
+    final channels = await _fetchStalker(playlist);
+    if (channels.isEmpty) {
+      throw const FormatException('Nenhum canal nesse portal Stalker.');
+    }
+    final full = ChannelPlaylist(
+      id: playlist.id,
+      name: playlist.name,
+      channels: channels,
+      kind: 'stalker',
+      server: playlist.server,
+      mac: playlist.mac,
+    );
+    playlists.add(full);
+    await _save();
+    return full;
+  }
+
+  /// Rebusca os canais de uma lista Xtream/Stalker (credenciais locais).
+  Future<void> refreshPlaylist(ChannelPlaylist p) async {
+    final channels = switch (p.kind) {
+      'xtream' => await _fetchXtream(p),
+      'stalker' => await _fetchStalker(p),
+      _ => p.channels,
+    };
+    if (channels.isEmpty) return;
+    final i = playlists.indexWhere((e) => e.id == p.id);
+    if (i < 0) return;
+    playlists[i] = ChannelPlaylist(
+      id: p.id,
+      name: p.name,
+      channels: channels,
+      sourceUrl: p.sourceUrl,
+      kind: p.kind,
+      server: p.server,
+      username: p.username,
+      password: p.password,
+      mac: p.mac,
+    );
+    await _save();
+  }
+
+  ChannelPlaylist? _playlistOf(Channel c) {
+    for (final p in playlists) {
+      if (p.id == c.playlistId) return p;
+    }
+    return null;
+  }
+
+  /// URL final pra tocar: Stalker resolve o cmd via create_link.
+  Future<String> resolveUrl(Channel channel) async {
+    final p = _playlistOf(channel);
+    if (p == null || p.kind != 'stalker' || channel.cmd == null) {
+      return channel.url;
+    }
+    final token = await _stalkerToken(p);
+    final res = await _getJson(
+      _stalkerUri(p, {
+        'type': 'itv',
+        'action': 'create_link',
+        'cmd': channel.cmd!,
+        'series': '0',
+        'forced_storage': '0',
+        'disable_ad': '0',
+        'download': '0',
+        'force_ch_link_check': '0',
+      }),
+      headers: _stalkerHeaders(p, token),
+    );
+    final cmd = stripStalkerCmd(
+      '${(((res as Map?)?['js'] as Map?)?['cmd'] ?? '')}',
+    );
+    return cmd.isEmpty ? channel.url : cmd;
+  }
+
+  /// EPG curto do Xtream pro canal selecionado (cache em memória).
+  Future<void> loadShortEpg(Channel channel) async {
+    final p = _playlistOf(channel);
+    if (p == null || p.kind != 'xtream' || channel.streamId == null) return;
+    if (shortEpg.containsKey(channel.key)) return;
+    try {
+      final j = await _getJson(
+        _xtreamUri(p, 'get_short_epg', {
+          'stream_id': channel.streamId!,
+          'limit': '2',
+        }),
+      );
+      shortEpg[channel.key] = parseXtreamShortEpg(
+        (j as Map).cast<String, dynamic>(),
+      );
+      notifyListeners();
+    } catch (_) {}
+  }
+
   Future<void> refreshEpg() async {
     if (epgUrl.isEmpty) return;
     final res = await _client
-        .get(Uri.parse(epgUrl), headers: {'User-Agent': 'PotePlay/0.0.13'})
+        .get(Uri.parse(epgUrl), headers: {'User-Agent': 'PotePlay/0.0.14'})
         .timeout(const Duration(seconds: 30));
     if (res.statusCode != 200) {
       throw Exception('O EPG respondeu ${res.statusCode}.');
@@ -385,6 +711,122 @@ class ChannelStore extends ChangeNotifier {
     epg = Epg.parse(utf8.decode(res.bodyBytes, allowMalformed: true));
     notifyListeners();
   }
+}
+
+/// ---------- Xtream Codes (servidor/usuário/senha do usuário) ----------
+
+String normalizeServer(String raw) {
+  var s = raw.trim();
+  if (!s.contains('://')) s = 'http://$s';
+  while (s.endsWith('/')) {
+    s = s.substring(0, s.length - 1);
+  }
+  return s;
+}
+
+String _b64(String? raw) {
+  if (raw == null || raw.isEmpty) return '';
+  try {
+    return utf8.decode(base64.decode(raw));
+  } catch (_) {
+    return raw;
+  }
+}
+
+/// Canais ao vivo do Xtream a partir das respostas JSON da API.
+List<Channel> parseXtreamStreams(
+  List<dynamic> streams,
+  Map<String, String> categories, {
+  required String server,
+  required String username,
+  required String password,
+  required String playlistId,
+}) {
+  final out = <Channel>[];
+  for (final e in streams.whereType<Map>()) {
+    final j = e.cast<String, dynamic>();
+    final id = '${j['stream_id'] ?? ''}';
+    if (id.isEmpty) continue;
+    out.add(
+      Channel(
+        name: '${j['name'] ?? 'Canal'}',
+        url: '$server/live/$username/$password/$id.m3u8',
+        logo: (j['stream_icon'] as String?)?.isEmpty ?? true
+            ? null
+            : j['stream_icon'] as String,
+        group: categories['${j['category_id']}'],
+        tvgId: (j['epg_channel_id'] as String?)?.isEmpty ?? true
+            ? null
+            : j['epg_channel_id'] as String,
+        number: int.tryParse('${j['num'] ?? ''}'),
+        playlistId: playlistId,
+        streamId: id,
+      ),
+    );
+  }
+  return out;
+}
+
+/// EPG curto do Xtream: agora/a seguir (títulos vêm em base64).
+({String? now, String? next}) parseXtreamShortEpg(Map<String, dynamic> j) {
+  final list = (j['epg_listings'] as List?) ?? const [];
+  final titles = [
+    for (final e in list.whereType<Map>())
+      _b64((e.cast<String, dynamic>())['title']?.toString()),
+  ];
+  return (
+    now: titles.isNotEmpty && titles.first.isNotEmpty ? titles.first : null,
+    next: titles.length > 1 && titles[1].isNotEmpty ? titles[1] : null,
+  );
+}
+
+/// ---------- Stalker / MAG (portal + MAC do usuário) ----------
+
+/// Aceita portal com ou sem /c/ no fim; devolve a base sem barra.
+String normalizePortal(String raw) {
+  var s = normalizeServer(raw);
+  if (s.endsWith('/c')) s = s.substring(0, s.length - 2);
+  return s;
+}
+
+/// cmd do Stalker costuma vir "ffmpeg http://..." — tira o prefixo.
+String stripStalkerCmd(String cmd) {
+  var c = cmd.trim();
+  for (final prefix in ['ffmpeg ', 'ffrt ', 'ffrt2 ', 'ffrt3 ', 'auto ']) {
+    if (c.toLowerCase().startsWith(prefix)) c = c.substring(prefix.length);
+  }
+  return c.trim();
+}
+
+/// Canais do get_all_channels/get_ordered_list (js.data).
+List<Channel> parseStalkerChannels(
+  List<dynamic> data, {
+  required String playlistId,
+  Map<String, String> genres = const {},
+}) {
+  final out = <Channel>[];
+  for (final e in data.whereType<Map>()) {
+    final j = e.cast<String, dynamic>();
+    final cmd = stripStalkerCmd('${j['cmd'] ?? ''}');
+    if (cmd.isEmpty) continue;
+    out.add(
+      Channel(
+        name: '${j['name'] ?? 'Canal'}',
+        url: cmd,
+        logo: (j['logo'] as String?)?.isEmpty ?? true
+            ? null
+            : j['logo'] as String,
+        group: genres['${j['tv_genre_id']}'] ??
+            (j['genre'] as String?) ??
+            (j['tv_genre'] as String?),
+        number: int.tryParse('${j['number'] ?? ''}'),
+        playlistId: playlistId,
+        cmd: cmd,
+        streamId: '${j['id'] ?? ''}',
+      ),
+    );
+  }
+  return out;
 }
 
 /// Aba Canais: grade com número/logo/nome, busca, favoritos, grupos,
@@ -419,8 +861,15 @@ class _ChannelsPageState extends State<ChannelsPage> {
         title: const Text('Canais'),
         actions: [
           IconButton(
+            icon: const Icon(Icons.settings_input_antenna_outlined),
+            tooltip: 'TV aberta',
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(builder: (_) => const OpenTvPage()),
+            ),
+          ),
+          IconButton(
             icon: const Icon(Icons.playlist_add),
-            tooltip: 'Adicionar lista M3U',
+            tooltip: 'Adicionar lista (M3U, Xtream ou Stalker)',
             onPressed: _addPlaylist,
           ),
           IconButton(
@@ -438,7 +887,8 @@ class _ChannelsPageState extends State<ChannelsPage> {
             return _empty(
               'Nenhuma lista ainda.\n'
               'O PotePlay não traz lista embutida: adicione a sua '
-              'M3U/M3U8 por URL, arquivo ou colando o conteúdo.',
+              'M3U/M3U8, Xtream Codes ou Stalker/MAG. '
+              'Credenciais ficam só neste aparelho.',
               FilledButton.icon(
                 onPressed: _addPlaylist,
                 icon: const Icon(Icons.playlist_add, size: 18),
@@ -465,7 +915,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
                 _ChannelPreview(
                   key: ValueKey(_selected!.url),
                   channel: _selected!,
-                  onTap: () => widget.openChannel(context, _selected!),
+                  onTap: () => _open(_selected!),
                 ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(12, 10, 12, 4),
@@ -547,6 +997,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
     final store = widget.store;
     final favorite = store.favorites.contains(channel.key);
     final epg = store.epg?.nowNext(channel);
+    final short = store.shortEpg[channel.key];
     String hhmm(DateTime d) =>
         '${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
     return ListTile(
@@ -593,7 +1044,11 @@ class _ChannelsPageState extends State<ChannelsPage> {
             'Agora ${hhmm(epg!.now!.start)} · ${epg.now!.title}',
           if (epg?.next != null)
             'A seguir ${hhmm(epg!.next!.start)} · ${epg.next!.title}',
-          if (epg?.now == null && channel.group != null) channel.group!,
+          if (epg?.now == null && short?.now != null) 'Agora · ${short!.now}',
+          if (epg?.now == null && short?.next != null)
+            'A seguir · ${short!.next}',
+          if (epg?.now == null && short?.now == null && channel.group != null)
+            channel.group!,
         ].join('\n'),
         maxLines: 2,
         overflow: TextOverflow.ellipsis,
@@ -627,14 +1082,27 @@ class _ChannelsPageState extends State<ChannelsPage> {
       ),
       onTap: () {
         setState(() => _selected = channel);
+        widget.store.loadShortEpg(channel);
         // Sem prévia: tocou, tocou. Com prévia: primeiro mostra a
         // prévia muda; tocar de novo (ou nela) abre o player.
         if (!widget.settings.channelPreview) {
-          widget.openChannel(context, channel);
+          _open(channel);
         }
       },
-      onLongPress: () => widget.openChannel(context, channel),
+      onLongPress: () => _open(channel),
     );
+  }
+
+  Future<void> _open(Channel channel) async {
+    try {
+      final url = await widget.store.resolveUrl(channel);
+      if (mounted) widget.openChannel(context, channel.withUrl(url));
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.toString())));
+      }
+    }
   }
 
   Future<void> _editNumber(Channel channel, int index) async {
@@ -676,51 +1144,122 @@ class _ChannelsPageState extends State<ChannelsPage> {
   Future<void> _addPlaylist() async {
     final name = TextEditingController();
     final source = TextEditingController();
+    final user = TextEditingController();
+    final pass = TextEditingController();
+    var kind = 'm3u';
     var mode = 'url';
     final ok = await showDialog<bool>(
       context: context,
       builder: (context) => StatefulBuilder(
         builder: (context, setLocal) => AlertDialog(
-          title: const Text('Adicionar lista M3U'),
+          title: const Text('Adicionar lista de canais'),
           content: SizedBox(
             width: 460,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextField(
-                  controller: name,
-                  decoration: const InputDecoration(
-                    labelText: 'Nome da lista',
-                    border: OutlineInputBorder(),
-                    isDense: true,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SegmentedButton<String>(
+                    segments: const [
+                      ButtonSegment(value: 'm3u', label: Text('M3U')),
+                      ButtonSegment(value: 'xtream', label: Text('Xtream')),
+                      ButtonSegment(value: 'stalker', label: Text('Stalker')),
+                    ],
+                    selected: {kind},
+                    onSelectionChanged: (v) => setLocal(() => kind = v.first),
                   ),
-                ),
-                const SizedBox(height: 10),
-                SegmentedButton<String>(
-                  segments: const [
-                    ButtonSegment(value: 'url', label: Text('URL')),
-                    ButtonSegment(value: 'file', label: Text('Arquivo')),
-                    ButtonSegment(value: 'text', label: Text('Colar')),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: name,
+                    decoration: const InputDecoration(
+                      labelText: 'Nome da lista',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  if (kind == 'm3u') ...[
+                    SegmentedButton<String>(
+                      segments: const [
+                        ButtonSegment(value: 'url', label: Text('URL')),
+                        ButtonSegment(value: 'file', label: Text('Arquivo')),
+                        ButtonSegment(value: 'text', label: Text('Colar')),
+                      ],
+                      selected: {mode},
+                      onSelectionChanged: (v) =>
+                          setLocal(() => mode = v.first),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: source,
+                      minLines: mode == 'text' ? 5 : 1,
+                      maxLines: mode == 'text' ? 8 : 1,
+                      decoration: InputDecoration(
+                        labelText: switch (mode) {
+                          'url' => 'URL da lista .m3u/.m3u8',
+                          'file' => 'Caminho do arquivo neste aparelho',
+                          _ => 'Conteúdo da lista',
+                        },
+                        border: const OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                    ),
+                  ] else if (kind == 'xtream') ...[
+                    TextField(
+                      controller: source,
+                      decoration: const InputDecoration(
+                        labelText: 'Servidor (ex.: http://servidor:8080)',
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: user,
+                      decoration: const InputDecoration(
+                        labelText: 'Usuário',
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: pass,
+                      obscureText: true,
+                      decoration: const InputDecoration(
+                        labelText: 'Senha',
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                    ),
+                  ] else ...[
+                    TextField(
+                      controller: source,
+                      decoration: const InputDecoration(
+                        labelText: 'Portal (ex.: http://portal/c/)',
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: user,
+                      decoration: const InputDecoration(
+                        labelText: 'MAC (ex.: 00:1A:79:XX:XX:XX)',
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                    ),
                   ],
-                  selected: {mode},
-                  onSelectionChanged: (v) => setLocal(() => mode = v.first),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: source,
-                  minLines: mode == 'text' ? 5 : 1,
-                  maxLines: mode == 'text' ? 8 : 1,
-                  decoration: InputDecoration(
-                    labelText: switch (mode) {
-                      'url' => 'URL da lista .m3u/.m3u8',
-                      'file' => 'Caminho do arquivo neste aparelho',
-                      _ => 'Conteúdo da lista',
-                    },
-                    border: const OutlineInputBorder(),
-                    isDense: true,
-                  ),
-                ),
-              ],
+                  if (kind != 'm3u') ...[
+                    const SizedBox(height: 8),
+                    const Text(
+                      'As credenciais ficam só neste aparelho.',
+                      style: TextStyle(fontSize: 11, color: Colors.white54),
+                    ),
+                  ],
+                ],
+              ),
             ),
           ),
           actions: [
@@ -738,10 +1277,23 @@ class _ChannelsPageState extends State<ChannelsPage> {
     );
     if (ok != true || !mounted) return;
     try {
-      final playlist = switch (mode) {
-        'file' => await widget.store.addFromFile(name.text, source.text),
-        'text' => await widget.store.addFromText(name.text, source.text),
-        _ => await widget.store.addFromUrl(name.text, source.text),
+      final playlist = switch (kind) {
+        'xtream' => await widget.store.addXtream(
+          name.text,
+          source.text,
+          user.text,
+          pass.text,
+        ),
+        'stalker' => await widget.store.addStalker(
+          name.text,
+          source.text,
+          user.text,
+        ),
+        _ => switch (mode) {
+          'file' => await widget.store.addFromFile(name.text, source.text),
+          'text' => await widget.store.addFromText(name.text, source.text),
+          _ => await widget.store.addFromUrl(name.text, source.text),
+        },
       };
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -795,16 +1347,38 @@ class _ChannelsPageState extends State<ChannelsPage> {
                   leading: const Icon(Icons.playlist_play_outlined),
                   title: Text(playlist.name),
                   subtitle: Text(
-                    '${playlist.channels.length} canais'
-                    '${playlist.sourceUrl != null ? ' · ${playlist.sourceUrl}' : ''}',
+                    '${playlist.channels.length} canais · '
+                    '${playlist.originLabel}',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(fontSize: 11),
                   ),
-                  trailing: IconButton(
-                    icon: const Icon(Icons.delete_outline),
-                    tooltip: 'Remover lista',
-                    onPressed: () => widget.store.removePlaylist(playlist),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (playlist.kind != 'm3u')
+                        IconButton(
+                          icon: const Icon(Icons.refresh),
+                          tooltip: 'Atualizar canais',
+                          onPressed: () async {
+                            try {
+                              await widget.store.refreshPlaylist(playlist);
+                            } catch (e) {
+                              if (context.mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(content: Text(e.toString())),
+                                );
+                              }
+                            }
+                          },
+                        ),
+                      IconButton(
+                        icon: const Icon(Icons.delete_outline),
+                        tooltip: 'Remover lista',
+                        onPressed: () =>
+                            widget.store.removePlaylist(playlist),
+                      ),
+                    ],
                   ),
                 ),
               const Divider(),
@@ -934,4 +1508,95 @@ Future<void> openChannelPlayer(BuildContext context, Channel channel) {
       builder: (_) => PlayerPage(item: item, source: source),
     ),
   );
+}
+
+/// TV aberta como ponte: o Android não deixa app de terceiro usar o
+/// sintonizador embutido nem ler a grade dele. No Android/TV, abre o
+/// app de TV do sistema; no PC, explica o caminho.
+class OpenTvPage extends StatefulWidget {
+  const OpenTvPage({super.key});
+  @override
+  State<OpenTvPage> createState() => _OpenTvPageState();
+}
+
+class _OpenTvPageState extends State<OpenTvPage> {
+  String? _error;
+
+  Future<void> _openSystemTv() async {
+    try {
+      final ok = await const MethodChannel(
+        'poteplay/tv',
+      ).invokeMethod<bool>('openTvApp');
+      if (ok != true && mounted) {
+        setState(
+          () => _error =
+              'Não achei o app de TV do sistema neste aparelho. '
+              'Abra ele pelo menu da TV — o PotePlay continua aqui '
+              'quando você voltar.',
+        );
+      }
+    } catch (e) {
+      if (mounted) setState(() => _error = e.toString());
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isAndroid = Platform.isAndroid;
+    return Scaffold(
+      appBar: AppBar(title: const Text('TV aberta')),
+      body: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 520),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(
+                  Icons.settings_input_antenna_outlined,
+                  size: 52,
+                  color: Colors.white38,
+                ),
+                const SizedBox(height: 14),
+                const Text(
+                  'Os canais abertos da antena vivem no app de TV do '
+                  'sistema: o Android não permite que outro app use o '
+                  'sintonizador embutido nem leia a grade dele.',
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  isAndroid
+                      ? 'Toque abaixo pra abrir o app de TV daqui. '
+                            'Pra voltar, é só trocar de app.'
+                      : 'No PC não há sintonizador: esta ponte funciona '
+                            'na TV/celular Android, abrindo o app de TV '
+                            'do sistema.',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: Colors.white60),
+                ),
+                if (_error != null) ...[
+                  const SizedBox(height: 12),
+                  Text(
+                    _error!,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(color: Colors.redAccent),
+                  ),
+                ],
+                if (isAndroid) ...[
+                  const SizedBox(height: 18),
+                  FilledButton.icon(
+                    onPressed: _openSystemTv,
+                    icon: const Icon(Icons.live_tv_outlined, size: 18),
+                    label: const Text('Abrir app de TV do sistema'),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }

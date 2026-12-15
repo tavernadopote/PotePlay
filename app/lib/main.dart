@@ -2427,7 +2427,7 @@ class _SettingsPageState extends State<SettingsPage> {
             ]),
             _section(Icons.info_outlined, 'Sobre', [
               const Text(
-                'PotePlay 0.0.13 (beta) — da Taverna do Pote. Catálogo pelo Simkl, '
+                'PotePlay 0.0.14 (beta) — da Taverna do Pote. Catálogo pelo Simkl, '
                 'player libmpv. Feito para ser leve: '
                 'pôsteres pequenos, cache limitado e blur opcional, '
                 'pensando numa TV com 1 GB de RAM.',

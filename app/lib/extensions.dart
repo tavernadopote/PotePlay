@@ -302,7 +302,7 @@ class StremioClient {
 
   Future<Map<String, dynamic>> _getJson(String url) async {
     final res = await _client
-        .get(Uri.parse(url), headers: {'User-Agent': 'PotePlay/0.0.13'})
+        .get(Uri.parse(url), headers: {'User-Agent': 'PotePlay/0.0.14'})
         .timeout(_timeout);
     if (res.statusCode != 200) {
       throw Exception('Extensão respondeu ${res.statusCode} em $url');
@@ -509,7 +509,7 @@ class AddonStore extends ChangeNotifier {
     var url = rawUrl.trim();
     if (!url.contains('://')) url = 'https://$url';
     final res = await client._client
-        .get(Uri.parse(url), headers: {'User-Agent': 'PotePlay/0.0.13'})
+        .get(Uri.parse(url), headers: {'User-Agent': 'PotePlay/0.0.14'})
         .timeout(StremioClient._timeout);
     if (res.statusCode != 200) {
       throw Exception('Repositório respondeu ${res.statusCode}.');

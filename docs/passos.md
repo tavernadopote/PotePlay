@@ -38,8 +38,11 @@ por último Android/APK.
 - [x] Grade com logo/número/nome, busca, grupos, favoritos,
       numeração editável, EPG XMLTV opcional (agora/a seguir),
       prévia ligável/desligável (desligada padrão), tocar abre o player
-- [ ] Xtream, Stalker (do usuário)
-- [ ] Aba TV aberta (ponte pro app do sistema)
+- [x] Xtream Codes (servidor/usuário/senha do usuário, categorias,
+      canais ao vivo, EPG curto) e Stalker/MAG (portal + MAC,
+      create_link ao abrir) — credenciais só locais
+- [x] TV aberta como ponte (PC explica; Android abre o app de TV
+      do sistema via intent)
 
 ## Fase 4 — Android e distribuição
 - [ ] APK celular e TV (armeabi-v7a), testes na TCL de 1 GB
