@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:ui' show PlatformDispatcher;
 import 'dart:io' show Platform, Process;
 
+import 'package:flutter/gestures.dart' show kBackMouseButton;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
@@ -10,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'app_version.dart';
 import 'auth.dart';
 import 'channels.dart';
+import 'external_player.dart';
 import 'extensions.dart';
 import 'languages.dart';
 import 'player.dart';
@@ -157,7 +159,17 @@ class PotePlayApp extends StatelessWidget {
                   if (nav != null && nav.canPop()) nav.pop();
                 },
               },
-              child: Focus(autofocus: true, child: child!),
+              // Botão lateral do mouse = voltar (PC).
+              child: Listener(
+                behavior: HitTestBehavior.translucent,
+                onPointerDown: (event) {
+                  if (event.buttons & kBackMouseButton != 0) {
+                    final nav = navigatorKey.currentState;
+                    if (nav != null && nav.canPop()) nav.pop();
+                  }
+                },
+                child: Focus(autofocus: true, child: child!),
+              ),
             ),
           );
         },
@@ -2560,6 +2572,44 @@ class _SettingsPageState extends State<SettingsPage> {
         const SizedBox(height: 20),
         const Text('Reprodução', style: TextStyle(fontWeight: FontWeight.w600)),
         const SizedBox(height: 8),
+        const Text('Player'),
+        const SizedBox(height: 8),
+        SegmentedButton<PlayerEngine>(
+          segments: const [
+            ButtonSegment(
+              value: PlayerEngine.internal,
+              icon: Icon(Icons.play_circle_outline),
+              label: Text('Interno'),
+            ),
+            ButtonSegment(
+              value: PlayerEngine.mpvSystem,
+              icon: Icon(Icons.terminal_outlined),
+              label: Text('MPV'),
+            ),
+            ButtonSegment(
+              value: PlayerEngine.vlc,
+              icon: Icon(Icons.traffic_outlined),
+              label: Text('VLC'),
+            ),
+            ButtonSegment(
+              value: PlayerEngine.device,
+              icon: Icon(Icons.phone_android_outlined),
+              label: Text('Aparelho'),
+            ),
+          ],
+          selected: {appSettings.playerEngine},
+          onSelectionChanged: (v) => appSettings.setPlayerEngine(v.first),
+        ),
+        const SizedBox(height: 8),
+        const Text(
+          'Interno (padrão) toca dentro do app. MPV/VLC do sistema '
+          'e player do aparelho abrem em janela própria — não dá '
+          'pra embutir eles aqui — mas com a fluidez madura deles. '
+          'URL, headers e posição inicial vão junto quando o '
+          'player aceita.',
+        ),
+        _ExternalPlayerStatus(),
+        const SizedBox(height: 16),
         const Text('Decodificador de vídeo'),
         const SizedBox(height: 8),
         SegmentedButton<DecoderMode>(
@@ -2633,6 +2683,37 @@ class _SettingsPageState extends State<SettingsPage> {
         const SizedBox(height: 8),
         const Text(
           'Cache maior segura travadas de rede, mas demora mais pra começar e usa mais memória.',
+        ),
+        const SizedBox(height: 16),
+        const Text('Sincronia de vídeo'),
+        const SizedBox(height: 8),
+        SegmentedButton<String>(
+          segments: const [
+            ButtonSegment(value: 'audio', label: Text('Áudio (padrão)')),
+            ButtonSegment(
+              value: 'display-resample',
+              label: Text('Tela suave'),
+            ),
+            ButtonSegment(value: 'display-adrop', label: Text('Tela firme')),
+          ],
+          selected: {appSettings.videoSync},
+          onSelectionChanged: (v) => appSettings.setVideoSync(v.first),
+        ),
+        const SizedBox(height: 8),
+        const Text(
+          'Áudio é o padrão do MPV. Se o vídeo picotar mesmo com '
+          'fps certo no diagnóstico, testa Tela suave ou firme.',
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Diagnóstico de reprodução'),
+          subtitle: const Text(
+            'Mostra codec, decodificador real, fps e frames '
+            'descartados sobre o vídeo. O último resumo fica em '
+            'Configurações → Sobre.',
+          ),
+          value: appSettings.playbackDiagnostic,
+          onChanged: appSettings.setPlaybackDiagnostic,
         ),
         const SizedBox(height: 20),
         const Text('Legendas', style: TextStyle(fontWeight: FontWeight.w600)),
@@ -3104,11 +3185,71 @@ class _SettingsPageState extends State<SettingsPage> {
         ),
         SizedBox(height: 12),
         _CodecDiagnostic(),
+        SizedBox(height: 8),
+        _LastDiagnostic(),
         SizedBox(height: 12),
         Text('Licença: GNU GPL v3 (código aberto).'),
         SizedBox(height: 4),
         SelectableText('github.com/tavernadopote/PotePlay'),
       ],
+    );
+  }
+}
+
+/// Aviso de MPV/VLC instalados ou faltando (Configurações → Player).
+class _ExternalPlayerStatus extends StatelessWidget {
+  @override
+  Widget build(BuildContext context) {
+    final engine = appSettings.playerEngine;
+    if (engine != PlayerEngine.mpvSystem && engine != PlayerEngine.vlc) {
+      return const SizedBox.shrink();
+    }
+    final name = engine == PlayerEngine.mpvSystem ? 'mpv' : 'vlc';
+    return FutureBuilder<bool>(
+      future: executableInstalled(name),
+      builder: (context, snapshot) {
+        if (snapshot.data == null) return const SizedBox.shrink();
+        final found = snapshot.data!;
+        return Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: Row(
+            children: [
+              Icon(
+                found ? Icons.check_circle_outline : Icons.error_outline,
+                size: 16,
+                color: found ? Colors.green : Colors.redAccent,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  found
+                      ? '$name encontrado neste sistema.'
+                      : '$name NÃO está instalado — instale ele ou '
+                            'volte pro player interno.',
+                  style: const TextStyle(fontSize: 12),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// Último diagnóstico de reprodução (Configurações → Sobre).
+class _LastDiagnostic extends StatelessWidget {
+  const _LastDiagnostic();
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: appSettings,
+      builder: (context, _) => SelectableText(
+        'Última reprodução: '
+        '${appSettings.lastPlaybackDiagnostic ?? 'nenhuma ainda — '
+            'toque algo no player interno e volte aqui.'}',
+      ),
     );
   }
 }
@@ -3446,7 +3587,14 @@ class _DetailPageState extends State<DetailPage> {
                   Image.network(
                     fanart,
                     fit: BoxFit.cover,
-                    alignment: Alignment.topCenter,
+                    // Largo: o container é mais largo que a foto e o
+                    // cover corta na vertical; topCenter mostrava só
+                    // o topo (fundo claro) e o título branco sumia.
+                    // Centro traz os rostos pra trás do título. No
+                    // estreito o corte é lateral, topo funciona.
+                    alignment: wide
+                        ? Alignment.center
+                        : Alignment.topCenter,
                     cacheWidth: 960,
                     errorBuilder: (_, _, _) =>
                         const ColoredBox(color: Color(0xFF161616)),
@@ -3460,10 +3608,36 @@ class _DetailPageState extends State<DetailPage> {
                           Colors.black45,
                           Colors.transparent,
                           Colors.transparent,
-                          bg.withValues(alpha: 0.55),
+                          bg.withValues(alpha: 0.65),
                           bg,
                         ],
-                        stops: const [0, 0.14, 0.45, 0.78, 1],
+                        // Fade só depois do banner: imagem limpa
+                        // atrás do título, some perto dos botões.
+                        stops: const [0, 0.12, 0.55, 0.85, 1],
+                      ),
+                    ),
+                  ),
+                  // Véu escuro atrás do pôster/título (fim do
+                  // banner), dissolvendo pra baixo sem linha de
+                  // corte: título/meta brancos legíveis sobre
+                  // qualquer foto, tema claro ou escuro.
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    top: bannerHeight - 230,
+                    height: 350,
+                    child: const DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [
+                            Colors.transparent,
+                            Colors.black45,
+                            Colors.transparent,
+                          ],
+                          stops: [0, 0.66, 1],
+                        ),
                       ),
                     ),
                   ),
@@ -3473,6 +3647,22 @@ class _DetailPageState extends State<DetailPage> {
           CustomScrollView(
             slivers: [
               SliverAppBar(
+                // Voltar com fundo atrás: visível sobre qualquer
+                // fanart, claro ou escuro.
+                leading: fanart == null
+                    ? null
+                    : Padding(
+                        padding: const EdgeInsets.all(8),
+                        child: IconButton(
+                          icon: const Icon(Icons.arrow_back, size: 20),
+                          color: Colors.white,
+                          style: IconButton.styleFrom(
+                            backgroundColor: Colors.black38,
+                          ),
+                          tooltip: 'Voltar',
+                          onPressed: () => Navigator.of(context).maybePop(),
+                        ),
+                      ),
                 backgroundColor: fanart == null ? null : Colors.transparent,
                 surfaceTintColor: Colors.transparent,
                 elevation: 0,
@@ -3573,11 +3763,14 @@ class _DetailPageState extends State<DetailPage> {
                 ].join(' · '),
                 style: TextStyle(
                   color: onBanner
-                      ? Colors.white70
+                      ? Colors.white
                       : Theme.of(context).colorScheme.onSurfaceVariant,
                   fontSize: 12,
                   shadows: onBanner
-                      ? const [Shadow(blurRadius: 6, color: Colors.black)]
+                      ? const [
+                          Shadow(blurRadius: 6, color: Colors.black),
+                          Shadow(blurRadius: 12, color: Colors.black54),
+                        ]
                       : null,
                 ),
               ),
@@ -4060,190 +4253,13 @@ class ExtensionsPage extends StatelessWidget {
 
 class _ExtensionsManagerState extends State<ExtensionsManager> {
   final _controller = TextEditingController();
-  final _repoController = TextEditingController();
-  final _storeController = TextEditingController();
   bool _busy = false;
-  bool _repoBusy = false;
-  bool _storeBusy = false;
-
-  /// Estado vazio da loja aberto (botão Loja sem loja instalada).
-  bool _showStoreEmpty = false;
   String? _error;
-
-  bool get _hasStore => addonStore.addons.any(
-    (a) => a.manifest.catalogs.any(catalogIsAddonStore),
-  );
 
   @override
   void dispose() {
     _controller.dispose();
-    _repoController.dispose();
-    _storeController.dispose();
     super.dispose();
-  }
-
-  /// Adiciona a loja a partir do campo do estado vazio: aceita o
-  /// manifest de uma extensão de loja ou o endereço de um
-  /// repositório (aí a extensão de loja se instala da lista dele).
-  Future<void> _addStore() async {
-    final url = _storeController.text.trim();
-    if (url.isEmpty) return;
-    setState(() {
-      _storeBusy = true;
-      _error = null;
-    });
-    try {
-      // Primeiro tenta como manifest de extensão.
-      try {
-        final prepared = await addonStore.prepareInstall(url);
-        if (!mounted) return;
-        if (prepared.existing != null) {
-          final update = await showDialog<bool>(
-            context: context,
-            builder: (context) => AlertDialog(
-              title: const Text('Extensão já instalada'),
-              content: Text(
-                '${prepared.manifest.name} já está instalada. '
-                'Atualizar mantendo posição e configurações?',
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.of(context).pop(false),
-                  child: const Text('Cancelar'),
-                ),
-                FilledButton(
-                  onPressed: () => Navigator.of(context).pop(true),
-                  child: const Text('Atualizar'),
-                ),
-              ],
-            ),
-          );
-          if (update != true) return;
-        }
-        final result = await addonStore.installPrepared(
-          prepared.url,
-          prepared.manifest,
-        );
-        _storeController.clear();
-        if (!mounted) return;
-        setState(() => _showStoreEmpty = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              result.updated
-                  ? '${result.addon.manifest.name} atualizada.'
-                  : '${result.addon.manifest.name} instalada.',
-            ),
-          ),
-        );
-        if (_hasStore) {
-          Navigator.of(context)
-              .push(fadeSlideRoute(builder: (_) => const AddonStorePage()));
-        }
-        return;
-      } catch (_) {
-        // Não era manifest: tenta como repositório abaixo.
-      }
-      final repo = await addonStore.addRepository(url);
-      _storeController.clear();
-      if (!mounted) return;
-      setState(() => _showStoreEmpty = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Repositório ${repo.name} adicionado: instale a extensão '
-            'de loja na lista de repositórios abaixo.',
-          ),
-        ),
-      );
-    } catch (e) {
-      if (mounted) {
-        setState(
-          () => _error =
-              'Não consegui adicionar a loja desse endereço. Confira '
-              'se é o manifest de uma extensão de loja ou o endereço '
-              'de um repositório. ($e)',
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _storeBusy = false);
-    }
-  }
-
-  Future<void> _addRepository() async {
-    final url = _repoController.text.trim();
-    if (url.isEmpty) return;
-    setState(() {
-      _repoBusy = true;
-      _error = null;
-    });
-    try {
-      final repo = await addonStore.addRepository(url);
-      _repoController.clear();
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              'Repositório ${repo.name}: ${repo.addons.length} extensões.',
-            ),
-          ),
-        );
-      }
-    } catch (e) {
-      if (mounted) setState(() => _error = e.toString());
-    } finally {
-      if (mounted) setState(() => _repoBusy = false);
-    }
-  }
-
-  Future<void> _installFromRepo(RepositoryAddon entry) async {
-    try {
-      final prepared = await addonStore.prepareInstall(entry.manifestUrl);
-      if (!mounted) return;
-      if (prepared.existing != null) {
-        final update = await showDialog<bool>(
-          context: context,
-          builder: (context) => AlertDialog(
-            title: const Text('Extensão já instalada'),
-            content: Text(
-              '${prepared.manifest.name} já está instalada. '
-              'Atualizar mantendo posição e configurações?',
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.of(context).pop(false),
-                child: const Text('Cancelar'),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.of(context).pop(true),
-                child: const Text('Atualizar'),
-              ),
-            ],
-          ),
-        );
-        if (update != true) return;
-      }
-      final result = await addonStore.installPrepared(
-        prepared.url,
-        prepared.manifest,
-      );
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              result.updated
-                  ? '${result.addon.manifest.name} atualizada.'
-                  : '${result.addon.manifest.name} instalada.',
-            ),
-          ),
-        );
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(e.toString())));
-      }
-    }
   }
 
   Future<void> _install() async {
@@ -4341,83 +4357,16 @@ class _ExtensionsManagerState extends State<ExtensionsManager> {
               ),
               const SizedBox(width: 12),
               FilledButton.icon(
-                onPressed: _hasStore
-                    ? () => Navigator.of(context).push(
-                        fadeSlideRoute(builder: (_) => const AddonStorePage()),
-                      )
-                    : () => setState(() => _showStoreEmpty = true),
+                // Loja é tela própria: repositórios moram lá dentro,
+                // não aqui ocupando a administração das extensões.
+                onPressed: () => Navigator.of(context).push(
+                  fadeSlideRoute(builder: (_) => const AddonStorePage()),
+                ),
                 icon: const Icon(Icons.storefront_outlined, size: 18),
                 label: const Text('Loja'),
               ),
             ],
           ),
-          if (!_hasStore && _showStoreEmpty) ...[
-            const SizedBox(height: 12),
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Row(
-                      children: [
-                        Icon(Icons.storefront_outlined, size: 20),
-                        SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            'Nenhuma extensão de loja instalada',
-                            style: TextStyle(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    const Text(
-                      'O PotePlay não tem loja embutida: a loja vem de '
-                      'uma extensão de loja que você adiciona. Cole '
-                      'abaixo o endereço dela (o manifest.json) ou o '
-                      'endereço de um repositório de extensões.',
-                    ),
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            controller: _storeController,
-                            keyboardType: TextInputType.url,
-                            onSubmitted: (_) => _addStore(),
-                            decoration: const InputDecoration(
-                              labelText: 'Endereço da loja ou do repositório',
-                              hintText: 'https://…/manifest.json',
-                              border: OutlineInputBorder(),
-                              isDense: true,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        FilledButton.icon(
-                          onPressed: _storeBusy ? null : _addStore,
-                          icon: _storeBusy
-                              ? const SizedBox(
-                                  width: 16,
-                                  height: 16,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                  ),
-                                )
-                              : const Icon(Icons.add, size: 18),
-                          label: const Text('Adicionar'),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ],
           const SizedBox(height: 20),
           const Text(
             'Cole o endereço de uma extensão (o manifest.json dela). '
@@ -4461,107 +4410,6 @@ class _ExtensionsManagerState extends State<ExtensionsManager> {
               style: const TextStyle(color: Colors.redAccent, fontSize: 12),
             ),
           ],
-          const SizedBox(height: 24),
-          const Text(
-            'Repositórios de extensões',
-            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-          ),
-          const SizedBox(height: 4),
-          const Text(
-            'Um repositório é uma lista de extensões num endereço '
-            'que você adiciona. O PotePlay não embute nenhum.',
-          ),
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: _repoController,
-                  keyboardType: TextInputType.url,
-                  onSubmitted: (_) => _addRepository(),
-                  decoration: const InputDecoration(
-                    labelText: 'Endereço do repositório',
-                    hintText: 'https://…/repositorio.json',
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              FilledButton.icon(
-                onPressed: _repoBusy ? null : _addRepository,
-                icon: _repoBusy
-                    ? const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.add, size: 18),
-                label: const Text('Adicionar'),
-              ),
-            ],
-          ),
-          for (final repo in addonStore.repositories)
-            Card(
-              margin: const EdgeInsets.only(top: 10),
-              child: ExpansionTile(
-                title: Text(repo.name),
-                subtitle: Text(
-                  '${repo.addons.length} extensões · ${repo.url}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 11),
-                ),
-                children: [
-                  for (final entry in repo.addons)
-                    ListTile(
-                      dense: true,
-                      leading: entry.logo == null
-                          ? const Icon(Icons.extension_outlined, size: 20)
-                          : ClipRRect(
-                              borderRadius: BorderRadius.circular(6),
-                              child: Image.network(
-                                entry.logo!,
-                                width: 32,
-                                height: 32,
-                                cacheWidth: 64,
-                                errorBuilder: (_, _, _) => const Icon(
-                                  Icons.extension_outlined,
-                                  size: 20,
-                                ),
-                              ),
-                            ),
-                      title: Text(entry.name),
-                      subtitle: entry.description == null
-                          ? null
-                          : Text(
-                              entry.description!,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(fontSize: 11),
-                            ),
-                      trailing: FilledButton.tonal(
-                        onPressed: () => _installFromRepo(entry),
-                        child: Text(
-                          addonStore.addons.any(
-                                (a) => a.manifestUrl == entry.manifestUrl,
-                              )
-                              ? 'Atualizar'
-                              : 'Instalar',
-                        ),
-                      ),
-                    ),
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: TextButton.icon(
-                      onPressed: () => addonStore.removeRepository(repo),
-                      icon: const Icon(Icons.delete_outline, size: 16),
-                      label: const Text('Remover repositório'),
-                    ),
-                  ),
-                ],
-              ),
-            ),
           const SizedBox(height: 20),
           if (addonStore.addons.isEmpty)
             const Card(
@@ -4692,25 +4540,60 @@ class _ExtensionsManagerState extends State<ExtensionsManager> {
   }
 }
 
-/// Loja: lista os addons dos catálogos das extensões de loja que o
-/// usuário instalou. O PotePlay não tem loja embutida — sem uma
-/// extensão de catálogo instalada, esta tela nem aparece.
+/// Loja em tela própria: junta os addons dos catálogos das
+/// extensões de loja instaladas E os repositórios do usuário
+/// (repositório mora aqui dentro, não na tela de Extensões).
+/// Categorias filtráveis + busca. O PotePlay não tem loja
+/// embutida: sem loja/repositório configurado, o campo de
+/// adicionar aparece aqui mesmo.
 class AddonStorePage extends StatefulWidget {
   const AddonStorePage({super.key});
   @override
   State<AddonStorePage> createState() => _AddonStorePageState();
 }
 
+/// Item unificado da lojinha (catálogo de loja ou repositório).
+class _StoreItem {
+  const _StoreItem({
+    required this.name,
+    required this.manifestUrl,
+    required this.category,
+    this.description,
+    this.logo,
+  });
+  final String name;
+  final String manifestUrl;
+  final String category;
+  final String? description;
+  final String? logo;
+}
+
 class _AddonStorePageState extends State<AddonStorePage> {
-  final List<Map<String, dynamic>> _metas = [];
+  final List<_StoreItem> _catalogItems = [];
   bool _loading = true;
   String? _error;
   final Set<String> _busy = {};
+  String _query = '';
+  String? _category; // null = todas
+  final _addController = TextEditingController();
+  bool _addBusy = false;
+  bool _showAdd = false;
+
+  bool get _hasStore => addonStore.addons.any(
+    (a) => a.manifest.catalogs.any(catalogIsAddonStore),
+  );
+  bool get _configured => _hasStore || addonStore.repositories.isNotEmpty;
 
   @override
   void initState() {
     super.initState();
     _load();
+  }
+
+  @override
+  void dispose() {
+    _addController.dispose();
+    super.dispose();
   }
 
   Future<void> _load() async {
@@ -4726,7 +4609,27 @@ class _AddonStorePageState extends State<AddonStorePage> {
             catalog.type,
             catalog.id,
           );
-          if (mounted) setState(() => _metas.addAll(storeMetasOnly(metas)));
+          if (!mounted) return;
+          setState(() {
+            for (final meta in storeMetasOnly(metas)) {
+              final url = _manifestUrlOf(meta);
+              if (url == null) continue;
+              final genres = (meta['genres'] as List?)
+                  ?.map((g) => '$g')
+                  .toList();
+              _catalogItems.add(
+                _StoreItem(
+                  name: '${meta['name'] ?? 'Extensão'}',
+                  manifestUrl: url,
+                  category: (genres != null && genres.isNotEmpty)
+                      ? genres.first
+                      : addon.manifest.name,
+                  description: meta['description']?.toString(),
+                  logo: meta['poster']?.toString() ?? meta['logo']?.toString(),
+                ),
+              );
+            }
+          });
         } catch (e) {
           errors.add('${addon.manifest.name}: $e');
         }
@@ -4735,7 +4638,9 @@ class _AddonStorePageState extends State<AddonStorePage> {
     if (mounted) {
       setState(() {
         _loading = false;
-        if (_metas.isEmpty && errors.isNotEmpty) _error = errors.join('\n');
+        if (_catalogItems.isEmpty && errors.isNotEmpty) {
+          _error = errors.join('\n');
+        }
       });
     }
   }
@@ -4756,34 +4661,119 @@ class _AddonStorePageState extends State<AddonStorePage> {
     return null;
   }
 
-  Future<void> _install(Map<String, dynamic> meta) async {
-    final url = _manifestUrlOf(meta);
-    if (url == null) return;
-    setState(() => _busy.add(url));
+  /// Todos os itens: catálogos de loja + repositórios.
+  List<_StoreItem> get _allItems => [
+    ..._catalogItems,
+    for (final repo in addonStore.repositories)
+      for (final entry in repo.addons)
+        _StoreItem(
+          name: entry.name,
+          manifestUrl: entry.manifestUrl,
+          category: repo.name,
+          description: entry.description,
+          logo: entry.logo,
+        ),
+  ];
+
+  List<String> get _categories {
+    final seen = <String>{};
+    for (final item in _allItems) {
+      seen.add(item.category);
+    }
+    return seen.toList()..sort();
+  }
+
+  List<_StoreItem> get _visible {
+    final q = _query.trim().toLowerCase();
+    return _allItems.where((item) {
+      if (_category != null && item.category != _category) return false;
+      if (q.isEmpty) return true;
+      return item.name.toLowerCase().contains(q) ||
+          (item.description ?? '').toLowerCase().contains(q);
+    }).toList();
+  }
+
+  /// Adiciona loja ou repositório pelo campo da própria loja:
+  /// tenta manifest de extensão de loja, senão repositório.
+  Future<void> _addStoreOrRepo() async {
+    final url = _addController.text.trim();
+    if (url.isEmpty) return;
+    setState(() => _addBusy = true);
     try {
-      final prepared = await addonStore.prepareInstall(url);
+      try {
+        final prepared = await addonStore.prepareInstall(url);
+        if (!mounted) return;
+        if (prepared.existing != null) {
+          final update = await _confirmUpdate(prepared.manifest.name);
+          if (update != true) return;
+        }
+        final result = await addonStore.installPrepared(
+          prepared.url,
+          prepared.manifest,
+        );
+        _addController.clear();
+        if (mounted) {
+          _snack(
+            result.updated
+                ? '${result.addon.manifest.name} atualizada.'
+                : '${result.addon.manifest.name} instalada.',
+          );
+          setState(() => _showAdd = false);
+          await _load();
+        }
+        return;
+      } catch (_) {
+        // Não era manifest: tenta como repositório abaixo.
+      }
+      final repo = await addonStore.addRepository(url);
+      _addController.clear();
+      if (mounted) {
+        _snack('Repositório ${repo.name}: ${repo.addons.length} extensões.');
+        setState(() => _showAdd = false);
+      }
+    } catch (e) {
+      if (mounted) {
+        _snack(
+          'Não consegui adicionar desse endereço. Confira se é o '
+          'manifest de uma extensão de loja ou um repositório. ($e)',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _addBusy = false);
+    }
+  }
+
+  Future<bool?> _confirmUpdate(String name) => showDialog<bool>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('Extensão já instalada'),
+      content: Text(
+        '$name já está instalada. Atualizar mantendo posição e '
+        'configurações?',
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(false),
+          child: const Text('Cancelar'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(true),
+          child: const Text('Atualizar'),
+        ),
+      ],
+    ),
+  );
+
+  void _snack(String msg) =>
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+
+  Future<void> _install(_StoreItem item) async {
+    setState(() => _busy.add(item.manifestUrl));
+    try {
+      final prepared = await addonStore.prepareInstall(item.manifestUrl);
       if (!mounted) return;
       if (prepared.existing != null) {
-        final update = await showDialog<bool>(
-          context: context,
-          builder: (context) => AlertDialog(
-            title: const Text('Extensão já instalada'),
-            content: Text(
-              '${prepared.manifest.name} já está instalada. '
-              'Atualizar mantendo posição e configurações?',
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.of(context).pop(false),
-                child: const Text('Cancelar'),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.of(context).pop(true),
-                child: const Text('Atualizar'),
-              ),
-            ],
-          ),
-        );
+        final update = await _confirmUpdate(prepared.manifest.name);
         if (update != true) return;
       }
       final result = await addonStore.installPrepared(
@@ -4791,89 +4781,258 @@ class _AddonStorePageState extends State<AddonStorePage> {
         prepared.manifest,
       );
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              result.updated
-                  ? '${result.addon.manifest.name} atualizada.'
-                  : '${result.addon.manifest.name} instalada.',
-            ),
-          ),
+        _snack(
+          result.updated
+              ? '${result.addon.manifest.name} atualizada.'
+              : '${result.addon.manifest.name} instalada.',
         );
         setState(() {});
       }
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(e.toString())));
-      }
+      if (mounted) _snack(e.toString());
     } finally {
-      if (mounted) setState(() => _busy.remove(url));
+      if (mounted) setState(() => _busy.remove(item.manifestUrl));
     }
+  }
+
+  Widget _addField() {
+    return Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Row(
+              children: [
+                Icon(Icons.storefront_outlined, size: 20),
+                SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Nenhuma loja ou repositório configurado',
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              'O PotePlay não tem loja embutida: a lojinha vem de '
+              'uma extensão de loja ou de um repositório que você '
+              'adiciona. Cole o endereço abaixo.',
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _addController,
+                    keyboardType: TextInputType.url,
+                    onSubmitted: (_) => _addStoreOrRepo(),
+                    decoration: const InputDecoration(
+                      labelText: 'Endereço da loja ou do repositório',
+                      hintText: 'https://…/manifest.json',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                FilledButton.icon(
+                  onPressed: _addBusy ? null : _addStoreOrRepo,
+                  icon: _addBusy
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.add, size: 18),
+                  label: const Text('Adicionar'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Loja')),
-      body: _loading && _metas.isEmpty
-          ? const Center(child: CircularProgressIndicator())
-          : _error != null
-          ? Center(
-              child: Padding(
-                padding: const EdgeInsets.all(24),
-                child: Text(_error!, textAlign: TextAlign.center),
+      appBar: AppBar(
+        title: const Text('Loja'),
+        actions: [
+          if (_configured)
+            IconButton(
+              icon: const Icon(Icons.add),
+              tooltip: 'Adicionar loja ou repositório',
+              onPressed: () => setState(() => _showAdd = !_showAdd),
+            ),
+        ],
+      ),
+      body: ListenableBuilder(
+        listenable: addonStore,
+        builder: (context, _) {
+          final items = _visible;
+          return Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (!_configured || _showAdd) _addField(),
+                    TextField(
+                      onChanged: (v) => setState(() => _query = v),
+                      decoration: const InputDecoration(
+                        labelText: 'Buscar na loja',
+                        prefixIcon: Icon(Icons.search, size: 18),
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
+                          ChoiceChip(
+                            label: const Text('Todas'),
+                            selected: _category == null,
+                            onSelected: (_) =>
+                                setState(() => _category = null),
+                          ),
+                          for (final cat in _categories) ...[
+                            const SizedBox(width: 6),
+                            ChoiceChip(
+                              label: Text(cat),
+                              selected: _category == cat,
+                              onSelected: (on) => setState(
+                                () => _category = on ? cat : null,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
               ),
-            )
-          : ListView.separated(
-              padding: const EdgeInsets.all(16),
-              itemCount: _metas.length,
-              separatorBuilder: (_, _) => const Divider(height: 1),
-              itemBuilder: (context, i) {
-                final meta = _metas[i];
-                final url = _manifestUrlOf(meta);
-                final installed =
-                    url != null &&
-                    addonStore.addons.any(
-                      (a) =>
-                          a.manifestUrl ==
-                              StremioClient.normalizeManifestUrl(url) ||
-                          a.manifest.id == meta['id'],
-                    );
-                final poster = meta['poster']?.toString();
-                return ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: poster == null
-                      ? const Icon(Icons.extension_outlined)
-                      : ClipRRect(
-                          borderRadius: BorderRadius.circular(6),
-                          child: Image.network(
-                            poster,
-                            width: 40,
-                            height: 40,
-                            cacheWidth: 80,
-                            errorBuilder: (_, _, _) =>
-                                const Icon(Icons.extension_outlined),
+              Expanded(
+                child: _loading && items.isEmpty
+                    ? const Center(child: CircularProgressIndicator())
+                    : items.isEmpty
+                    ? Center(
+                        child: Padding(
+                          padding: const EdgeInsets.all(24),
+                          child: Text(
+                            _error ??
+                                (_configured
+                                    ? 'Nada por aqui com esse filtro.'
+                                    : 'Adicione uma loja ou repositório '
+                                          'acima pra ver as extensões.'),
+                            textAlign: TextAlign.center,
                           ),
                         ),
-                  title: Text('${meta['name'] ?? 'Extensão'}'),
-                  subtitle: Text(
-                    '${meta['description'] ?? ''}',
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 11),
-                  ),
-                  trailing: url == null
-                      ? null
-                      : FilledButton.tonal(
-                          onPressed: _busy.contains(url)
-                              ? null
-                              : () => _install(meta),
-                          child: Text(installed ? 'Atualizar' : 'Instalar'),
+                      )
+                    : ListView.separated(
+                        padding: const EdgeInsets.all(16),
+                        itemCount: items.length,
+                        separatorBuilder: (_, _) => const Divider(height: 1),
+                        itemBuilder: (context, i) {
+                          final item = items[i];
+                          final installed = addonStore.addons.any(
+                            (a) =>
+                                a.manifestUrl ==
+                                StremioClient.normalizeManifestUrl(
+                                  item.manifestUrl,
+                                ),
+                          );
+                          return ListTile(
+                            contentPadding: EdgeInsets.zero,
+                            leading: item.logo == null
+                                ? const Icon(Icons.extension_outlined)
+                                : ClipRRect(
+                                    borderRadius: BorderRadius.circular(6),
+                                    child: Image.network(
+                                      item.logo!,
+                                      width: 40,
+                                      height: 40,
+                                      cacheWidth: 80,
+                                      errorBuilder: (_, _, _) => const Icon(
+                                        Icons.extension_outlined,
+                                      ),
+                                    ),
+                                  ),
+                            title: Text(item.name),
+                            subtitle: Text(
+                              [
+                                item.category,
+                                if (item.description != null)
+                                  item.description!,
+                              ].join(' · '),
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 11),
+                            ),
+                            trailing: FilledButton.tonal(
+                              onPressed: _busy.contains(item.manifestUrl)
+                                  ? null
+                                  : () => _install(item),
+                              child: Text(installed ? 'Atualizar' : 'Instalar'),
+                            ),
+                          );
+                        },
+                      ),
+              ),
+              if (addonStore.repositories.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Divider(),
+                      const Text(
+                        'Repositórios configurados',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
                         ),
-                );
-              },
-            ),
+                      ),
+                      for (final repo in addonStore.repositories)
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                '${repo.name} · ${repo.addons.length} '
+                                'extensões',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 12),
+                              ),
+                            ),
+                            TextButton.icon(
+                              onPressed: () =>
+                                  addonStore.removeRepository(repo),
+                              icon: const Icon(
+                                Icons.delete_outline,
+                                size: 16,
+                              ),
+                              label: const Text('Remover'),
+                            ),
+                          ],
+                        ),
+                    ],
+                  ),
+                ),
+            ],
+          );
+        },
+      ),
     );
   }
 }
@@ -5154,8 +5313,78 @@ Future<void> openPlayer(
   MediaItem item,
   StreamSource source,
   EpisodeItem? episode,
-) {
-  return Navigator.of(context).push(
+) async {
+  // Player externo escolhido: abre em janela própria (MPV/VLC do
+  // sistema ou player do aparelho). Ao voltar, progresso só por
+  // estimativa do tempo decorrido — perguntamos, sem fingir que
+  // sabemos onde ele parou lá dentro.
+  if (appSettings.playerEngine != PlayerEngine.internal) {
+    final start = item.isLive || !appSettings.resumePlayback
+        ? null
+        : await PlaybackProgress.load(item, episode);
+    final session = await launchExternalPlayer(
+      engine: appSettings.playerEngine,
+      source: source,
+      title: item.title,
+      start: start,
+    );
+    if (!context.mounted) return;
+    if (session.error != null) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(session.error!)));
+      return;
+    }
+    if (item.isLive || session.elapsed < const Duration(seconds: 30)) {
+      return;
+    }
+    final estimated = (start ?? Duration.zero) + session.elapsed;
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Voltou do player externo'),
+        content: Text(
+          'Você ficou ~${session.elapsed.inMinutes} min lá fora. '
+          'Não tenho como saber exatamente onde parou — pela '
+          'estimativa, seria por volta de ${estimated.inMinutes} min. '
+          'O que faço com isso?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop('nada'),
+            child: const Text('Não salvar'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(context).pop('progresso'),
+            child: const Text('Salvar estimativa'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop('assistido'),
+            child: const Text('Marcar assistido'),
+          ),
+        ],
+      ),
+    );
+    if (choice == 'progresso') {
+      await PlaybackProgress.save(
+        item,
+        episode,
+        estimated,
+        Duration.zero,
+      );
+    } else if (choice == 'assistido' && simklAuth.isLoggedIn) {
+      try {
+        if (episode != null) {
+          await api.setEpisodeWatched(item, episode, true);
+        } else {
+          await api.setMovieWatched(item, true);
+        }
+      } catch (_) {}
+    }
+    return;
+  }
+  if (!context.mounted) return;
+  await Navigator.of(context).push(
     fadeSlideRoute(
       builder: (_) => PlayerPage(
         item: item,

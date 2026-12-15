@@ -11,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_version.dart';
 import 'extensions.dart';
+import 'external_player.dart';
 import 'player.dart';
 import 'settings.dart';
 import 'simkl.dart';
@@ -1591,7 +1592,7 @@ class _ChannelPreviewState extends State<_ChannelPreview> {
 }
 
 /// Abre um canal no player do PotePlay.
-Future<void> openChannelPlayer(BuildContext context, Channel channel) {
+Future<void> openChannelPlayer(BuildContext context, Channel channel) async {
   final item = MediaItem(
     title: channel.name,
     endpointType: 'tv',
@@ -1605,7 +1606,22 @@ Future<void> openChannelPlayer(BuildContext context, Channel channel) {
     url: channel.url,
     httpHeaders: channel.httpHeaders,
   );
-  return Navigator.of(context).push(
+  // Player externo também vale pra live (sem progresso pra salvar).
+  if (appSettings.playerEngine != PlayerEngine.internal) {
+    final session = await launchExternalPlayer(
+      engine: appSettings.playerEngine,
+      source: source,
+      title: channel.name,
+    );
+    if (session.error != null && context.mounted) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(session.error!)));
+    }
+    return;
+  }
+  if (!context.mounted) return;
+  await Navigator.of(context).push(
     MaterialPageRoute<void>(
       builder: (_) => PlayerPage(item: item, source: source),
     ),

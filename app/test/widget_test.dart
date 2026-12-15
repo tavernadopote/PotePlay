@@ -9,6 +9,7 @@ import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:poteplay/auth.dart';
 import 'package:poteplay/extensions.dart';
+import 'package:poteplay/external_player.dart';
 import 'package:poteplay/main.dart';
 import 'package:poteplay/player.dart';
 import 'package:poteplay/profiles.dart';
@@ -842,15 +843,51 @@ void main() {
     expect(find.text('Gerenciar'), findsNothing);
     expect(find.byType(ExtensionsManager), findsOneWidget);
     expect(find.text('Endereço da extensão'), findsOneWidget);
-    expect(find.text('Repositórios de extensões'), findsOneWidget);
-    // Botão Loja no topo; sem loja instalada, abre o estado
-    // vazio com campo pra colar manifest/repositório.
+    // Repositórios NÃO moram mais aqui: foram pra dentro da loja.
+    expect(find.text('Repositórios de extensões'), findsNothing);
+    // Botão Loja abre a tela própria da lojinha; sem nada
+    // configurado, o campo de adicionar mora lá dentro.
     expect(find.text('Loja'), findsOneWidget);
-    expect(find.text('Nenhuma extensão de loja instalada'), findsNothing);
     await tester.tap(find.text('Loja'));
     await tester.pumpAndSettle();
-    expect(find.text('Nenhuma extensão de loja instalada'), findsOneWidget);
+    expect(find.byType(AddonStorePage), findsOneWidget);
+    expect(
+      find.text('Nenhuma loja ou repositório configurado'),
+      findsOneWidget,
+    );
     expect(find.text('Endereço da loja ou do repositório'), findsOneWidget);
+    expect(find.text('Buscar na loja'), findsOneWidget);
+    expect(find.text('Todas'), findsOneWidget);
+  });
+
+  test('player externo: args do mpv/vlc levam headers e posição', () {
+    final mpv = mpvArgs(
+      url: 'https://exemplo/video.m3u8',
+      title: 'Filme',
+      headers: const {'Referer': 'https://exemplo/'},
+      start: const Duration(minutes: 12),
+      audioLang: 'pt,jpn',
+      subLang: 'pt',
+    );
+    expect(mpv, contains('--start=720'));
+    expect(mpv.any((a) => a.startsWith('--http-header-fields=')), isTrue);
+    expect(mpv.any((a) => a.contains('Referer: https://exemplo/')), isTrue);
+    expect(mpv.last, 'https://exemplo/video.m3u8');
+    final vlc = vlcArgs(
+      url: 'https://exemplo/video.m3u8',
+      title: 'Filme',
+      headers: const {'Referer': 'https://exemplo/'},
+      start: const Duration(minutes: 12),
+    );
+    expect(vlc, contains('--start-time=720'));
+    expect(vlc, contains('--http-referrer=https://exemplo/'));
+  });
+
+  test('auditoria mpv: framedrop padrão, sem skiploopfilter no auto', () {
+    final src = File('lib/player.dart').readAsStringSync();
+    expect(src.contains("'framedrop': leve ? 'decoder+vo' : 'vo'"), isTrue);
+    expect(src.contains("'vd-lavc-skiploopfilter': 'nonkey'"), isFalse);
+    expect(src.contains("'video-sync': appSettings.videoSync"), isTrue);
   });
 
   testWidgets('detalhe: fanart estende além do banner e some em degradê', (
@@ -885,6 +922,27 @@ void main() {
         .map((d) => d.gradient)
         .whereType<LinearGradient>();
     expect(gradientes.any((g) => g.colors.last == bg), isTrue);
+    // Largo: cover alinhado ao centro (topCenter mostrava só o topo
+    // claro da foto e o título branco sumia no tema claro).
+    final fanartImg = tester
+        .widgetList<Image>(find.byType(Image))
+        .firstWhere((i) => i.alignment == Alignment.center);
+    expect(fanartImg.fit, BoxFit.cover);
+    // Véu escuro atrás do título: degradê transparente→preto→
+    // transparente, sem linha de corte.
+    expect(
+      gradientes.any(
+        (g) =>
+            g.colors.length == 3 &&
+            g.colors.first == Colors.transparent &&
+            g.colors[1] == Colors.black45 &&
+            g.colors.last == Colors.transparent,
+      ),
+      isTrue,
+    );
+    // Título/meta brancos sobre o banner.
+    final titulo = tester.widget<Text>(find.text('Nine to Six'));
+    expect(titulo.style?.color, Colors.white);
     expect(find.text('Assistir'), findsOneWidget);
   });
 }
@@ -906,6 +964,6 @@ void _regressaoVo() {
     expect(src.contains("DecoderMode.gpuSafe => 'auto-copy'"), isTrue);
     final player = File('lib/player.dart').readAsStringSync();
     expect(player.contains("'vd-lavc-threads': '0'"), isTrue);
-    expect(player.contains("'framedrop': alta ? 'vo' : 'decoder+vo'"), isTrue);
+    expect(player.contains("'framedrop': leve ? 'decoder+vo' : 'vo'"), isTrue);
   });
 }

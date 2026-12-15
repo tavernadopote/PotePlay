@@ -17,6 +17,13 @@ enum DecoderMode { gpuSafe, gpuAuto, cpu }
 /// Pular abertura/encerramento: automático, só botão ou desligado.
 enum SkipMode { auto, button, off }
 
+/// Motor de reprodução: interno (libmpv embutido, padrão), MPV ou
+/// VLC do sistema, ou player do aparelho (Android). Externo abre
+/// em janela própria — embutir MPV/VLC na janela do Flutter no
+/// Linux não é viável de forma simples; em troca, a fluidez é a
+/// do programa maduro dele.
+enum PlayerEngine { internal, mpvSystem, vlc, device }
+
 class Palette {
   const Palette(this.id, this.name, this.seed, {this.darkBg, this.lightBg});
   final String id;
@@ -153,6 +160,21 @@ class AppSettings extends ChangeNotifier {
   /// Qualidade/escala do vídeo no player.
   VideoQuality videoQuality = VideoQuality.auto;
 
+  /// Motor de reprodução escolhido (interno é o padrão).
+  PlayerEngine playerEngine = PlayerEngine.internal;
+
+  /// Diagnóstico de reprodução sobre o vídeo (codec, hwdec real,
+  /// fps, frames descartados). Desligado por padrão.
+  bool playbackDiagnostic = false;
+
+  /// Último diagnóstico coletado no player interno (Sobre mostra).
+  String? lastPlaybackDiagnostic;
+
+  /// Sincronia vídeo/áudio do mpv (video-sync). 'audio' é o
+  /// padrão do mpv puro; display-resample pode suavizar em
+  /// algumas telas, display-adrop descarta áudio pra acompanhar.
+  String videoSync = 'audio';
+
   /// Prévia de canal na grade. Desligada por padrão (leveza: no
   /// Arvio a prévia automática pesava na TV).
   bool channelPreview = false;
@@ -186,6 +208,10 @@ class AppSettings extends ChangeNotifier {
     skipMode = SkipMode.button;
     resumePlayback = true;
     videoQuality = VideoQuality.auto;
+    playerEngine = PlayerEngine.internal;
+    playbackDiagnostic = false;
+    lastPlaybackDiagnostic = null;
+    videoSync = 'audio';
     await load();
   }
 
@@ -247,6 +273,16 @@ class AppSettings extends ChangeNotifier {
       'leve' => VideoQuality.leve,
       _ => VideoQuality.auto,
     };
+    playerEngine = switch (p.getString('${keyPrefix}player_engine')) {
+      'mpvSystem' => PlayerEngine.mpvSystem,
+      'vlc' => PlayerEngine.vlc,
+      'device' => PlayerEngine.device,
+      _ => PlayerEngine.internal,
+    };
+    playbackDiagnostic =
+        p.getBool('${keyPrefix}playback_diagnostic') ?? false;
+    lastPlaybackDiagnostic = p.getString('${keyPrefix}last_diagnostic');
+    videoSync = p.getString('${keyPrefix}video_sync') ?? 'audio';
     layout = switch (p.getString('${keyPrefix}layout_mode')) {
       'pc' => LayoutMode.pc,
       'phone' => LayoutMode.phone,
@@ -444,6 +480,29 @@ class AppSettings extends ChangeNotifier {
   void setVideoQuality(VideoQuality v) {
     videoQuality = v;
     _save('video_quality', v.name);
+    notifyListeners();
+  }
+
+  void setPlayerEngine(PlayerEngine v) {
+    playerEngine = v;
+    _save('player_engine', v.name);
+    notifyListeners();
+  }
+
+  void setPlaybackDiagnostic(bool v) {
+    playbackDiagnostic = v;
+    _save('playback_diagnostic', v);
+    notifyListeners();
+  }
+
+  void saveLastDiagnostic(String v) {
+    lastPlaybackDiagnostic = v;
+    _save('last_diagnostic', v);
+  }
+
+  void setVideoSync(String v) {
+    videoSync = v;
+    _save('video_sync', v);
     notifyListeners();
   }
 

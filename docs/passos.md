@@ -127,3 +127,25 @@ quando tudo estiver pronto, incluindo APK.**
   cache de build). Correção: `flutter clean` antes do build e o
   smoke test agora extrai o AppImage e confere a string da versão
   dentro do libapp.so — pacote com build velha não passa mais.
+
+## 0.0.20 (15/12/2026)
+- Loja vira tela própria: categorias filtráveis + busca; repositórios
+  moram dentro da loja (remover/adicionar lá), não na tela de
+  Extensões (só instalar por endereço + gerenciar). Campo de
+  adicionar loja/repositório só dentro da loja.
+- Detalhe largo: fanart alinhado ao centro (topCenter mostrava só o
+  topo claro da foto), véu escuro atrás do título, degradê depois do
+  banner; título/meta legíveis nos dois temas.
+- Botão voltar com fundo atrás (Detalhe e player); botão lateral do
+  mouse volta no PC.
+- Player interno auditado contra o mpv puro: framedrop voltou ao
+  padrão (só vo; decoder+vo só no Leve), skiploopfilter só no Leve,
+  filtros de escala forçados fora do Automático, escala dupla do
+  Leve corrigida. Sincronia de vídeo exposta (Áudio padrão/Tela).
+- Diagnóstico de reprodução: overlay opcional (codec, hwdec real,
+  fps, frames descartados) e último resumo em Configurações → Sobre.
+- Player alternativo em Configurações → Player: Interno (padrão),
+  MPV/VLC do sistema (detecta instalação e avisa se faltar) ou
+  player do aparelho (Android intent). Externo abre em janela
+  própria com URL/headers/posição; ao voltar, progresso só por
+  estimativa perguntada, sem fingir precisão.

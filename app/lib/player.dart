@@ -105,6 +105,8 @@ class _PlayerPageState extends State<PlayerPage> {
   bool _seeking = false;
   double _seekValue = 0;
   DateTime _lastHudUpdate = DateTime.fromMillisecondsSinceEpoch(0);
+  Timer? _diagTimer;
+  String? _diagnostic;
   int? _textureWidth;
   int? _textureHeight;
 
@@ -156,11 +158,20 @@ class _PlayerPageState extends State<PlayerPage> {
         // cai na CPU e o FPS despenca.
         hwdec: appSettings.hwdecValue,
         enableHardwareAcceleration: true,
-        scale: appSettings.videoQuality == VideoQuality.leve ? 0.75 : 1.0,
+        // Escala da textura é só pelo teto de tamanho
+        // (_capTextureSize); escalar aqui também reduzia duas
+        // vezes no Leve e o Flutter ampliava de volta.
+        scale: 1.0,
       ),
     );
     _listen();
     _open();
+    // Diagnóstico a cada 2s: overlay opcional + último resumo
+    // salvo pro Sobre (hwdec de verdade? fps? frames caindo?).
+    _diagTimer = Timer.periodic(
+      const Duration(seconds: 2),
+      (_) => _collectDiagnostic(),
+    );
     if (!widget.item.isLive) {
       _saveTimer = Timer.periodic(const Duration(seconds: 5), (_) => _save());
     }
@@ -344,6 +355,12 @@ class _PlayerPageState extends State<PlayerPage> {
     if (platform is! NativePlayer) return;
     final leve = appSettings.videoQuality == VideoQuality.leve;
     final alta = appSettings.videoQuality == VideoQuality.alta;
+    // Auditoria 0.0.20 contra os padrões do mpv puro: o que não
+    // ajuda, saiu. framedrop no decoder (era decoder+vo) e
+    // skiploopfilter fora do Leve engasgavam; filtros de escala
+    // forçados em bilinear no Automático também saíram — Auto é
+    // o mpv como ele vem, Leve é o modo compatibilidade, Alta
+    // capricha. Cache segue a configuração do usuário.
     final props = <String, String>{
       // NUNCA definir 'vo' aqui: o media_kit embute o vídeo na
       // textura do Flutter com vo=libmpv. Forçar vo=gpu faz o
@@ -354,36 +371,43 @@ class _PlayerPageState extends State<PlayerPage> {
       // Todos os codecs no hwdec (o padrão 'safe' deixa HEVC
       // 10-bit e afins caírem na CPU sem avisar).
       if (appSettings.decoder != DecoderMode.cpu) 'hwdec-codecs': 'all',
-      // Decode por CPU (fallback ou modo Processador) usando
-      // todos os núcleos + direct rendering: sem isso um
-      // 1080p HEVC satura um núcleo só e picota.
+      // Decode por CPU usando todos os núcleos (0 = automático,
+      // igual ao padrão; explícito pra garantir).
       'vd-lavc-threads': '0',
-      'vd-lavc-dr': 'yes',
-      'interpolation': 'no',
-      // Descartar frame atrasado também no decoder mantém a
-      // fluidez (áudio manda); Alta prioriza não descartar.
-      'framedrop': alta ? 'vo' : 'decoder+vo',
+      // framedrop padrão do mpv é só no vo; descartar também no
+      // decoder picota. Só o Leve (compatibilidade) usa os dois.
+      'framedrop': leve ? 'decoder+vo' : 'vo',
+      'video-sync': appSettings.videoSync,
       'cache': 'yes',
       'cache-secs': '${appSettings.cacheSecs}',
       'demuxer-max-bytes': leve
           ? '75MiB'
           : '${(appSettings.cacheSecs * 1.25).round()}MiB',
       'demuxer-max-back-bytes': '50MiB',
-      'demuxer-readahead-secs': '60',
-      'network-timeout': '20',
-      // Filtros baratos fora do Alta: mitchell/spline36 e
-      // downscaling "correto" custam GPU a cada frame na APU.
-      'scale': alta ? 'spline36' : 'bilinear',
-      'cscale': alta ? 'spline36' : 'bilinear',
-      'dscale': alta ? 'mitchell' : 'bilinear',
-      'tscale': 'bilinear',
-      'correct-downscaling': alta ? 'yes' : 'no',
-      'sigmoid-upscaling': 'no',
-      'linear-downscaling': 'no',
-      'deband': alta ? 'yes' : 'no',
-      // Leve: desliga o caminho de shaders fancy do renderer.
-      'gpu-dumb-mode': leve ? 'yes' : 'no',
-      if (leve) 'vd-lavc-skiploopfilter': 'all',
+      // Alta: filtros caprichados. Leve: baratos + dumb-mode.
+      // Automática: nada — padrão do mpv puro.
+      if (alta) ...{
+        'scale': 'spline36',
+        'cscale': 'spline36',
+        'dscale': 'mitchell',
+        'correct-downscaling': 'yes',
+        'deband': 'yes',
+      },
+      if (leve) ...{
+        'scale': 'bilinear',
+        'cscale': 'bilinear',
+        'dscale': 'bilinear',
+        'tscale': 'bilinear',
+        'correct-downscaling': 'no',
+        'sigmoid-upscaling': 'no',
+        'linear-downscaling': 'no',
+        'deband': 'no',
+        'gpu-dumb-mode': 'yes',
+        'vd-lavc-skiploopfilter': 'all',
+        'dither': 'no',
+        'temporal-dither': 'no',
+        'blend-subtitles': 'no',
+      },
       // Legendas e idiomas preferidos (efeito real no motor).
       'sub-font-size': '${appSettings.subSize.round()}',
       'sub-font': appSettings.subFont,
@@ -473,8 +497,36 @@ class _PlayerPageState extends State<PlayerPage> {
     _scheduleHide();
   }
 
+  Future<void> _collectDiagnostic() async {
+    final platform = _player.platform;
+    if (platform is! NativePlayer || !_opened) return;
+    Future<String> prop(String name) async {
+      try {
+        return await platform.getProperty(name);
+      } catch (_) {
+        return '?';
+      }
+    }
+
+    final hwdec = await prop('hwdec-current');
+    final codec = await prop('video-codec');
+    final fps = await prop('estimated-vf-fps');
+    final dropVo = await prop('vo-drop-frame-count');
+    final dropDec = await prop('decoder-frame-drop-count');
+    final avsync = await prop('avsync');
+    final text =
+        'codec $codec · hwdec ${hwdec.isEmpty ? 'nenhum (CPU)' : hwdec} · '
+        'fps $fps · descartados vo $dropVo/dec $dropDec · avsync $avsync · '
+        'textura ${_textureWidth ?? '?'}x${_textureHeight ?? '?'}';
+    appSettings.saveLastDiagnostic(text);
+    if (mounted && appSettings.playbackDiagnostic) {
+      setState(() => _diagnostic = text);
+    }
+  }
+
   @override
   void dispose() {
+    _diagTimer?.cancel();
     _save();
     _hideTimer?.cancel();
     _saveTimer?.cancel();
@@ -546,6 +598,30 @@ class _PlayerPageState extends State<PlayerPage> {
                   ),
                 ),
               ),
+              if (appSettings.playbackDiagnostic && _diagnostic != null)
+                Positioned(
+                  left: 12,
+                  top: 64,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: Colors.black54,
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                      child: Text(
+                        _diagnostic!,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 11,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
               if (appSettings.skipMode == SkipMode.button &&
                   (_activeSegment != null || _showGenericSkip))
                 _skipButton(),
@@ -615,6 +691,8 @@ class _PlayerPageState extends State<PlayerPage> {
         children: [
           IconButton(
             icon: const Icon(Icons.arrow_back, color: Colors.white, size: 20),
+            // Fundo atrás: visível sobre qualquer cena.
+            style: IconButton.styleFrom(backgroundColor: Colors.black38),
             tooltip: 'Voltar',
             onPressed: () => Navigator.of(context).pop(),
           ),

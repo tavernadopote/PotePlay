@@ -34,8 +34,45 @@ class MainActivity : FlutterActivity() {
                     result.notImplemented()
                 }
             }
+        // Player do aparelho: intent ACTION_VIEW de vídeo com
+        // título, posição inicial e headers (extras no formato que
+        // MX Player e afins entendem). Abre em janela própria.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "poteplay/player")
+            .setMethodCallHandler { call, result ->
+                if (call.method == "openExternal") {
+                    result.success(openExternalPlayer(call.arguments as? Map<*, *>))
+                } else {
+                    result.notImplemented()
+                }
+            }
         // App aberto pelo retorno do login (processo novo).
         intent?.data?.let { channel?.invokeMethod("onCallback", it.toString()) }
+    }
+
+    private fun openExternalPlayer(args: Map<*, *>?): Boolean {
+        val url = args?.get("url") as? String ?: return false
+        return try {
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(Uri.parse(url), "video/*")
+                (args["title"] as? String)?.let { putExtra("title", it) }
+                (args["positionMs"] as? Number)?.let {
+                    if (it.toLong() > 0) putExtra("position", it.toInt())
+                }
+                (args["headers"] as? Map<*, *>)?.let { headers ->
+                    val flat = ArrayList<String>()
+                    for ((k, v) in headers) {
+                        flat.add(k.toString())
+                        flat.add(v.toString())
+                    }
+                    putExtra("headers", flat.toTypedArray())
+                }
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(Intent.createChooser(intent, "Abrir com"))
+            true
+        } catch (e: Exception) {
+            false
+        }
     }
 
     private fun openSystemTvApp(): Boolean {
