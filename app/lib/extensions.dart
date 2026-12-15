@@ -121,8 +121,7 @@ class AddonManifest {
       idPrefixes: ((j['idPrefixes'] as List?) ?? const [])
           .map((e) => '$e')
           .toList(),
-      configurable:
-          (j['behaviorHints'] as Map?)?['configurable'] == true,
+      configurable: (j['behaviorHints'] as Map?)?['configurable'] == true,
     );
   }
 
@@ -303,7 +302,7 @@ class StremioClient {
 
   Future<Map<String, dynamic>> _getJson(String url) async {
     final res = await _client
-        .get(Uri.parse(url), headers: {'User-Agent': 'PotePlay/0.0.12'})
+        .get(Uri.parse(url), headers: {'User-Agent': 'PotePlay/0.0.13'})
         .timeout(_timeout);
     if (res.statusCode != 200) {
       throw Exception('Extensão respondeu ${res.statusCode} em $url');
@@ -372,6 +371,9 @@ class StremioClient {
 
 /// Tipo Stremio do título: filme ou série (anime de TV/OVA é série).
 String stremioType(MediaItem item) {
+  if (item.sourceType != null && item.sourceId != null) {
+    return item.sourceType!;
+  }
   if (item.endpointType == 'movies') return 'movie';
   if (item.endpointType == 'anime' &&
       (item.animeType ?? '').toLowerCase() == 'movie') {
@@ -392,6 +394,8 @@ List<String> streamIdCandidates(MediaItem item, [EpisodeItem? episode]) {
     if (id != null && id.isNotEmpty && !ids.contains(id)) ids.add(id);
   }
 
+  // Item de catálogo de extensão/esporte: pede direto pelo id dela.
+  if (episode == null && item.sourceId != null) add(item.sourceId);
   final imdb = item.imdbId;
   if (episode == null || stremioType(item) == 'movie') {
     add(imdb);
@@ -458,6 +462,7 @@ class AddonStore extends ChangeNotifier {
   AddonStore([StremioClient? client]) : client = client ?? StremioClient();
   final StremioClient client;
   final List<InstalledAddon> addons = [];
+  final List<AddonRepository> repositories = [];
 
   List<InstalledAddon> get enabled => addons.where((a) => a.enabled).toList();
 
@@ -476,7 +481,53 @@ class AddonStore extends ChangeNotifier {
         // Lista corrompida não pode derrubar o app.
       }
     }
+    final rawRepos = prefs.getString('addon_repositories_v1');
+    repositories.clear();
+    if (rawRepos != null && rawRepos.isNotEmpty) {
+      try {
+        for (final e in jsonDecode(rawRepos) as List) {
+          repositories.add(
+            AddonRepository.fromJson((e as Map).cast<String, dynamic>()),
+          );
+        }
+      } catch (_) {}
+    }
     notifyListeners();
+  }
+
+  Future<void> _saveRepositories() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      'addon_repositories_v1',
+      jsonEncode(repositories.map((r) => r.toJson()).toList()),
+    );
+    notifyListeners();
+  }
+
+  /// Adiciona (ou atualiza) um repositório pelo endereço da lista.
+  Future<AddonRepository> addRepository(String rawUrl) async {
+    var url = rawUrl.trim();
+    if (!url.contains('://')) url = 'https://$url';
+    final res = await client._client
+        .get(Uri.parse(url), headers: {'User-Agent': 'PotePlay/0.0.13'})
+        .timeout(StremioClient._timeout);
+    if (res.statusCode != 200) {
+      throw Exception('Repositório respondeu ${res.statusCode}.');
+    }
+    final repo = parseRepository(url, utf8.decode(res.bodyBytes));
+    final i = repositories.indexWhere((r) => r.url == url);
+    if (i >= 0) {
+      repositories[i] = repo;
+    } else {
+      repositories.add(repo);
+    }
+    await _saveRepositories();
+    return repo;
+  }
+
+  Future<void> removeRepository(AddonRepository repo) async {
+    repositories.remove(repo);
+    await _saveRepositories();
   }
 
   Future<void> _save() async {
@@ -578,9 +629,8 @@ class AddonStore extends ChangeNotifier {
     final candidates = streamIdCandidates(item, episode);
     final targets = enabled
         .where(
-          (a) => candidates.any(
-            (id) => a.manifest.supports('stream', type, id),
-          ),
+          (a) =>
+              candidates.any((id) => a.manifest.supports('stream', type, id)),
         )
         .toList();
     var done = 0;
@@ -655,11 +705,222 @@ class AddonStore extends ChangeNotifier {
       if (batch.error != null) errors[batch.addon.manifest.name] = batch.error!;
     }
     return SourcesResult(
-      sources: [
-        for (final addon in enabled)
-          ...?byAddon[addon.manifest.id],
-      ],
+      sources: [for (final addon in enabled) ...?byAddon[addon.manifest.id]],
       errors: errors,
     );
   }
+}
+
+/// Catálogo é de esporte/ao vivo? Pelo tipo, id ou nome.
+bool isSportsCatalog(AddonCatalog c) {
+  final t = '${c.type} ${c.id} ${c.name ?? ''}'.toLowerCase();
+  return RegExp(
+    r'sport|futebol|football|soccer|basquete|basket|volei|vôlei|ao.?vivo|live|event',
+  ).hasMatch(t);
+}
+
+int? _colorOf(Object? v) {
+  if (v is num) return v.toInt();
+  if (v is String) {
+    final hex = v.replaceAll('#', '').trim();
+    if (hex.length == 6) return int.tryParse('FF$hex', radix: 16);
+    if (hex.length == 8) return int.tryParse(hex, radix: 16);
+  }
+  return null;
+}
+
+/// Meta de catálogo de extensão vira item do app. O Simkl continua o
+/// centro; isto só existe pros carrosséis opt-in e esportes ao vivo.
+MediaItem mediaItemFromMeta(Map<String, dynamic> meta, {bool sports = false}) {
+  final id = '${meta['id'] ?? ''}';
+  final type = '${meta['type'] ?? 'movie'}';
+  final hints =
+      (meta['behaviorHints'] as Map?)?.cast<String, dynamic>() ?? const {};
+  String? str(List<Object?> vs) {
+    for (final v in vs) {
+      if (v is String && v.trim().isNotEmpty) return v.trim();
+      if (v is num) return '$v';
+    }
+    return null;
+  }
+
+  final yearText = str([meta['releaseInfo'], meta['year'], meta['released']]);
+  final genres = ((meta['genres'] as List?) ?? const [])
+      .map((e) => '$e')
+      .toList();
+  final ids = <String, String>{
+    if (id.startsWith('tt')) 'imdb': id.split(':').first,
+    if (id.startsWith('kitsu:')) 'kitsu': id.split(':')[1],
+    if (id.startsWith('mal:')) 'mal': id.split(':')[1],
+  };
+  final live =
+      sports ||
+      type == 'sports' ||
+      hints['live'] == true ||
+      meta['isLive'] == true ||
+      '${meta['name'] ?? ''}'.toLowerCase().contains('ao vivo');
+  return MediaItem(
+    title: str([meta['name'], meta['title']]) ?? 'Sem título',
+    year: yearText == null
+        ? null
+        : int.tryParse(RegExp(r'\d{4}').firstMatch(yearText)?.group(0) ?? ''),
+    endpointType: switch (type) {
+      'movie' => 'movies',
+      'anime' => 'anime',
+      _ => 'tv',
+    },
+    rating: double.tryParse('${meta['imdbRating'] ?? ''}'),
+    overview: str([meta['description'], meta['overview']]),
+    genres: genres,
+    ids: ids,
+    externalPosterUrl: str([meta['poster'], meta['logo']]),
+    externalFanartUrl: str([meta['background'], meta['fanart']]),
+    sourceType: type,
+    sourceId: id.isEmpty ? null : id,
+    isLive: live,
+    liveScore: str([
+      meta['score'],
+      meta['placar'],
+      hints['score'],
+      if (meta['homeScore'] != null && meta['awayScore'] != null)
+        '${meta['homeScore']} × ${meta['awayScore']}',
+    ]),
+    homeCrest: str([meta['homeLogo'], meta['homeCrest'], hints['homeLogo']]),
+    awayCrest: str([meta['awayLogo'], meta['awayCrest'], hints['awayLogo']]),
+    homeColor: _colorOf(meta['homeColor'] ?? hints['homeColor']),
+    awayColor: _colorOf(meta['awayColor'] ?? hints['awayColor']),
+  );
+}
+
+/// Uma extensão dentro de um repositório instalável.
+class RepositoryAddon {
+  const RepositoryAddon({
+    required this.name,
+    required this.manifestUrl,
+    this.description,
+    this.logo,
+  });
+  final String name;
+  final String manifestUrl;
+  final String? description;
+  final String? logo;
+
+  Map<String, dynamic> toJson() => {
+    'name': name,
+    'manifestUrl': manifestUrl,
+    if (description != null) 'description': description,
+    if (logo != null) 'logo': logo,
+  };
+
+  factory RepositoryAddon.fromJson(Map<String, dynamic> j) => RepositoryAddon(
+    name: '${j['name'] ?? 'Extensão'}',
+    manifestUrl: '${j['manifestUrl']}',
+    description: j['description']?.toString(),
+    logo: j['logo']?.toString(),
+  );
+}
+
+/// Repositório instalável: uma lista de extensões num endereço que o
+/// usuário adiciona. O PotePlay não embute nenhum.
+class AddonRepository {
+  const AddonRepository({
+    required this.url,
+    required this.name,
+    required this.addons,
+  });
+  final String url;
+  final String name;
+  final List<RepositoryAddon> addons;
+
+  Map<String, dynamic> toJson() => {
+    'url': url,
+    'name': name,
+    'addons': addons.map((a) => a.toJson()).toList(),
+  };
+
+  factory AddonRepository.fromJson(Map<String, dynamic> j) => AddonRepository(
+    url: '${j['url']}',
+    name: '${j['name'] ?? 'Repositório'}',
+    addons: ((j['addons'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => RepositoryAddon.fromJson(e.cast<String, dynamic>()))
+        .toList(),
+  );
+}
+
+String? _manifestUrlIn(Map<String, dynamic> m) {
+  final hints = (m['behaviorHints'] as Map?)?.cast<String, dynamic>();
+  for (final v in [
+    m['manifestUrl'],
+    m['transportUrl'],
+    m['manifest'],
+    hints?['manifestUrl'],
+    hints?['transportUrl'],
+    m['url'],
+    m['link'],
+  ]) {
+    if (v is String && v.contains('manifest')) {
+      return StremioClient.normalizeManifestUrl(v);
+    }
+  }
+  return null;
+}
+
+/// Aceita os formatos que circulam: lista JSON pura, {addons:[...]},
+/// {metas:[...]} (catálogo de loja), {name, addons} e texto com uma
+/// URL de manifest por linha.
+AddonRepository parseRepository(String url, String body) {
+  final addons = <RepositoryAddon>[];
+  var name = 'Repositório';
+  void addEntry(Object? e) {
+    if (e is String) {
+      if (e.contains('manifest')) {
+        addons.add(
+          RepositoryAddon(
+            name: Uri.tryParse(e)?.host ?? 'Extensão',
+            manifestUrl: StremioClient.normalizeManifestUrl(e),
+          ),
+        );
+      }
+      return;
+    }
+    if (e is! Map) return;
+    final m = e.cast<String, dynamic>();
+    final manifestUrl = _manifestUrlIn(m);
+    if (manifestUrl == null) return;
+    addons.add(
+      RepositoryAddon(
+        name: '${m['name'] ?? m['title'] ?? Uri.parse(manifestUrl).host}',
+        manifestUrl: manifestUrl,
+        description: m['description']?.toString(),
+        logo: (m['logo'] ?? m['poster'])?.toString(),
+      ),
+    );
+  }
+
+  try {
+    final decoded = jsonDecode(body);
+    if (decoded is List) {
+      decoded.forEach(addEntry);
+    } else if (decoded is Map) {
+      final m = decoded.cast<String, dynamic>();
+      name = '${m['name'] ?? m['title'] ?? name}';
+      for (final key in ['addons', 'metas', 'extensions', 'items']) {
+        final list = m[key];
+        if (list is List) list.forEach(addEntry);
+      }
+      if (addons.isEmpty) addEntry(m);
+    }
+  } catch (_) {
+    for (final line in body.split('\n')) {
+      addEntry(line.trim());
+    }
+  }
+  if (addons.isEmpty) {
+    throw const FormatException(
+      'Esse endereço não parece um repositório de extensões '
+      '(nenhum manifest encontrado).',
+    );
+  }
+  return AddonRepository(url: url, name: name, addons: addons);
 }

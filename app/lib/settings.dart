@@ -90,6 +90,14 @@ class AppSettings extends ChangeNotifier {
   /// Busca de fontes: uma por vez (padrão) ou simultânea.
   SourceSearchMode sourceMode = SourceSearchMode.sequential;
 
+  /// Carrosséis de catálogo de extensão na Home, opt-in por perfil:
+  /// chaves 'addonId|tipo|catalogo'. Padrão vazio = só Simkl.
+  Set<String> homeCatalogs = {};
+
+  /// Prévia de canal na grade. Desligada por padrão (leveza: no
+  /// Arvio a prévia automática pesava na TV).
+  bool channelPreview = false;
+
   Palette get palette =>
       palettes.firstWhere((p) => p.id == paletteId, orElse: () => palettes[0]);
 
@@ -106,6 +114,8 @@ class AppSettings extends ChangeNotifier {
     uiScale = 1.0;
     layout = LayoutMode.auto;
     sourceMode = SourceSearchMode.sequential;
+    homeCatalogs = {};
+    channelPreview = false;
     await load();
   }
 
@@ -126,6 +136,9 @@ class AppSettings extends ChangeNotifier {
     sourceMode = p.getString('${keyPrefix}source_mode') == 'simultaneous'
         ? SourceSearchMode.simultaneous
         : SourceSearchMode.sequential;
+    homeCatalogs = (p.getStringList('${keyPrefix}home_catalogs') ?? const [])
+        .toSet();
+    channelPreview = p.getBool('${keyPrefix}channel_preview') ?? false;
     layout = switch (p.getString('${keyPrefix}layout_mode')) {
       'pc' => LayoutMode.pc,
       'phone' => LayoutMode.phone,
@@ -185,6 +198,31 @@ class AppSettings extends ChangeNotifier {
   void setSourceMode(SourceSearchMode v) {
     sourceMode = v;
     _save('source_mode', v.name);
+    notifyListeners();
+  }
+
+  static String catalogKey(String addonId, String type, String catalogId) =>
+      '$addonId|$type|$catalogId';
+
+  bool catalogOnHome(String addonId, String type, String catalogId) =>
+      homeCatalogs.contains(catalogKey(addonId, type, catalogId));
+
+  Future<void> setCatalogOnHome(
+    String addonId,
+    String type,
+    String catalogId,
+    bool on,
+  ) async {
+    final key = catalogKey(addonId, type, catalogId);
+    on ? homeCatalogs.add(key) : homeCatalogs.remove(key);
+    final p = await SharedPreferences.getInstance();
+    await p.setStringList('${keyPrefix}home_catalogs', homeCatalogs.toList());
+    notifyListeners();
+  }
+
+  void setChannelPreview(bool v) {
+    channelPreview = v;
+    _save('channel_preview', v);
     notifyListeners();
   }
 

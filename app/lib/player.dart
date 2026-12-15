@@ -116,7 +116,9 @@ class _PlayerPageState extends State<PlayerPage> {
     _controller = VideoController(_player);
     _listen();
     _open();
-    _saveTimer = Timer.periodic(const Duration(seconds: 5), (_) => _save());
+    if (!widget.item.isLive) {
+      _saveTimer = Timer.periodic(const Duration(seconds: 5), (_) => _save());
+    }
     _scheduleHide();
   }
 
@@ -156,7 +158,9 @@ class _PlayerPageState extends State<PlayerPage> {
     if (url == null || url.isEmpty) return;
     try {
       await _player.open(Media(url), play: false);
-      final resume = await PlaybackProgress.load(widget.item, widget.episode);
+      final resume = widget.item.isLive
+          ? null
+          : await PlaybackProgress.load(widget.item, widget.episode);
       if (resume != null) await _player.seek(resume);
       await _player.play();
       _detectSegments();
@@ -209,12 +213,8 @@ class _PlayerPageState extends State<PlayerPage> {
     }
   }
 
-  Future<void> _save() => PlaybackProgress.save(
-    widget.item,
-    widget.episode,
-    _position,
-    _duration,
-  );
+  Future<void> _save() =>
+      PlaybackProgress.save(widget.item, widget.episode, _position, _duration);
 
   void _scheduleHide() {
     _hideTimer?.cancel();
@@ -250,6 +250,7 @@ class _PlayerPageState extends State<PlayerPage> {
   /// Sem capítulo de abertura: botão aparece nos primeiros 5 min e
   /// pula 90 segundos (duração típica de abertura).
   bool get _showGenericSkip =>
+      !widget.item.isLive &&
       _segments.isEmpty &&
       _duration > const Duration(minutes: 10) &&
       _position < const Duration(minutes: 5);
@@ -367,6 +368,25 @@ class _PlayerPageState extends State<PlayerPage> {
               ),
             ),
           ),
+          if (widget.item.isLive)
+            DecoratedBox(
+              decoration: BoxDecoration(
+                color: Colors.red.shade700,
+                borderRadius: BorderRadius.circular(4),
+              ),
+              child: const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                child: Text(
+                  'AO VIVO',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 10,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+            ),
+          const SizedBox(width: 8),
           Text(
             widget.source.addonName,
             style: const TextStyle(color: Colors.white54, fontSize: 11),
@@ -392,9 +412,7 @@ class _PlayerPageState extends State<PlayerPage> {
         ),
         icon: const Icon(Icons.skip_next, size: 16),
         label: Text(
-          segment?.isEnding == true
-              ? 'Pular encerramento'
-              : 'Pular abertura',
+          segment?.isEnding == true ? 'Pular encerramento' : 'Pular abertura',
         ),
         onPressed: () {
           if (segment != null) {
@@ -415,9 +433,10 @@ class _PlayerPageState extends State<PlayerPage> {
     final total = _duration.inMilliseconds.toDouble();
     final pos = _seeking
         ? _seekValue
-        : _position.inMilliseconds
-            .toDouble()
-            .clamp(0.0, total == 0 ? 1.0 : total);
+        : _position.inMilliseconds.toDouble().clamp(
+            0.0,
+            total == 0 ? 1.0 : total,
+          );
     final remaining = _duration - _position;
     return Container(
       color: const Color(0xCC0A0A0A),
@@ -478,21 +497,24 @@ class _PlayerPageState extends State<PlayerPage> {
               ),
             ],
           ),
-          Row(
-            children: [
-              Text(
-                _fmt(_seeking
-                    ? Duration(milliseconds: _seekValue.round())
-                    : _position),
-                style: const TextStyle(color: Colors.white70, fontSize: 11),
-              ),
-              Expanded(child: _timeline(accent, total, pos)),
-              Text(
-                '-${_fmt(remaining < Duration.zero ? Duration.zero : remaining)}',
-                style: const TextStyle(color: Colors.white70, fontSize: 11),
-              ),
-            ],
-          ),
+          if (!widget.item.isLive)
+            Row(
+              children: [
+                Text(
+                  _fmt(
+                    _seeking
+                        ? Duration(milliseconds: _seekValue.round())
+                        : _position,
+                  ),
+                  style: const TextStyle(color: Colors.white70, fontSize: 11),
+                ),
+                Expanded(child: _timeline(accent, total, pos)),
+                Text(
+                  '-${_fmt(remaining < Duration.zero ? Duration.zero : remaining)}',
+                  style: const TextStyle(color: Colors.white70, fontSize: 11),
+                ),
+              ],
+            ),
         ],
       ),
     );
@@ -536,14 +558,15 @@ class _PlayerPageState extends State<PlayerPage> {
               Positioned(
                 left: 24 + x(s.start) * ((width - 48) / width),
                 width: (x(s.end) - x(s.start)) * ((width - 48) / width),
-                child: Container(height: 4, color: accent.withValues(alpha: .55)),
+                child: Container(
+                  height: 4,
+                  color: accent.withValues(alpha: .55),
+                ),
               ),
             SliderTheme(
               data: SliderTheme.of(context).copyWith(
                 trackHeight: 2,
-                thumbShape: const RoundSliderThumbShape(
-                  enabledThumbRadius: 6,
-                ),
+                thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
                 activeTrackColor: accent,
                 inactiveTrackColor: Colors.transparent,
                 thumbColor: accent,
@@ -590,10 +613,14 @@ class _PlayerPageState extends State<PlayerPage> {
             ),
             if (!audio)
               ListTile(
-                leading: const Icon(Icons.subtitles_off_outlined,
-                    color: Colors.white70),
-                title: const Text('Desligadas',
-                    style: TextStyle(color: Colors.white)),
+                leading: const Icon(
+                  Icons.subtitles_off_outlined,
+                  color: Colors.white70,
+                ),
+                title: const Text(
+                  'Desligadas',
+                  style: TextStyle(color: Colors.white),
+                ),
                 onTap: () {
                   _player.setSubtitleTrack(SubtitleTrack.no());
                   Navigator.of(context).pop();

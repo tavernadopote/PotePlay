@@ -34,6 +34,16 @@ class MediaItem {
     this.studios = const [],
     this.director,
     this.certification,
+    this.externalPosterUrl,
+    this.externalFanartUrl,
+    this.sourceType,
+    this.sourceId,
+    this.isLive = false,
+    this.liveScore,
+    this.homeCrest,
+    this.awayCrest,
+    this.homeColor,
+    this.awayColor,
   });
 
   final String title;
@@ -70,11 +80,45 @@ class MediaItem {
   /// Classificação indicativa bruta do Simkl (ex.: 'TV-MA', 'PG-13', '18').
   final String? certification;
 
+  /// Item vindo de catálogo de extensão (fora do Simkl): pôster/fanart
+  /// já são URLs completas e a fonte se pede pelo tipo/id da extensão.
+  final String? externalPosterUrl;
+  final String? externalFanartUrl;
+  final String? sourceType; // tipo Stremio: movie/series/tv/sports...
+  final String? sourceId;
+
+  /// Esporte ao vivo via extensão: placar e escudos só se ela entregar.
+  final bool isLive;
+  final String? liveScore;
+  final String? homeCrest;
+  final String? awayCrest;
+  final int? homeColor; // ARGB
+  final int? awayColor;
+
   /// Idade mínima aproximada da classificação, quando reconhecível.
   int? get certificationAge {
     final c = certification?.toUpperCase().trim();
     if (c == null || c.isEmpty) return null;
-    const map = {'L':0,'LIVRE':0,'G':0,'TV-Y':0,'TV-Y7':7,'TV-G':0,'PG':10,'TV-PG':10,'PG-13':13,'TV-14':14,'R':16,'TV-MA':18,'NC-17':18,'18':18,'16':16,'14':14,'12':12,'10':10};
+    const map = {
+      'L': 0,
+      'LIVRE': 0,
+      'G': 0,
+      'TV-Y': 0,
+      'TV-Y7': 7,
+      'TV-G': 0,
+      'PG': 10,
+      'TV-PG': 10,
+      'PG-13': 13,
+      'TV-14': 14,
+      'R': 16,
+      'TV-MA': 18,
+      'NC-17': 18,
+      '18': 18,
+      '16': 16,
+      '14': 14,
+      '12': 12,
+      '10': 10,
+    };
     if (map.containsKey(c)) return map[c];
     return int.tryParse(c.replaceAll(RegExp(r'[^0-9]'), ''));
   }
@@ -82,14 +126,18 @@ class MediaItem {
   /// Gêneros adultos óbvios (hentai/ecchi/erótico) p/ filtro de perfil.
   bool get looksAdult => genres.any((g) {
     final x = g.toLowerCase();
-    return x.contains('hentai') || x.contains('ecchi') ||
-        x.contains('erotic') || x.contains('adult');
+    return x.contains('hentai') ||
+        x.contains('ecchi') ||
+        x.contains('erotic') ||
+        x.contains('adult');
   });
 
   /// Backdrop do banner, pequeno (960px) por leveza.
-  String? get fanartUrl => fanartPath == null
-      ? null
-      : 'https://wsrv.nl/?url=simkl.in/fanart/${fanartPath}_medium.webp&w=960&q=75';
+  String? get fanartUrl =>
+      externalFanartUrl ??
+      (fanartPath == null
+          ? null
+          : 'https://wsrv.nl/?url=simkl.in/fanart/${fanartPath}_medium.webp&w=960&q=75');
 
   String? get imdbId => ids['imdb'];
   String? get tmdbId => ids['tmdb'];
@@ -107,9 +155,11 @@ class MediaItem {
   };
 
   /// Pôster pequeno de propósito: a TV alvo tem 1 GB de RAM.
-  String? get posterUrl => posterPath == null
-      ? null
-      : 'https://wsrv.nl/?url=simkl.in/posters/${posterPath}_m.webp&w=240&q=80';
+  String? get posterUrl =>
+      externalPosterUrl ??
+      (posterPath == null
+          ? null
+          : 'https://wsrv.nl/?url=simkl.in/posters/${posterPath}_m.webp&w=240&q=80');
 
   factory MediaItem.fromSimkl(Map<String, dynamic> j, {String? fallbackType}) {
     final ids = (j['ids'] as Map?)?.cast<String, dynamic>() ?? const {};
@@ -183,6 +233,16 @@ class MediaItem {
     certification: other.certification ?? certification,
     airDate: airDate ?? other.airDate,
     episodeLabel: episodeLabel ?? other.episodeLabel,
+    externalPosterUrl: externalPosterUrl ?? other.externalPosterUrl,
+    externalFanartUrl: externalFanartUrl ?? other.externalFanartUrl,
+    sourceType: sourceType ?? other.sourceType,
+    sourceId: sourceId ?? other.sourceId,
+    isLive: isLive || other.isLive,
+    liveScore: liveScore ?? other.liveScore,
+    homeCrest: homeCrest ?? other.homeCrest,
+    awayCrest: awayCrest ?? other.awayCrest,
+    homeColor: homeColor ?? other.homeColor,
+    awayColor: awayColor ?? other.awayColor,
   );
 
   /// Forma enxuta para cache local da Home (sem sinopse pesada).

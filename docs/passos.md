@@ -27,12 +27,18 @@ por último Android/APK.
 - [x] Fontes em streaming (sequencial padrão/simultânea), hierarquia
       de extensões, Loja via catálogo instalado, Configurar, atualizar
       sem duplicar
-- [ ] Repositórios instaláveis de extensões
-- [ ] Esportes ao vivo via extensão
+- [x] Repositórios instaláveis de extensões (lista por endereço,
+      catálogos de extensão opt-in por perfil na Home, só Simkl padrão)
+- [x] Esportes ao vivo via extensão (card horizontal, capa dividida,
+      escudos, placar e AO VIVO quando a extensão entrega)
 
 ## Fase 3 — Canais
-- [ ] Listas M3U/M3U8, Xtream, Stalker (do usuário)
-- [ ] Grade com EPG, numeração editável, favoritos, prévia ligável/desligável
+- [x] Aba Canais: listas M3U/M3U8 do usuário (URL, arquivo ou colar),
+      sem lista embutida
+- [x] Grade com logo/número/nome, busca, grupos, favoritos,
+      numeração editável, EPG XMLTV opcional (agora/a seguir),
+      prévia ligável/desligável (desligada padrão), tocar abre o player
+- [ ] Xtream, Stalker (do usuário)
 - [ ] Aba TV aberta (ponte pro app do sistema)
 
 ## Fase 4 — Android e distribuição

@@ -7,6 +7,7 @@ import 'package:media_kit/media_kit.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'auth.dart';
+import 'channels.dart';
 import 'extensions.dart';
 import 'player.dart';
 import 'profiles.dart';
@@ -35,6 +36,9 @@ final profileStore = ProfileStore();
 /// Extensões Stremio instaladas pelo usuário (global, sem loja).
 final addonStore = AddonStore();
 
+/// Listas de canais do usuário (M3U, sem lista embutida).
+final channelStore = ChannelStore();
+
 /// Navegador raiz (atalho Esc volta de qualquer tela).
 final navigatorKey = GlobalKey<NavigatorState>();
 
@@ -50,8 +54,7 @@ Future<void> openExternalUrl(String url) async {
   if (Platform.isLinux || Platform.isMacOS) {
     await Process.start(Platform.isLinux ? 'xdg-open' : 'open', [url]);
   } else {
-    await const MethodChannel('poteplay/auth')
-        .invokeMethod('openUrl', url);
+    await const MethodChannel('poteplay/auth').invokeMethod('openUrl', url);
   }
 }
 
@@ -108,6 +111,7 @@ Future<void> main() async {
   await appSettings.loadForProfile(profileStore.activeId);
   await simklAuth.loadForProfile(profileStore.activeId);
   await addonStore.load();
+  await channelStore.load();
   runApp(const PotePlayApp());
 }
 
@@ -189,6 +193,7 @@ class _ShellState extends State<Shell> {
     (Icons.search_outlined, Icons.search, 'Busca'),
     (Icons.explore_outlined, Icons.explore, 'Descobrir'),
     (Icons.bookmark_border, Icons.bookmark, 'Minha Lista'),
+    (Icons.live_tv_outlined, Icons.live_tv, 'Canais'),
     (Icons.settings_outlined, Icons.settings, 'Configurações'),
   ];
 
@@ -203,6 +208,11 @@ class _ShellState extends State<Shell> {
       const SearchPage(),
       const DiscoverPage(),
       const LibraryPage(),
+      ChannelsPage(
+        store: channelStore,
+        settings: appSettings,
+        openChannel: openChannelPlayer,
+      ),
       const SettingsPage(),
     ];
     final wide = switch (appSettings.layout) {
@@ -620,6 +630,9 @@ class _HomePageState extends State<HomePage> {
                   items: calendarAnime,
                   onTitleTap: () => widget._openCalendar(context),
                 ),
+                // Catálogos de extensão: opt-in por perfil, desligados
+                // por padrão — a Home nasce só Simkl.
+                const _ExtensionCatalogs(),
               ],
             );
           },
@@ -2331,13 +2344,90 @@ class _SettingsPageState extends State<SettingsPage> {
                   ),
                 ],
                 selected: {appSettings.sourceMode},
-                onSelectionChanged: (v) =>
-                    appSettings.setSourceMode(v.first),
+                onSelectionChanged: (v) => appSettings.setSourceMode(v.first),
+              ),
+              const SizedBox(height: 16),
+              const Text(
+                'Catálogos de extensão na tela inicial (deste perfil)',
+                style: TextStyle(fontWeight: FontWeight.w600),
+              ),
+              const Text(
+                'Desligados por padrão: a tela inicial nasce só com '
+                'o Simkl. Ligue só os carrosséis que você quiser — '
+                'vale só para este perfil.',
+              ),
+              ListenableBuilder(
+                listenable: addonStore,
+                builder: (context, _) {
+                  final rows = [
+                    for (final addon in addonStore.enabled)
+                      for (final catalog in addon.manifest.catalogs)
+                        (addon, catalog),
+                  ];
+                  if (rows.isEmpty) {
+                    return const Padding(
+                      padding: EdgeInsets.only(top: 8),
+                      child: Text('Nenhuma extensão ligada com catálogos.'),
+                    );
+                  }
+                  return Column(
+                    children: [
+                      for (final (addon, catalog) in rows)
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          dense: true,
+                          title: Text(
+                            '${addon.manifest.name} · '
+                            '${catalog.name ?? catalog.id}',
+                          ),
+                          subtitle: Text(
+                            isSportsCatalog(catalog)
+                                ? 'Esporte/ao vivo'
+                                : catalog.type,
+                            style: const TextStyle(fontSize: 11),
+                          ),
+                          value: appSettings.catalogOnHome(
+                            addon.manifest.id,
+                            catalog.type,
+                            catalog.id,
+                          ),
+                          onChanged: (v) => appSettings.setCatalogOnHome(
+                            addon.manifest.id,
+                            catalog.type,
+                            catalog.id,
+                            v,
+                          ),
+                        ),
+                    ],
+                  );
+                },
+              ),
+            ]),
+            _section(Icons.live_tv_outlined, 'Canais', [
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Prévia do canal'),
+                subtitle: const Text(
+                  'Mostra o canal tocando mudo no topo da grade. '
+                  'Desligada por padrão: o vídeo só carrega quando '
+                  'você abre o canal (TV fraca).',
+                ),
+                value: appSettings.channelPreview,
+                onChanged: appSettings.setChannelPreview,
+              ),
+              ListenableBuilder(
+                listenable: channelStore,
+                builder: (context, _) => Text(
+                  channelStore.playlists.isEmpty
+                      ? 'Nenhuma lista M3U ainda — adicione na aba Canais.'
+                      : '${channelStore.playlists.length} lista(s), '
+                            '${channelStore.allChannels.length} canais.',
+                ),
               ),
             ]),
             _section(Icons.info_outlined, 'Sobre', [
               const Text(
-                'PotePlay 0.0.12 (beta) — da Taverna do Pote. Catálogo pelo Simkl, '
+                'PotePlay 0.0.13 (beta) — da Taverna do Pote. Catálogo pelo Simkl, '
                 'player libmpv. Feito para ser leve: '
                 'pôsteres pequenos, cache limitado e blur opcional, '
                 'pensando numa TV com 1 GB de RAM.',
@@ -2597,8 +2687,12 @@ class _DetailPageState extends State<DetailPage> {
           _snack('Só fontes P2P por ora — torrent entra numa etapa própria.');
           await showSourcesSheet(context, _item, episode ?? _targetEpisode);
         } else {
-          await openPlayer(context, _item, http.first,
-              episode ?? _targetEpisode);
+          await openPlayer(
+            context,
+            _item,
+            http.first,
+            episode ?? _targetEpisode,
+          );
         }
       }
     } finally {
@@ -3204,13 +3298,92 @@ class ExtensionsPage extends StatefulWidget {
 
 class _ExtensionsPageState extends State<ExtensionsPage> {
   final _controller = TextEditingController();
+  final _repoController = TextEditingController();
   bool _busy = false;
+  bool _repoBusy = false;
   String? _error;
 
   @override
   void dispose() {
     _controller.dispose();
+    _repoController.dispose();
     super.dispose();
+  }
+
+  Future<void> _addRepository() async {
+    final url = _repoController.text.trim();
+    if (url.isEmpty) return;
+    setState(() {
+      _repoBusy = true;
+      _error = null;
+    });
+    try {
+      final repo = await addonStore.addRepository(url);
+      _repoController.clear();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Repositório ${repo.name}: ${repo.addons.length} extensões.',
+            ),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) setState(() => _error = e.toString());
+    } finally {
+      if (mounted) setState(() => _repoBusy = false);
+    }
+  }
+
+  Future<void> _installFromRepo(RepositoryAddon entry) async {
+    try {
+      final prepared = await addonStore.prepareInstall(entry.manifestUrl);
+      if (!mounted) return;
+      if (prepared.existing != null) {
+        final update = await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('Extensão já instalada'),
+            content: Text(
+              '${prepared.manifest.name} já está instalada. '
+              'Atualizar mantendo posição e configurações?',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(false),
+                child: const Text('Cancelar'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.of(context).pop(true),
+                child: const Text('Atualizar'),
+              ),
+            ],
+          ),
+        );
+        if (update != true) return;
+      }
+      final result = await addonStore.installPrepared(
+        prepared.url,
+        prepared.manifest,
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              result.updated
+                  ? '${result.addon.manifest.name} atualizada.'
+                  : '${result.addon.manifest.name} instalada.',
+            ),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.toString())));
+      }
+    }
   }
 
   Future<void> _install() async {
@@ -3323,7 +3496,9 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
                 style: const TextStyle(color: Colors.redAccent, fontSize: 12),
               ),
             ],
-            if (addonStore.addons.any((a) => a.manifest.catalogs.isNotEmpty)) ...[
+            if (addonStore.addons.any(
+              (a) => a.manifest.catalogs.isNotEmpty,
+            )) ...[
               const SizedBox(height: 16),
               Align(
                 alignment: Alignment.centerLeft,
@@ -3342,6 +3517,107 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
                 style: TextStyle(fontSize: 11, color: Colors.white54),
               ),
             ],
+            const SizedBox(height: 24),
+            const Text(
+              'Repositórios de extensões',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 4),
+            const Text(
+              'Um repositório é uma lista de extensões num endereço '
+              'que você adiciona. O PotePlay não embute nenhum.',
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _repoController,
+                    keyboardType: TextInputType.url,
+                    onSubmitted: (_) => _addRepository(),
+                    decoration: const InputDecoration(
+                      labelText: 'Endereço do repositório',
+                      hintText: 'https://…/repositorio.json',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                FilledButton.icon(
+                  onPressed: _repoBusy ? null : _addRepository,
+                  icon: _repoBusy
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.add, size: 18),
+                  label: const Text('Adicionar'),
+                ),
+              ],
+            ),
+            for (final repo in addonStore.repositories)
+              Card(
+                margin: const EdgeInsets.only(top: 10),
+                child: ExpansionTile(
+                  title: Text(repo.name),
+                  subtitle: Text(
+                    '${repo.addons.length} extensões · ${repo.url}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 11),
+                  ),
+                  children: [
+                    for (final entry in repo.addons)
+                      ListTile(
+                        dense: true,
+                        leading: entry.logo == null
+                            ? const Icon(Icons.extension_outlined, size: 20)
+                            : ClipRRect(
+                                borderRadius: BorderRadius.circular(6),
+                                child: Image.network(
+                                  entry.logo!,
+                                  width: 32,
+                                  height: 32,
+                                  cacheWidth: 64,
+                                  errorBuilder: (_, _, _) => const Icon(
+                                    Icons.extension_outlined,
+                                    size: 20,
+                                  ),
+                                ),
+                              ),
+                        title: Text(entry.name),
+                        subtitle: entry.description == null
+                            ? null
+                            : Text(
+                                entry.description!,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 11),
+                              ),
+                        trailing: FilledButton.tonal(
+                          onPressed: () => _installFromRepo(entry),
+                          child: Text(
+                            addonStore.addons.any(
+                                  (a) => a.manifestUrl == entry.manifestUrl,
+                                )
+                                ? 'Atualizar'
+                                : 'Instalar',
+                          ),
+                        ),
+                      ),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton.icon(
+                        onPressed: () => addonStore.removeRepository(repo),
+                        icon: const Icon(Icons.delete_outline, size: 16),
+                        label: const Text('Remover repositório'),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             const SizedBox(height: 20),
             if (addonStore.addons.isEmpty)
               const Card(
@@ -3469,7 +3745,6 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
   }
 }
 
-
 /// Loja: lista os addons dos catálogos das extensões de loja que o
 /// usuário instalou. O PotePlay não tem loja embutida — sem uma
 /// extensão de catálogo instalada, esta tela nem aparece.
@@ -3579,9 +3854,8 @@ class _AddonStorePageState extends State<AddonStorePage> {
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(e.toString())));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.toString())));
       }
     } finally {
       if (mounted) setState(() => _busy.remove(url));
@@ -3704,11 +3978,7 @@ class _SourcesSheetState extends State<_SourcesSheet> {
   /// a busca traz mais — nunca espera terminar pra mostrar.
   void _load() {
     _sub = addonStore
-        .fetchSourcesStream(
-          widget.item,
-          widget.episode,
-          appSettings.sourceMode,
-        )
+        .fetchSourcesStream(widget.item, widget.episode, appSettings.sourceMode)
         .listen(
           (batch) {
             if (!mounted) return;
@@ -4373,4 +4643,295 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
       ),
     );
   }
+}
+
+/// Carrosséis de catálogo de extensão ligados neste perfil
+/// (Configurações → Extensões). Esporte vira card horizontal com
+/// capa dividida, escudos, placar (se a extensão mandar) e AO VIVO.
+class _ExtensionCatalogs extends StatefulWidget {
+  const _ExtensionCatalogs();
+  @override
+  State<_ExtensionCatalogs> createState() => _ExtensionCatalogsState();
+}
+
+class _ExtensionCatalogsState extends State<_ExtensionCatalogs> {
+  late Future<List<({String title, bool sports, List<MediaItem> items})>>
+  _future = _load();
+
+  @override
+  void initState() {
+    super.initState();
+    appSettings.addListener(_reload);
+    addonStore.addListener(_reload);
+  }
+
+  @override
+  void dispose() {
+    appSettings.removeListener(_reload);
+    addonStore.removeListener(_reload);
+    super.dispose();
+  }
+
+  void _reload() {
+    if (mounted) setState(() => _future = _load());
+  }
+
+  Future<List<({String title, bool sports, List<MediaItem> items})>>
+  _load() async {
+    final rows = <({String title, bool sports, List<MediaItem> items})>[];
+    for (final addon in addonStore.enabled) {
+      for (final catalog in addon.manifest.catalogs) {
+        if (!appSettings.catalogOnHome(
+          addon.manifest.id,
+          catalog.type,
+          catalog.id,
+        )) {
+          continue;
+        }
+        try {
+          final metas = await addonStore.client.catalog(
+            addon,
+            catalog.type,
+            catalog.id,
+          );
+          final sports = isSportsCatalog(catalog);
+          final items = metas
+              .map((m) => mediaItemFromMeta(m, sports: sports))
+              .where((i) => i.title.isNotEmpty)
+              .take(30)
+              .toList();
+          if (items.isNotEmpty) {
+            rows.add((
+              title: '${addon.manifest.name} · ${catalog.name ?? catalog.id}',
+              sports: sports,
+              items: items,
+            ));
+          }
+        } catch (_) {
+          // Catálogo fora do ar não derruba a Home.
+        }
+      }
+    }
+    return rows;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (appSettings.homeCatalogs.isEmpty) return const SizedBox.shrink();
+    return FutureBuilder<
+      List<({String title, bool sports, List<MediaItem> items})>
+    >(
+      future: _future,
+      builder: (context, snap) {
+        final rows = snap.data ?? const [];
+        return Column(
+          children: [
+            for (final row in rows)
+              if (row.sports)
+                _SportsCarousel(title: row.title, items: row.items)
+              else
+                _Carousel(title: row.title, items: row.items),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _SportsCarousel extends StatelessWidget {
+  const _SportsCarousel({required this.title, required this.items});
+  final String title;
+  final List<MediaItem> items;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 18, 12, 8),
+          child: Text(
+            title,
+            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+          ),
+        ),
+        SizedBox(
+          height: 168,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            itemCount: items.length,
+            separatorBuilder: (_, _) => const SizedBox(width: 12),
+            itemBuilder: (context, i) => _SportsCard(item: items[i]),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Card de esporte: capa horizontal dividida na diagonal nas cores
+/// dos times (quando a extensão entrega), escudos nas pontas,
+/// placar no centro e selo AO VIVO. Sem dados, capa e título só.
+class _SportsCard extends StatelessWidget {
+  const _SportsCard({required this.item});
+  final MediaItem item;
+
+  @override
+  Widget build(BuildContext context) {
+    final cover = item.fanartUrl ?? item.posterUrl;
+    return SizedBox(
+      width: 260,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: () =>
+            Navigator.of(context)
+                .push(fadeSlideRoute(builder: (_) => DetailPage(item: item))),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(12),
+              child: SizedBox(
+                height: 118,
+                width: double.infinity,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    if (item.homeColor != null || item.awayColor != null)
+                      CustomPaint(
+                        painter: _DiagonalPainter(
+                          Color(item.homeColor ?? 0xFF1B5E20),
+                          Color(item.awayColor ?? 0xFF263238),
+                        ),
+                      )
+                    else if (cover != null)
+                      Image.network(
+                        cover,
+                        fit: BoxFit.cover,
+                        cacheWidth: 520,
+                        errorBuilder: (_, _, _) =>
+                            const ColoredBox(color: Color(0xFF161616)),
+                      )
+                    else
+                      const ColoredBox(color: Color(0xFF161616)),
+                    if (cover != null &&
+                        (item.homeColor != null || item.awayColor != null))
+                      Opacity(
+                        opacity: 0.35,
+                        child: Image.network(
+                          cover,
+                          fit: BoxFit.cover,
+                          cacheWidth: 520,
+                          errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                        ),
+                      ),
+                    if (item.homeCrest != null)
+                      Positioned(
+                        left: 12,
+                        top: 34,
+                        child: _crest(item.homeCrest!),
+                      ),
+                    if (item.awayCrest != null)
+                      Positioned(
+                        right: 12,
+                        top: 34,
+                        child: _crest(item.awayCrest!),
+                      ),
+                    if (item.liveScore != null)
+                      Center(
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: Colors.black54,
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 4,
+                            ),
+                            child: Text(
+                              item.liveScore!,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 20,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    if (item.isLive)
+                      Positioned(
+                        left: 8,
+                        top: 8,
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: Colors.red.shade700,
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          child: const Padding(
+                            padding: EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 2,
+                            ),
+                            child: Text(
+                              'AO VIVO',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 10,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              item.title,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.bodyMedium,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _crest(String url) => Image.network(
+    url,
+    width: 48,
+    height: 48,
+    cacheWidth: 96,
+    errorBuilder: (_, _, _) => const SizedBox.shrink(),
+  );
+}
+
+class _DiagonalPainter extends CustomPainter {
+  const _DiagonalPainter(this.left, this.right);
+  final Color left;
+  final Color right;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()..color = left;
+    canvas.drawRect(Offset.zero & size, paint);
+    paint.color = right;
+    final path = Path()
+      ..moveTo(size.width * 0.62, 0)
+      ..lineTo(size.width, 0)
+      ..lineTo(size.width, size.height)
+      ..lineTo(size.width * 0.38, size.height)
+      ..close();
+    canvas.drawPath(path, paint);
+  }
+
+  @override
+  bool shouldRepaint(_DiagonalPainter old) =>
+      old.left != left || old.right != right;
 }
