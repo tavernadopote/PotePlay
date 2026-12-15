@@ -1,7 +1,9 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'auth.dart';
+import 'extensions.dart';
 import 'profiles.dart';
 import 'settings.dart';
 import 'simkl.dart';
@@ -25,6 +27,48 @@ final simklAuth = SimklAuth();
 /// Perfis de família locais.
 final profileStore = ProfileStore();
 
+/// Extensões Stremio instaladas pelo usuário (global, sem loja).
+final addonStore = AddonStore();
+
+/// Navegador raiz (atalho Esc volta de qualquer tela).
+final navigatorKey = GlobalKey<NavigatorState>();
+
+/// Pedido de troca de aba vindo de atalho (Ctrl+K ou /).
+final shellTabNotifier = ValueNotifier<int>(0);
+
+/// Pedido de foco no campo de busca.
+final searchFocusTick = ValueNotifier<int>(0);
+
+void goToSearch() {
+  shellTabNotifier.value = 1;
+  searchFocusTick.value++;
+}
+
+/// Transição suave padrão: desliza e esmaece.
+PageRoute<T> fadeSlideRoute<T>({required WidgetBuilder builder}) {
+  return PageRouteBuilder<T>(
+    transitionDuration: const Duration(milliseconds: 260),
+    reverseTransitionDuration: const Duration(milliseconds: 200),
+    pageBuilder: (context, animation, secondary) => builder(context),
+    transitionsBuilder: (context, animation, secondary, child) {
+      final curved = CurvedAnimation(
+        parent: animation,
+        curve: Curves.easeOutCubic,
+      );
+      return FadeTransition(
+        opacity: curved,
+        child: SlideTransition(
+          position: Tween<Offset>(
+            begin: const Offset(0.04, 0),
+            end: Offset.zero,
+          ).animate(curved),
+          child: child,
+        ),
+      );
+    },
+  );
+}
+
 /// Troca o perfil ativo: tema/layout e login Simkl passam a ser os dele.
 Future<void> switchProfile(String id) async {
   await profileStore.setActive(id);
@@ -46,6 +90,7 @@ Future<void> main() async {
   await profileStore.load();
   await appSettings.loadForProfile(profileStore.activeId);
   await simklAuth.loadForProfile(profileStore.activeId);
+  await addonStore.load();
   runApp(const PotePlayApp());
 }
 
@@ -59,6 +104,7 @@ class PotePlayApp extends StatelessWidget {
     return ListenableBuilder(
       listenable: appSettings,
       builder: (context, _) => MaterialApp(
+        navigatorKey: navigatorKey,
         title: 'PotePlay',
         debugShowCheckedModeBanner: false,
         theme: appSettings.theme(Brightness.light),
@@ -70,7 +116,19 @@ class PotePlayApp extends StatelessWidget {
             data: mq.copyWith(
               textScaler: TextScaler.linear(appSettings.uiScale),
             ),
-            child: child!,
+            child: CallbackShortcuts(
+              bindings: {
+                // Atalhos de PC: / ou Ctrl+K busca, Esc volta.
+                const SingleActivator(LogicalKeyboardKey.slash): goToSearch,
+                const SingleActivator(LogicalKeyboardKey.keyK, control: true):
+                    goToSearch,
+                const SingleActivator(LogicalKeyboardKey.escape): () {
+                  final nav = navigatorKey.currentState;
+                  if (nav != null && nav.canPop()) nav.pop();
+                },
+              },
+              child: Focus(autofocus: true, child: child!),
+            ),
           );
         },
         home: const Shell(),
@@ -87,6 +145,28 @@ class Shell extends StatefulWidget {
 
 class _ShellState extends State<Shell> {
   int _index = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    shellTabNotifier.addListener(_onTabRequest);
+  }
+
+  @override
+  void dispose() {
+    shellTabNotifier.removeListener(_onTabRequest);
+    super.dispose();
+  }
+
+  void _onTabRequest() {
+    if (mounted) setState(() => _index = shellTabNotifier.value);
+  }
+
+  void _select(int i) {
+    shellTabNotifier.value = i;
+    setState(() => _index = i);
+  }
+
   static const _destinations = [
     (Icons.home_outlined, Icons.home, 'Início'),
     (Icons.search_outlined, Icons.search, 'Busca'),
@@ -102,7 +182,7 @@ class _ShellState extends State<Shell> {
   @override
   Widget build(BuildContext context) {
     final pages = [
-      HomePage(onSearch: () => setState(() => _index = 1)),
+      HomePage(onSearch: goToSearch),
       const SearchPage(),
       const DiscoverPage(),
       const LibraryPage(),
@@ -113,14 +193,22 @@ class _ShellState extends State<Shell> {
       LayoutMode.phone => false,
       LayoutMode.auto => MediaQuery.sizeOf(context).width >= 720,
     };
-    final body = IndexedStack(index: _index, children: pages);
+    final body = AnimatedSwitcher(
+      duration: const Duration(milliseconds: 220),
+      switchInCurve: Curves.easeOut,
+      child: IndexedStack(
+        key: ValueKey(_index),
+        index: _index,
+        children: pages,
+      ),
+    );
     if (!wide) {
       return Scaffold(
         body: SafeArea(child: body),
         bottomNavigationBar: _maybeGlass(
           NavigationBar(
             selectedIndex: _index,
-            onDestinationSelected: (i) => setState(() => _index = i),
+            onDestinationSelected: _select,
             destinations: [
               for (final d in _destinations)
                 NavigationDestination(
@@ -158,9 +246,7 @@ class _ShellState extends State<Shell> {
                         style: const TextStyle(fontSize: 22),
                       ),
                       onPressed: () => Navigator.of(context).push(
-                        MaterialPageRoute(
-                          builder: (_) => const ProfilesPage(),
-                        ),
+                        fadeSlideRoute(builder: (_) => const ProfilesPage()),
                       ),
                     ),
                   ),
@@ -174,7 +260,7 @@ class _ShellState extends State<Shell> {
                       color: _index == i
                           ? Theme.of(context).colorScheme.primary
                           : null,
-                      onPressed: () => setState(() => _index = i),
+                      onPressed: () => _select(i),
                     ),
                 ],
               ),
@@ -269,76 +355,103 @@ Future<void> loginSimkl(BuildContext context) async {
   }
 }
 
-class PosterCard extends StatelessWidget {
+class PosterCard extends StatefulWidget {
   const PosterCard({super.key, required this.item});
   final MediaItem item;
+  @override
+  State<PosterCard> createState() => _PosterCardState();
+}
+
+class _PosterCardState extends State<PosterCard> {
+  bool _focused = false;
 
   @override
   Widget build(BuildContext context) {
+    final item = widget.item;
     final url = item.posterUrl;
-    return InkWell(
-      borderRadius: BorderRadius.circular(10),
-      hoverColor: Theme.of(context).colorScheme.primary.withValues(alpha: 0.12),
-      focusColor: Theme.of(context).colorScheme.primary.withValues(alpha: 0.22),
-      onTap: () =>
-          Navigator.of(context)
-              .push(MaterialPageRoute(builder: (_) => DetailPage(item: item))),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Expanded(
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(10),
-              child: Container(
-                width: double.infinity,
-                color: const Color(0xFF161616),
-                child: url == null
-                    ? Center(
-                        child: Text(
-                          item.title
-                              .replaceFirst('Exemplo: ', '')
-                              .characters
-                              .first,
-                          style: TextStyle(
-                            fontSize: 40,
-                            color: Theme.of(context).colorScheme.primary,
-                          ),
-                        ),
-                      )
-                    : Image.network(
-                        url,
-                        fit: BoxFit.cover,
-                        cacheWidth: 240,
-                        errorBuilder: (_, _, _) => const Center(
-                          child: Icon(Icons.image_not_supported_outlined),
-                        ),
-                      ),
-              ),
+    final primary = Theme.of(context).colorScheme.primary;
+    return Semantics(
+      button: true,
+      label:
+          '${item.title}, ${item.typeLabel}'
+          '${item.year != null ? ', ${item.year}' : ''}',
+      child: InkWell(
+        borderRadius: BorderRadius.circular(10),
+        hoverColor: primary.withValues(alpha: 0.12),
+        focusColor: primary.withValues(alpha: 0.22),
+        onFocusChange: (f) => setState(() => _focused = f),
+        onTap: () =>
+            Navigator.of(context)
+                .push(fadeSlideRoute(builder: (_) => DetailPage(item: item))),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 150),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: _focused ? primary : Colors.transparent,
+              width: 2,
             ),
           ),
-          const SizedBox(height: 6),
-          Text(
-            item.title,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: Theme.of(context).textTheme.bodyMedium,
+          padding: const EdgeInsets.all(2),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(10),
+                  child: Container(
+                    width: double.infinity,
+                    color: const Color(0xFF161616),
+                    child: url == null
+                        ? Center(
+                            child: Text(
+                              item.title
+                                  .replaceFirst('Exemplo: ', '')
+                                  .characters
+                                  .first,
+                              style: TextStyle(
+                                fontSize: 40,
+                                color: Theme.of(context).colorScheme.primary,
+                              ),
+                            ),
+                          )
+                        : Image.network(
+                            url,
+                            fit: BoxFit.cover,
+                            cacheWidth: 240,
+                            errorBuilder: (_, _, _) => const Center(
+                              child: Icon(Icons.image_not_supported_outlined),
+                            ),
+                          ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                item.title,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.bodyMedium,
+              ),
+              Text(
+                [
+                  if (item.airDate != null)
+                    '${item.airDate!.day.toString().padLeft(2, '0')}/${item.airDate!.month.toString().padLeft(2, '0')} ${item.airDate!.hour.toString().padLeft(2, '0')}:${item.airDate!.minute.toString().padLeft(2, '0')}',
+                  if (item.episodeLabel != null) item.episodeLabel!,
+                  if (item.airDate == null && item.year != null) '${item.year}',
+                  if (item.airDate == null) item.typeLabel,
+                  if (item.rating != null)
+                    '★ ${item.rating!.toStringAsFixed(1)}',
+                  if (item.isSample) 'exemplo',
+                ].join(' · '),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.labelSmall
+                    ?.copyWith(color: Colors.white60),
+              ),
+            ],
           ),
-          Text(
-            [
-              if (item.airDate != null)
-                '${item.airDate!.day.toString().padLeft(2, '0')}/${item.airDate!.month.toString().padLeft(2, '0')} ${item.airDate!.hour.toString().padLeft(2, '0')}:${item.airDate!.minute.toString().padLeft(2, '0')}',
-              if (item.episodeLabel != null) item.episodeLabel!,
-              if (item.airDate == null && item.year != null) '${item.year}',
-              if (item.airDate == null) item.typeLabel,
-              if (item.rating != null) '★ ${item.rating!.toStringAsFixed(1)}',
-              if (item.isSample) 'exemplo',
-            ].join(' · '),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: Theme.of(context).textTheme.labelSmall
-                ?.copyWith(color: Colors.white60),
-          ),
-        ],
+        ),
       ),
     );
   }
@@ -377,7 +490,7 @@ class HomePage extends StatefulWidget {
 
   void _openCalendar(BuildContext context) =>
       Navigator.of(context)
-          .push(MaterialPageRoute(builder: (_) => const CalendarPage()));
+          .push(fadeSlideRoute(builder: (_) => const CalendarPage()));
   @override
   State<HomePage> createState() => _HomePageState();
 }
@@ -429,9 +542,8 @@ class _HomePageState extends State<HomePage> {
                 profileStore.active.emoji,
                 style: const TextStyle(fontSize: 20),
               ),
-              onPressed: () => Navigator.of(context).push(
-                MaterialPageRoute(builder: (_) => const ProfilesPage()),
-              ),
+              onPressed: () => Navigator.of(context)
+                  .push(fadeSlideRoute(builder: (_) => const ProfilesPage())),
             ),
           ),
         ],
@@ -484,10 +596,7 @@ class _HomePageState extends State<HomePage> {
                     items: history,
                   ),
                 _Carousel(title: 'Em alta · Anime', items: trendingAnime),
-                _Carousel(
-                  title: 'Em alta · Filmes',
-                  items: trendingMovies,
-                ),
+                _Carousel(title: 'Em alta · Filmes', items: trendingMovies),
                 _Carousel(title: 'Em alta · Séries', items: trendingTv),
                 _Carousel(
                   title: 'Calendário · Anime da semana',
@@ -603,15 +712,15 @@ class _Banner extends StatelessWidget {
                   runSpacing: 8,
                   children: [
                     FilledButton.icon(
-                      onPressed: null,
+                      onPressed: () => Navigator.of(context).push(
+                        fadeSlideRoute(builder: (_) => DetailPage(item: item)),
+                      ),
                       icon: const Icon(Icons.play_arrow, size: 18),
-                      label: const Text('Assistir (em breve)'),
+                      label: const Text('Assistir'),
                     ),
                     OutlinedButton(
                       onPressed: () => Navigator.of(context).push(
-                        MaterialPageRoute(
-                          builder: (_) => DetailPage(item: item),
-                        ),
+                        fadeSlideRoute(builder: (_) => DetailPage(item: item)),
                       ),
                       child: const Text('Detalhes'),
                     ),
@@ -751,13 +860,28 @@ class _SearchPageState extends State<SearchPage> {
     text: widget.initialQuery ?? '',
   );
   String _type = 'all';
+  final _focusNode = FocusNode();
 
   @override
   void initState() {
     super.initState();
+    searchFocusTick.addListener(_onFocusRequest);
     if ((widget.initialQuery ?? '').isNotEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _search());
     }
+  }
+
+  @override
+  void dispose() {
+    searchFocusTick.removeListener(_onFocusRequest);
+    _focusNode.dispose();
+    super.dispose();
+  }
+
+  void _onFocusRequest() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _focusNode.requestFocus();
+    });
   }
 
   List<MediaItem> _items = const [];
@@ -808,6 +932,7 @@ class _SearchPageState extends State<SearchPage> {
             padding: const EdgeInsets.all(12),
             child: TextField(
               controller: _controller,
+              focusNode: _focusNode,
               textInputAction: TextInputAction.search,
               onSubmitted: (_) => _search(),
               decoration: InputDecoration(
@@ -1514,7 +1639,7 @@ class _CalendarPageState extends State<CalendarPage> {
     return InkWell(
       onTap: () =>
           Navigator.of(context)
-              .push(MaterialPageRoute(builder: (_) => DetailPage(item: item))),
+              .push(fadeSlideRoute(builder: (_) => DetailPage(item: item))),
       borderRadius: BorderRadius.circular(6),
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 3),
@@ -1877,9 +2002,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   subtitle: Text(profileStore.active.ageLabel),
                   trailing: FilledButton.tonal(
                     onPressed: () => Navigator.of(context).push(
-                      MaterialPageRoute(
-                        builder: (_) => const ProfilesPage(),
-                      ),
+                      fadeSlideRoute(builder: (_) => const ProfilesPage()),
                     ),
                     child: const Text('Trocar / gerenciar'),
                   ),
@@ -2146,10 +2269,34 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
               ),
             ]),
+            _section(Icons.extension_outlined, 'Extensões', [
+              ListenableBuilder(
+                listenable: addonStore,
+                builder: (context, _) => ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(
+                    addonStore.addons.isEmpty
+                        ? 'Nenhuma extensão instalada'
+                        : '${addonStore.addons.length} extensão(ões), '
+                              '${addonStore.enabled.length} ligada(s)',
+                  ),
+                  subtitle: const Text(
+                    'Fontes de vídeo vêm das extensões que você '
+                    'instalar pelo endereço. Sem loja, sem embutidas.',
+                  ),
+                  trailing: FilledButton.tonal(
+                    onPressed: () => Navigator.of(context).push(
+                      fadeSlideRoute(builder: (_) => const ExtensionsPage()),
+                    ),
+                    child: const Text('Gerenciar'),
+                  ),
+                ),
+              ),
+            ]),
             _section(Icons.info_outlined, 'Sobre', [
               const Text(
-                'PotePlay 0.0.9 (beta) — da Taverna do Pote. Catálogo pelo Simkl; '
-                'extensões e player vêm depois. Feito para ser leve: '
+                'PotePlay 0.0.10 (beta) — da Taverna do Pote. Catálogo pelo Simkl; '
+                'player vem depois. Feito para ser leve: '
                 'pôsteres pequenos, cache limitado e blur opcional, '
                 'pensando numa TV com 1 GB de RAM.',
               ),
@@ -2369,8 +2516,45 @@ class _DetailPageState extends State<DetailPage> {
     }
   }
 
-  void _searchFor(String term) => Navigator.of(context)
-      .push(MaterialPageRoute(builder: (_) => SearchPage(initialQuery: term)));
+  void _searchFor(String term) =>
+      Navigator.of(context)
+          .push(fadeSlideRoute(builder: (_) => SearchPage(initialQuery: term)));
+
+  bool _busyPlay = false;
+
+  /// Episódio alvo dos botões do topo: próximo não assistido que já
+  /// saiu; sem histórico, o primeiro.
+  EpisodeItem? get _targetEpisode {
+    if (!_isSeries || _episodes.isEmpty) return null;
+    for (final ep in _episodes) {
+      if (ep.aired && !ep.isSpecial && !_watched.contains(ep.key)) return ep;
+    }
+    return _episodes.first;
+  }
+
+  /// Assistir: automático — primeira fonte que responder.
+  Future<void> _play([EpisodeItem? episode]) async {
+    if (addonStore.enabled.isEmpty) {
+      await showSourcesSheet(context, _item, episode ?? _targetEpisode);
+      return;
+    }
+    setState(() => _busyPlay = true);
+    try {
+      final result = await addonStore.fetchSources(
+        _item,
+        episode ?? _targetEpisode,
+      );
+      if (!mounted) return;
+      if (result.sources.isEmpty) {
+        _snack('Nenhuma fonte encontrada nas extensões instaladas.');
+        await showSourcesSheet(context, _item, episode ?? _targetEpisode);
+      } else {
+        await showSourceData(context, result.sources.first);
+      }
+    } finally {
+      if (mounted) setState(() => _busyPlay = false);
+    }
+  }
 
   String get _statusLabel => switch (_item.status) {
     'ended' => 'Finalizado',
@@ -2579,7 +2763,7 @@ class _DetailPageState extends State<DetailPage> {
                     label: Text(g, style: const TextStyle(fontSize: 12)),
                     visualDensity: VisualDensity.compact,
                     onPressed: () => Navigator.of(context).push(
-                      MaterialPageRoute(
+                      fadeSlideRoute(
                         builder: (_) => SearchPage(initialQuery: g),
                       ),
                     ),
@@ -2592,15 +2776,30 @@ class _DetailPageState extends State<DetailPage> {
             spacing: 8,
             runSpacing: 8,
             children: [
-              FilledButton.icon(
-                onPressed: null,
-                icon: const Icon(Icons.play_arrow, size: 18),
-                label: const Text('Assistir (em breve)'),
+              Semantics(
+                button: true,
+                label: 'Assistir ${_item.title}',
+                child: FilledButton.icon(
+                  onPressed: _busyPlay ? null : () => _play(),
+                  icon: _busyPlay
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.play_arrow, size: 18),
+                  label: Text(_busyPlay ? 'Procurando…' : 'Assistir'),
+                ),
               ),
-              FilledButton.tonalIcon(
-                onPressed: null,
-                icon: const Icon(Icons.list, size: 18),
-                label: const Text('Fontes (em breve)'),
+              Semantics(
+                button: true,
+                label: 'Ver fontes de ${_item.title}',
+                child: FilledButton.tonalIcon(
+                  onPressed: () =>
+                      showSourcesSheet(context, _item, _targetEpisode),
+                  icon: const Icon(Icons.list, size: 18),
+                  label: const Text('Fontes'),
+                ),
               ),
               PopupMenuButton<String>(
                 enabled: !_busyList,
@@ -2842,93 +3041,546 @@ class _DetailPageState extends State<DetailPage> {
     final busy = _busyEps.contains(ep.key);
     final date = ep.date;
     final primary = Theme.of(context).colorScheme.primary;
-    return SizedBox(
-      width: cardW,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Stack(
+    return Semantics(
+      button: true,
+      label: 'Episódio ${ep.number}, ver fontes',
+      child: InkWell(
+        borderRadius: BorderRadius.circular(10),
+        focusColor: primary.withValues(alpha: 0.22),
+        onTap: ep.aired ? () => showSourcesSheet(context, _item, ep) : null,
+        child: SizedBox(
+          width: cardW,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              ClipRRect(
-                borderRadius: BorderRadius.circular(10),
-                child: Container(
-                  width: cardW,
-                  height: cardW * 9 / 16,
-                  color: const Color(0xFF161616),
-                  child: ep.imgUrl == null
-                      ? Center(
-                          child: Text(
-                            '${ep.number}',
-                            style: TextStyle(color: primary, fontSize: 28),
-                          ),
-                        )
-                      : Image.network(
-                          ep.imgUrl!,
-                          fit: BoxFit.cover,
-                          cacheWidth: 420,
-                          errorBuilder: (_, _, _) =>
-                              Center(child: Text('${ep.number}')),
-                        ),
+              Stack(
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(10),
+                    child: Container(
+                      width: cardW,
+                      height: cardW * 9 / 16,
+                      color: const Color(0xFF161616),
+                      child: ep.imgUrl == null
+                          ? Center(
+                              child: Text(
+                                '${ep.number}',
+                                style: TextStyle(color: primary, fontSize: 28),
+                              ),
+                            )
+                          : Image.network(
+                              ep.imgUrl!,
+                              fit: BoxFit.cover,
+                              cacheWidth: 420,
+                              errorBuilder: (_, _, _) =>
+                                  Center(child: Text('${ep.number}')),
+                            ),
+                    ),
+                  ),
+                  Positioned(
+                    right: 6,
+                    bottom: 6,
+                    child: Material(
+                      color: Colors.black54,
+                      shape: const CircleBorder(),
+                      child: busy
+                          ? const Padding(
+                              padding: EdgeInsets.all(8),
+                              child: SizedBox(
+                                width: 20,
+                                height: 20,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              ),
+                            )
+                          : IconButton(
+                              visualDensity: VisualDensity.compact,
+                              tooltip: watched
+                                  ? 'Desmarcar assistido'
+                                  : 'Marcar assistido',
+                              icon: Icon(
+                                watched
+                                    ? Icons.check_circle
+                                    : Icons.check_circle_outline,
+                                color: watched ? primary : Colors.white70,
+                              ),
+                              onPressed: ep.aired
+                                  ? () => _toggleEpisode(ep)
+                                  : null,
+                            ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Text(
+                '${ep.number}. ${ep.title ?? 'Episódio ${ep.number}'}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: watched ? Colors.white54 : null,
                 ),
               ),
-              Positioned(
-                right: 6,
-                bottom: 6,
-                child: Material(
-                  color: Colors.black54,
-                  shape: const CircleBorder(),
-                  child: busy
-                      ? const Padding(
-                          padding: EdgeInsets.all(8),
-                          child: SizedBox(
-                            width: 20,
-                            height: 20,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          ),
-                        )
-                      : IconButton(
-                          visualDensity: VisualDensity.compact,
-                          tooltip: watched
-                              ? 'Desmarcar assistido'
-                              : 'Marcar assistido',
-                          icon: Icon(
-                            watched
-                                ? Icons.check_circle
-                                : Icons.check_circle_outline,
-                            color: watched ? primary : Colors.white70,
-                          ),
-                          onPressed: ep.aired ? () => _toggleEpisode(ep) : null,
-                        ),
-                ),
+              Text(
+                [
+                  if (!ep.aired) 'Ainda não saiu',
+                  if (date != null)
+                    '${date.day.toString().padLeft(2, '0')}/${date.month.toString().padLeft(2, '0')}/${date.year}',
+                  if (ep.runtime != null) '${ep.runtime} min',
+                ].join(' · '),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 11, color: Colors.white54),
               ),
             ],
           ),
-          const SizedBox(height: 8),
-          Text(
-            '${ep.number}. ${ep.title ?? 'Episódio ${ep.number}'}',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontSize: 13,
-              fontWeight: FontWeight.w600,
-              color: watched ? Colors.white54 : null,
-            ),
-          ),
-          Text(
-            [
-              if (!ep.aired) 'Ainda não saiu',
-              if (date != null)
-                '${date.day.toString().padLeft(2, '0')}/${date.month.toString().padLeft(2, '0')}/${date.year}',
-              if (ep.runtime != null) '${ep.runtime} min',
-            ].join(' · '),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(fontSize: 11, color: Colors.white54),
-          ),
-        ],
+        ),
       ),
     );
   }
+}
+
+/// Extensões Stremio: instalar por endereço, listar, ligar/desligar,
+/// remover. Nenhuma vem embutida e não há loja — só o que o usuário
+/// colar aqui (decisão do projeto).
+class ExtensionsPage extends StatefulWidget {
+  const ExtensionsPage({super.key});
+  @override
+  State<ExtensionsPage> createState() => _ExtensionsPageState();
+}
+
+class _ExtensionsPageState extends State<ExtensionsPage> {
+  final _controller = TextEditingController();
+  bool _busy = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  Future<void> _install() async {
+    final url = _controller.text.trim();
+    if (url.isEmpty) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final addon = await addonStore.install(url);
+      _controller.clear();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Extensão ${addon.manifest.name} instalada.')),
+        );
+      }
+    } catch (e) {
+      if (mounted) setState(() => _error = e.toString());
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Extensões')),
+      body: ListenableBuilder(
+        listenable: addonStore,
+        builder: (context, _) => ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            const Text(
+              'Cole o endereço de uma extensão (o manifest.json dela). '
+              'O PotePlay não traz nenhuma embutida nem tem loja: as '
+              'fontes de vídeo vêm só das extensões que você instalar.',
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _controller,
+                    keyboardType: TextInputType.url,
+                    onSubmitted: (_) => _install(),
+                    decoration: const InputDecoration(
+                      labelText: 'Endereço da extensão',
+                      hintText: 'https://…/manifest.json',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                FilledButton.icon(
+                  onPressed: _busy ? null : _install,
+                  icon: _busy
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.add, size: 18),
+                  label: const Text('Instalar'),
+                ),
+              ],
+            ),
+            if (_error != null) ...[
+              const SizedBox(height: 10),
+              Text(
+                _error!,
+                style: const TextStyle(color: Colors.redAccent, fontSize: 12),
+              ),
+            ],
+            const SizedBox(height: 20),
+            if (addonStore.addons.isEmpty)
+              const Card(
+                child: Padding(
+                  padding: EdgeInsets.all(16),
+                  child: Text(
+                    'Nenhuma extensão instalada ainda. Sem extensão, '
+                    'os botões Assistir e Fontes não têm de onde tirar '
+                    'o vídeo — o catálogo do Simkl continua normal.',
+                  ),
+                ),
+              ),
+            for (final addon in addonStore.addons)
+              Card(
+                margin: const EdgeInsets.only(bottom: 10),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 10, 6, 10),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              addon.manifest.name,
+                              style: const TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          Switch(
+                            value: addon.enabled,
+                            onChanged: (v) => addonStore.setEnabled(addon, v),
+                          ),
+                        ],
+                      ),
+                      Text(
+                        [
+                          if (addon.manifest.version != null)
+                            'v${addon.manifest.version}',
+                          addon.manifest.types.join(', '),
+                          '${addon.manifest.catalogs.length} catálogos',
+                          addon.manifest.resources
+                              .map((r) => r.name)
+                              .join(', '),
+                        ].where((e) => e.isNotEmpty).join(' · '),
+                        style: const TextStyle(
+                          fontSize: 11,
+                          color: Colors.white54,
+                        ),
+                      ),
+                      if (addon.manifest.description != null) ...[
+                        const SizedBox(height: 6),
+                        Text(
+                          addon.manifest.description!,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                      ],
+                      const SizedBox(height: 4),
+                      Row(
+                        children: [
+                          TextButton.icon(
+                            onPressed: () async {
+                              try {
+                                await addonStore.refresh(addon);
+                              } catch (e) {
+                                if (context.mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(content: Text(e.toString())),
+                                  );
+                                }
+                              }
+                            },
+                            icon: const Icon(Icons.refresh, size: 16),
+                            label: const Text('Atualizar'),
+                          ),
+                          TextButton.icon(
+                            onPressed: () => addonStore.remove(addon),
+                            icon: const Icon(Icons.delete_outline, size: 16),
+                            label: const Text('Remover'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Janela de fontes: pergunta às extensões instaladas e lista o que
+/// voltar, com filtro por extensão. Sem player ainda: tocar numa
+/// fonte mostra os dados dela.
+Future<void> showSourcesSheet(
+  BuildContext context,
+  MediaItem item, [
+  EpisodeItem? episode,
+]) {
+  return showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    showDragHandle: true,
+    builder: (_) => _SourcesSheet(item: item, episode: episode),
+  );
+}
+
+class _SourcesSheet extends StatefulWidget {
+  const _SourcesSheet({required this.item, this.episode});
+  final MediaItem item;
+  final EpisodeItem? episode;
+  @override
+  State<_SourcesSheet> createState() => _SourcesSheetState();
+}
+
+class _SourcesSheetState extends State<_SourcesSheet> {
+  SourcesResult? _result;
+  String? _filter; // addonId; null = todas
+  bool _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final result = await addonStore.fetchSources(widget.item, widget.episode);
+    if (mounted) {
+      setState(() {
+        _result = result;
+        _loading = false;
+      });
+    }
+  }
+
+  String get _title {
+    final ep = widget.episode;
+    if (ep == null) return widget.item.title;
+    return '${widget.item.title} · Episódio ${ep.number}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final result = _result;
+    final sources = result?.sources ?? const <StreamSource>[];
+    final addonNames = <String, String>{
+      for (final s in sources) s.addonId: s.addonName,
+    };
+    final visible = _filter == null
+        ? sources
+        : sources.where((s) => s.addonId == _filter).toList();
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Fontes · $_title',
+              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            const SizedBox(height: 10),
+            if (_loading)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 28),
+                child: Center(
+                  child: Column(
+                    children: [
+                      CircularProgressIndicator(),
+                      SizedBox(height: 12),
+                      Text('Perguntando às extensões…'),
+                    ],
+                  ),
+                ),
+              )
+            else if (addonStore.enabled.isEmpty) ...[
+              const Text(
+                'Nenhuma extensão instalada. Instale uma para o '
+                'PotePlay ter de onde tirar as fontes.',
+              ),
+              const SizedBox(height: 12),
+              FilledButton.icon(
+                onPressed: () {
+                  Navigator.of(context).pop();
+                  Navigator.of(context).push(
+                    fadeSlideRoute(builder: (_) => const ExtensionsPage()),
+                  );
+                },
+                icon: const Icon(Icons.extension_outlined, size: 18),
+                label: const Text('Instalar extensão'),
+              ),
+            ] else ...[
+              if (addonNames.length > 1)
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: ChoiceChip(
+                          label: Text('Todas (${sources.length})'),
+                          selected: _filter == null,
+                          onSelected: (_) => setState(() => _filter = null),
+                        ),
+                      ),
+                      for (final e in addonNames.entries)
+                        Padding(
+                          padding: const EdgeInsets.only(right: 8),
+                          child: ChoiceChip(
+                            label: Text(
+                              '${e.value} '
+                              '(${sources.where((s) => s.addonId == e.key).length})',
+                            ),
+                            selected: _filter == e.key,
+                            onSelected: (_) => setState(() => _filter = e.key),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              const SizedBox(height: 8),
+              if (visible.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 20),
+                  child: Text(
+                    'Nenhuma fonte encontrada nas extensões instaladas.',
+                  ),
+                )
+              else
+                Flexible(
+                  child: ListView.separated(
+                    shrinkWrap: true,
+                    itemCount: visible.length,
+                    separatorBuilder: (_, _) => const Divider(height: 1),
+                    itemBuilder: (context, i) =>
+                        _sourceTile(context, visible[i]),
+                  ),
+                ),
+              if (result != null && result.errors.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                for (final e in result.errors.entries)
+                  Text(
+                    '${e.key}: ${e.value}',
+                    style: const TextStyle(
+                      fontSize: 11,
+                      color: Colors.redAccent,
+                    ),
+                  ),
+              ],
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _sourceTile(BuildContext context, StreamSource s) {
+    return Semantics(
+      button: true,
+      label: 'Fonte ${s.displayTitle}, de ${s.addonName}',
+      child: ListTile(
+        contentPadding: EdgeInsets.zero,
+        leading: Icon(
+          s.isP2p ? Icons.hub_outlined : Icons.link,
+          color: Theme.of(context).colorScheme.primary,
+        ),
+        title: Text(
+          s.displayTitle,
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(fontSize: 13),
+        ),
+        subtitle: Text(
+          [
+            s.addonName,
+            s.isP2p ? 'P2P' : 'HTTP',
+            // Seeders só em P2P; fonte HTTP não mostra.
+            if (s.isP2p && s.seeders != null) '👤 ${s.seeders}',
+            if (s.sizeLabel != null) s.sizeLabel!,
+            if (s.name != null && s.name != s.displayTitle) s.name!,
+          ].join(' · '),
+          style: const TextStyle(fontSize: 11),
+        ),
+        onTap: () => showSourceData(context, s),
+      ),
+    );
+  }
+}
+
+/// Sem player ainda: mostra os dados da fonte escolhida.
+Future<void> showSourceData(BuildContext context, StreamSource s) {
+  return showDialog<void>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('Fonte escolhida'),
+      content: SingleChildScrollView(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(s.displayTitle),
+            const SizedBox(height: 8),
+            Text(
+              [
+                s.addonName,
+                s.isP2p ? 'P2P' : 'HTTP',
+                if (s.isP2p && s.seeders != null) '👤 ${s.seeders} seeders',
+                if (s.sizeLabel != null) s.sizeLabel!,
+              ].join(' · '),
+              style: const TextStyle(fontSize: 12, color: Colors.white54),
+            ),
+            const SizedBox(height: 12),
+            const Text(
+              'O player entra na próxima etapa; por ora, os dados '
+              'da fonte:',
+              style: TextStyle(fontSize: 12),
+            ),
+            const SizedBox(height: 6),
+            SelectableText(
+              s.url ??
+                  'infoHash: ${s.infoHash}'
+                      '${s.fileIdx != null ? '\nfileIdx: ${s.fileIdx}' : ''}',
+              style: const TextStyle(fontSize: 11),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Fechar'),
+        ),
+      ],
+    ),
+  );
 }
 
 /// Tela de perfis: limpa, só os cards de usuário (e o de adicionar).
@@ -2974,9 +3626,9 @@ class ProfilesPage extends StatelessWidget {
                 name: 'Novo perfil',
                 subtitle: '',
                 selected: false,
-                onTap: () => Navigator.of(context).push(
-                  MaterialPageRoute(builder: (_) => const ProfileEditPage()),
-                ),
+                onTap: () => Navigator.of(
+                  context,
+                ).push(fadeSlideRoute(builder: (_) => const ProfileEditPage())),
               );
             }
             final profile = profileStore.profiles[i];
@@ -2988,7 +3640,7 @@ class ProfilesPage extends StatelessWidget {
               hasPin: profile.hasPin,
               onTap: () => _select(context, profile),
               onEdit: () => Navigator.of(context).push(
-                MaterialPageRoute(
+                fadeSlideRoute(
                   builder: (_) => ProfileEditPage(profile: profile),
                 ),
               ),
@@ -3262,9 +3914,7 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
               'Vale para a tela inicial; busca e histórico não são filtrados.',
             ),
             value: _kid || _hideAdult,
-            onChanged: _kid
-                ? null
-                : (v) => setState(() => _hideAdult = v),
+            onChanged: _kid ? null : (v) => setState(() => _hideAdult = v),
           ),
           SwitchListTile(
             contentPadding: EdgeInsets.zero,

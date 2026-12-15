@@ -15,12 +15,12 @@ por último Android/APK.
 - [x] Configurações de verdade: tema (vidro/Material), cores, fonte,
       tamanho de texto, layout manual
 - [x] Perfis de família locais (emoji, Adulto/Infantil, PIN, tema e Simkl por perfil)
-- [ ] Polimento: animações, foco de teclado/controle, acessibilidade
+- [x] Polimento: animações, foco de teclado/controle, acessibilidade
 
 ## Fase 2 — Extensões e player
-- [ ] Instalar extensão por endereço (protocolo Stremio)
-- [ ] Botões Assistir (automático) e Fontes (manual, filtro por extensão)
-- [ ] Tradução de episódios (anime corrido x temporada)
+- [x] Instalar extensão por endereço (protocolo Stremio)
+- [x] Botões Assistir (automático) e Fontes (manual, filtro por extensão)
+- [x] Tradução de episódios (anime corrido x temporada)
 - [ ] Player: Media3 no Android, libmpv no PC, pular abertura/encerramento
 - [ ] Repositórios instaláveis de extensões
 - [ ] Esportes ao vivo via extensão

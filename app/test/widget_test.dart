@@ -1,11 +1,12 @@
 import 'dart:convert';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:material_ui/material_ui.dart';
 import 'package:poteplay/auth.dart';
+import 'package:poteplay/extensions.dart';
 import 'package:poteplay/main.dart';
 import 'package:poteplay/profiles.dart';
 import 'package:poteplay/settings.dart';
@@ -13,7 +14,7 @@ import 'package:poteplay/simkl.dart';
 import 'package:poteplay/tmdb.dart';
 
 http.Response _json(Object body, [int status = 200]) =>
-    http.Response(jsonEncode(body), status);
+    http.Response.bytes(utf8.encode(jsonEncode(body)), status);
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -570,5 +571,119 @@ void main() {
     expect(prefs.getString('palette'), isNull);
     await settings.loadForProfile(ProfileStore.defaultId);
     expect(settings.paletteId, 'verde');
+  });
+
+  test('extensão: manifest, instalação e fontes com mock', () async {
+    final requested = <String>[];
+    final client = MockClient((req) async {
+      requested.add(req.url.path);
+      if (req.url.path.endsWith('/manifest.json')) {
+        return _json({
+          'id': 'com.exemplo.fontes',
+          'name': 'Fontes Exemplo',
+          'version': '1.2.3',
+          'description': 'Extensão de teste',
+          'types': ['movie', 'series'],
+          'resources': [
+            {
+              'name': 'stream',
+              'types': ['movie', 'series'],
+              'idPrefixes': ['tt', 'kitsu'],
+            },
+            'catalog',
+          ],
+          'catalogs': [
+            {'type': 'movie', 'id': 'top', 'name': 'Top'},
+          ],
+        });
+      }
+      if (req.url.path.contains('/stream/series/')) {
+        // Só responde no formato temporada (TVDB), não no corrido.
+        if (Uri.decodeComponent(req.url.path).contains('tt999:2:1')) {
+          return _json({
+            'streams': [
+              {
+                'name': 'Exemplo 1080p',
+                'title': 'Episódio 1080p\n👤 42 💾 1.4 GB',
+                'infoHash': 'abc123',
+                'fileIdx': 0,
+              },
+              {
+                'name': 'HTTP direto',
+                'title': 'Episódio via HTTP',
+                'url': 'https://exemplo.invalid/video.mp4',
+              },
+            ],
+          });
+        }
+        return _json({'streams': []});
+      }
+      if (req.url.path.contains('/catalog/')) {
+        return _json({
+          'metas': [
+            {'id': 'tt1', 'type': 'movie', 'name': 'Filme'},
+          ],
+        });
+      }
+      if (req.url.path.contains('/meta/')) {
+        return _json({
+          'meta': {'id': 'tt1', 'type': 'movie', 'name': 'Filme'},
+        });
+      }
+      return _json({}, 404);
+    });
+    final store = AddonStore(StremioClient(client));
+    // Normalização do endereço colado pelo usuário.
+    final addon = await store.install('stremio://exemplo.invalid/addon');
+    expect(addon.manifestUrl, 'https://exemplo.invalid/addon/manifest.json');
+    expect(addon.manifest.name, 'Fontes Exemplo');
+    expect(addon.manifest.supports('stream', 'series', 'tt999:2:1'), isTrue);
+    expect(addon.manifest.supports('stream', 'series', 'mal:1:1'), isFalse);
+
+    // Persistência local.
+    final reloaded = AddonStore(StremioClient(client));
+    await reloaded.load();
+    expect(reloaded.addons.single.manifest.id, 'com.exemplo.fontes');
+
+    // Anime corrido x temporada: tenta kitsu:25, depois imdb T2E1.
+    const anime = MediaItem(
+      title: 'Anime Teste',
+      endpointType: 'anime',
+      animeType: 'tv',
+      ids: {'imdb': 'tt999', 'kitsu': '555', 'mal': '777'},
+    );
+    const ep = EpisodeItem(number: 25, tvdbSeason: 2, tvdbEpisode: 1);
+    expect(streamIdCandidates(anime, ep), [
+      'kitsu:555:25',
+      'tt999:2:1',
+      'tt999:1:25',
+      'mal:777:25',
+    ]);
+    final result = await store.fetchSources(anime, ep);
+    expect(result.sources.length, 2);
+    final p2p = result.sources.first;
+    expect(p2p.isP2p, isTrue);
+    expect(p2p.seeders, 42);
+    expect(p2p.sizeLabel, '1.4 GB');
+    final httpSource = result.sources.last;
+    expect(httpSource.isP2p, isFalse);
+    expect(httpSource.seeders, isNull);
+    expect(requested.any((p) => p.contains('kitsu')), isTrue);
+
+    // catalog/meta do protocolo.
+    final metas = await store.client.catalog(addon, 'movie', 'top');
+    expect(metas.single['name'], 'Filme');
+    final meta = await store.client.meta(addon, 'movie', 'tt1');
+    expect(meta?['name'], 'Filme');
+  });
+
+  testWidgets('atalho Ctrl+K abre a busca', (tester) async {
+    await tester.pumpWidget(const PotePlayApp());
+    await tester.pump();
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyK);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Filme, série ou anime…'), findsOneWidget);
   });
 }
