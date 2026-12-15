@@ -6,6 +6,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'extensions.dart';
+import 'settings.dart';
 import 'simkl.dart';
 
 /// Progresso local de reprodução (continuar de onde parou).
@@ -96,6 +97,8 @@ class _PlayerPageState extends State<PlayerPage> {
   List<SkipSegment> _segments = const [];
   Timer? _hideTimer;
   Timer? _saveTimer;
+  Timer? _watchdog;
+  bool _opened = false;
   bool _seeking = false;
   double _seekValue = 0;
 
@@ -113,7 +116,16 @@ class _PlayerPageState extends State<PlayerPage> {
   void initState() {
     super.initState();
     _player = Player();
-    _controller = VideoController(_player);
+    _controller = VideoController(
+      _player,
+      configuration: VideoControllerConfiguration(
+        // APU (Ryzen 4600G) decodifica na GPU: sem isso o decode
+        // cai na CPU e o FPS despenca.
+        hwdec: appSettings.hwdec ? 'auto-safe' : 'no',
+        enableHardwareAcceleration: true,
+        scale: appSettings.videoQuality == VideoQuality.leve ? 0.75 : 1.0,
+      ),
+    );
     _listen();
     _open();
     if (!widget.item.isLive) {
@@ -148,25 +160,144 @@ class _PlayerPageState extends State<PlayerPage> {
         if (mounted) setState(() => _tracks = v);
       }),
       _player.stream.error.listen((e) {
-        if (mounted) setState(() => _error = e);
-      }),
+        // Erro de stream nunca derruba o app: vira tela amigável
+        // com tentar de novo.
+        if (mounted && !_opened) {
+          setState(() => _error = _friendlyError(e));
+        }
+      }, onError: (_) {}),
     ]);
+  }
+
+  /// Erro do motor traduzido pra gente: o detalhe técnico fica
+  /// pequeno embaixo, a mensagem principal é amigável.
+  String _friendlyError(Object e) {
+    final raw = '$e';
+    final lower = raw.toLowerCase();
+    final String msg;
+    if (lower.contains('403') || lower.contains('401')) {
+      msg =
+          'A fonte recusou o acesso (pode exigir login ou ter '
+          'bloqueado o aparelho).';
+    } else if (lower.contains('404')) {
+      msg = 'A fonte não foi encontrada — o link pode ter saído do ar.';
+    } else if (lower.contains('timeout') || lower.contains('timed out')) {
+      msg = 'A fonte demorou demais pra responder.';
+    } else if (lower.contains('failed to open') ||
+        lower.contains('could not open') ||
+        lower.contains('unrecognized') ||
+        lower.contains('invalid')) {
+      msg =
+          'Não consegui abrir este stream — ele pode estar fora '
+          'do ar ou num formato que o player não lê.';
+    } else {
+      msg = 'Não consegui tocar esta fonte.';
+    }
+    return '$msg\n$raw';
   }
 
   Future<void> _open() async {
     final url = widget.source.url;
-    if (url == null || url.isEmpty) return;
+    if (url == null || url.isEmpty) {
+      if (mounted) {
+        setState(() => _error = 'Esta fonte não tem endereço de vídeo.');
+      }
+      return;
+    }
+    if (mounted) {
+      setState(() {
+        _error = null;
+        _buffering = true;
+        _opened = false;
+      });
+    }
+    // Watchdog: se em 25s nada tocou, erro amigável em vez de
+    // spinner eterno (live da Pluto e cia. que travam na abertura).
+    _watchdog?.cancel();
+    _watchdog = Timer(const Duration(seconds: 25), () {
+      if (mounted && !_opened && _error == null) {
+        setState(
+          () => _error =
+              'A fonte demorou demais pra começar.\n'
+              'timeout de abertura (25s)',
+        );
+        unawaited(_player.stop().catchError((_) {}));
+      }
+    });
     try {
-      await _player.open(Media(url), play: false);
+      await _applyMpvTuning();
+      await _player
+          .open(
+            Media(
+              url,
+              httpHeaders: {
+                'User-Agent': 'PotePlay/0.0.16',
+                ...widget.source.httpHeaders,
+              },
+            ),
+            play: false,
+          )
+          .timeout(const Duration(seconds: 20));
       final resume = widget.item.isLive
           ? null
           : await PlaybackProgress.load(widget.item, widget.episode);
       if (resume != null) await _player.seek(resume);
-      await _player.play();
+      await _player.play().timeout(const Duration(seconds: 10));
+      _opened = true;
+      _watchdog?.cancel();
       _detectSegments();
     } catch (e) {
-      if (mounted) setState(() => _error = '$e');
+      _watchdog?.cancel();
+      if (mounted) setState(() => _error = _friendlyError(e));
     }
+  }
+
+  /// Ajustes do libmpv pra rede e hardware modesto (APU sem GPU
+  /// dedicada): cache/demuxer maiores, framedrop, sincronia com a
+  /// tela e filtros de escala conforme a qualidade escolhida.
+  /// Propriedade que o motor recusar é ignorada — nunca quebra.
+  Future<void> _applyMpvTuning() async {
+    final platform = _player.platform;
+    if (platform is! NativePlayer) return;
+    final leve = appSettings.videoQuality == VideoQuality.leve;
+    final alta = appSettings.videoQuality == VideoQuality.alta;
+    final props = <String, String>{
+      'vo': 'gpu',
+      'hwdec': appSettings.hwdec ? 'auto-safe' : 'no',
+      'video-sync': 'display-resample',
+      'interpolation': 'no',
+      'framedrop': 'vo',
+      'cache': 'yes',
+      'cache-secs': '120',
+      'demuxer-max-bytes': leve ? '75MiB' : '150MiB',
+      'demuxer-max-back-bytes': '50MiB',
+      'demuxer-readahead-secs': '60',
+      'network-timeout': '20',
+      'scale': alta ? 'spline36' : 'bilinear',
+      'cscale': alta ? 'spline36' : 'bilinear',
+      'dscale': 'mitchell',
+      'deband': alta ? 'yes' : 'no',
+      if (leve) 'vd-lavc-skiploopfilter': 'all',
+    };
+    for (final e in props.entries) {
+      try {
+        await platform.setProperty(e.key, e.value);
+      } catch (_) {
+        // Propriedade não suportada nesta build: segue o jogo.
+      }
+    }
+  }
+
+  /// Toda chamada ao motor passa por aqui: exceção do media_kit
+  /// nunca escapa pra derrubar o app.
+  void _guard(Future<void> Function() action) {
+    unawaited(
+      Future.sync(action).catchError((Object e) {
+        if (mounted && !_opened) {
+          setState(() => _error = _friendlyError(e));
+        }
+      }),
+    );
   }
 
   /// Abertura/encerramento a partir dos capítulos do arquivo
@@ -233,6 +364,7 @@ class _PlayerPageState extends State<PlayerPage> {
     _save();
     _hideTimer?.cancel();
     _saveTimer?.cancel();
+    _watchdog?.cancel();
     for (final s in _subs) {
       s.cancel();
     }
@@ -275,7 +407,7 @@ class _PlayerPageState extends State<PlayerPage> {
             setState(() => _controlsVisible = !_controlsVisible);
             if (_controlsVisible) _scheduleHide();
           },
-          onDoubleTap: () => _player.playOrPause(),
+          onDoubleTap: () => _guard(_player.playOrPause),
           child: Stack(
             fit: StackFit.expand,
             children: [
@@ -314,22 +446,34 @@ class _PlayerPageState extends State<PlayerPage> {
           children: [
             const Icon(Icons.error_outline, color: Colors.white70, size: 40),
             const SizedBox(height: 12),
-            const Text(
-              'Não consegui tocar esta fonte.',
-              style: TextStyle(color: Colors.white, fontSize: 15),
+            Text(
+              (_error ?? '').split('\n').first,
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: Colors.white, fontSize: 15),
             ),
             const SizedBox(height: 6),
             Text(
-              _error ?? '',
+              (_error ?? '').split('\n').skip(1).join('\n'),
               textAlign: TextAlign.center,
               style: const TextStyle(color: Colors.white54, fontSize: 11),
               maxLines: 3,
               overflow: TextOverflow.ellipsis,
             ),
             const SizedBox(height: 16),
-            FilledButton(
-              onPressed: () => Navigator.of(context).pop(),
-              child: const Text('Voltar e escolher outra fonte'),
+            Wrap(
+              spacing: 12,
+              alignment: WrapAlignment.center,
+              children: [
+                FilledButton.icon(
+                  onPressed: _open,
+                  icon: const Icon(Icons.refresh, size: 16),
+                  label: const Text('Tentar de novo'),
+                ),
+                OutlinedButton(
+                  onPressed: () => Navigator.of(context).pop(),
+                  child: const Text('Voltar'),
+                ),
+              ],
             ),
           ],
         ),
@@ -416,9 +560,9 @@ class _PlayerPageState extends State<PlayerPage> {
         ),
         onPressed: () {
           if (segment != null) {
-            _player.seek(segment.end);
+            _guard(() => _player.seek(segment.end));
           } else {
-            _player.seek(_position + const Duration(seconds: 90));
+            _guard(() => _player.seek(_position + const Duration(seconds: 90)));
           }
           _poke();
         },
@@ -449,14 +593,20 @@ class _PlayerPageState extends State<PlayerPage> {
               _smallButton(
                 _playing ? Icons.pause : Icons.play_arrow,
                 _playing ? 'Pausar' : 'Tocar',
-                () => _player.playOrPause(),
+                () => _guard(_player.playOrPause),
               ),
               _smallButton(Icons.replay_10, 'Voltar 10s', () {
                 final target = _position - const Duration(seconds: 10);
-                _player.seek(target < Duration.zero ? Duration.zero : target);
+                _guard(
+                  () => _player.seek(
+                    target < Duration.zero ? Duration.zero : target,
+                  ),
+                );
               }),
               _smallButton(Icons.forward_10, 'Avançar 10s', () {
-                _player.seek(_position + const Duration(seconds: 10));
+                _guard(
+                  () => _player.seek(_position + const Duration(seconds: 10)),
+                );
               }),
               const Spacer(),
               if (_tracks.audio.length > 1)
@@ -491,7 +641,7 @@ class _PlayerPageState extends State<PlayerPage> {
                   child: Slider(
                     value: _volume.clamp(0.0, 100.0),
                     max: 100,
-                    onChanged: (v) => _player.setVolume(v),
+                    onChanged: (v) => _guard(() => _player.setVolume(v)),
                   ),
                 ),
               ),
@@ -582,7 +732,7 @@ class _PlayerPageState extends State<PlayerPage> {
                 onChanged: (v) => setState(() => _seekValue = v),
                 onChangeEnd: (v) {
                   setState(() => _seeking = false);
-                  _player.seek(Duration(milliseconds: v.round()));
+                  _guard(() => _player.seek(Duration(milliseconds: v.round())));
                   _poke();
                 },
               ),
@@ -622,7 +772,7 @@ class _PlayerPageState extends State<PlayerPage> {
                   style: TextStyle(color: Colors.white),
                 ),
                 onTap: () {
-                  _player.setSubtitleTrack(SubtitleTrack.no());
+                  _guard(() => _player.setSubtitleTrack(SubtitleTrack.no()));
                   Navigator.of(context).pop();
                 },
               ),
@@ -638,9 +788,9 @@ class _PlayerPageState extends State<PlayerPage> {
                 ),
                 onTap: () {
                   if (audio) {
-                    _player.setAudioTrack(t as AudioTrack);
+                    _guard(() => _player.setAudioTrack(t as AudioTrack));
                   } else {
-                    _player.setSubtitleTrack(t as SubtitleTrack);
+                    _guard(() => _player.setSubtitleTrack(t as SubtitleTrack));
                   }
                   Navigator.of(context).pop();
                 },

@@ -48,5 +48,16 @@ else
   echo "xvfb-run ausente: pulando teste de subida"
 fi
 
+# Sonda HLS público de teste (playlist da Apple): confirma que o
+# caminho de live responde; sem rede na VM, só avisa.
+HLS_TEST="https://devstreaming-cdn.apple.com/videos/streaming/examples/img_bipbop_adv_example_fmp4/master.m3u8"
+if command -v curl >/dev/null; then
+  if curl -fsSL --max-time 15 -A "PotePlay/0.0.16" "$HLS_TEST" 2>/dev/null | grep -q "#EXTM3U"; then
+    echo "HLS público de teste respondeu (playlist ok)"
+  else
+    echo "aviso: HLS público não respondeu (rede da VM?) — não é falha do app"
+  fi
+fi
+
 [ "$FAIL" = 0 ] && echo "SMOKE OK: $IMG" || echo "SMOKE FALHOU: $IMG"
 exit "$FAIL"

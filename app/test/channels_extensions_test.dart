@@ -180,4 +180,42 @@ https://exemplo/bola.m3u8
     expect(channels.single.number, 8);
     expect(channels.single.logo, isNull);
   });
+
+  test('M3U: headers EXTVLCOPT e sufixo pipe', () {
+    final channels = parseM3u('''
+#EXTM3U
+#EXTINF:-1 group-title="Live",Pluto Teste
+#EXTVLCOPT:http-user-agent=Mozilla/5.0 Teste
+#EXTVLCOPT:http-referrer=https://exemplo.tv/
+https://exemplo/pluto.m3u8
+#EXTINF:-1,Canal Pipe
+https://exemplo/pipe.m3u8|User-Agent=Agente%20X&Referer=https://ref.tv/
+''');
+    expect(channels.first.httpHeaders['User-Agent'], 'Mozilla/5.0 Teste');
+    expect(channels.first.httpHeaders['Referer'], 'https://exemplo.tv/');
+    expect(channels.last.url, 'https://exemplo/pipe.m3u8');
+    expect(channels.last.httpHeaders['User-Agent'], 'Agente X');
+    expect(channels.last.httpHeaders['Referer'], 'https://ref.tv/');
+    // Headers sobrevivem ao salvar/recarregar a lista.
+    final round = Channel.fromJson(channels.first.toJson());
+    expect(round.httpHeaders['User-Agent'], 'Mozilla/5.0 Teste');
+  });
+
+  test('fonte de extensão: headers do proxyHeaders', () {
+    final source = StreamSource.fromJson(
+      {
+        'name': 'Fonte',
+        'url': 'https://exemplo/v.m3u8',
+        'behaviorHints': {
+          'proxyHeaders': {
+            'request': {'User-Agent': 'Agente Y', 'Referer': 'https://r.tv/'},
+          },
+        },
+      },
+      addonId: 'a',
+      addonName: 'A',
+    );
+    expect(source.httpHeaders['User-Agent'], 'Agente Y');
+    expect(source.httpHeaders['Referer'], 'https://r.tv/');
+  });
 }

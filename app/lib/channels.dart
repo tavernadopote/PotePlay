@@ -29,6 +29,7 @@ class Channel {
     this.playlistId,
     this.cmd,
     this.streamId,
+    this.httpHeaders = const {},
   });
   final String name;
   final String url;
@@ -46,9 +47,21 @@ class Channel {
   final String? cmd;
   final String? streamId;
 
+  /// Headers que o canal exige (#EXTVLCOPT ou sufixo |Header=valor
+  /// na URL, comuns em listas IPTV): User-Agent, Referer etc.
+  final Map<String, String> httpHeaders;
+
   Channel withUrl(String newUrl) => Channel(
-    name: name, url: newUrl, logo: logo, group: group, tvgId: tvgId,
-    number: number, playlistId: playlistId, cmd: cmd, streamId: streamId,
+    name: name,
+    url: newUrl,
+    logo: logo,
+    group: group,
+    tvgId: tvgId,
+    number: number,
+    playlistId: playlistId,
+    cmd: cmd,
+    streamId: streamId,
+    httpHeaders: httpHeaders,
   );
 
   String get key => url;
@@ -63,6 +76,7 @@ class Channel {
     if (playlistId != null) 'playlistId': playlistId,
     if (cmd != null) 'cmd': cmd,
     if (streamId != null) 'streamId': streamId,
+    if (httpHeaders.isNotEmpty) 'httpHeaders': httpHeaders,
   };
 
   factory Channel.fromJson(Map<String, dynamic> j) => Channel(
@@ -75,6 +89,9 @@ class Channel {
     playlistId: j['playlistId']?.toString(),
     cmd: j['cmd']?.toString(),
     streamId: j['streamId']?.toString(),
+    httpHeaders: ((j['httpHeaders'] as Map?) ?? const {}).map(
+      (k, v) => MapEntry('$k', '$v'),
+    ),
   );
 }
 
@@ -149,6 +166,7 @@ class ChannelPlaylist {
 List<Channel> parseM3u(String body) {
   final channels = <Channel>[];
   Map<String, String> attrs = {};
+  var headers = <String, String>{};
   var name = '';
   for (final raw in const LineSplitter().convert(body)) {
     final line = raw.trim();
@@ -161,22 +179,51 @@ List<Channel> parseM3u(String body) {
       final comma = line.lastIndexOf(',');
       name = comma >= 0 ? line.substring(comma + 1).trim() : '';
       if (name.isEmpty) name = attrs['tvg-name'] ?? 'Canal';
+    } else if (line.startsWith('#EXTVLCOPT:')) {
+      // #EXTVLCOPT:http-user-agent=... / http-referrer=...
+      final opt = line.substring('#EXTVLCOPT:'.length);
+      final eq = opt.indexOf('=');
+      if (eq > 0) {
+        final key = opt.substring(0, eq).trim().toLowerCase();
+        final value = opt.substring(eq + 1).trim();
+        if (key == 'http-user-agent') headers['User-Agent'] = value;
+        if (key == 'http-referrer' || key == 'http-referer') {
+          headers['Referer'] = value;
+        }
+      }
+      continue;
     } else if (line.startsWith('#')) {
       continue;
     } else {
+      // Sufixo comum em listas IPTV: url|User-Agent=...&Referer=...
+      var url = line;
+      final pipe = line.indexOf('|');
+      if (pipe > 0) {
+        url = line.substring(0, pipe);
+        for (final part in line.substring(pipe + 1).split('&')) {
+          final eq = part.indexOf('=');
+          if (eq > 0) {
+            headers[part.substring(0, eq).trim()] = Uri.decodeComponent(
+              part.substring(eq + 1).trim(),
+            );
+          }
+        }
+      }
       channels.add(
         Channel(
           name: name.isEmpty ? 'Canal ${channels.length + 1}' : name,
-          url: line,
+          url: url,
           logo: attrs['tvg-logo'],
           group: attrs['group-title'],
           tvgId: attrs['tvg-id'],
           number: int.tryParse(
             attrs['tvg-chno'] ?? attrs['channel-number'] ?? '',
           ),
+          httpHeaders: headers,
         ),
       );
       attrs = {};
+      headers = {};
       name = '';
     }
   }
@@ -389,7 +436,7 @@ class ChannelStore extends ChangeNotifier {
     var url = rawUrl.trim();
     if (!url.contains('://')) url = 'https://$url';
     final res = await _client
-        .get(Uri.parse(url), headers: {'User-Agent': 'PotePlay/0.0.15'})
+        .get(Uri.parse(url), headers: {'User-Agent': 'PotePlay/0.0.16'})
         .timeout(const Duration(seconds: 20));
     if (res.statusCode != 200) {
       throw Exception('A lista respondeu ${res.statusCode}.');
@@ -438,10 +485,7 @@ class ChannelStore extends ChangeNotifier {
 
   Future<dynamic> _getJson(Uri uri, {Map<String, String>? headers}) async {
     final res = await _client
-        .get(
-          uri,
-          headers: {'User-Agent': 'PotePlay/0.0.15', ...?headers},
-        )
+        .get(uri, headers: {'User-Agent': 'PotePlay/0.0.16', ...?headers})
         .timeout(const Duration(seconds: 25));
     if (res.statusCode != 200) {
       throw Exception('O servidor respondeu ${res.statusCode}.');
@@ -449,20 +493,27 @@ class ChannelStore extends ChangeNotifier {
     return jsonDecode(utf8.decode(res.bodyBytes, allowMalformed: true));
   }
 
-  Uri _xtreamUri(ChannelPlaylist p, String action, [Map<String, String>? extra]) =>
-      Uri.parse('${p.server}/player_api.php').replace(queryParameters: {
-        'username': p.username ?? '',
-        'password': p.password ?? '',
-        'action': action,
-        ...?extra,
-      });
+  Uri _xtreamUri(
+    ChannelPlaylist p,
+    String action, [
+    Map<String, String>? extra,
+  ]) => Uri.parse('${p.server}/player_api.php').replace(
+    queryParameters: {
+      'username': p.username ?? '',
+      'password': p.password ?? '',
+      'action': action,
+      ...?extra,
+    },
+  );
 
   Future<List<Channel>> _fetchXtream(ChannelPlaylist p) async {
     final auth = await _getJson(
-      Uri.parse('${p.server}/player_api.php').replace(queryParameters: {
-        'username': p.username ?? '',
-        'password': p.password ?? '',
-      }),
+      Uri.parse('${p.server}/player_api.php').replace(
+        queryParameters: {
+          'username': p.username ?? '',
+          'password': p.password ?? '',
+        },
+      ),
     );
     final userInfo = (auth as Map?)?['user_info'] as Map?;
     if (userInfo == null || '${userInfo['auth']}' != '1') {
@@ -527,9 +578,8 @@ class ChannelStore extends ChangeNotifier {
   };
 
   Uri _stalkerUri(ChannelPlaylist p, Map<String, String> params) =>
-      Uri.parse('${p.server}/server/load.php').replace(
-        queryParameters: {'JsHttpRequest': '1-xml', ...params},
-      );
+      Uri.parse('${p.server}/server/load.php')
+          .replace(queryParameters: {'JsHttpRequest': '1-xml', ...params});
 
   Future<String> _stalkerToken(ChannelPlaylist p) async {
     final cached = _stalkerTokens[p.id];
@@ -588,8 +638,7 @@ class ChannelStore extends ChangeNotifier {
         }),
         headers: _stalkerHeaders(p, token),
       );
-      data =
-          (((ordered as Map?)?['js'] as Map?)?['data'] as List?) ?? const [];
+      data = (((ordered as Map?)?['js'] as Map?)?['data'] as List?) ?? const [];
     }
     return parseStalkerChannels(data, playlistId: p.id, genres: genres);
   }
@@ -703,7 +752,7 @@ class ChannelStore extends ChangeNotifier {
   Future<void> refreshEpg() async {
     if (epgUrl.isEmpty) return;
     final res = await _client
-        .get(Uri.parse(epgUrl), headers: {'User-Agent': 'PotePlay/0.0.15'})
+        .get(Uri.parse(epgUrl), headers: {'User-Agent': 'PotePlay/0.0.16'})
         .timeout(const Duration(seconds: 30));
     if (res.statusCode != 200) {
       throw Exception('O EPG respondeu ${res.statusCode}.');
@@ -816,7 +865,8 @@ List<Channel> parseStalkerChannels(
         logo: (j['logo'] as String?)?.isEmpty ?? true
             ? null
             : j['logo'] as String,
-        group: genres['${j['tv_genre_id']}'] ??
+        group:
+            genres['${j['tv_genre_id']}'] ??
             (j['genre'] as String?) ??
             (j['tv_genre'] as String?),
         number: int.tryParse('${j['number'] ?? ''}'),
@@ -863,9 +913,9 @@ class _ChannelsPageState extends State<ChannelsPage> {
           IconButton(
             icon: const Icon(Icons.settings_input_antenna_outlined),
             tooltip: 'TV aberta',
-            onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute<void>(builder: (_) => const OpenTvPage()),
-            ),
+            onPressed: () => Navigator.of(
+              context,
+            ).push(MaterialPageRoute<void>(builder: (_) => const OpenTvPage())),
           ),
           IconButton(
             icon: const Icon(Icons.playlist_add),
@@ -1186,8 +1236,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
                         ButtonSegment(value: 'text', label: Text('Colar')),
                       ],
                       selected: {mode},
-                      onSelectionChanged: (v) =>
-                          setLocal(() => mode = v.first),
+                      onSelectionChanged: (v) => setLocal(() => mode = v.first),
                     ),
                     const SizedBox(height: 10),
                     TextField(
@@ -1375,8 +1424,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
                       IconButton(
                         icon: const Icon(Icons.delete_outline),
                         tooltip: 'Remover lista',
-                        onPressed: () =>
-                            widget.store.removePlaylist(playlist),
+                        onPressed: () => widget.store.removePlaylist(playlist),
                       ),
                     ],
                   ),
@@ -1440,9 +1488,36 @@ class _ChannelPreviewState extends State<_ChannelPreview> {
   void initState() {
     super.initState();
     _player = Player();
-    _controller = VideoController(_player);
-    _player.setVolume(0);
-    _player.open(Media(widget.channel.url));
+    _controller = VideoController(
+      _player,
+      configuration: VideoControllerConfiguration(
+        hwdec: appSettings.hwdec ? 'auto-safe' : 'no',
+        enableHardwareAcceleration: true,
+        scale: 0.5,
+      ),
+    );
+    // Prévia nunca derruba o app: erro de stream só apaga a prévia.
+    _player.stream.error.listen((_) {}, onError: (_) {});
+    unawaited(_openPreview());
+  }
+
+  Future<void> _openPreview() async {
+    try {
+      await _player.setVolume(0);
+      await _player
+          .open(
+            Media(
+              widget.channel.url,
+              httpHeaders: {
+                'User-Agent': 'PotePlay/0.0.16',
+                ...widget.channel.httpHeaders,
+              },
+            ),
+          )
+          .timeout(const Duration(seconds: 15));
+    } catch (_) {
+      // Canal fora do ar na prévia: silêncio, grade continua de pé.
+    }
   }
 
   @override
@@ -1502,6 +1577,7 @@ Future<void> openChannelPlayer(BuildContext context, Channel channel) {
     addonName: channel.group ?? 'Canais',
     name: channel.name,
     url: channel.url,
+    httpHeaders: channel.httpHeaders,
   );
   return Navigator.of(context).push(
     MaterialPageRoute<void>(
@@ -1524,9 +1600,8 @@ class _OpenTvPageState extends State<OpenTvPage> {
 
   Future<void> _openSystemTv() async {
     try {
-      final ok = await const MethodChannel(
-        'poteplay/tv',
-      ).invokeMethod<bool>('openTvApp');
+      final ok = await const MethodChannel('poteplay/tv')
+          .invokeMethod<bool>('openTvApp');
       if (ok != true && mounted) {
         setState(
           () => _error =

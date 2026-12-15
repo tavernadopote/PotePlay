@@ -204,6 +204,7 @@ class StreamSource {
     this.fileIdx,
     this.seeders,
     this.sizeLabel,
+    this.httpHeaders = const {},
   });
 
   final String addonId;
@@ -218,6 +219,10 @@ class StreamSource {
   /// Seeders só fazem sentido em P2P; HTTP não mostra.
   final int? seeders;
   final String? sizeLabel;
+
+  /// Headers que a fonte exige (behaviorHints.proxyHeaders do
+  /// protocolo Stremio): User-Agent, Referer etc.
+  final Map<String, String> httpHeaders;
 
   bool get isP2p => infoHash != null && infoHash!.isNotEmpty;
   bool get playable => (url != null && url!.isNotEmpty) || isP2p;
@@ -248,7 +253,27 @@ class StreamSource {
       fileIdx: (j['fileIdx'] as num?)?.toInt(),
       seeders: _parseSeeders(text),
       sizeLabel: _parseSize(text, hints),
+      httpHeaders: _parseHeaders(j, hints),
     );
+  }
+
+  static Map<String, String> _parseHeaders(
+    Map<String, dynamic> j,
+    Map<String, dynamic>? hints,
+  ) {
+    final out = <String, String>{};
+    void add(Object? raw) {
+      if (raw is Map) {
+        raw.forEach((k, v) {
+          if (v != null && '$v'.isNotEmpty) out['$k'] = '$v';
+        });
+      }
+    }
+
+    final proxy = (hints?['proxyHeaders'] as Map?)?.cast<String, dynamic>();
+    add(proxy?['request']);
+    add(j['headers']);
+    return out;
   }
 
   static int? _parseSeeders(String text) {
@@ -302,7 +327,7 @@ class StremioClient {
 
   Future<Map<String, dynamic>> _getJson(String url) async {
     final res = await _client
-        .get(Uri.parse(url), headers: {'User-Agent': 'PotePlay/0.0.15'})
+        .get(Uri.parse(url), headers: {'User-Agent': 'PotePlay/0.0.16'})
         .timeout(_timeout);
     if (res.statusCode != 200) {
       throw Exception('Extensão respondeu ${res.statusCode} em $url');
@@ -509,7 +534,7 @@ class AddonStore extends ChangeNotifier {
     var url = rawUrl.trim();
     if (!url.contains('://')) url = 'https://$url';
     final res = await client._client
-        .get(Uri.parse(url), headers: {'User-Agent': 'PotePlay/0.0.15'})
+        .get(Uri.parse(url), headers: {'User-Agent': 'PotePlay/0.0.16'})
         .timeout(StremioClient._timeout);
     if (res.statusCode != 200) {
       throw Exception('Repositório respondeu ${res.statusCode}.');

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show PlatformDispatcher;
 import 'dart:io' show Platform, Process;
 
 import 'package:flutter/services.dart';
@@ -23,9 +24,6 @@ final overviewLangNotifier = ValueNotifier<String>('pt');
 
 /// Chave TMDB do próprio usuário (opcional; sem ela, sinopse do Simkl).
 final tmdbKeyNotifier = ValueNotifier<String>('');
-
-/// Configurações (tema, layout, texto) aplicadas na hora.
-final appSettings = AppSettings();
 
 /// Sessão do Simkl (AUTH V2), tokens do perfil ativo.
 final simklAuth = SimklAuth();
@@ -96,6 +94,15 @@ Future<void> switchProfile(String id) async {
 }
 
 Future<void> main() async {
+  // Rede de segurança: erro inesperado (ex.: stream quebrado) é
+  // registrado, nunca fecha o app na cara do usuário.
+  FlutterError.onError = (details) {
+    FlutterError.presentError(details);
+  };
+  PlatformDispatcher.instance.onError = (error, stack) {
+    debugPrint('PotePlay: erro capturado: $error');
+    return true;
+  };
   WidgetsFlutterBinding.ensureInitialized();
   MediaKit.ensureInitialized();
   // Leveza extrema: cache de imagens pequeno (TV alvo: 1 GB de RAM).
@@ -1975,6 +1982,29 @@ class _CalendarPageState extends State<CalendarPage> {
   }
 }
 
+/// Uma categoria de Configurações: ícone, título, resumo do valor
+/// atual e o conteúdo da subpágina.
+class _SettingsCategory {
+  const _SettingsCategory({
+    required this.icon,
+    required this.title,
+    required this.keywords,
+    required this.summary,
+    required this.builder,
+  });
+
+  final IconData icon;
+  final String title;
+
+  /// Termos extras pra busca nas configurações.
+  final String keywords;
+  final String Function() summary;
+  final Widget Function(BuildContext context) builder;
+}
+
+/// Configurações em categorias: lista com ícone, título e resumo;
+/// cada categoria abre sua subpágina limpa. Janela larga (PC): duas
+/// colunas, categorias à esquerda e conteúdo à direita.
 class SettingsPage extends StatefulWidget {
   const SettingsPage({super.key});
   @override
@@ -1988,460 +2018,778 @@ class _SettingsPageState extends State<SettingsPage> {
   late final TextEditingController _tmdbController = TextEditingController(
     text: tmdbKeyNotifier.value,
   );
+  final _searchController = TextEditingController();
+  String _query = '';
+  int _selected = 0;
 
-  Widget _section(IconData icon, String title, List<Widget> children) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            Icon(icon, size: 18, color: Theme.of(context).colorScheme.primary),
-            const SizedBox(width: 8),
-            Text(
-              title,
-              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-            ),
-          ],
+  /// No estreito, null = mostrando a lista; senão, a categoria aberta.
+  int? _openNarrow;
+  bool _showClientId = false;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    _tmdbController.dispose();
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  String get _styleLabel =>
+      appSettings.style == UiStyle.glass ? 'Vidro' : 'Material';
+  String get _themeLabel => switch (appSettings.themeMode) {
+    ThemeMode.dark => 'Escuro',
+    ThemeMode.light => 'Claro',
+    ThemeMode.system => 'Sistema',
+  };
+  String get _layoutLabel => switch (appSettings.layout) {
+    LayoutMode.auto => 'Automático',
+    LayoutMode.pc => 'PC',
+    LayoutMode.phone => 'Celular',
+  };
+
+  List<_SettingsCategory> get _categories => [
+    _SettingsCategory(
+      icon: Icons.people_outline,
+      title: 'Perfis',
+      keywords: 'perfil família criança infantil pin avatar quem assiste',
+      summary: () =>
+          '${profileStore.active.emoji} ${profileStore.active.name} · '
+          '${profileStore.active.ageLabel}',
+      builder: _profilesContent,
+    ),
+    _SettingsCategory(
+      icon: Icons.account_circle_outlined,
+      title: 'Conta Simkl',
+      keywords: 'login entrar sair conta simkl client_id avançado',
+      summary: () => simklAuth.isLoggedIn ? 'Conectado' : 'Não conectado',
+      builder: _accountContent,
+    ),
+    _SettingsCategory(
+      icon: Icons.palette_outlined,
+      title: 'Aparência',
+      keywords: 'tema cor paleta vidro material blur escuro claro destaque',
+      summary: () =>
+          '$_styleLabel · $_themeLabel · ${appSettings.palette.name}',
+      builder: _appearanceContent,
+    ),
+    _SettingsCategory(
+      icon: Icons.text_fields_outlined,
+      title: 'Texto e layout',
+      keywords: 'fonte tamanho escala layout pc celular janela barra',
+      summary: () =>
+          'Fonte ${(appSettings.fontScale * 100).round()}% · '
+          '$_layoutLabel',
+      builder: _textLayoutContent,
+    ),
+    _SettingsCategory(
+      icon: Icons.play_circle_outline,
+      title: 'Player e fontes',
+      keywords: 'player fontes busca extensões uma por vez simultânea vídeo hardware hwdec qualidade fps travando',
+      summary: () => appSettings.sourceMode == SourceSearchMode.sequential
+          ? 'Fontes: uma por vez'
+          : 'Fontes: simultânea',
+      builder: _playerContent,
+    ),
+    _SettingsCategory(
+      icon: Icons.live_tv_outlined,
+      title: 'Canais',
+      keywords: 'canais tv iptv m3u prévia lista grade',
+      summary: () => channelStore.playlists.isEmpty
+          ? 'Nenhuma lista ainda'
+          : '${channelStore.playlists.length} lista(s) · '
+                '${channelStore.allChannels.length} canais',
+      builder: _channelsContent,
+    ),
+    _SettingsCategory(
+      icon: Icons.extension_outlined,
+      title: 'Extensões',
+      keywords: 'extensões addons stremio catálogos tela inicial loja',
+      summary: () => addonStore.addons.isEmpty
+          ? 'Nenhuma instalada'
+          : '${addonStore.addons.length} instalada(s), '
+                '${addonStore.enabled.length} ligada(s)',
+      builder: _extensionsContent,
+    ),
+    _SettingsCategory(
+      icon: Icons.subtitles_outlined,
+      title: 'Sinopse e elenco',
+      keywords: 'sinopse elenco tmdb português idioma chave atores',
+      summary: () =>
+          '${overviewLangNotifier.value == 'pt' ? 'Português' : 'Inglês'}'
+          '${tmdbKeyNotifier.value.isEmpty ? ' · sem chave TMDB' : ' · TMDB ligado'}',
+      builder: _overviewContent,
+    ),
+    _SettingsCategory(
+      icon: Icons.info_outlined,
+      title: 'Sobre',
+      keywords: 'sobre versão licença gpl github codec libmpv diagnóstico',
+      summary: () => 'PotePlay 0.0.16 (beta)',
+      builder: _aboutContent,
+    ),
+  ];
+
+  List<int> get _visible {
+    final q = _query.trim().toLowerCase();
+    return [
+      for (var i = 0; i < _categories.length; i++)
+        if (q.isEmpty ||
+            _categories[i].title.toLowerCase().contains(q) ||
+            _categories[i].keywords.contains(q))
+          i,
+    ];
+  }
+
+  Widget _searchField() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+      child: TextField(
+        controller: _searchController,
+        decoration: InputDecoration(
+          hintText: 'Buscar nas configurações',
+          prefixIcon: const Icon(Icons.search, size: 20),
+          suffixIcon: _query.isEmpty
+              ? null
+              : IconButton(
+                  icon: const Icon(Icons.close, size: 18),
+                  onPressed: () {
+                    _searchController.clear();
+                    setState(() => _query = '');
+                  },
+                ),
+          border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+          isDense: true,
         ),
-        const SizedBox(height: 10),
-        ...children,
-        const Divider(height: 36),
+        onChanged: (v) => setState(() => _query = v),
+      ),
+    );
+  }
+
+  Widget _categoryTile(
+    int i, {
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    final c = _categories[i];
+    final scheme = Theme.of(context).colorScheme;
+    return ListTile(
+      dense: true,
+      selected: selected,
+      selectedTileColor: scheme.primary.withValues(alpha: 0.12),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      leading: Icon(
+        c.icon,
+        size: 22,
+        color: selected ? scheme.primary : scheme.onSurfaceVariant,
+      ),
+      title: Text(c.title, style: const TextStyle(fontWeight: FontWeight.w600)),
+      subtitle: Text(
+        c.summary(),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+      ),
+      trailing: const Icon(Icons.chevron_right, size: 18),
+      onTap: onTap,
+    );
+  }
+
+  Widget _categoryList({required bool wide}) {
+    final visible = _visible;
+    return Column(
+      children: [
+        _searchField(),
+        Expanded(
+          child: visible.isEmpty
+              ? const Center(child: Text('Nada encontrado por aqui.'))
+              : ListView(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
+                  children: [
+                    for (final i in visible)
+                      _categoryTile(
+                        i,
+                        selected: wide && i == _selected,
+                        onTap: () => setState(() {
+                          _selected = i;
+                          if (!wide) _openNarrow = i;
+                        }),
+                      ),
+                  ],
+                ),
+        ),
       ],
+    );
+  }
+
+  Widget _content(int i) {
+    return ListView(
+      padding: const EdgeInsets.all(20),
+      children: [_categories[i].builder(context)],
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('Configurações')),
-      body: ListenableBuilder(
-        listenable: appSettings,
-        builder: (context, _) => ListView(
-          padding: const EdgeInsets.all(16),
-          children: [
-            _section(Icons.people_outline, 'Perfis', [
-              ListenableBuilder(
-                listenable: profileStore,
-                builder: (context, _) => ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: Text(
-                    profileStore.active.emoji,
-                    style: const TextStyle(fontSize: 28),
-                  ),
-                  title: Text(profileStore.active.name),
-                  subtitle: Text(profileStore.active.ageLabel),
-                  trailing: FilledButton.tonal(
-                    onPressed: () => Navigator.of(context).push(
-                      fadeSlideRoute(builder: (_) => const ProfilesPage()),
-                    ),
-                    child: const Text('Trocar / gerenciar'),
-                  ),
-                ),
-              ),
-              const Text(
-                'Tema, cor, fonte, layout e login do Simkl são de cada '
-                'perfil. Perfis ficam neste aparelho por enquanto.',
-              ),
-            ]),
-            _section(Icons.account_circle_outlined, 'Conta Simkl', [
-              ListenableBuilder(
-                listenable: simklAuth,
-                builder: (context, _) => Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      simklAuth.isLoggedIn
-                          ? 'Você está conectado ao Simkl.'
-                          : 'Buscar e descobrir exigem login no Simkl.',
-                    ),
-                    const SizedBox(height: 8),
-                    if (simklAuth.isLoggedIn)
-                      OutlinedButton.icon(
-                        onPressed: () async {
-                          await simklAuth.logout(clientIdNotifier.value.trim());
-                          if (context.mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(
-                                content: Text('Você saiu do Simkl.'),
-                              ),
-                            );
-                          }
-                        },
-                        icon: const Icon(Icons.logout),
-                        label: const Text('Sair do Simkl'),
-                      )
-                    else
-                      FilledButton.icon(
-                        onPressed: simklAuth.busy
-                            ? null
-                            : () => loginSimkl(context),
-                        icon: const Icon(Icons.login),
-                        label: Text(
-                          simklAuth.busy
-                              ? 'Abrindo o navegador…'
-                              : 'Entrar com Simkl',
+    final wide = MediaQuery.sizeOf(context).width >= 900;
+    return ListenableBuilder(
+      listenable: Listenable.merge([
+        appSettings,
+        profileStore,
+        simklAuth,
+        addonStore,
+        channelStore,
+        overviewLangNotifier,
+        tmdbKeyNotifier,
+      ]),
+      builder: (context, _) {
+        if (wide) {
+          return Scaffold(
+            appBar: AppBar(title: const Text('Configurações')),
+            body: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SizedBox(width: 300, child: _categoryList(wide: true)),
+                const VerticalDivider(width: 1),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
+                        child: Text(
+                          _categories[_selected].title,
+                          style: Theme.of(context).textTheme.titleLarge,
                         ),
                       ),
-                  ],
+                      Expanded(child: _content(_selected)),
+                    ],
+                  ),
                 ),
+              ],
+            ),
+          );
+        }
+        final open = _openNarrow;
+        if (open != null) {
+          return Scaffold(
+            appBar: AppBar(
+              leading: IconButton(
+                icon: const Icon(Icons.arrow_back),
+                onPressed: () => setState(() => _openNarrow = null),
               ),
-              const SizedBox(height: 16),
-              const Text(
+              title: Text(_categories[open].title),
+            ),
+            body: _content(open),
+          );
+        }
+        return Scaffold(
+          appBar: AppBar(title: const Text('Configurações')),
+          body: _categoryList(wide: false),
+        );
+      },
+    );
+  }
+
+  // --- Conteúdo de cada categoria -------------------------------------
+
+  Widget _profilesContent(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: Text(
+            profileStore.active.emoji,
+            style: const TextStyle(fontSize: 28),
+          ),
+          title: Text(profileStore.active.name),
+          subtitle: Text(profileStore.active.ageLabel),
+          trailing: FilledButton.tonal(
+            onPressed: () =>
+                Navigator.of(context)
+                    .push(fadeSlideRoute(builder: (_) => const ProfilesPage())),
+            child: const Text('Trocar / gerenciar'),
+          ),
+        ),
+        const SizedBox(height: 8),
+        const Text(
+          'Tema, cor, fonte, layout e login do Simkl são de cada '
+          'perfil. Perfis ficam neste aparelho por enquanto.',
+        ),
+      ],
+    );
+  }
+
+  Widget _accountContent(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          simklAuth.isLoggedIn
+              ? 'Você está conectado ao Simkl.'
+              : 'Buscar e descobrir exigem login no Simkl.',
+        ),
+        const SizedBox(height: 12),
+        if (simklAuth.isLoggedIn)
+          OutlinedButton.icon(
+            onPressed: () async {
+              await simklAuth.logout(clientIdNotifier.value.trim());
+              if (context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Você saiu do Simkl.')),
+                );
+              }
+            },
+            icon: const Icon(Icons.logout),
+            label: const Text('Sair do Simkl'),
+          )
+        else
+          FilledButton.icon(
+            onPressed: simklAuth.busy ? null : () => loginSimkl(context),
+            icon: const Icon(Icons.login),
+            label: Text(
+              simklAuth.busy ? 'Abrindo o navegador…' : 'Entrar com Simkl',
+            ),
+          ),
+        const SizedBox(height: 24),
+        ExpansionTile(
+          tilePadding: EdgeInsets.zero,
+          title: const Text('Avançado'),
+          subtitle: const Text('client_id próprio (opcional)'),
+          children: [
+            const Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
                 'O client_id do PotePlay já vem embutido (ele é público). '
                 'Troque abaixo só se você registrou seu próprio aplicativo '
                 'em simkl.com/settings/developer.',
               ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: _controller,
-                decoration: const InputDecoration(
-                  labelText: 'client_id do Simkl',
-                  border: OutlineInputBorder(),
-                  isDense: true,
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _controller,
+              obscureText: !_showClientId,
+              decoration: InputDecoration(
+                labelText: 'client_id do Simkl',
+                border: const OutlineInputBorder(),
+                isDense: true,
+                suffixIcon: IconButton(
+                  icon: Icon(
+                    _showClientId ? Icons.visibility_off : Icons.visibility,
+                    size: 18,
+                  ),
+                  tooltip: _showClientId ? 'Ocultar' : 'Mostrar',
+                  onPressed: () =>
+                      setState(() => _showClientId = !_showClientId),
                 ),
               ),
-              const SizedBox(height: 12),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: FilledButton(
-                  onPressed: () async {
-                    final value = _controller.text.trim();
-                    final prefs = await SharedPreferences.getInstance();
-                    await prefs.setString('simkl_client_id', value);
-                    clientIdNotifier.value = value;
-                    if (context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('client_id salvo neste aparelho.'),
-                        ),
-                      );
-                    }
-                  },
-                  child: const Text('Salvar'),
-                ),
-              ),
-            ]),
-            _section(Icons.palette_outlined, 'Aparência', [
-              const Text('Estilo de interface'),
-              const SizedBox(height: 8),
-              SegmentedButton<UiStyle>(
-                segments: const [
-                  ButtonSegment(
-                    value: UiStyle.glass,
-                    icon: Icon(Icons.blur_on),
-                    label: Text('Vidro'),
-                  ),
-                  ButtonSegment(
-                    value: UiStyle.material,
-                    icon: Icon(Icons.layers_outlined),
-                    label: Text('Material'),
-                  ),
-                ],
-                selected: {appSettings.style},
-                onSelectionChanged: (v) => appSettings.setStyle(v.first),
-              ),
-              if (appSettings.glassActive)
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Blur do vidro'),
-                  subtitle: const Text(
-                    'Desfoque de verdade custa processamento; '
-                    'desligado, o vidro fica só translúcido (TV fraca).',
-                  ),
-                  value: appSettings.blur,
-                  onChanged: appSettings.setBlur,
-                ),
-              const SizedBox(height: 12),
-              const Text('Tema'),
-              const SizedBox(height: 8),
-              SegmentedButton<ThemeMode>(
-                segments: const [
-                  ButtonSegment(
-                    value: ThemeMode.dark,
-                    icon: Icon(Icons.dark_mode_outlined),
-                    label: Text('Escuro'),
-                  ),
-                  ButtonSegment(
-                    value: ThemeMode.light,
-                    icon: Icon(Icons.light_mode_outlined),
-                    label: Text('Claro'),
-                  ),
-                  ButtonSegment(
-                    value: ThemeMode.system,
-                    icon: Icon(Icons.brightness_auto_outlined),
-                    label: Text('Sistema'),
-                  ),
-                ],
-                selected: {appSettings.themeMode},
-                onSelectionChanged: (v) => appSettings.setThemeMode(v.first),
-              ),
-              const SizedBox(height: 16),
-              const Text('Cor de destaque'),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  for (final p in palettes)
-                    ChoiceChip(
-                      avatar: CircleAvatar(backgroundColor: p.seed, radius: 8),
-                      label: Text(p.name),
-                      selected: appSettings.paletteId == p.id,
-                      onSelected: (_) => appSettings.setPalette(p.id),
-                    ),
-                ],
-              ),
-            ]),
-            _section(Icons.text_fields_outlined, 'Texto', [
-              Text(
-                'Tamanho da fonte: '
-                '${(appSettings.fontScale * 100).round()}%',
-              ),
-              Slider(
-                value: appSettings.fontScale,
-                min: 0.8,
-                max: 1.4,
-                divisions: 12,
-                onChanged: appSettings.setFontScale,
-              ),
-              Text(
-                'Escala da interface: '
-                '${(appSettings.uiScale * 100).round()}%',
-              ),
-              Slider(
-                value: appSettings.uiScale,
-                min: 0.8,
-                max: 1.3,
-                divisions: 10,
-                onChanged: appSettings.setUiScale,
-              ),
-            ]),
-            _section(Icons.dashboard_customize_outlined, 'Layout', [
-              SegmentedButton<LayoutMode>(
-                segments: const [
-                  ButtonSegment(
-                    value: LayoutMode.auto,
-                    icon: Icon(Icons.auto_awesome_outlined),
-                    label: Text('Automático'),
-                  ),
-                  ButtonSegment(
-                    value: LayoutMode.pc,
-                    icon: Icon(Icons.computer_outlined),
-                    label: Text('PC'),
-                  ),
-                  ButtonSegment(
-                    value: LayoutMode.phone,
-                    icon: Icon(Icons.smartphone_outlined),
-                    label: Text('Celular'),
-                  ),
-                ],
-                selected: {appSettings.layout},
-                onSelectionChanged: (v) => appSettings.setLayout(v.first),
-              ),
-              const SizedBox(height: 8),
-              const Text(
-                'Automático: barra lateral no PC/TV, barra inferior '
-                'no celular, conforme a largura da janela.',
-              ),
-            ]),
-            _section(Icons.subtitles_outlined, 'Sinopse e elenco', [
-              const Text(
-                'O Simkl só entrega sinopse em inglês e não tem elenco. '
-                'Com uma chave gratuita do TMDB '
-                '(themoviedb.org/settings/api), o PotePlay busca a '
-                'sinopse em português e o elenco. Sem chave, fica a '
-                'sinopse do Simkl.',
-              ),
-              const SizedBox(height: 12),
-              ValueListenableBuilder<String>(
-                valueListenable: overviewLangNotifier,
-                builder: (context, lang, _) => SegmentedButton<String>(
-                  segments: const [
-                    ButtonSegment(value: 'pt', label: Text('Português')),
-                    ButtonSegment(value: 'en', label: Text('Inglês')),
-                  ],
-                  selected: {lang},
-                  onSelectionChanged: (v) async {
-                    overviewLangNotifier.value = v.first;
-                    final prefs = await SharedPreferences.getInstance();
-                    await prefs.setString('overview_lang', v.first);
-                  },
-                ),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: _tmdbController,
-                obscureText: true,
-                decoration: const InputDecoration(
-                  labelText: 'Chave do TMDB (opcional)',
-                  border: OutlineInputBorder(),
-                  isDense: true,
-                ),
-              ),
-              const SizedBox(height: 12),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: FilledButton(
-                  onPressed: () async {
-                    final value = _tmdbController.text.trim();
-                    final prefs = await SharedPreferences.getInstance();
-                    await prefs.setString('tmdb_api_key', value);
-                    tmdbKeyNotifier.value = value;
-                    if (context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('Chave do TMDB salva neste aparelho.'),
-                        ),
-                      );
-                    }
-                  },
-                  child: const Text('Salvar chave'),
-                ),
-              ),
-            ]),
-            _section(Icons.extension_outlined, 'Extensões', [
-              ListenableBuilder(
-                listenable: addonStore,
-                builder: (context, _) => ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(
-                    addonStore.addons.isEmpty
-                        ? 'Nenhuma extensão instalada'
-                        : '${addonStore.addons.length} extensão(ões), '
-                              '${addonStore.enabled.length} ligada(s)',
-                  ),
-                  subtitle: const Text(
-                    'Fontes de vídeo vêm das extensões que você '
-                    'instalar pelo endereço. Sem loja, sem embutidas.',
-                  ),
-                  trailing: FilledButton.tonal(
-                    onPressed: () => Navigator.of(context).push(
-                      fadeSlideRoute(builder: (_) => const ExtensionsPage()),
-                    ),
-                    child: const Text('Gerenciar'),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 8),
-              const Text(
-                'Busca de fontes: uma por vez respeita a hierarquia '
-                'das extensões; simultânea pergunta a todas ao mesmo '
-                'tempo. Nos dois modos, o resultado aparece assim '
-                'que chega.',
-              ),
-              const SizedBox(height: 8),
-              SegmentedButton<SourceSearchMode>(
-                segments: const [
-                  ButtonSegment(
-                    value: SourceSearchMode.sequential,
-                    icon: Icon(Icons.format_list_numbered),
-                    label: Text('Uma por vez'),
-                  ),
-                  ButtonSegment(
-                    value: SourceSearchMode.simultaneous,
-                    icon: Icon(Icons.bolt_outlined),
-                    label: Text('Simultânea'),
-                  ),
-                ],
-                selected: {appSettings.sourceMode},
-                onSelectionChanged: (v) => appSettings.setSourceMode(v.first),
-              ),
-              const SizedBox(height: 16),
-              const Text(
-                'Catálogos de extensão na tela inicial (deste perfil)',
-                style: TextStyle(fontWeight: FontWeight.w600),
-              ),
-              const Text(
-                'Desligados por padrão: a tela inicial nasce só com '
-                'o Simkl. Ligue só os carrosséis que você quiser — '
-                'vale só para este perfil.',
-              ),
-              ListenableBuilder(
-                listenable: addonStore,
-                builder: (context, _) {
-                  final rows = [
-                    for (final addon in addonStore.enabled)
-                      for (final catalog in addon.manifest.catalogs)
-                        (addon, catalog),
-                  ];
-                  if (rows.isEmpty) {
-                    return const Padding(
-                      padding: EdgeInsets.only(top: 8),
-                      child: Text('Nenhuma extensão ligada com catálogos.'),
+            ),
+            const SizedBox(height: 12),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: FilledButton(
+                onPressed: () async {
+                  final value = _controller.text.trim();
+                  final prefs = await SharedPreferences.getInstance();
+                  await prefs.setString('simkl_client_id', value);
+                  clientIdNotifier.value = value;
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text('client_id salvo neste aparelho.'),
+                      ),
                     );
                   }
-                  return Column(
-                    children: [
-                      for (final (addon, catalog) in rows)
-                        SwitchListTile(
-                          contentPadding: EdgeInsets.zero,
-                          dense: true,
-                          title: Text(
-                            '${addon.manifest.name} · '
-                            '${catalog.name ?? catalog.id}',
-                          ),
-                          subtitle: Text(
-                            isSportsCatalog(catalog)
-                                ? 'Esporte/ao vivo'
-                                : catalog.type,
-                            style: const TextStyle(fontSize: 11),
-                          ),
-                          value: appSettings.catalogOnHome(
-                            addon.manifest.id,
-                            catalog.type,
-                            catalog.id,
-                          ),
-                          onChanged: (v) => appSettings.setCatalogOnHome(
-                            addon.manifest.id,
-                            catalog.type,
-                            catalog.id,
-                            v,
-                          ),
-                        ),
-                    ],
-                  );
                 },
+                child: const Text('Salvar'),
               ),
-            ]),
-            _section(Icons.live_tv_outlined, 'Canais', [
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Prévia do canal'),
-                subtitle: const Text(
-                  'Mostra o canal tocando mudo no topo da grade. '
-                  'Desligada por padrão: o vídeo só carrega quando '
-                  'você abre o canal (TV fraca).',
-                ),
-                value: appSettings.channelPreview,
-                onChanged: appSettings.setChannelPreview,
-              ),
-              ListenableBuilder(
-                listenable: channelStore,
-                builder: (context, _) => Text(
-                  channelStore.playlists.isEmpty
-                      ? 'Nenhuma lista M3U ainda — adicione na aba Canais.'
-                      : '${channelStore.playlists.length} lista(s), '
-                            '${channelStore.allChannels.length} canais.',
-                ),
-              ),
-            ]),
-            _section(Icons.info_outlined, 'Sobre', [
-              const Text(
-                'PotePlay 0.0.15 (beta) — da Taverna do Pote. Catálogo pelo Simkl, '
-                'player libmpv. Feito para ser leve: '
-                'pôsteres pequenos, cache limitado e blur opcional, '
-                'pensando numa TV com 1 GB de RAM.',
-              ),
-              const SizedBox(height: 8),
-              const _CodecDiagnostic(),
-              const SizedBox(height: 8),
-              const Text('Licença: GNU GPL v3 (código aberto).'),
-              const SizedBox(height: 4),
-              const SelectableText('github.com/tavernadopote/PotePlay'),
-            ]),
+            ),
+            const SizedBox(height: 8),
           ],
         ),
-      ),
+      ],
+    );
+  }
+
+  Widget _appearanceContent(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text('Estilo de interface'),
+        const SizedBox(height: 8),
+        SegmentedButton<UiStyle>(
+          segments: const [
+            ButtonSegment(
+              value: UiStyle.glass,
+              icon: Icon(Icons.blur_on),
+              label: Text('Vidro'),
+            ),
+            ButtonSegment(
+              value: UiStyle.material,
+              icon: Icon(Icons.layers_outlined),
+              label: Text('Material'),
+            ),
+          ],
+          selected: {appSettings.style},
+          onSelectionChanged: (v) => appSettings.setStyle(v.first),
+        ),
+        if (appSettings.glassActive)
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Blur do vidro'),
+            subtitle: const Text(
+              'Desfoque de verdade custa processamento; '
+              'desligado, o vidro fica só translúcido (TV fraca).',
+            ),
+            value: appSettings.blur,
+            onChanged: appSettings.setBlur,
+          ),
+        const SizedBox(height: 20),
+        const Text('Tema'),
+        const SizedBox(height: 8),
+        SegmentedButton<ThemeMode>(
+          segments: const [
+            ButtonSegment(
+              value: ThemeMode.dark,
+              icon: Icon(Icons.dark_mode_outlined),
+              label: Text('Escuro'),
+            ),
+            ButtonSegment(
+              value: ThemeMode.light,
+              icon: Icon(Icons.light_mode_outlined),
+              label: Text('Claro'),
+            ),
+            ButtonSegment(
+              value: ThemeMode.system,
+              icon: Icon(Icons.brightness_auto_outlined),
+              label: Text('Sistema'),
+            ),
+          ],
+          selected: {appSettings.themeMode},
+          onSelectionChanged: (v) => appSettings.setThemeMode(v.first),
+        ),
+        const SizedBox(height: 20),
+        const Text('Cor de destaque'),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final p in palettes)
+              ChoiceChip(
+                avatar: CircleAvatar(backgroundColor: p.seed, radius: 8),
+                label: Text(p.name),
+                selected: appSettings.paletteId == p.id,
+                onSelected: (_) => appSettings.setPalette(p.id),
+              ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _textLayoutContent(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('Tamanho da fonte: ${(appSettings.fontScale * 100).round()}%'),
+        Slider(
+          value: appSettings.fontScale,
+          min: 0.8,
+          max: 1.4,
+          divisions: 12,
+          onChanged: appSettings.setFontScale,
+        ),
+        const SizedBox(height: 12),
+        Text('Escala da interface: ${(appSettings.uiScale * 100).round()}%'),
+        Slider(
+          value: appSettings.uiScale,
+          min: 0.8,
+          max: 1.3,
+          divisions: 10,
+          onChanged: appSettings.setUiScale,
+        ),
+        const SizedBox(height: 20),
+        const Text('Layout'),
+        const SizedBox(height: 8),
+        SegmentedButton<LayoutMode>(
+          segments: const [
+            ButtonSegment(
+              value: LayoutMode.auto,
+              icon: Icon(Icons.auto_awesome_outlined),
+              label: Text('Automático'),
+            ),
+            ButtonSegment(
+              value: LayoutMode.pc,
+              icon: Icon(Icons.computer_outlined),
+              label: Text('PC'),
+            ),
+            ButtonSegment(
+              value: LayoutMode.phone,
+              icon: Icon(Icons.smartphone_outlined),
+              label: Text('Celular'),
+            ),
+          ],
+          selected: {appSettings.layout},
+          onSelectionChanged: (v) => appSettings.setLayout(v.first),
+        ),
+        const SizedBox(height: 8),
+        const Text(
+          'Automático: barra lateral no PC/TV, barra inferior '
+          'no celular, conforme a largura da janela.',
+        ),
+      ],
+    );
+  }
+
+  Widget _playerContent(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text(
+          'Busca de fontes: uma por vez respeita a hierarquia '
+          'das extensões; simultânea pergunta a todas ao mesmo '
+          'tempo. Nos dois modos, o resultado aparece assim '
+          'que chega.',
+        ),
+        const SizedBox(height: 12),
+        SegmentedButton<SourceSearchMode>(
+          segments: const [
+            ButtonSegment(
+              value: SourceSearchMode.sequential,
+              icon: Icon(Icons.format_list_numbered),
+              label: Text('Uma por vez'),
+            ),
+            ButtonSegment(
+              value: SourceSearchMode.simultaneous,
+              icon: Icon(Icons.bolt_outlined),
+              label: Text('Simultânea'),
+            ),
+          ],
+          selected: {appSettings.sourceMode},
+          onSelectionChanged: (v) => appSettings.setSourceMode(v.first),
+        ),
+        const SizedBox(height: 20),
+        const Text('Reprodução', style: TextStyle(fontWeight: FontWeight.w600)),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Decodificação por hardware'),
+          subtitle: const Text(
+            'Usa a GPU/APU pra decodificar o vídeo. Ligada, o '
+            'processador respira e o FPS para de cair. Desligue só '
+            'se o vídeo der artefato ou tela preta.',
+          ),
+          value: appSettings.hwdec,
+          onChanged: appSettings.setHwdec,
+        ),
+        const SizedBox(height: 8),
+        const Text('Qualidade de reprodução'),
+        const SizedBox(height: 8),
+        SegmentedButton<VideoQuality>(
+          segments: const [
+            ButtonSegment(
+              value: VideoQuality.auto,
+              icon: Icon(Icons.auto_awesome_outlined),
+              label: Text('Automática'),
+            ),
+            ButtonSegment(
+              value: VideoQuality.alta,
+              icon: Icon(Icons.high_quality_outlined),
+              label: Text('Alta'),
+            ),
+            ButtonSegment(
+              value: VideoQuality.leve,
+              icon: Icon(Icons.speed_outlined),
+              label: Text('Leve'),
+            ),
+          ],
+          selected: {appSettings.videoQuality},
+          onSelectionChanged: (v) => appSettings.setVideoQuality(v.first),
+        ),
+        const SizedBox(height: 8),
+        const Text(
+          'Leve reduz a escala e os filtros de imagem — use se o '
+          'vídeo travar mesmo com a decodificação por hardware.',
+        ),
+      ],
+    );
+  }
+
+  Widget _channelsContent(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Prévia do canal'),
+          subtitle: const Text(
+            'Mostra o canal tocando mudo no topo da grade. '
+            'Desligada por padrão: o vídeo só carrega quando '
+            'você abre o canal (TV fraca).',
+          ),
+          value: appSettings.channelPreview,
+          onChanged: appSettings.setChannelPreview,
+        ),
+        const SizedBox(height: 8),
+        Text(
+          channelStore.playlists.isEmpty
+              ? 'Nenhuma lista M3U ainda — adicione na aba Canais.'
+              : '${channelStore.playlists.length} lista(s), '
+                    '${channelStore.allChannels.length} canais.',
+        ),
+      ],
+    );
+  }
+
+  Widget _extensionsContent(BuildContext context) {
+    final rows = [
+      for (final addon in addonStore.enabled)
+        for (final catalog in addon.manifest.catalogs) (addon, catalog),
+    ];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          title: Text(
+            addonStore.addons.isEmpty
+                ? 'Nenhuma extensão instalada'
+                : '${addonStore.addons.length} extensão(ões), '
+                      '${addonStore.enabled.length} ligada(s)',
+          ),
+          subtitle: const Text(
+            'Fontes de vídeo vêm das extensões que você '
+            'instalar pelo endereço. Sem loja, sem embutidas.',
+          ),
+          trailing: FilledButton.tonal(
+            onPressed: () => Navigator.of(context)
+                .push(fadeSlideRoute(builder: (_) => const ExtensionsPage())),
+            child: const Text('Gerenciar'),
+          ),
+        ),
+        const SizedBox(height: 20),
+        const Text(
+          'Catálogos de extensão na tela inicial (deste perfil)',
+          style: TextStyle(fontWeight: FontWeight.w600),
+        ),
+        const SizedBox(height: 4),
+        const Text(
+          'Desligados por padrão: a tela inicial nasce só com '
+          'o Simkl. Ligue só os carrosséis que você quiser — '
+          'vale só para este perfil.',
+        ),
+        if (rows.isEmpty)
+          const Padding(
+            padding: EdgeInsets.only(top: 8),
+            child: Text('Nenhuma extensão ligada com catálogos.'),
+          )
+        else
+          for (final (addon, catalog) in rows)
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              title: Text(
+                '${addon.manifest.name} · ${catalog.name ?? catalog.id}',
+              ),
+              subtitle: Text(
+                isSportsCatalog(catalog) ? 'Esporte/ao vivo' : catalog.type,
+                style: const TextStyle(fontSize: 11),
+              ),
+              value: appSettings.catalogOnHome(
+                addon.manifest.id,
+                catalog.type,
+                catalog.id,
+              ),
+              onChanged: (v) => appSettings.setCatalogOnHome(
+                addon.manifest.id,
+                catalog.type,
+                catalog.id,
+                v,
+              ),
+            ),
+      ],
+    );
+  }
+
+  Widget _overviewContent(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text(
+          'O Simkl só entrega sinopse em inglês e não tem elenco. '
+          'Com uma chave gratuita do TMDB '
+          '(themoviedb.org/settings/api), o PotePlay busca a '
+          'sinopse em português e o elenco. Sem chave, fica a '
+          'sinopse do Simkl.',
+        ),
+        const SizedBox(height: 16),
+        const Text('Idioma da sinopse'),
+        const SizedBox(height: 8),
+        SegmentedButton<String>(
+          segments: const [
+            ButtonSegment(value: 'pt', label: Text('Português')),
+            ButtonSegment(value: 'en', label: Text('Inglês')),
+          ],
+          selected: {overviewLangNotifier.value},
+          onSelectionChanged: (v) async {
+            overviewLangNotifier.value = v.first;
+            final prefs = await SharedPreferences.getInstance();
+            await prefs.setString('overview_lang', v.first);
+          },
+        ),
+        const SizedBox(height: 16),
+        TextField(
+          controller: _tmdbController,
+          obscureText: true,
+          decoration: const InputDecoration(
+            labelText: 'Chave do TMDB (opcional)',
+            border: OutlineInputBorder(),
+            isDense: true,
+          ),
+        ),
+        const SizedBox(height: 12),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: FilledButton(
+            onPressed: () async {
+              final value = _tmdbController.text.trim();
+              final prefs = await SharedPreferences.getInstance();
+              await prefs.setString('tmdb_api_key', value);
+              tmdbKeyNotifier.value = value;
+              if (context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text('Chave do TMDB salva neste aparelho.'),
+                  ),
+                );
+              }
+            },
+            child: const Text('Salvar chave'),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _aboutContent(BuildContext context) {
+    return const Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'PotePlay 0.0.16 (beta) — da Taverna do Pote. Catálogo pelo Simkl, '
+          'player libmpv. Feito para ser leve: '
+          'pôsteres pequenos, cache limitado e blur opcional, '
+          'pensando numa TV com 1 GB de RAM.',
+        ),
+        SizedBox(height: 12),
+        _CodecDiagnostic(),
+        SizedBox(height: 12),
+        Text('Licença: GNU GPL v3 (código aberto).'),
+        SizedBox(height: 4),
+        SelectableText('github.com/tavernadopote/PotePlay'),
+      ],
     );
   }
 }
@@ -2481,9 +2829,8 @@ class _CodecDiagnosticState extends State<_CodecDiagnostic> {
   Widget build(BuildContext context) {
     return FutureBuilder<String>(
       future: _info,
-      builder: (context, snapshot) => SelectableText(
-        snapshot.data ?? 'Motor de vídeo: detectando…',
-      ),
+      builder: (context, snapshot) =>
+          SelectableText(snapshot.data ?? 'Motor de vídeo: detectando…'),
     );
   }
 }

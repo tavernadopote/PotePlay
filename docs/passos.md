@@ -63,3 +63,21 @@ quando tudo estiver pronto, incluindo APK.**
   aqui porque o sandbox bloqueia o socket TCP do daemon do Gradle
   ("Other TCP connections is turned off"). Caminho: GitHub Actions
   (workflow pronto) ou máquina sem esse bloqueio.
+
+## Notas 0.0.16
+- Configurações refeitas em categorias (ícone, título, resumo do
+  valor atual), subpágina por categoria, duas colunas em janela
+  larga, busca nas configurações; client_id escondido atrás de
+  "Avançado" e oculto.
+- Player ao vivo blindado (bug: live da Pluto fechava o app): erro
+  de stream vira tela amigável com "Tentar de novo", timeout de
+  abertura (20s) + watchdog (25s), headers/User-Agent da fonte e
+  do canal (#EXTVLCOPT, sufixo |Header=valor, proxyHeaders de
+  extensão), prévia de canal protegida e rede de segurança global
+  de erros. Smoke test agora também sonda um HLS público.
+- Player otimizado pra APU (Ryzen 4600G, vídeo travando com queda de
+  FPS): hwdec auto-safe, vo gpu, cache/demuxer de rede maiores
+  (150MiB/120s), framedrop, video-sync display-resample, escala
+  bilinear no automático. Configurações → Player e fontes:
+  decodificação por hardware liga/desliga e qualidade
+  Automática/Alta/Leve (leve reduz escala pra 0.75).

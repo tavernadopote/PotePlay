@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -758,5 +759,50 @@ void main() {
         await store.installPrepared(prepared.url, prepared.manifest);
     expect(updated.updated, isTrue);
     expect(store.addons.length, 2);
+  });
+
+  testWidgets('configurações em categorias, busca e client_id oculto',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      const MaterialApp(home: SettingsPage()),
+    );
+    await tester.pump();
+    // Lista de categorias com resumo; duas colunas na janela larga.
+    for (final title in [
+      'Perfis',
+      'Conta Simkl',
+      'Aparência',
+      'Texto e layout',
+      'Player e fontes',
+      'Canais',
+      'Extensões',
+      'Sinopse e elenco',
+      'Sobre',
+    ]) {
+      expect(find.text(title), findsWidgets, reason: title);
+    }
+    expect(find.textContaining('Principal'), findsWidgets);
+    // Conta Simkl: client_id só atrás do Avançado, e oculto.
+    await tester.tap(find.text('Conta Simkl').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Avançado'), findsOneWidget);
+    expect(find.byType(TextField), findsOneWidget); // só a busca
+    await tester.tap(find.text('Avançado'));
+    await tester.pumpAndSettle();
+    final field = tester.widget<TextField>(
+      find.byType(TextField).last,
+    );
+    expect(field.obscureText, isTrue);
+    // Busca filtra as categorias.
+    await tester.enterText(
+      find.byType(TextField).first,
+      'paleta',
+    );
+    await tester.pump();
+    expect(find.text('Aparência'), findsWidgets);
+    expect(find.text('Canais'), findsNothing);
   });
 }

@@ -11,6 +11,10 @@ enum UiStyle { glass, material }
 /// Layout forçado ou automático pela largura da janela.
 enum LayoutMode { auto, pc, phone }
 
+/// Qualidade de reprodução: automática (equilíbrio), alta (escala
+/// caprichada) ou leve (pra hardware fraco não travar).
+enum VideoQuality { auto, alta, leve }
+
 class Palette {
   const Palette(this.id, this.name, this.seed, {this.darkBg, this.lightBg});
   final String id;
@@ -94,6 +98,14 @@ class AppSettings extends ChangeNotifier {
   /// chaves 'addonId|tipo|catalogo'. Padrão vazio = só Simkl.
   Set<String> homeCatalogs = {};
 
+  /// Decodificação por hardware (hwdec). Ligada por padrão: numa
+  /// APU como o Ryzen 4600G, tirar o decode da CPU é o que evita
+  /// a queda de FPS.
+  bool hwdec = true;
+
+  /// Qualidade/escala do vídeo no player.
+  VideoQuality videoQuality = VideoQuality.auto;
+
   /// Prévia de canal na grade. Desligada por padrão (leveza: no
   /// Arvio a prévia automática pesava na TV).
   bool channelPreview = false;
@@ -116,6 +128,8 @@ class AppSettings extends ChangeNotifier {
     sourceMode = SourceSearchMode.sequential;
     homeCatalogs = {};
     channelPreview = false;
+    hwdec = true;
+    videoQuality = VideoQuality.auto;
     await load();
   }
 
@@ -139,6 +153,12 @@ class AppSettings extends ChangeNotifier {
     homeCatalogs = (p.getStringList('${keyPrefix}home_catalogs') ?? const [])
         .toSet();
     channelPreview = p.getBool('${keyPrefix}channel_preview') ?? false;
+    hwdec = p.getBool('${keyPrefix}hwdec') ?? true;
+    videoQuality = switch (p.getString('${keyPrefix}video_quality')) {
+      'alta' => VideoQuality.alta,
+      'leve' => VideoQuality.leve,
+      _ => VideoQuality.auto,
+    };
     layout = switch (p.getString('${keyPrefix}layout_mode')) {
       'pc' => LayoutMode.pc,
       'phone' => LayoutMode.phone,
@@ -226,6 +246,18 @@ class AppSettings extends ChangeNotifier {
     notifyListeners();
   }
 
+  void setHwdec(bool v) {
+    hwdec = v;
+    _save('hwdec', v);
+    notifyListeners();
+  }
+
+  void setVideoQuality(VideoQuality v) {
+    videoQuality = v;
+    _save('video_quality', v.name);
+    notifyListeners();
+  }
+
   void setLayout(LayoutMode v) {
     layout = v;
     _save('layout_mode', v.name);
@@ -305,3 +337,7 @@ class GlassSurface extends StatelessWidget {
     );
   }
 }
+
+/// Instância global das configurações (tema, layout, player),
+/// aplicadas na hora.
+final appSettings = AppSettings();
