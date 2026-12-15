@@ -2427,11 +2427,13 @@ class _SettingsPageState extends State<SettingsPage> {
             ]),
             _section(Icons.info_outlined, 'Sobre', [
               const Text(
-                'PotePlay 0.0.14 (beta) — da Taverna do Pote. Catálogo pelo Simkl, '
+                'PotePlay 0.0.15 (beta) — da Taverna do Pote. Catálogo pelo Simkl, '
                 'player libmpv. Feito para ser leve: '
                 'pôsteres pequenos, cache limitado e blur opcional, '
                 'pensando numa TV com 1 GB de RAM.',
               ),
+              const SizedBox(height: 8),
+              const _CodecDiagnostic(),
               const SizedBox(height: 8),
               const Text('Licença: GNU GPL v3 (código aberto).'),
               const SizedBox(height: 4),
@@ -2439,6 +2441,48 @@ class _SettingsPageState extends State<SettingsPage> {
             ]),
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// Diagnóstico do motor de vídeo (Configurações → Sobre): mostra as
+/// versões de libmpv/ffmpeg que o app realmente carregou, pra caçar
+/// problema de codec no PC do usuário.
+class _CodecDiagnostic extends StatefulWidget {
+  const _CodecDiagnostic();
+
+  @override
+  State<_CodecDiagnostic> createState() => _CodecDiagnosticState();
+}
+
+class _CodecDiagnosticState extends State<_CodecDiagnostic> {
+  late final Future<String> _info = _load();
+
+  Future<String> _load() async {
+    Player? player;
+    try {
+      player = Player();
+      final platform = player.platform;
+      if (platform is NativePlayer) {
+        final mpv = await platform.getProperty('mpv-version');
+        final ffmpeg = await platform.getProperty('ffmpeg-version');
+        return 'Motor de vídeo: libmpv $mpv · ffmpeg $ffmpeg';
+      }
+      return 'Motor de vídeo: libmpv (versão indisponível nesta plataforma)';
+    } catch (e) {
+      return 'Motor de vídeo: erro ao carregar libmpv ($e)';
+    } finally {
+      await player?.dispose();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<String>(
+      future: _info,
+      builder: (context, snapshot) => SelectableText(
+        snapshot.data ?? 'Motor de vídeo: detectando…',
       ),
     );
   }

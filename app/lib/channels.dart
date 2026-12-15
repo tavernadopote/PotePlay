@@ -389,7 +389,7 @@ class ChannelStore extends ChangeNotifier {
     var url = rawUrl.trim();
     if (!url.contains('://')) url = 'https://$url';
     final res = await _client
-        .get(Uri.parse(url), headers: {'User-Agent': 'PotePlay/0.0.14'})
+        .get(Uri.parse(url), headers: {'User-Agent': 'PotePlay/0.0.15'})
         .timeout(const Duration(seconds: 20));
     if (res.statusCode != 200) {
       throw Exception('A lista respondeu ${res.statusCode}.');
@@ -440,7 +440,7 @@ class ChannelStore extends ChangeNotifier {
     final res = await _client
         .get(
           uri,
-          headers: {'User-Agent': 'PotePlay/0.0.14', ...?headers},
+          headers: {'User-Agent': 'PotePlay/0.0.15', ...?headers},
         )
         .timeout(const Duration(seconds: 25));
     if (res.statusCode != 200) {
@@ -703,7 +703,7 @@ class ChannelStore extends ChangeNotifier {
   Future<void> refreshEpg() async {
     if (epgUrl.isEmpty) return;
     final res = await _client
-        .get(Uri.parse(epgUrl), headers: {'User-Agent': 'PotePlay/0.0.14'})
+        .get(Uri.parse(epgUrl), headers: {'User-Agent': 'PotePlay/0.0.15'})
         .timeout(const Duration(seconds: 30));
     if (res.statusCode != 200) {
       throw Exception('O EPG respondeu ${res.statusCode}.');

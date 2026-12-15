@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Smoke test do AppImage: extrai, confere ldd sem "not found" e sobe
+# o app no Xvfb por alguns segundos. Uso: tool/smoke-test.sh [AppImage]
+set -uo pipefail
+cd "$(dirname "$0")/.."
+IMG="${1:-PotePlay-x86_64.AppImage}"
+[ -f "$IMG" ] || { echo "SMOKE FALHOU: $IMG não existe"; exit 1; }
+
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+cp "$IMG" "$WORK/app.AppImage"
+(cd "$WORK" && ./app.AppImage --appimage-extract >/dev/null 2>&1) \
+  || { echo "SMOKE FALHOU: não extraiu"; exit 1; }
+BIN="$WORK/squashfs-root/usr/bin"
+[ -x "$BIN/poteplay" ] || { echo "SMOKE FALHOU: binário ausente"; exit 1; }
+
+FAIL=0
+for target in "$BIN/poteplay" "$BIN/lib/libmpv.so.2" "$BIN/lib/libavcodec.so.60"; do
+  [ -e "$target" ] || continue
+  MISSING="$(LD_LIBRARY_PATH="$BIN/lib" ldd "$target" 2>/dev/null | grep 'not found' || true)"
+  if [ -n "$MISSING" ]; then
+    echo "SMOKE FALHOU: libs faltando em $(basename "$target"):"
+    echo "$MISSING"
+    FAIL=1
+  fi
+done
+[ "$FAIL" = 0 ] && echo "ldd: nenhuma lib faltando (poteplay, libmpv, libavcodec)"
+
+# Sobe no Xvfb e confere que fica vivo sem erro de lib/codec.
+LOG="$WORK/run.log"
+if command -v xvfb-run >/dev/null; then
+  timeout 10 xvfb-run -a -s "-screen 0 1280x800x24" \
+    "$WORK/squashfs-root/AppRun" >"$LOG" 2>&1
+  CODE=$?
+  if [ "$CODE" = 124 ]; then
+    echo "processo vivo após 10s no Xvfb (timeout encerrou)"
+  else
+    echo "SMOKE FALHOU: processo saiu sozinho (código $CODE)"
+    tail -5 "$LOG"
+    FAIL=1
+  fi
+  if grep -qiE 'error while loading shared libraries|libmpv.*(fail|error)|no such codec|codec.*not found' "$LOG"; then
+    echo "SMOKE FALHOU: erro de lib/codec no log:"
+    grep -iE 'error|codec' "$LOG" | head -5
+    FAIL=1
+  fi
+else
+  echo "xvfb-run ausente: pulando teste de subida"
+fi
+
+[ "$FAIL" = 0 ] && echo "SMOKE OK: $IMG" || echo "SMOKE FALHOU: $IMG"
+exit "$FAIL"

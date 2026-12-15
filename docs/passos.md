@@ -53,3 +53,13 @@ por último Android/APK.
 ## Versionamento
 Beta em **0.0.xxx**, subindo o xxx a cada entrega (AppImage). **1.0 só
 quando tudo estiver pronto, incluindo APK.**
+
+## Notas 0.0.15
+- AppImage volta a embutir libmpv + ffmpeg/codecs completos e prefere
+  o embutido (libmpv do sistema pode vir sem codecs). Diagnóstico de
+  versões em Configurações → Sobre. Smoke test em
+  `app/tool/smoke-test.sh` (ldd + Xvfb) rodado e aprovado.
+- APK: Android SDK/JDK instalados na VM, mas o Gradle não compila
+  aqui porque o sandbox bloqueia o socket TCP do daemon do Gradle
+  ("Other TCP connections is turned off"). Caminho: GitHub Actions
+  (workflow pronto) ou máquina sem esse bloqueio.

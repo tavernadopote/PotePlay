@@ -15,11 +15,14 @@ mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" \
          "$APPDIR/usr/share/icons/hicolor/256x256/apps"
 cp -r "$BUNDLE"/. "$APPDIR/usr/bin/"
 
-# libmpv (player): o AppRun usa o libmpv DO SISTEMA quando existir
-# (deps já estão lá). Embutimos só o libmpv + núcleo ffmpeg/mpv como
-# reserva, fora as libs gigantes que qualquer desktop já tem
-# (icu, flite, codec2, encoders x265/aom/svt/rav1e, lapack...).
-# Isso derruba o AppImage de ~104 MB pra bem abaixo disso.
+# libmpv (player): embutimos o libmpv + o fechamento COMPLETO de
+# dependências dele (ffmpeg e todos os codecs: codec2, x265, aom,
+# svt-av1, rav1e, flite, jxl, icu...). Excluir codec daqui quebra o
+# carregamento do libavcodec em PC que não tem essas libs, e o
+# player fica sem codec nenhum. Só ficam de fora a base do sistema
+# (glibc) e a pilha gráfica/áudio, que precisa ser a do PC do
+# usuário (GL/EGL/Wayland/X11/ALSA/Pulse). O AppRun prefere SEMPRE
+# o embutido: libmpv do sistema pode vir sem codecs.
 mkdir -p "$APPDIR/usr/bin/lib"
 MPV_LIB="$(ldconfig -p | awk '/libmpv\.so\.2 / {print $NF; exit}')"
 if [ -n "$MPV_LIB" ]; then
@@ -28,29 +31,11 @@ if [ -n "$MPV_LIB" ]; then
   } | sort -u | while read -r lib; do
     case "$(basename "$lib")" in
       libc.so*|libm.so*|libdl.so*|libpthread.so*|librt.so*|ld-linux*|\
-      libicudata.so*|libicuuc.so*|libicui18n.so*|libcodec2.so*|\
-      libx265.so*|libaom.so*|libSvtAv1Enc.so*|librav1e.so*|\
-      libflite*.so*|liblapack.so*|libgfortran.so*|libfftw3*.so*|\
-      libslang.so*|librsvg*.so*|libjxl*.so*|libcrypto.so*|libssl.so*|\
-      libstdc++.so*|libgcc_s.so*|libz.so*|liblzma.so*|libbz2.so*|\
-      libpng*.so*|libjpeg*.so*|libfreetype.so*|libfontconfig.so*|\
-      libharfbuzz.so*|libfribidi.so*|libglib*.so*|libgobject*.so*|\
-      libgio*.so*|libgmodule*.so*|libdbus*.so*|libsystemd.so*|\
-      libudev.so*|libX11*.so*|libxcb*.so*|libXext.so*|libXrandr.so*|\
-      libXrender.so*|libXfixes.so*|libXi.so*|libXss.so*|libXv.so*|\
-      libwayland*.so*|libxkbcommon*.so*|libGL*.so*|libEGL*.so*|\
-      libdrm.so*|libgbm.so*|libasound.so*|libpulse*.so*|libjack*.so*|\
-      libsndfile.so*|libsamplerate.so*|libspeex*.so*|libopus.so*|\
-      libvorbis*.so*|libogg.so*|libFLAC.so*|libmp3lame.so*|\
-      libtwolame.so*|libshine.so*|libsoxr.so*|libmysofa.so*|\
-      libopenmpt.so*|libmodplug.so*|libgme.so*|libbs2b.so*|\
-      libchromaprint.so*|libvidstab.so*|libzimg*.so*|libvmaf.so*|\
-      libsrt*.so*|librist.so*|libzmq.so*|libgnutls.so*|libnettle.so*|\
-      libhogweed.so*|libgmp.so*|libtasn1.so*|libp11-kit.so*|\
-      libidn2.so*|libunistring.so*|libpsl.so*|libbrotli*.so*|\
-      libexpat.so*|libuuid.so*|libffi.so*|libpcre*.so*|libselinux.so*|\
-      libmount.so*|libblkid.so*|libcap.so*|libaudit.so*|libkmod.so*|\
-      liblz4.so*|libzstd.so*|libsnappy.so*|libxml2.so*|libsqlite3.so*) ;;
+      libGL*.so*|libEGL*.so*|libdrm.so*|libgbm.so*|\
+      libwayland*.so*|libxkbcommon*.so*|libX11*.so*|libxcb*.so*|\
+      libXext.so*|libXrandr.so*|libXrender.so*|libXfixes.so*|\
+      libXi.so*|libXss.so*|libXv.so*|libasound.so*|libpulse*.so*|\
+      libjack*.so*|libsystemd.so*|libudev.so*|libdbus*.so*) ;;
       *) cp -nL "$lib" "$APPDIR/usr/bin/lib/" 2>/dev/null || true ;;
     esac
   done
@@ -79,11 +64,9 @@ fi
 cat > "$APPDIR/AppRun" <<'EOF'
 #!/bin/sh
 HERE="$(dirname "$(readlink -f "$0")")"
-# libmpv do sistema primeiro (deps completas já instaladas);
-# sem ele, usa o núcleo embutido no AppImage.
-if ! ldconfig -p 2>/dev/null | grep -q 'libmpv\.so\.2'; then
-  export LD_LIBRARY_PATH="$HERE/usr/bin/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-fi
+# libmpv embutido (completo, com codecs) sempre primeiro: o do
+# sistema pode vir sem codecs e quebrar o player.
+export LD_LIBRARY_PATH="$HERE/usr/bin/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 exec "$HERE/usr/bin/poteplay" "$@"
 EOF
 chmod +x "$APPDIR/AppRun"
