@@ -149,3 +149,23 @@ quando tudo estiver pronto, incluindo APK.**
   player do aparelho (Android intent). Externo abre em janela
   própria com URL/headers/posição; ao voltar, progresso só por
   estimativa perguntada, sem fingir precisão.
+
+## 0.0.21 (15/12/2026)
+- Filtro de qualidade das fontes (Configurações → Player e fontes):
+  cada qualidade liga/desliga individualmente (4K/1440p/1080p/720p/
+  480p/360p ou menor/CAM/sem informação), padrão tudo ligado, nenhum
+  teto imposto — teto é desmarcar as maiores. Prioridade: melhor
+  qualidade × melhor sinal. Folha de Fontes aplica ao vivo, avisa
+  quantas escondeu e tem "Mostrar mesmo assim"; Assistir automático
+  respeita filtro+prioridade e avisa se o filtro esconder todas.
+- Banner do Detalhe: a suspeita do Leandro estava certa — o fanart
+  ficava atrás do fundo da tela, que cobria mais da metade da
+  imagem. Agora mora dentro da AppBar, por cima do fundo, degradê
+  só como véu transparente no fim do banner, nos dois temas.
+- Fontes com a informação completa da extensão: título sem cortar,
+  logo, qualidade, HTTP/P2P, seeders, tamanho, dublado/legendado,
+  fileIdx, legendas; botão ⓘ abre "Dados da fonte" com todos os
+  campos (valores de headers ocultos — podem ter token).
+- Configurações → Sobre ganhou "Copiar diagnóstico" (versão, motor,
+  decodificador, qualidade, filtro, última reprodução; sem tokens
+  nem URLs) pra mandar quando o vídeo travar.

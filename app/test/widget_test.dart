@@ -199,10 +199,7 @@ void main() {
     );
     // Barra inferior só com ícones (texto comprimia com 6 destinos).
     final bar = tester.widget<NavigationBar>(find.byType(NavigationBar));
-    expect(
-      bar.labelBehavior,
-      NavigationDestinationLabelBehavior.alwaysHide,
-    );
+    expect(bar.labelBehavior, NavigationDestinationLabelBehavior.alwaysHide);
   });
 
   test('episódios: parse TV/anime, especiais e still pequeno', () {
@@ -890,7 +887,7 @@ void main() {
     expect(src.contains("'video-sync': appSettings.videoSync"), isTrue);
   });
 
-  testWidgets('detalhe: fanart estende além do banner e some em degradê', (
+  testWidgets('detalhe: fanart por cima do fundo, véu só transparente', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(1280, 800);
@@ -905,14 +902,15 @@ void main() {
     );
     await tester.pumpWidget(const MaterialApp(home: DetailPage(item: item)));
     await tester.pump();
-    // Fundo do fanart mais alto que o banner (360): segue atrás dos
-    // chips até perto dos botões, sem corte seco no fim da AppBar.
-    final alturas = tester
-        .widgetList<Positioned>(find.byType(Positioned))
-        .where((p) => p.top == 0 && p.height != null)
-        .map((p) => p.height!);
-    expect(alturas.any((h) => h >= 640), isTrue); // largo: 360+280
-    // Degradê termina exatamente na cor do fundo (tema claro aqui).
+    // O fanart mora dentro da AppBar (por cima do fundo da tela),
+    // com a altura do banner — não é camada fixa atrás da rolagem
+    // estendendo além dele.
+    final appBar = tester.widget<SliverAppBar>(find.byType(SliverAppBar));
+    expect(appBar.expandedHeight, 360); // largo
+    expect(appBar.backgroundColor, Colors.transparent);
+    // Degradê é só véu transparente: foto limpa até 78% e dissolve
+    // pra cor do fundo no finalzinho. Nenhuma faixa escura cobrindo
+    // metade do banner.
     final ctx = tester.element(find.byType(DetailPage));
     final bg = Theme.of(ctx).scaffoldBackgroundColor;
     final gradientes = tester
@@ -920,30 +918,34 @@ void main() {
         .map((d) => d.decoration)
         .whereType<BoxDecoration>()
         .map((d) => d.gradient)
-        .whereType<LinearGradient>();
-    expect(gradientes.any((g) => g.colors.last == bg), isTrue);
+        .whereType<LinearGradient>()
+        .toList();
+    expect(gradientes, hasLength(1));
+    expect(gradientes.single.colors, [Colors.transparent, bg]);
+    expect(gradientes.single.stops, [0.78, 1]);
     // Largo: cover alinhado ao centro (topCenter mostrava só o topo
     // claro da foto e o título branco sumia no tema claro).
     final fanartImg = tester
         .widgetList<Image>(find.byType(Image))
         .firstWhere((i) => i.alignment == Alignment.center);
     expect(fanartImg.fit, BoxFit.cover);
-    // Véu escuro atrás do título: degradê transparente→preto→
-    // transparente, sem linha de corte.
-    expect(
-      gradientes.any(
-        (g) =>
-            g.colors.length == 3 &&
-            g.colors.first == Colors.transparent &&
-            g.colors[1] == Colors.black45 &&
-            g.colors.last == Colors.transparent,
-      ),
-      isTrue,
-    );
-    // Título/meta brancos sobre o banner.
+    // Título/meta brancos sobre o banner, com fundo só atrás do texto.
     final titulo = tester.widget<Text>(find.text('Nine to Six'));
     expect(titulo.style?.color, Colors.white);
     expect(find.text('Assistir'), findsOneWidget);
+
+    // Estreito: banner menor, cover pelo topo, mesmo véu.
+    tester.view.physicalSize = const Size(400, 800);
+    await tester.pump();
+    final appBarEstreito = tester.widget<SliverAppBar>(
+      find.byType(SliverAppBar),
+    );
+    expect(appBarEstreito.expandedHeight, 260);
+    final fanartEstreito = tester
+        .widgetList<Image>(find.byType(Image))
+        .firstWhere((i) => i.alignment == Alignment.topCenter);
+    expect(fanartEstreito.fit, BoxFit.cover);
+    expect(find.text('Nine to Six'), findsOneWidget);
   });
 }
 

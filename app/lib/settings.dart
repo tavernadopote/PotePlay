@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'app_version.dart';
 import 'extensions.dart';
 import 'languages.dart';
 
@@ -101,6 +102,14 @@ class AppSettings extends ChangeNotifier {
   /// Busca de fontes: uma por vez (padrão) ou simultânea.
   SourceSearchMode sourceMode = SourceSearchMode.sequential;
 
+  /// Qualidades de fonte que aparecem (cada uma liga/desliga
+  /// sozinha; padrão tudo ligado — teto de resolução é só
+  /// desmarcar as maiores, ex.: TV 1080p desmarca 4K).
+  Set<SourceQuality> allowedQualities = {...SourceQuality.values};
+
+  /// Ordem das fontes ligadas: melhor qualidade ou melhor sinal.
+  SourcePriority sourcePriority = SourcePriority.quality;
+
   /// Carrosséis de catálogo de extensão na Home, opt-in por perfil:
   /// chaves 'addonId|tipo|catalogo'. Padrão vazio = só Simkl.
   Set<String> homeCatalogs = {};
@@ -191,6 +200,8 @@ class AppSettings extends ChangeNotifier {
     uiScale = 1.0;
     layout = LayoutMode.auto;
     sourceMode = SourceSearchMode.sequential;
+    allowedQualities = {...SourceQuality.values};
+    sourcePriority = SourcePriority.quality;
     homeCatalogs = {};
     homeRows = [...defaultHomeRows];
     channelPreview = false;
@@ -233,6 +244,19 @@ class AppSettings extends ChangeNotifier {
     sourceMode = p.getString('${keyPrefix}source_mode') == 'simultaneous'
         ? SourceSearchMode.simultaneous
         : SourceSearchMode.sequential;
+    // Sem chave salva = tudo ligado. Lista salva vazia é escolha da
+    // pessoa (desligou tudo) e é respeitada — a folha de Fontes e
+    // o Assistir automático têm saída pra esse caso.
+    final savedQualities = p.getStringList('${keyPrefix}source_qualities');
+    allowedQualities = savedQualities == null
+        ? {...SourceQuality.values}
+        : {
+            for (final q in SourceQuality.values)
+              if (savedQualities.contains(q.name)) q,
+          };
+    sourcePriority = p.getString('${keyPrefix}source_priority') == 'signal'
+        ? SourcePriority.signal
+        : SourcePriority.quality;
     homeCatalogs = (p.getStringList('${keyPrefix}home_catalogs') ?? const [])
         .toSet();
     homeRows =
@@ -279,8 +303,7 @@ class AppSettings extends ChangeNotifier {
       'device' => PlayerEngine.device,
       _ => PlayerEngine.internal,
     };
-    playbackDiagnostic =
-        p.getBool('${keyPrefix}playback_diagnostic') ?? false;
+    playbackDiagnostic = p.getBool('${keyPrefix}playback_diagnostic') ?? false;
     lastPlaybackDiagnostic = p.getString('${keyPrefix}last_diagnostic');
     videoSync = p.getString('${keyPrefix}video_sync') ?? 'audio';
     layout = switch (p.getString('${keyPrefix}layout_mode')) {
@@ -332,6 +355,23 @@ class AppSettings extends ChangeNotifier {
   void setSourceMode(SourceSearchMode v) {
     sourceMode = v;
     _save('source_mode', v.name);
+    notifyListeners();
+  }
+
+  void setQualityAllowed(SourceQuality quality, bool allowed) {
+    allowed ? allowedQualities.add(quality) : allowedQualities.remove(quality);
+    SharedPreferences.getInstance().then(
+      (p) => p.setStringList(
+        '${keyPrefix}source_qualities',
+        allowedQualities.map((q) => q.name).toList(),
+      ),
+    );
+    notifyListeners();
+  }
+
+  void setSourcePriority(SourcePriority v) {
+    sourcePriority = v;
+    _save('source_priority', v.name);
     notifyListeners();
   }
 
@@ -510,6 +550,48 @@ class AppSettings extends ChangeNotifier {
     layout = v;
     _save('layout_mode', v.name);
     notifyListeners();
+  }
+
+  /// Diagnóstico completo pra copiar e colar onde for pedir ajuda
+  /// (Configurações → Sobre → Copiar diagnóstico): versão, motor
+  /// libmpv/ffmpeg detectado, última reprodução e as configurações
+  /// do player que afetam travamento. Sem tokens nem URLs.
+  String diagnosticReport(String engineInfo) {
+    final engine = switch (playerEngine) {
+      PlayerEngine.internal => 'Interno (libmpv embutido)',
+      PlayerEngine.mpvSystem => 'MPV do sistema',
+      PlayerEngine.vlc => 'VLC do sistema',
+      PlayerEngine.device => 'Player do aparelho',
+    };
+    final decoderLabel = switch (decoder) {
+      DecoderMode.gpuSafe => 'Placa de vídeo (hwdec auto-copy)',
+      DecoderMode.gpuAuto => 'Placa de vídeo, auto (hwdec auto)',
+      DecoderMode.cpu => 'Processador (hwdec desligado)',
+    };
+    final qualityLabel = switch (videoQuality) {
+      VideoQuality.auto => 'Automática',
+      VideoQuality.alta => 'Alta',
+      VideoQuality.leve => 'Leve',
+    };
+    final qualities = allowedQualities.isEmpty
+        ? 'nenhuma ligada'
+        : [
+            for (final q in SourceQuality.values)
+              if (allowedQualities.contains(q)) q.label,
+          ].join(', ');
+    return [
+      'PotePlay $appVersion (beta) — diagnóstico',
+      engineInfo,
+      'Motor escolhido: $engine',
+      'Decodificador: $decoderLabel',
+      'Qualidade de reprodução: $qualityLabel',
+      'Sincronia de vídeo: $videoSync',
+      'Cache de rede: ${cacheSecs}s',
+      'Diagnóstico sobre o vídeo: ${playbackDiagnostic ? 'ligado' : 'desligado'}',
+      'Fontes: qualidades ligadas [$qualities] · prioridade '
+          '${sourcePriority == SourcePriority.quality ? 'melhor qualidade' : 'melhor sinal'}',
+      'Última reprodução: ${lastPlaybackDiagnostic ?? 'nenhuma ainda'}',
+    ].join('\n');
   }
 
   /// Tema para um brilho, já com paleta, fundo e escala de texto.

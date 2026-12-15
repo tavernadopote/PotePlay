@@ -192,27 +192,147 @@ class InstalledAddon {
   );
 }
 
+/// Qualidade detectada no texto da fonte. É configuração pessoal:
+/// cada uma liga/desliga sozinha em Configurações → Player e
+/// fontes (quem tem TV 1080p desmarca 4K; quem tem TV 4K mantém
+/// tudo e prioriza). Nenhum teto é imposto pelo app.
+enum SourceQuality {
+  q2160('4K/2160p'),
+  q1440('1440p'),
+  q1080('1080p'),
+  q720('720p'),
+  q480('480p'),
+  q360OrLess('360p ou menor'),
+  cam('CAM/TS (gravação de câmera)'),
+  unknown('Sem informação de qualidade');
+
+  const SourceQuality(this.label);
+  final String label;
+
+  /// Peso pra ordenar "melhor qualidade": resolução maior primeiro.
+  /// Sem informação fica entre 480p e 360p — pode ser boa, mas não
+  /// passa na frente de qualidade conhecida decente. CAM por último.
+  int get rank => switch (this) {
+    SourceQuality.q2160 => 7,
+    SourceQuality.q1440 => 6,
+    SourceQuality.q1080 => 5,
+    SourceQuality.q720 => 4,
+    SourceQuality.q480 => 3,
+    SourceQuality.unknown => 2,
+    SourceQuality.q360OrLess => 1,
+    SourceQuality.cam => 0,
+  };
+}
+
+/// Como ordenar as fontes que passaram no filtro de qualidade.
+enum SourcePriority {
+  /// Maior resolução primeiro; empate decide pelo sinal.
+  quality,
+
+  /// Melhor sinal primeiro: HTTP direto (toca na hora), no P2P mais
+  /// seeders; depois arquivo menor. Qualidade não manda aqui — quem
+  /// não quer CAM/4K desmarca no filtro.
+  signal,
+}
+
+/// Detecta a qualidade no texto completo da fonte (name + title +
+/// description + filename). CAM/TS vence qualquer resolução citada
+/// ("1080p CAM" continua sendo gravação de câmera). Sem CAM, vale a
+/// maior resolução mencionada — é assim que as extensões anunciam.
+SourceQuality detectSourceQuality(String text) {
+  final t = text.toLowerCase();
+  if (RegExp(
+    r'\b(hdcam|camrip|cam|hdts|hd-ts|telesync|telecine|dvdscr|screener|workprint)\b'
+    r'|\bts\b|grava[cç][aã]o de c[aâ]mera|filmado no cinema',
+  ).hasMatch(t)) {
+    return SourceQuality.cam;
+  }
+  // Dimensões explícitas (1920x1080) valem pela altura.
+  SourceQuality? byDimensions;
+  for (final m in RegExp(r'\b(\d{3,4})\s?x\s?(\d{3,4})\b').allMatches(t)) {
+    final h = int.parse(m.group(2)!);
+    final q = switch (h) {
+      > 1800 => SourceQuality.q2160,
+      > 1200 => SourceQuality.q1440,
+      > 900 => SourceQuality.q1080,
+      > 540 => SourceQuality.q720,
+      > 360 => SourceQuality.q480,
+      _ => SourceQuality.q360OrLess,
+    };
+    if (byDimensions == null || q.rank > byDimensions.rank) {
+      byDimensions = q;
+    }
+  }
+  SourceQuality? byName;
+  void check(SourceQuality q, String pattern) {
+    if (byName == null && RegExp(pattern).hasMatch(t)) byName = q;
+  }
+
+  check(SourceQuality.q2160, r'\b(2160p?|4k|uhd|ultra[ -]?hd)\b');
+  check(SourceQuality.q1440, r'\b(1440p?|2k|qhd)\b');
+  check(SourceQuality.q1080, r'\b(1080[pi]?|fhd|full[ -]?hd)\b');
+  // "HD" sozinho é como muita fonte anuncia 720p.
+  check(SourceQuality.q720, r'\b(720[pi]?|hd)\b');
+  check(SourceQuality.q480, r'\b(480[pi]?|sd)\b');
+  check(SourceQuality.q360OrLess, r'\b(360|270|240|144)[pi]?\b');
+  final found = [byDimensions, byName].whereType<SourceQuality>().toList()
+    ..sort((a, b) => b.rank.compareTo(a.rank));
+  return found.isEmpty ? SourceQuality.unknown : found.first;
+}
+
+/// Dublado/legendado detectável no texto da fonte. Vazio = a
+/// extensão não disse nada (não inventamos).
+List<String> detectSourceLanguages(String text) {
+  final t = text.toLowerCase();
+  final dual = RegExp(r'\bdual\b').hasMatch(t);
+  final dubbed =
+      dual ||
+      RegExp(r'\b(dublado|dub|áudio pt|audio pt|pt[ -]?br dub)\b').hasMatch(t);
+  final subbed =
+      dual ||
+      RegExp(r'\b(legendado|legendas?|leg|sub|subs|subtitle|subtitles)\b')
+          .hasMatch(t);
+  return [
+    if (dubbed && subbed) 'Dublado e legendado',
+    if (dubbed && !subbed) 'Dublado',
+    if (subbed && !dubbed) 'Legendado',
+  ];
+}
+
 /// Uma fonte devolvida por uma extensão (recurso stream).
 class StreamSource {
   const StreamSource({
     required this.addonId,
     required this.addonName,
+    this.addonLogo,
     this.name,
     this.title,
     this.description,
+    this.filename,
     this.url,
     this.infoHash,
     this.fileIdx,
     this.seeders,
     this.sizeLabel,
+    this.videoSizeBytes,
+    this.notWebReady = false,
+    this.bingeGroup,
+    this.trackerSources = const [],
+    this.subtitleLangs = const [],
     this.httpHeaders = const {},
   });
 
   final String addonId;
   final String addonName;
+
+  /// Logo do manifesto da extensão (null = ícone genérico).
+  final String? addonLogo;
   final String? name;
   final String? title;
   final String? description;
+
+  /// behaviorHints.filename: nome do arquivo dentro do torrent/link.
+  final String? filename;
   final String? url;
   final String? infoHash;
   final int? fileIdx;
@@ -221,6 +341,23 @@ class StreamSource {
   final int? seeders;
   final String? sizeLabel;
 
+  /// behaviorHints.videoSize em bytes (tamanho exato, quando vem).
+  final int? videoSizeBytes;
+
+  /// behaviorHints.notWebReady: a extensão avisa que o arquivo pode
+  /// precisar de conversão em player web (no libmpv costuma tocar).
+  final bool notWebReady;
+
+  /// behaviorHints.bingeGroup: grupo pra maratona (mesma fonte nos
+  /// próximos episódios), guardado e mostrado nos dados da fonte.
+  final String? bingeGroup;
+
+  /// Trackers do torrent (campo sources do stream), quando vêm.
+  final List<String> trackerSources;
+
+  /// Idiomas das legendas que a própria fonte carrega (subtitles).
+  final List<String> subtitleLangs;
+
   /// Headers que a fonte exige (behaviorHints.proxyHeaders do
   /// protocolo Stremio): User-Agent, Referer etc.
   final Map<String, String> httpHeaders;
@@ -228,32 +365,78 @@ class StreamSource {
   bool get isP2p => infoHash != null && infoHash!.isNotEmpty;
   bool get playable => (url != null && url!.isNotEmpty) || isP2p;
 
-  String get displayTitle {
-    final t = (title ?? description ?? '').trim();
-    if (t.isNotEmpty) return t.split('\n').first;
-    return name?.trim().isNotEmpty == true ? name!.trim() : 'Fonte sem título';
+  /// Texto completo que a extensão entregou, sem cortar linha.
+  String get fullText => [
+    name,
+    title,
+    description,
+    filename,
+  ].where((s) => s != null && s.trim().isNotEmpty).join('\n');
+
+  SourceQuality get quality => detectSourceQuality(fullText);
+
+  List<String> get languageLabels => detectSourceLanguages(fullText);
+
+  /// Título COMPLETO (todas as linhas), pra folha de Fontes.
+  String get fullTitle {
+    for (final s in [title, description, filename, name]) {
+      if (s != null && s.trim().isNotEmpty) return s.trim();
+    }
+    return 'Fonte sem título';
+  }
+
+  /// Primeira linha, só pra rótulos curtos (semântica/leitor de tela).
+  String get displayTitle => fullTitle.split('\n').first;
+
+  /// Tamanho em bytes pra ordenar: exato do videoSize, senão o
+  /// aproximado do rótulo ("1.4 GB") que veio no texto.
+  int? get sizeBytes {
+    if (videoSizeBytes != null && videoSizeBytes! > 0) return videoSizeBytes;
+    final m = RegExp(
+      r'(\d+(?:[.,]\d+)?)\s?(GB|MB)',
+      caseSensitive: false,
+    ).firstMatch(sizeLabel ?? '');
+    if (m == null) return null;
+    final value = double.parse(m.group(1)!.replaceAll(',', '.'));
+    return (value * (m.group(2)!.toUpperCase() == 'GB' ? 1 << 30 : 1 << 20))
+        .round();
   }
 
   factory StreamSource.fromJson(
     Map<String, dynamic> j, {
     required String addonId,
     required String addonName,
+    String? addonLogo,
   }) {
     final hints = (j['behaviorHints'] as Map?)?.cast<String, dynamic>();
+    final filename = (hints?['filename'] ?? j['filename'])?.toString();
     final text =
         '${j['name'] ?? ''}\n${j['title'] ?? ''}\n'
-        '${j['description'] ?? ''}';
+        '${j['description'] ?? ''}\n${filename ?? ''}';
     return StreamSource(
       addonId: addonId,
       addonName: addonName,
+      addonLogo: addonLogo,
       name: j['name']?.toString(),
       title: j['title']?.toString(),
       description: j['description']?.toString(),
+      filename: filename,
       url: j['url']?.toString(),
       infoHash: j['infoHash']?.toString(),
       fileIdx: (j['fileIdx'] as num?)?.toInt(),
       seeders: _parseSeeders(text),
       sizeLabel: _parseSize(text, hints),
+      videoSizeBytes: (hints?['videoSize'] as num?)?.toInt(),
+      notWebReady: hints?['notWebReady'] == true,
+      bingeGroup: hints?['bingeGroup']?.toString(),
+      trackerSources: ((j['sources'] as List?) ?? const [])
+          .map((e) => '$e')
+          .toList(),
+      subtitleLangs: ((j['subtitles'] as List?) ?? const [])
+          .whereType<Map>()
+          .map((e) => '${e['lang'] ?? ''}')
+          .where((lang) => lang.isNotEmpty)
+          .toList(),
       httpHeaders: _parseHeaders(j, hints),
     );
   }
@@ -300,6 +483,52 @@ class StreamSource {
     ).firstMatch(text);
     return m?.group(1)?.toUpperCase();
   }
+}
+
+/// Filtra pelas qualidades ligadas e ordena pela prioridade.
+/// [hidden] conta quantas o filtro escondeu (pra folha de Fontes
+/// avisar e oferecer "mostrar mesmo assim" com [showHidden]).
+/// Empate total mantém a ordem de chegada (hierarquia das
+/// extensões) — a ordenação é estável de propósito.
+({List<StreamSource> visible, int hidden}) filterAndSortSources(
+  List<StreamSource> sources, {
+  required Set<SourceQuality> allowed,
+  required SourcePriority priority,
+  bool showHidden = false,
+}) {
+  final indexed = sources.indexed.toList();
+  final hidden = indexed.where((e) => !allowed.contains(e.$2.quality)).length;
+  final kept = showHidden
+      ? indexed
+      : indexed.where((e) => allowed.contains(e.$2.quality)).toList();
+
+  int bySignal(StreamSource a, StreamSource b) {
+    // HTTP direto toca na hora; P2P depende de seeders.
+    if (a.isP2p != b.isP2p) return a.isP2p ? 1 : -1;
+    if (a.isP2p) {
+      final bySeeders = (b.seeders ?? -1).compareTo(a.seeders ?? -1);
+      if (bySeeders != 0) return bySeeders;
+    }
+    // Arquivo menor começa antes; sem tamanho vai pro fim.
+    final bySize = (a.sizeBytes ?? 1 << 62).compareTo(b.sizeBytes ?? 1 << 62);
+    if (bySize != 0) return bySize;
+    return 0;
+  }
+
+  kept.sort((x, y) {
+    final a = x.$2;
+    final b = y.$2;
+    var result = 0;
+    if (priority == SourcePriority.quality) {
+      result = b.quality.rank.compareTo(a.quality.rank);
+      if (result == 0) result = bySignal(a, b);
+    } else {
+      result = bySignal(a, b);
+      if (result == 0) result = b.quality.rank.compareTo(a.quality.rank);
+    }
+    return result != 0 ? result : x.$1.compareTo(y.$1);
+  });
+  return (visible: [for (final e in kept) e.$2], hidden: hidden);
 }
 
 /// Cliente do protocolo Stremio. [client] injetável p/ teste com mock.
@@ -388,6 +617,7 @@ class StremioClient {
             e.cast<String, dynamic>(),
             addonId: addon.manifest.id,
             addonName: addon.manifest.name,
+            addonLogo: addon.manifest.logo,
           ),
         )
         .where((s) => s.playable)

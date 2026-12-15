@@ -2112,10 +2112,10 @@ class _SettingsPageState extends State<SettingsPage> {
     _SettingsCategory(
       icon: Icons.play_circle_outline,
       title: 'Player e fontes',
-      keywords: 'player fontes busca extensões uma por vez simultânea vídeo hardware hwdec qualidade fps travando',
-      summary: () => appSettings.sourceMode == SourceSearchMode.sequential
-          ? 'Fontes: uma por vez'
-          : 'Fontes: simultânea',
+      keywords: 'player fontes busca extensões uma por vez simultânea vídeo hardware hwdec qualidade fps travando 4k 1080p cam filtro prioridade seeders',
+      summary: () =>
+          'Fontes: ${appSettings.sourceMode == SourceSearchMode.sequential ? 'uma por vez' : 'simultânea'}'
+          ' · ${appSettings.sourcePriority == SourcePriority.quality ? 'melhor qualidade' : 'melhor sinal'}',
       builder: _playerContent,
     ),
     _SettingsCategory(
@@ -2570,6 +2570,55 @@ class _SettingsPageState extends State<SettingsPage> {
           onSelectionChanged: (v) => appSettings.setSourceMode(v.first),
         ),
         const SizedBox(height: 20),
+        const Text(
+          'Qualidades das fontes',
+          style: TextStyle(fontWeight: FontWeight.w600),
+        ),
+        const SizedBox(height: 4),
+        const Text(
+          'Cada qualidade liga e desliga sozinha — o app não impõe '
+          'teto nenhum. TV 1080p? Desmarca 4K e ela nem aparece. '
+          'TV 4K? Mantém tudo ligado e usa a prioridade abaixo. '
+          'Desligar quase tudo é escolha sua; se o filtro esconder '
+          'todas as fontes de um título, a folha de Fontes avisa e '
+          'o Assistir usa a melhor disponível.',
+          style: TextStyle(fontSize: 12),
+        ),
+        for (final q in SourceQuality.values)
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+            title: Text(q.label),
+            value: appSettings.allowedQualities.contains(q),
+            onChanged: (v) => appSettings.setQualityAllowed(q, v),
+          ),
+        const SizedBox(height: 8),
+        const Text('Prioridade das fontes'),
+        const SizedBox(height: 8),
+        SegmentedButton<SourcePriority>(
+          segments: const [
+            ButtonSegment(
+              value: SourcePriority.quality,
+              icon: Icon(Icons.high_quality_outlined),
+              label: Text('Melhor qualidade'),
+            ),
+            ButtonSegment(
+              value: SourcePriority.signal,
+              icon: Icon(Icons.signal_cellular_alt_outlined),
+              label: Text('Melhor sinal'),
+            ),
+          ],
+          selected: {appSettings.sourcePriority},
+          onSelectionChanged: (v) => appSettings.setSourcePriority(v.first),
+        ),
+        const SizedBox(height: 8),
+        const Text(
+          'Vale pra folha de Fontes e pro Assistir automático. '
+          'Melhor sinal: fonte HTTP direta primeiro, no P2P quem '
+          'tem mais seeders, depois o arquivo menor.',
+          style: TextStyle(fontSize: 12),
+        ),
+        const SizedBox(height: 20),
         const Text('Reprodução', style: TextStyle(fontWeight: FontWeight.w600)),
         const SizedBox(height: 8),
         const Text('Player'),
@@ -2690,10 +2739,7 @@ class _SettingsPageState extends State<SettingsPage> {
         SegmentedButton<String>(
           segments: const [
             ButtonSegment(value: 'audio', label: Text('Áudio (padrão)')),
-            ButtonSegment(
-              value: 'display-resample',
-              label: Text('Tela suave'),
-            ),
+            ButtonSegment(value: 'display-resample', label: Text('Tela suave')),
             ButtonSegment(value: 'display-adrop', label: Text('Tela firme')),
           ],
           selected: {appSettings.videoSync},
@@ -3184,9 +3230,7 @@ class _SettingsPageState extends State<SettingsPage> {
           'pensando numa TV com 1 GB de RAM.',
         ),
         SizedBox(height: 12),
-        _CodecDiagnostic(),
-        SizedBox(height: 8),
-        _LastDiagnostic(),
+        _DiagnosticSection(),
         SizedBox(height: 12),
         Text('Licença: GNU GPL v3 (código aberto).'),
         SizedBox(height: 4),
@@ -3237,35 +3281,20 @@ class _ExternalPlayerStatus extends StatelessWidget {
   }
 }
 
-/// Último diagnóstico de reprodução (Configurações → Sobre).
-class _LastDiagnostic extends StatelessWidget {
-  const _LastDiagnostic();
+/// Diagnóstico (Configurações → Sobre): versões de libmpv/ffmpeg
+/// que o app realmente carregou, última reprodução e botão pra
+/// copiar tudo junto — vídeo travando se relata colando isso.
+class _DiagnosticSection extends StatefulWidget {
+  const _DiagnosticSection();
 
   @override
-  Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: appSettings,
-      builder: (context, _) => SelectableText(
-        'Última reprodução: '
-        '${appSettings.lastPlaybackDiagnostic ?? 'nenhuma ainda — '
-            'toque algo no player interno e volte aqui.'}',
-      ),
-    );
-  }
+  State<_DiagnosticSection> createState() => _DiagnosticSectionState();
 }
 
-/// Diagnóstico do motor de vídeo (Configurações → Sobre): mostra as
-/// versões de libmpv/ffmpeg que o app realmente carregou, pra caçar
-/// problema de codec no PC do usuário.
-class _CodecDiagnostic extends StatefulWidget {
-  const _CodecDiagnostic();
-
-  @override
-  State<_CodecDiagnostic> createState() => _CodecDiagnosticState();
-}
-
-class _CodecDiagnosticState extends State<_CodecDiagnostic> {
+class _DiagnosticSectionState extends State<_DiagnosticSection> {
   late final Future<String> _info = _load();
+  bool _copied = false;
+  Timer? _copiedTimer;
 
   Future<String> _load() async {
     Player? player;
@@ -3285,12 +3314,61 @@ class _CodecDiagnosticState extends State<_CodecDiagnostic> {
     }
   }
 
+  Future<void> _copy() async {
+    // Espera a detecção do motor pra cópia ir completa.
+    final engineInfo = await _info;
+    await Clipboard.setData(
+      ClipboardData(text: appSettings.diagnosticReport(engineInfo)),
+    );
+    if (!mounted) return;
+    setState(() => _copied = true);
+    _copiedTimer?.cancel();
+    _copiedTimer = Timer(const Duration(seconds: 2), () {
+      if (mounted) setState(() => _copied = false);
+    });
+    ScaffoldMessenger.of(context)
+        .showSnackBar(const SnackBar(content: Text('Diagnóstico copiado.')));
+  }
+
+  @override
+  void dispose() {
+    _copiedTimer?.cancel();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
-    return FutureBuilder<String>(
-      future: _info,
-      builder: (context, snapshot) =>
-          SelectableText(snapshot.data ?? 'Motor de vídeo: detectando…'),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        FutureBuilder<String>(
+          future: _info,
+          builder: (context, snapshot) =>
+              SelectableText(snapshot.data ?? 'Motor de vídeo: detectando…'),
+        ),
+        const SizedBox(height: 8),
+        ListenableBuilder(
+          listenable: appSettings,
+          builder: (context, _) => SelectableText(
+            'Última reprodução: '
+            '${appSettings.lastPlaybackDiagnostic ?? 'nenhuma ainda — '
+                    'toque algo no player interno e volte aqui.'}',
+          ),
+        ),
+        const SizedBox(height: 12),
+        FilledButton.tonalIcon(
+          onPressed: _copy,
+          icon: Icon(_copied ? Icons.check : Icons.copy_outlined, size: 18),
+          label: Text(_copied ? 'Copiado!' : 'Copiar diagnóstico'),
+        ),
+        const SizedBox(height: 4),
+        const Text(
+          'Junta versão do app, motor libmpv/ffmpeg, última '
+          'reprodução e configurações do player — é só colar '
+          'onde for pedir ajuda com vídeo travando.',
+          style: TextStyle(fontSize: 12),
+        ),
+      ],
     );
   }
 }
@@ -3515,7 +3593,10 @@ class _DetailPageState extends State<DetailPage> {
     return _episodes.first;
   }
 
-  /// Assistir: automático — primeira fonte que responder.
+  /// Assistir: automático — primeira fonte HTTP depois do filtro
+  /// de qualidade e da prioridade das configurações. Se o filtro
+  /// esconder todas, usa a melhor disponível avisando (a pessoa
+  /// desligou as qualidades, mas não fica sem assistir).
   Future<void> _play([EpisodeItem? episode]) async {
     if (addonStore.enabled.isEmpty) {
       await showSourcesSheet(context, _item, episode ?? _targetEpisode);
@@ -3538,10 +3619,27 @@ class _DetailPageState extends State<DetailPage> {
           _snack('Só fontes P2P por ora — torrent entra numa etapa própria.');
           await showSourcesSheet(context, _item, episode ?? _targetEpisode);
         } else {
+          var ordered = filterAndSortSources(
+            http,
+            allowed: appSettings.allowedQualities,
+            priority: appSettings.sourcePriority,
+          );
+          if (ordered.visible.isEmpty) {
+            ordered = filterAndSortSources(
+              http,
+              allowed: appSettings.allowedQualities,
+              priority: appSettings.sourcePriority,
+              showHidden: true,
+            );
+            _snack(
+              'Seu filtro de qualidade escondeu todas as fontes — '
+              'usando a melhor disponível (${ordered.visible.first.quality.label}).',
+            );
+          }
           await openPlayer(
             context,
             _item,
-            http.first,
+            ordered.visible.first,
             episode ?? _targetEpisode,
           );
         }
@@ -3567,139 +3665,96 @@ class _DetailPageState extends State<DetailPage> {
     };
     final fanart = _item.fanartUrl;
     final bg = Theme.of(context).scaffoldBackgroundColor;
-    // O fanart não morre no fim da AppBar (corte seco): ele segue como
-    // fundo atrás dos chips até perto dos botões Assistir/Fontes e some
-    // em degradê pra cor do fundo, claro ou escuro, antes da sinopse.
     final bannerHeight = wide ? 360.0 : 260.0;
-    final fanartHeight = bannerHeight + (wide ? 280.0 : 175.0);
+    // Camadas do banner, de baixo pra cima: fundo da tela
+    // (Scaffold) -> fanart -> véu em degradê -> pôster/título.
+    // O fanart mora DENTRO da AppBar (flexibleSpace), por cima do
+    // fundo — antes ele era uma camada fixa atrás da rolagem e o
+    // degradê pra cor do fundo cobria mais da metade da imagem
+    // (dependendo da largura, cortava o banner). Agora o degradê é
+    // só véu transparente: a foto fica limpa e só dissolve pra cor
+    // do fundo no trechinho final, sem corte seco. Chips, botões e
+    // sinopse ficam abaixo, sobre o fundo do tema (legíveis no
+    // claro e no escuro), e rolam por cima de nada.
     return Scaffold(
-      body: Stack(
-        children: [
-          if (fanart != null)
-            Positioned(
-              top: 0,
-              left: 0,
-              right: 0,
-              height: fanartHeight,
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  Image.network(
-                    fanart,
-                    fit: BoxFit.cover,
-                    // Largo: o container é mais largo que a foto e o
-                    // cover corta na vertical; topCenter mostrava só
-                    // o topo (fundo claro) e o título branco sumia.
-                    // Centro traz os rostos pra trás do título. No
-                    // estreito o corte é lateral, topo funciona.
-                    alignment: wide
-                        ? Alignment.center
-                        : Alignment.topCenter,
-                    cacheWidth: 960,
-                    errorBuilder: (_, _, _) =>
-                        const ColoredBox(color: Color(0xFF161616)),
-                  ),
-                  DecoratedBox(
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        colors: [
-                          Colors.black45,
-                          Colors.transparent,
-                          Colors.transparent,
-                          bg.withValues(alpha: 0.65),
-                          bg,
-                        ],
-                        // Fade só depois do banner: imagem limpa
-                        // atrás do título, some perto dos botões.
-                        stops: const [0, 0.12, 0.55, 0.85, 1],
+      body: CustomScrollView(
+        slivers: [
+          SliverAppBar(
+            // Voltar com fundo atrás: visível sobre qualquer
+            // fanart, claro ou escuro.
+            leading: fanart == null
+                ? null
+                : Padding(
+                    padding: const EdgeInsets.all(8),
+                    child: IconButton(
+                      icon: const Icon(Icons.arrow_back, size: 20),
+                      color: Colors.white,
+                      style: IconButton.styleFrom(
+                        backgroundColor: Colors.black38,
                       ),
+                      tooltip: 'Voltar',
+                      onPressed: () => Navigator.of(context).maybePop(),
                     ),
                   ),
-                  // Véu escuro atrás do pôster/título (fim do
-                  // banner), dissolvendo pra baixo sem linha de
-                  // corte: título/meta brancos legíveis sobre
-                  // qualquer foto, tema claro ou escuro.
-                  Positioned(
-                    left: 0,
-                    right: 0,
-                    top: bannerHeight - 230,
-                    height: 350,
-                    child: const DecoratedBox(
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                          colors: [
-                            Colors.transparent,
-                            Colors.black45,
-                            Colors.transparent,
-                          ],
-                          stops: [0, 0.66, 1],
+            backgroundColor: fanart == null ? null : Colors.transparent,
+            surfaceTintColor: Colors.transparent,
+            elevation: 0,
+            expandedHeight: fanart == null ? null : bannerHeight,
+            pinned: true,
+            title: fanart == null
+                ? Text(
+                    _item.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  )
+                : null,
+            flexibleSpace: fanart == null
+                ? null
+                : FlexibleSpaceBar(
+                    collapseMode: CollapseMode.pin,
+                    background: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        Image.network(
+                          fanart,
+                          fit: BoxFit.cover,
+                          // Largo: o banner é mais largo que a foto
+                          // e o cover corta na vertical; centro traz
+                          // os rostos pra trás do título. No
+                          // estreito o corte é lateral, topo funciona.
+                          alignment: wide
+                              ? Alignment.center
+                              : Alignment.topCenter,
+                          cacheWidth: 960,
+                          errorBuilder: (_, _, _) =>
+                              const ColoredBox(color: Color(0xFF161616)),
                         ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          CustomScrollView(
-            slivers: [
-              SliverAppBar(
-                // Voltar com fundo atrás: visível sobre qualquer
-                // fanart, claro ou escuro.
-                leading: fanart == null
-                    ? null
-                    : Padding(
-                        padding: const EdgeInsets.all(8),
-                        child: IconButton(
-                          icon: const Icon(Icons.arrow_back, size: 20),
-                          color: Colors.white,
-                          style: IconButton.styleFrom(
-                            backgroundColor: Colors.black38,
-                          ),
-                          tooltip: 'Voltar',
-                          onPressed: () => Navigator.of(context).maybePop(),
-                        ),
-                      ),
-                backgroundColor: fanart == null ? null : Colors.transparent,
-                surfaceTintColor: Colors.transparent,
-                elevation: 0,
-                expandedHeight: fanart == null ? null : bannerHeight,
-                pinned: true,
-                title: fanart == null
-                    ? Text(
-                        _item.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      )
-                    : null,
-                flexibleSpace: fanart == null
-                    ? null
-                    : FlexibleSpaceBar(
-                        background: Stack(
-                          fit: StackFit.expand,
-                          children: [
-                            Positioned(
-                              left: 16,
-                              right: 16,
-                              bottom: 12,
-                              child: _posterTitle(
-                                context,
-                                wide,
-                                onBanner: true,
-                              ),
+                        // Véu transparente: foto limpa em quase todo
+                        // o banner, dissolvendo pra cor do fundo só
+                        // no finalzinho (sem linha de corte).
+                        DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              colors: [Colors.transparent, bg],
+                              stops: const [0.78, 1],
                             ),
-                          ],
+                          ),
                         ),
-                      ),
-              ),
-              SliverToBoxAdapter(child: _header(context, wide)),
-              if (_isSeries) ..._episodeSlivers(context),
-              const SliverToBoxAdapter(child: SizedBox(height: 32)),
-            ],
+                        Positioned(
+                          left: 16,
+                          right: 16,
+                          bottom: 12,
+                          child: _posterTitle(context, wide, onBanner: true),
+                        ),
+                      ],
+                    ),
+                  ),
           ),
+          SliverToBoxAdapter(child: _header(context, wide)),
+          if (_isSeries) ..._episodeSlivers(context),
+          const SliverToBoxAdapter(child: SizedBox(height: 32)),
         ],
       ),
     );
@@ -3736,45 +3791,59 @@ class _DetailPageState extends State<DetailPage> {
         ),
         const SizedBox(width: 16),
         Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                _item.title,
-                style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                  color: onBanner ? Colors.white : null,
-                  shadows: onBanner
-                      ? const [Shadow(blurRadius: 8, color: Colors.black)]
-                      : null,
-                ),
+          // Sobre o banner, fundo escuro SÓ atrás do texto (não uma
+          // faixa cobrindo a foto): título/meta brancos legíveis
+          // sobre qualquer fanart, tema claro ou escuro.
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: onBanner
+                  ? Colors.black.withValues(alpha: 0.45)
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Padding(
+              padding: EdgeInsets.all(onBanner ? 10 : 0),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    _item.title,
+                    style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                      color: onBanner ? Colors.white : null,
+                      shadows: onBanner
+                          ? const [Shadow(blurRadius: 8, color: Colors.black)]
+                          : null,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    [
+                      if (_item.year != null) '${_item.year}',
+                      _item.typeLabel,
+                      if (_item.rating != null)
+                        '★ ${_item.rating!.toStringAsFixed(1)}',
+                      if (_item.epCount != null) '${_item.epCount} episódios',
+                      if (_statusLabel.isNotEmpty) _statusLabel,
+                      if (_listStatus != null)
+                        'Na sua lista: ${_listLabel(_listStatus!)}',
+                      if (_item.isSample) 'exemplo',
+                    ].join(' · '),
+                    style: TextStyle(
+                      color: onBanner
+                          ? Colors.white
+                          : Theme.of(context).colorScheme.onSurfaceVariant,
+                      fontSize: 12,
+                      shadows: onBanner
+                          ? const [
+                              Shadow(blurRadius: 6, color: Colors.black),
+                              Shadow(blurRadius: 12, color: Colors.black54),
+                            ]
+                          : null,
+                    ),
+                  ),
+                ],
               ),
-              const SizedBox(height: 6),
-              Text(
-                [
-                  if (_item.year != null) '${_item.year}',
-                  _item.typeLabel,
-                  if (_item.rating != null)
-                    '★ ${_item.rating!.toStringAsFixed(1)}',
-                  if (_item.epCount != null) '${_item.epCount} episódios',
-                  if (_statusLabel.isNotEmpty) _statusLabel,
-                  if (_listStatus != null)
-                    'Na sua lista: ${_listLabel(_listStatus!)}',
-                  if (_item.isSample) 'exemplo',
-                ].join(' · '),
-                style: TextStyle(
-                  color: onBanner
-                      ? Colors.white
-                      : Theme.of(context).colorScheme.onSurfaceVariant,
-                  fontSize: 12,
-                  shadows: onBanner
-                      ? const [
-                          Shadow(blurRadius: 6, color: Colors.black),
-                          Shadow(blurRadius: 12, color: Colors.black54),
-                        ]
-                      : null,
-                ),
-              ),
-            ],
+            ),
           ),
         ),
       ],
@@ -4359,9 +4428,9 @@ class _ExtensionsManagerState extends State<ExtensionsManager> {
               FilledButton.icon(
                 // Loja é tela própria: repositórios moram lá dentro,
                 // não aqui ocupando a administração das extensões.
-                onPressed: () => Navigator.of(context).push(
-                  fadeSlideRoute(builder: (_) => const AddonStorePage()),
-                ),
+                onPressed: () => Navigator.of(
+                  context,
+                ).push(fadeSlideRoute(builder: (_) => const AddonStorePage())),
                 icon: const Icon(Icons.storefront_outlined, size: 18),
                 label: const Text('Loja'),
               ),
@@ -4810,10 +4879,7 @@ class _AddonStorePageState extends State<AddonStorePage> {
                 Expanded(
                   child: Text(
                     'Nenhuma loja ou repositório configurado',
-                    style: TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w600,
-                    ),
+                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
                   ),
                 ),
               ],
@@ -4903,17 +4969,15 @@ class _AddonStorePageState extends State<AddonStorePage> {
                           ChoiceChip(
                             label: const Text('Todas'),
                             selected: _category == null,
-                            onSelected: (_) =>
-                                setState(() => _category = null),
+                            onSelected: (_) => setState(() => _category = null),
                           ),
                           for (final cat in _categories) ...[
                             const SizedBox(width: 6),
                             ChoiceChip(
                               label: Text(cat),
                               selected: _category == cat,
-                              onSelected: (on) => setState(
-                                () => _category = on ? cat : null,
-                              ),
+                              onSelected: (on) =>
+                                  setState(() => _category = on ? cat : null),
                             ),
                           ],
                         ],
@@ -4963,17 +5027,15 @@ class _AddonStorePageState extends State<AddonStorePage> {
                                       width: 40,
                                       height: 40,
                                       cacheWidth: 80,
-                                      errorBuilder: (_, _, _) => const Icon(
-                                        Icons.extension_outlined,
-                                      ),
+                                      errorBuilder: (_, _, _) =>
+                                          const Icon(Icons.extension_outlined),
                                     ),
                                   ),
                             title: Text(item.name),
                             subtitle: Text(
                               [
                                 item.category,
-                                if (item.description != null)
-                                  item.description!,
+                                if (item.description != null) item.description!,
                               ].join(' · '),
                               maxLines: 2,
                               overflow: TextOverflow.ellipsis,
@@ -5018,10 +5080,7 @@ class _AddonStorePageState extends State<AddonStorePage> {
                             TextButton.icon(
                               onPressed: () =>
                                   addonStore.removeRepository(repo),
-                              icon: const Icon(
-                                Icons.delete_outline,
-                                size: 16,
-                              ),
+                              icon: const Icon(Icons.delete_outline, size: 16),
                               label: const Text('Remover'),
                             ),
                           ],
@@ -5066,6 +5125,7 @@ class _SourcesSheetState extends State<_SourcesSheet> {
   final Map<String, String> _errors = {};
   final Map<String, String> _status = {}; // addonId -> buscando/ok/erro
   String? _filter; // addonId; null = todas
+  bool _showHidden = false; // mostrar também as fora do filtro
   bool _searching = true;
   int _done = 0;
   int _total = 0;
@@ -5121,9 +5181,19 @@ class _SourcesSheetState extends State<_SourcesSheet> {
     final addonNames = <String, String>{
       for (final s in sources) s.addonId: s.addonName,
     };
-    final visible = _filter == null
+    final byAddon = _filter == null
         ? sources
         : sources.where((s) => s.addonId == _filter).toList();
+    // Filtro de qualidade + prioridade das configurações, ao vivo
+    // conforme as extensões respondem.
+    final ordered = filterAndSortSources(
+      byAddon,
+      allowed: appSettings.allowedQualities,
+      priority: appSettings.sourcePriority,
+      showHidden: _showHidden,
+    );
+    final visible = ordered.visible;
+    final hidden = ordered.hidden;
     return SafeArea(
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
@@ -5231,14 +5301,43 @@ class _SourcesSheetState extends State<_SourcesSheet> {
                   ),
                 ),
               const SizedBox(height: 8),
-              if (visible.isEmpty && !_searching)
+              if (hidden > 0)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.filter_alt_outlined, size: 16),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          _showHidden
+                              ? '$hidden fonte(s) fora do seu filtro de '
+                                    'qualidade, mostradas mesmo assim.'
+                              : '$hidden fonte(s) escondida(s) pelo seu '
+                                    'filtro de qualidade.',
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: () =>
+                            setState(() => _showHidden = !_showHidden),
+                        child: Text(
+                          _showHidden
+                              ? 'Esconder de novo'
+                              : 'Mostrar mesmo assim',
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              if (visible.isEmpty && !_searching && hidden == 0)
                 const Padding(
                   padding: EdgeInsets.symmetric(vertical: 20),
                   child: Text(
                     'Nenhuma fonte encontrada nas extensões instaladas.',
                   ),
                 )
-              else
+              else if (visible.isNotEmpty)
                 Flexible(
                   child: ListView.separated(
                     shrinkWrap: true,
@@ -5267,31 +5366,68 @@ class _SourcesSheetState extends State<_SourcesSheet> {
   }
 
   Widget _sourceTile(BuildContext context, StreamSource s) {
+    final scheme = Theme.of(context).colorScheme;
+    // Tudo que a extensão entregou, sem cortar linha nem repetir:
+    // título completo no título; os outros campos embaixo.
+    final shown = <String>{s.fullTitle};
+    final extraLines = <String>[
+      for (final line in [s.name, s.description, s.filename])
+        if (line != null && line.trim().isNotEmpty && shown.add(line.trim()))
+          line.trim(),
+    ];
+    final meta = [
+      s.addonName,
+      s.quality.label,
+      s.isP2p ? 'P2P' : 'HTTP',
+      // Seeders só em P2P; fonte HTTP não mostra.
+      if (s.isP2p && s.seeders != null) '👤 ${s.seeders} seeders',
+      if (s.sizeLabel != null) s.sizeLabel!,
+      ...s.languageLabels,
+      if (s.fileIdx != null) 'arquivo #${s.fileIdx}',
+      if (s.subtitleLangs.isNotEmpty)
+        'legendas da fonte: ${s.subtitleLangs.join(', ')}',
+    ].join(' · ');
     return Semantics(
       button: true,
-      label: 'Fonte ${s.displayTitle}, de ${s.addonName}',
+      label: 'Fonte ${s.displayTitle}, de ${s.addonName}, ${s.quality.label}',
       child: ListTile(
         contentPadding: EdgeInsets.zero,
-        leading: Icon(
-          s.isP2p ? Icons.hub_outlined : Icons.link,
-          color: Theme.of(context).colorScheme.primary,
+        // Logo da extensão quando o manifesto tem; senão genérico.
+        leading: s.addonLogo == null || s.addonLogo!.isEmpty
+            ? Icon(
+                s.isP2p ? Icons.hub_outlined : Icons.link,
+                color: scheme.primary,
+              )
+            : ClipRRect(
+                borderRadius: BorderRadius.circular(8),
+                child: Image.network(
+                  s.addonLogo!,
+                  width: 36,
+                  height: 36,
+                  fit: BoxFit.cover,
+                  cacheWidth: 72,
+                  errorBuilder: (_, _, _) => Icon(
+                    s.isP2p ? Icons.hub_outlined : Icons.link,
+                    color: scheme.primary,
+                  ),
+                ),
+              ),
+        title: Text(s.fullTitle, style: const TextStyle(fontSize: 13)),
+        subtitle: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(meta, style: const TextStyle(fontSize: 11)),
+            for (final line in extraLines)
+              Text(
+                line,
+                style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant),
+              ),
+          ],
         ),
-        title: Text(
-          s.displayTitle,
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-          style: const TextStyle(fontSize: 13),
-        ),
-        subtitle: Text(
-          [
-            s.addonName,
-            s.isP2p ? 'P2P' : 'HTTP',
-            // Seeders só em P2P; fonte HTTP não mostra.
-            if (s.isP2p && s.seeders != null) '👤 ${s.seeders}',
-            if (s.sizeLabel != null) s.sizeLabel!,
-            if (s.name != null && s.name != s.displayTitle) s.name!,
-          ].join(' · '),
-          style: const TextStyle(fontSize: 11),
+        trailing: IconButton(
+          icon: const Icon(Icons.info_outline, size: 18),
+          tooltip: 'Ver todos os dados da fonte',
+          onPressed: () => showSourceData(context, s),
         ),
         onTap: () {
           if (s.isP2p) {
@@ -5330,9 +5466,8 @@ Future<void> openPlayer(
     );
     if (!context.mounted) return;
     if (session.error != null) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(session.error!)));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(session.error!)));
       return;
     }
     if (item.isLive || session.elapsed < const Duration(seconds: 30)) {
@@ -5366,12 +5501,7 @@ Future<void> openPlayer(
       ),
     );
     if (choice == 'progresso') {
-      await PlaybackProgress.save(
-        item,
-        episode,
-        estimated,
-        Duration.zero,
-      );
+      await PlaybackProgress.save(item, episode, estimated, Duration.zero);
     } else if (choice == 'assistido' && simklAuth.isLoggedIn) {
       try {
         if (episode != null) {
@@ -5407,41 +5537,73 @@ Future<void> openPlayer(
   );
 }
 
-/// Fonte P2P: torrent é etapa própria; por ora mostra os dados.
+/// Todos os dados que a extensão entregou sobre a fonte (botão de
+/// informações na folha de Fontes; tocar numa P2P também abre aqui,
+/// porque torrent é etapa própria). Valores de headers não são
+/// mostrados — podem carregar token.
 Future<void> showSourceData(BuildContext context, StreamSource s) {
+  final lines = <(String, String)>[
+    ('Extensão', s.addonName),
+    ('Qualidade detectada', s.quality.label),
+    ('Tipo', s.isP2p ? 'P2P (torrent)' : 'HTTP'),
+    if (s.name != null && s.name!.trim().isNotEmpty) ('Nome', s.name!.trim()),
+    if (s.title != null && s.title!.trim().isNotEmpty)
+      ('Título', s.title!.trim()),
+    if (s.description != null && s.description!.trim().isNotEmpty)
+      ('Descrição', s.description!.trim()),
+    if (s.filename != null && s.filename!.trim().isNotEmpty)
+      ('Arquivo', s.filename!.trim()),
+    if (s.languageLabels.isNotEmpty)
+      ('Áudio/legenda no texto', s.languageLabels.join(', ')),
+    if (s.sizeLabel != null) ('Tamanho', s.sizeLabel!),
+    if (s.videoSizeBytes != null)
+      ('Tamanho exato', '${s.videoSizeBytes} bytes'),
+    if (s.isP2p && s.seeders != null) ('Seeders', '${s.seeders}'),
+    if (s.fileIdx != null) ('fileIdx', '${s.fileIdx}'),
+    if (s.subtitleLangs.isNotEmpty)
+      ('Legendas da fonte', s.subtitleLangs.join(', ')),
+    if (s.bingeGroup != null) ('Grupo de maratona', s.bingeGroup!),
+    if (s.notWebReady)
+      (
+        'Aviso da extensão',
+        'arquivo pode precisar de conversão em player web (notWebReady)',
+      ),
+    if (s.trackerSources.isNotEmpty) ('Trackers', s.trackerSources.join('\n')),
+    if (s.httpHeaders.isNotEmpty)
+      ('Headers exigidos', s.httpHeaders.keys.join(', ')),
+    if (s.url != null) ('URL', s.url!),
+    if (s.infoHash != null) ('infoHash', s.infoHash!),
+  ];
   return showDialog<void>(
     context: context,
     builder: (context) => AlertDialog(
-      title: const Text('Fonte escolhida'),
+      title: const Text('Dados da fonte'),
       content: SingleChildScrollView(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text(s.displayTitle),
-            const SizedBox(height: 8),
-            Text(
-              [
-                s.addonName,
-                s.isP2p ? 'P2P' : 'HTTP',
-                if (s.isP2p && s.seeders != null) '👤 ${s.seeders} seeders',
-                if (s.sizeLabel != null) s.sizeLabel!,
-              ].join(' · '),
-              style: const TextStyle(fontSize: 12, color: Colors.white54),
-            ),
+            Text(s.fullTitle),
+            if (s.isP2p) ...[
+              const SizedBox(height: 8),
+              const Text(
+                'Fonte P2P (torrent) entra numa etapa própria; '
+                'por ora, os dados dela:',
+                style: TextStyle(fontSize: 12),
+              ),
+            ],
             const SizedBox(height: 12),
-            const Text(
-              'Fonte P2P (torrent) entra numa etapa própria; por '
-              'ora, os dados dela:',
-              style: TextStyle(fontSize: 12),
-            ),
-            const SizedBox(height: 6),
-            SelectableText(
-              s.url ??
-                  'infoHash: ${s.infoHash}'
-                      '${s.fileIdx != null ? '\nfileIdx: ${s.fileIdx}' : ''}',
-              style: const TextStyle(fontSize: 11),
-            ),
+            for (final (label, value) in lines) ...[
+              Text(
+                label,
+                style: const TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              SelectableText(value, style: const TextStyle(fontSize: 12)),
+              const SizedBox(height: 8),
+            ],
           ],
         ),
       ),
