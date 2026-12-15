@@ -436,7 +436,7 @@ class ChannelStore extends ChangeNotifier {
     var url = rawUrl.trim();
     if (!url.contains('://')) url = 'https://$url';
     final res = await _client
-        .get(Uri.parse(url), headers: {'User-Agent': 'PotePlay/0.0.16'})
+        .get(Uri.parse(url), headers: {'User-Agent': 'PotePlay/0.0.17'})
         .timeout(const Duration(seconds: 20));
     if (res.statusCode != 200) {
       throw Exception('A lista respondeu ${res.statusCode}.');
@@ -454,6 +454,31 @@ class ChannelStore extends ChangeNotifier {
 
   Future<void> removePlaylist(ChannelPlaylist playlist) async {
     playlists.remove(playlist);
+    await _save();
+  }
+
+  Future<void> renamePlaylist(ChannelPlaylist playlist, String name) async {
+    final i = playlists.indexOf(playlist);
+    if (i < 0 || name.trim().isEmpty) return;
+    playlists[i] = ChannelPlaylist(
+      id: playlist.id,
+      name: name.trim(),
+      channels: playlist.channels,
+      sourceUrl: playlist.sourceUrl,
+      kind: playlist.kind,
+      server: playlist.server,
+      username: playlist.username,
+      password: playlist.password,
+      mac: playlist.mac,
+    );
+    await _save();
+  }
+
+  Future<void> movePlaylist(int index, int delta) async {
+    final target = index + delta;
+    if (target < 0 || target >= playlists.length) return;
+    final p = playlists.removeAt(index);
+    playlists.insert(target, p);
     await _save();
   }
 
@@ -485,7 +510,7 @@ class ChannelStore extends ChangeNotifier {
 
   Future<dynamic> _getJson(Uri uri, {Map<String, String>? headers}) async {
     final res = await _client
-        .get(uri, headers: {'User-Agent': 'PotePlay/0.0.16', ...?headers})
+        .get(uri, headers: {'User-Agent': 'PotePlay/0.0.17', ...?headers})
         .timeout(const Duration(seconds: 25));
     if (res.statusCode != 200) {
       throw Exception('O servidor respondeu ${res.statusCode}.');
@@ -752,7 +777,7 @@ class ChannelStore extends ChangeNotifier {
   Future<void> refreshEpg() async {
     if (epgUrl.isEmpty) return;
     final res = await _client
-        .get(Uri.parse(epgUrl), headers: {'User-Agent': 'PotePlay/0.0.16'})
+        .get(Uri.parse(epgUrl), headers: {'User-Agent': 'PotePlay/0.0.17'})
         .timeout(const Duration(seconds: 30));
     if (res.statusCode != 200) {
       throw Exception('O EPG respondeu ${res.statusCode}.');
@@ -1491,7 +1516,7 @@ class _ChannelPreviewState extends State<_ChannelPreview> {
     _controller = VideoController(
       _player,
       configuration: VideoControllerConfiguration(
-        hwdec: appSettings.hwdec ? 'auto-safe' : 'no',
+        hwdec: appSettings.hwdecValue,
         enableHardwareAcceleration: true,
         scale: 0.5,
       ),
@@ -1509,7 +1534,7 @@ class _ChannelPreviewState extends State<_ChannelPreview> {
             Media(
               widget.channel.url,
               httpHeaders: {
-                'User-Agent': 'PotePlay/0.0.16',
+                'User-Agent': 'PotePlay/0.0.17',
                 ...widget.channel.httpHeaders,
               },
             ),

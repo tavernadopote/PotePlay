@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:convert';
 
 import 'package:flutter/services.dart';
@@ -21,6 +22,7 @@ http.Response _json(Object body, [int status = 200]) =>
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => SharedPreferences.setMockInitialValues({}));
+  _regressaoVo();
   test('parse de item do Simkl com nota e pôster pequeno', () {
     final item = MediaItem.fromSimkl({
       'title': 'Teste',
@@ -804,5 +806,15 @@ void main() {
     await tester.pump();
     expect(find.text('Aparência'), findsWidgets);
     expect(find.text('Canais'), findsNothing);
+  });
+}
+
+void _regressaoVo() {
+  // Regressão 0.0.16: 'vo': 'gpu' fazia o libmpv abrir janela
+  // própria. O vídeo tem que ficar embutido (vo=libmpv do media_kit).
+  test('player não força vo (vídeo embutido, sem janela externa)', () {
+    final src = File('lib/player.dart').readAsStringSync();
+    expect(src.contains("'vo':"), isFalse);
+    expect(src.contains('"vo":'), isFalse);
   });
 }

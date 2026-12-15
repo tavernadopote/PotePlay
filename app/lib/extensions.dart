@@ -327,7 +327,7 @@ class StremioClient {
 
   Future<Map<String, dynamic>> _getJson(String url) async {
     final res = await _client
-        .get(Uri.parse(url), headers: {'User-Agent': 'PotePlay/0.0.16'})
+        .get(Uri.parse(url), headers: {'User-Agent': 'PotePlay/0.0.17'})
         .timeout(_timeout);
     if (res.statusCode != 200) {
       throw Exception('Extensão respondeu ${res.statusCode} em $url');
@@ -534,7 +534,7 @@ class AddonStore extends ChangeNotifier {
     var url = rawUrl.trim();
     if (!url.contains('://')) url = 'https://$url';
     final res = await client._client
-        .get(Uri.parse(url), headers: {'User-Agent': 'PotePlay/0.0.16'})
+        .get(Uri.parse(url), headers: {'User-Agent': 'PotePlay/0.0.17'})
         .timeout(StremioClient._timeout);
     if (res.statusCode != 200) {
       throw Exception('Repositório respondeu ${res.statusCode}.');
@@ -949,3 +949,18 @@ AddonRepository parseRepository(String url, String body) {
   }
   return AddonRepository(url: url, name: name, addons: addons);
 }
+
+/// Um item de catálogo é uma extensão instalável (loja de addons)?
+/// Só conta se trouxer endereço de manifest — filme/série comum
+/// (Rei Leão e cia.) NÃO é loja.
+bool metaIsInstallableAddon(Map<String, dynamic> meta) =>
+    _manifestUrlIn(meta) != null || meta['type'] == 'addon';
+
+/// Catálogo declarado como de addons no manifest (tipo 'addon').
+/// Catálogo de mídia comum nunca é loja, mesmo tendo catálogo.
+bool catalogIsAddonStore(AddonCatalog catalog) =>
+    catalog.type == 'addon' || catalog.type == 'addons';
+
+/// Dos itens de um catálogo, só os que são extensões instaláveis.
+List<Map<String, dynamic>> storeMetasOnly(List<Map<String, dynamic>> metas) =>
+    metas.where(metaIsInstallableAddon).toList();

@@ -95,6 +95,7 @@ class _PlayerPageState extends State<PlayerPage> {
   double _volume = 100;
   Tracks _tracks = const Tracks();
   List<SkipSegment> _segments = const [];
+  final Set<Duration> _autoSkipped = {};
   Timer? _hideTimer;
   Timer? _saveTimer;
   Timer? _watchdog;
@@ -121,7 +122,7 @@ class _PlayerPageState extends State<PlayerPage> {
       configuration: VideoControllerConfiguration(
         // APU (Ryzen 4600G) decodifica na GPU: sem isso o decode
         // cai na CPU e o FPS despenca.
-        hwdec: appSettings.hwdec ? 'auto-safe' : 'no',
+        hwdec: appSettings.hwdecValue,
         enableHardwareAcceleration: true,
         scale: appSettings.videoQuality == VideoQuality.leve ? 0.75 : 1.0,
       ),
@@ -146,6 +147,15 @@ class _PlayerPageState extends State<PlayerPage> {
         if (!mounted) return;
         setState(() => _position = v);
         _maybeWatched();
+        // Pular automático: capítulo de abertura/encerramento é
+        // pulado sozinho, uma vez por segmento.
+        if (appSettings.skipMode == SkipMode.auto) {
+          final seg = _activeSegment;
+          if (seg != null && !_autoSkipped.contains(seg.start)) {
+            _autoSkipped.add(seg.start);
+            _guard(() => _player.seek(seg.end));
+          }
+        }
       }),
       _player.stream.duration.listen((v) {
         if (mounted) setState(() => _duration = v);
@@ -231,14 +241,14 @@ class _PlayerPageState extends State<PlayerPage> {
             Media(
               url,
               httpHeaders: {
-                'User-Agent': 'PotePlay/0.0.16',
+                'User-Agent': 'PotePlay/0.0.17',
                 ...widget.source.httpHeaders,
               },
             ),
             play: false,
           )
           .timeout(const Duration(seconds: 20));
-      final resume = widget.item.isLive
+      final resume = widget.item.isLive || !appSettings.resumePlayback
           ? null
           : await PlaybackProgress.load(widget.item, widget.episode);
       if (resume != null) await _player.seek(resume);
@@ -262,14 +272,19 @@ class _PlayerPageState extends State<PlayerPage> {
     final leve = appSettings.videoQuality == VideoQuality.leve;
     final alta = appSettings.videoQuality == VideoQuality.alta;
     final props = <String, String>{
-      'vo': 'gpu',
-      'hwdec': appSettings.hwdec ? 'auto-safe' : 'no',
-      'video-sync': 'display-resample',
+      // NUNCA definir 'vo' aqui: o media_kit embute o vídeo na
+      // textura do Flutter com vo=libmpv. Forçar vo=gpu faz o
+      // libmpv abrir uma JANELA PRÓPRIA ('package:media_kit') ao
+      // lado do app — bug visto na 0.0.16. O hwdec continua:
+      // decodifica na GPU e entrega o frame pra textura.
+      'hwdec': appSettings.hwdecValue,
       'interpolation': 'no',
       'framedrop': 'vo',
       'cache': 'yes',
-      'cache-secs': '120',
-      'demuxer-max-bytes': leve ? '75MiB' : '150MiB',
+      'cache-secs': '${appSettings.cacheSecs}',
+      'demuxer-max-bytes': leve
+          ? '75MiB'
+          : '${(appSettings.cacheSecs * 1.25).round()}MiB',
       'demuxer-max-back-bytes': '50MiB',
       'demuxer-readahead-secs': '60',
       'network-timeout': '20',
@@ -278,6 +293,14 @@ class _PlayerPageState extends State<PlayerPage> {
       'dscale': 'mitchell',
       'deband': alta ? 'yes' : 'no',
       if (leve) 'vd-lavc-skiploopfilter': 'all',
+      // Legendas e idiomas preferidos (efeito real no motor).
+      'sub-font-size': '${appSettings.subSize.round()}',
+      'sub-font': appSettings.subFont,
+      'sub-color': appSettings.subColor,
+      'sub-back-color': appSettings.subBackground ? '#B0000000' : '#00000000',
+      'sub-border-size': appSettings.subBackground ? '0' : '2',
+      'alang': appSettings.audioLang,
+      'slang': appSettings.subLang,
     };
     for (final e in props.entries) {
       try {
@@ -382,6 +405,7 @@ class _PlayerPageState extends State<PlayerPage> {
   /// Sem capítulo de abertura: botão aparece nos primeiros 5 min e
   /// pula 90 segundos (duração típica de abertura).
   bool get _showGenericSkip =>
+      appSettings.skipMode != SkipMode.off &&
       !widget.item.isLive &&
       _segments.isEmpty &&
       _duration > const Duration(minutes: 10) &&
@@ -429,7 +453,9 @@ class _PlayerPageState extends State<PlayerPage> {
                   ),
                 ),
               ),
-              if (_activeSegment != null || _showGenericSkip) _skipButton(),
+              if (appSettings.skipMode == SkipMode.button &&
+                  (_activeSegment != null || _showGenericSkip))
+                _skipButton(),
             ],
           ),
         ),

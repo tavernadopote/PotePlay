@@ -624,22 +624,36 @@ class _HomePageState extends State<HomePage> {
                         'sem conta. Seu histórico e favoritos ficam '
                         'guardados na sua conta do Simkl.',
                   ),
-                if (history.isNotEmpty)
-                  _Carousel(
-                    title: 'Continuar / últimos assistidos',
-                    items: history,
-                  ),
-                _Carousel(title: 'Em alta · Anime', items: trendingAnime),
-                _Carousel(title: 'Em alta · Filmes', items: trendingMovies),
-                _Carousel(title: 'Em alta · Séries', items: trendingTv),
-                _Carousel(
-                  title: 'Calendário · Anime da semana',
-                  items: calendarAnime,
-                  onTitleTap: () => widget._openCalendar(context),
-                ),
-                // Catálogos de extensão: opt-in por perfil, desligados
-                // por padrão — a Home nasce só Simkl.
-                const _ExtensionCatalogs(),
+                // Carrosséis na ordem do gerenciador da tela inicial
+                // (Configurações → Tela inicial), por perfil.
+                for (final row in appSettings.homeRows)
+                  switch (row) {
+                    'simkl:history' when history.isNotEmpty => _Carousel(
+                      title: 'Continuar / últimos assistidos',
+                      items: history,
+                    ),
+                    'simkl:anime' => _Carousel(
+                      title: 'Em alta · Anime',
+                      items: trendingAnime,
+                    ),
+                    'simkl:movies' => _Carousel(
+                      title: 'Em alta · Filmes',
+                      items: trendingMovies,
+                    ),
+                    'simkl:tv' => _Carousel(
+                      title: 'Em alta · Séries',
+                      items: trendingTv,
+                    ),
+                    'simkl:calendar' => _Carousel(
+                      title: 'Calendário · Anime da semana',
+                      items: calendarAnime,
+                      onTitleTap: () => widget._openCalendar(context),
+                    ),
+                    _ when row.startsWith('ext:') => _ExtensionCatalogRow(
+                      rowKey: row.substring(4),
+                    ),
+                    _ => const SizedBox.shrink(),
+                  },
               ],
             );
           },
@@ -2073,6 +2087,13 @@ class _SettingsPageState extends State<SettingsPage> {
       builder: _appearanceContent,
     ),
     _SettingsCategory(
+      icon: Icons.home_outlined,
+      title: 'Tela inicial',
+      keywords: 'tela inicial home catálogos carrosséis ordem simkl extensão',
+      summary: () => '${appSettings.homeRows.length} carrossel(éis)',
+      builder: _homeContent,
+    ),
+    _SettingsCategory(
       icon: Icons.text_fields_outlined,
       title: 'Texto e layout',
       keywords: 'fonte tamanho escala layout pc celular janela barra',
@@ -2103,7 +2124,7 @@ class _SettingsPageState extends State<SettingsPage> {
     _SettingsCategory(
       icon: Icons.extension_outlined,
       title: 'Extensões',
-      keywords: 'extensões addons stremio catálogos tela inicial loja',
+      keywords: 'extensões addons stremio loja repositório instalar',
       summary: () => addonStore.addons.isEmpty
           ? 'Nenhuma instalada'
           : '${addonStore.addons.length} instalada(s), '
@@ -2123,7 +2144,7 @@ class _SettingsPageState extends State<SettingsPage> {
       icon: Icons.info_outlined,
       title: 'Sobre',
       keywords: 'sobre versão licença gpl github codec libmpv diagnóstico',
-      summary: () => 'PotePlay 0.0.16 (beta)',
+      summary: () => 'PotePlay 0.0.17 (beta)',
       builder: _aboutContent,
     ),
   ];
@@ -2573,18 +2594,37 @@ class _SettingsPageState extends State<SettingsPage> {
         ),
         const SizedBox(height: 20),
         const Text('Reprodução', style: TextStyle(fontWeight: FontWeight.w600)),
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          title: const Text('Decodificação por hardware'),
-          subtitle: const Text(
-            'Usa a GPU/APU pra decodificar o vídeo. Ligada, o '
-            'processador respira e o FPS para de cair. Desligue só '
-            'se o vídeo der artefato ou tela preta.',
-          ),
-          value: appSettings.hwdec,
-          onChanged: appSettings.setHwdec,
+        const SizedBox(height: 8),
+        const Text('Decodificador de vídeo'),
+        const SizedBox(height: 8),
+        SegmentedButton<DecoderMode>(
+          segments: const [
+            ButtonSegment(
+              value: DecoderMode.gpuSafe,
+              icon: Icon(Icons.memory_outlined),
+              label: Text('Placa de vídeo'),
+            ),
+            ButtonSegment(
+              value: DecoderMode.gpuAuto,
+              icon: Icon(Icons.bolt_outlined),
+              label: Text('Placa (auto)'),
+            ),
+            ButtonSegment(
+              value: DecoderMode.cpu,
+              icon: Icon(Icons.developer_board_outlined),
+              label: Text('Processador'),
+            ),
+          ],
+          selected: {appSettings.decoder},
+          onSelectionChanged: (v) => appSettings.setDecoder(v.first),
         ),
         const SizedBox(height: 8),
+        const Text(
+          'Placa de vídeo tira a decodificação do processador e '
+          'segura o FPS. Processador só se o vídeo der artefato '
+          'ou tela preta.',
+        ),
+        const SizedBox(height: 16),
         const Text('Qualidade de reprodução'),
         const SizedBox(height: 8),
         SegmentedButton<VideoQuality>(
@@ -2610,14 +2650,147 @@ class _SettingsPageState extends State<SettingsPage> {
         ),
         const SizedBox(height: 8),
         const Text(
-          'Leve reduz a escala e os filtros de imagem — use se o '
-          'vídeo travar mesmo com a decodificação por hardware.',
+          'Leve reduz escala e filtros — use se travar mesmo na placa de vídeo.',
+        ),
+        const SizedBox(height: 16),
+        const Text('Cache de rede'),
+        const SizedBox(height: 8),
+        SegmentedButton<int>(
+          segments: const [
+            ButtonSegment(value: 30, label: Text('30s')),
+            ButtonSegment(value: 120, label: Text('2 min')),
+            ButtonSegment(value: 300, label: Text('5 min')),
+          ],
+          selected: {appSettings.cacheSecs},
+          onSelectionChanged: (v) => appSettings.setCacheSecs(v.first),
+        ),
+        const SizedBox(height: 8),
+        const Text(
+          'Cache maior segura travadas de rede, mas demora mais pra começar e usa mais memória.',
+        ),
+        const SizedBox(height: 20),
+        const Text('Legendas', style: TextStyle(fontWeight: FontWeight.w600)),
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Tamanho da legenda'),
+          subtitle: Slider(
+            value: appSettings.subSize,
+            min: 30,
+            max: 90,
+            divisions: 12,
+            label: '${appSettings.subSize.round()}',
+            onChanged: appSettings.setSubSize,
+          ),
+          trailing: Text('${appSettings.subSize.round()}'),
+        ),
+        const Text('Fonte da legenda'),
+        const SizedBox(height: 8),
+        SegmentedButton<String>(
+          segments: const [
+            ButtonSegment(value: 'sans-serif', label: Text('Sem serifa')),
+            ButtonSegment(value: 'serif', label: Text('Com serifa')),
+            ButtonSegment(value: 'monospace', label: Text('Mono')),
+          ],
+          selected: {appSettings.subFont},
+          onSelectionChanged: (v) => appSettings.setSubFont(v.first),
+        ),
+        const SizedBox(height: 12),
+        const Text('Cor da legenda'),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          children: [
+            for (final (hex, nome) in const [
+              ('#FFFFFF', 'Branco'),
+              ('#FFFF00', 'Amarelo'),
+              ('#00FFFF', 'Ciano'),
+              ('#00FF88', 'Verde'),
+            ])
+              ChoiceChip(
+                label: Text(nome),
+                selected: appSettings.subColor == hex,
+                onSelected: (_) => appSettings.setSubColor(hex),
+              ),
+          ],
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Fundo escuro atrás da legenda'),
+          value: appSettings.subBackground,
+          onChanged: appSettings.setSubBackground,
+        ),
+        const SizedBox(height: 12),
+        const Text(
+          'Idiomas preferidos',
+          style: TextStyle(fontWeight: FontWeight.w600),
+        ),
+        const SizedBox(height: 8),
+        const Text('Áudio'),
+        const SizedBox(height: 8),
+        SegmentedButton<String>(
+          segments: const [
+            ButtonSegment(value: 'pt,por,pob,eng', label: Text('Português')),
+            ButtonSegment(value: 'eng,pt,por,pob', label: Text('Inglês')),
+            ButtonSegment(value: 'jpn,eng,pt,por', label: Text('Japonês')),
+          ],
+          selected: {appSettings.audioLang},
+          onSelectionChanged: (v) => appSettings.setAudioLang(v.first),
+        ),
+        const SizedBox(height: 12),
+        const Text('Legenda'),
+        const SizedBox(height: 8),
+        SegmentedButton<String>(
+          segments: const [
+            ButtonSegment(value: 'pt,por,pob,eng', label: Text('Português')),
+            ButtonSegment(value: 'eng,pt,por,pob', label: Text('Inglês')),
+            ButtonSegment(value: 'jpn,eng,pt,por', label: Text('Japonês')),
+          ],
+          selected: {appSettings.subLang},
+          onSelectionChanged: (v) => appSettings.setSubLang(v.first),
+        ),
+        const SizedBox(height: 20),
+        const Text(
+          'Comportamento',
+          style: TextStyle(fontWeight: FontWeight.w600),
+        ),
+        const SizedBox(height: 8),
+        const Text('Pular abertura e encerramento'),
+        const SizedBox(height: 8),
+        SegmentedButton<SkipMode>(
+          segments: const [
+            ButtonSegment(
+              value: SkipMode.auto,
+              icon: Icon(Icons.fast_forward_outlined),
+              label: Text('Automático'),
+            ),
+            ButtonSegment(
+              value: SkipMode.button,
+              icon: Icon(Icons.skip_next_outlined),
+              label: Text('Botão'),
+            ),
+            ButtonSegment(
+              value: SkipMode.off,
+              icon: Icon(Icons.block_outlined),
+              label: Text('Desligado'),
+            ),
+          ],
+          selected: {appSettings.skipMode},
+          onSelectionChanged: (v) => appSettings.setSkipMode(v.first),
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Continuar de onde parou'),
+          subtitle: const Text('Retoma o vídeo no ponto em que você saiu.'),
+          value: appSettings.resumePlayback,
+          onChanged: appSettings.setResumePlayback,
         ),
       ],
     );
   }
 
   Widget _channelsContent(BuildContext context) {
+    final nameController = TextEditingController();
+    final urlController = TextEditingController();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -2632,22 +2805,262 @@ class _SettingsPageState extends State<SettingsPage> {
           value: appSettings.channelPreview,
           onChanged: appSettings.setChannelPreview,
         ),
+        const SizedBox(height: 16),
+        const Text(
+          'Listas de canais',
+          style: TextStyle(fontWeight: FontWeight.w600),
+        ),
         const SizedBox(height: 8),
-        Text(
-          channelStore.playlists.isEmpty
-              ? 'Nenhuma lista M3U ainda — adicione na aba Canais.'
-              : '${channelStore.playlists.length} lista(s), '
-                    '${channelStore.allChannels.length} canais.',
+        if (channelStore.playlists.isEmpty)
+          const Text('Nenhuma lista ainda. Adicione uma playlist M3U abaixo.'),
+        for (var i = 0; i < channelStore.playlists.length; i++)
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.playlist_play_outlined),
+            title: Text(channelStore.playlists[i].name),
+            subtitle: Text(
+              '${channelStore.playlists[i].channels.length} canais · '
+              '${channelStore.playlists[i].kindLabel}',
+              style: const TextStyle(fontSize: 11),
+            ),
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IconButton(
+                  icon: const Icon(Icons.arrow_upward, size: 18),
+                  tooltip: 'Subir',
+                  onPressed: i == 0
+                      ? null
+                      : () => channelStore.movePlaylist(i, -1),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.arrow_downward, size: 18),
+                  tooltip: 'Descer',
+                  onPressed: i == channelStore.playlists.length - 1
+                      ? null
+                      : () => channelStore.movePlaylist(i, 1),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.edit_outlined, size: 18),
+                  tooltip: 'Renomear',
+                  onPressed: () async {
+                    final playlist = channelStore.playlists[i];
+                    final controller = TextEditingController(
+                      text: playlist.name,
+                    );
+                    final ok = await showDialog<bool>(
+                      context: context,
+                      builder: (context) => AlertDialog(
+                        title: const Text('Renomear lista'),
+                        content: TextField(
+                          controller: controller,
+                          autofocus: true,
+                        ),
+                        actions: [
+                          TextButton(
+                            onPressed: () => Navigator.pop(context, false),
+                            child: const Text('Cancelar'),
+                          ),
+                          FilledButton(
+                            onPressed: () => Navigator.pop(context, true),
+                            child: const Text('Salvar'),
+                          ),
+                        ],
+                      ),
+                    );
+                    if (ok == true) {
+                      await channelStore.renamePlaylist(
+                        playlist,
+                        controller.text,
+                      );
+                    }
+                  },
+                ),
+                IconButton(
+                  icon: const Icon(Icons.delete_outline, size: 18),
+                  tooltip: 'Remover lista',
+                  onPressed: () =>
+                      channelStore.removePlaylist(channelStore.playlists[i]),
+                ),
+              ],
+            ),
+          ),
+        const SizedBox(height: 16),
+        const Text(
+          'Adicionar playlist M3U',
+          style: TextStyle(fontWeight: FontWeight.w600),
+        ),
+        const SizedBox(height: 8),
+        TextField(
+          controller: nameController,
+          decoration: const InputDecoration(
+            labelText: 'Nome da lista',
+            border: OutlineInputBorder(),
+            isDense: true,
+          ),
+        ),
+        const SizedBox(height: 8),
+        TextField(
+          controller: urlController,
+          keyboardType: TextInputType.url,
+          decoration: const InputDecoration(
+            labelText: 'URL da lista .m3u/.m3u8',
+            border: OutlineInputBorder(),
+            isDense: true,
+          ),
+        ),
+        const SizedBox(height: 8),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: FilledButton.icon(
+            icon: const Icon(Icons.add, size: 18),
+            label: const Text('Adicionar lista'),
+            onPressed: () async {
+              try {
+                await channelStore.addFromUrl(
+                  nameController.text,
+                  urlController.text,
+                );
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Lista adicionada.')),
+                  );
+                }
+              } catch (e) {
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context)
+                      .showSnackBar(SnackBar(content: Text(e.toString())));
+                }
+              }
+            },
+          ),
+        ),
+        const SizedBox(height: 8),
+        const Text(
+          'Xtream e Stalker continuam pelo botão de adicionar na aba Canais.',
+          style: TextStyle(fontSize: 11),
+        ),
+      ],
+    );
+  }
+
+  static const _simklRowLabels = {
+    'simkl:history': 'Simkl · Continuar / últimos assistidos',
+    'simkl:anime': 'Simkl · Em alta Anime',
+    'simkl:movies': 'Simkl · Em alta Filmes',
+    'simkl:tv': 'Simkl · Em alta Séries',
+    'simkl:calendar': 'Simkl · Calendário da semana',
+  };
+
+  String _homeRowLabel(String row) {
+    if (_simklRowLabels.containsKey(row)) return _simklRowLabels[row]!;
+    if (row.startsWith('ext:')) {
+      final parts = row.substring(4).split('|');
+      for (final addon in addonStore.addons) {
+        if (addon.manifest.id == parts.first) {
+          return '${addon.manifest.name} · ${parts.length > 2 ? parts[2] : ''}';
+        }
+      }
+      return 'Extensão · ${row.substring(4)}';
+    }
+    return row;
+  }
+
+  Widget _homeContent(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text(
+          'Carrosséis da tela inicial deste perfil, na ordem em '
+          'que aparecem. Os do Simkl já vêm; catálogo de extensão '
+          'só entra se você adicionar.',
+        ),
+        const SizedBox(height: 12),
+        for (var i = 0; i < appSettings.homeRows.length; i++)
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.view_carousel_outlined),
+            title: Text(_homeRowLabel(appSettings.homeRows[i])),
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IconButton(
+                  icon: const Icon(Icons.arrow_upward, size: 18),
+                  tooltip: 'Subir',
+                  onPressed: i == 0
+                      ? null
+                      : () => appSettings.moveHomeRow(i, -1),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.arrow_downward, size: 18),
+                  tooltip: 'Descer',
+                  onPressed: i == appSettings.homeRows.length - 1
+                      ? null
+                      : () => appSettings.moveHomeRow(i, 1),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.delete_outline, size: 18),
+                  tooltip: 'Remover da tela inicial',
+                  onPressed: () =>
+                      appSettings.removeHomeRow(appSettings.homeRows[i]),
+                ),
+              ],
+            ),
+          ),
+        const SizedBox(height: 12),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: FilledButton.icon(
+            icon: const Icon(Icons.add, size: 18),
+            label: const Text('Adicionar catálogo'),
+            onPressed: () async {
+              final available = <(String, String)>[
+                for (final e in _simklRowLabels.entries)
+                  if (!appSettings.homeRows.contains(e.key)) (e.key, e.value),
+                for (final addon in addonStore.enabled)
+                  for (final catalog in addon.manifest.catalogs)
+                    if (!catalogIsAddonStore(catalog) &&
+                        !appSettings.homeRows.contains(
+                          'ext:${AppSettings.catalogKey(addon.manifest.id, catalog.type, catalog.id)}',
+                        ))
+                      (
+                        'ext:${AppSettings.catalogKey(addon.manifest.id, catalog.type, catalog.id)}',
+                        '${addon.manifest.name} · ${catalog.name ?? catalog.id}',
+                      ),
+              ];
+              if (available.isEmpty) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text('Nenhum catálogo novo pra adicionar.'),
+                  ),
+                );
+                return;
+              }
+              final picked = await showDialog<String>(
+                context: context,
+                builder: (context) => SimpleDialog(
+                  title: const Text('Adicionar catálogo'),
+                  children: [
+                    for (final (key, label) in available)
+                      SimpleDialogOption(
+                        onPressed: () => Navigator.pop(context, key),
+                        child: Text(label),
+                      ),
+                  ],
+                ),
+              );
+              if (picked != null) appSettings.addHomeRow(picked);
+            },
+          ),
         ),
       ],
     );
   }
 
   Widget _extensionsContent(BuildContext context) {
-    final rows = [
-      for (final addon in addonStore.enabled)
-        for (final catalog in addon.manifest.catalogs) (addon, catalog),
-    ];
+    final hasStore = addonStore.addons.any(
+      (a) => a.manifest.catalogs.any(catalogIsAddonStore),
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -2661,7 +3074,7 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
           subtitle: const Text(
             'Fontes de vídeo vêm das extensões que você '
-            'instalar pelo endereço. Sem loja, sem embutidas.',
+            'instalar pelo endereço. Sem loja embutida.',
           ),
           trailing: FilledButton.tonal(
             onPressed: () => Navigator.of(context)
@@ -2669,46 +3082,29 @@ class _SettingsPageState extends State<SettingsPage> {
             child: const Text('Gerenciar'),
           ),
         ),
-        const SizedBox(height: 20),
-        const Text(
-          'Catálogos de extensão na tela inicial (deste perfil)',
-          style: TextStyle(fontWeight: FontWeight.w600),
-        ),
-        const SizedBox(height: 4),
-        const Text(
-          'Desligados por padrão: a tela inicial nasce só com '
-          'o Simkl. Ligue só os carrosséis que você quiser — '
-          'vale só para este perfil.',
-        ),
-        if (rows.isEmpty)
-          const Padding(
-            padding: EdgeInsets.only(top: 8),
-            child: Text('Nenhuma extensão ligada com catálogos.'),
-          )
-        else
-          for (final (addon, catalog) in rows)
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              dense: true,
-              title: Text(
-                '${addon.manifest.name} · ${catalog.name ?? catalog.id}',
-              ),
-              subtitle: Text(
-                isSportsCatalog(catalog) ? 'Esporte/ao vivo' : catalog.type,
-                style: const TextStyle(fontSize: 11),
-              ),
-              value: appSettings.catalogOnHome(
-                addon.manifest.id,
-                catalog.type,
-                catalog.id,
-              ),
-              onChanged: (v) => appSettings.setCatalogOnHome(
-                addon.manifest.id,
-                catalog.type,
-                catalog.id,
-                v,
-              ),
+        if (hasStore) ...[
+          const SizedBox(height: 12),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: FilledButton.icon(
+              onPressed: () => Navigator.of(context)
+                  .push(fadeSlideRoute(builder: (_) => const AddonStorePage())),
+              icon: const Icon(Icons.storefront_outlined, size: 18),
+              label: const Text('Loja'),
             ),
+          ),
+          const SizedBox(height: 4),
+          const Text(
+            'Loja da extensão de addons que você instalou.',
+            style: TextStyle(fontSize: 11),
+          ),
+        ],
+        const SizedBox(height: 12),
+        const Text(
+          'Catálogos na tela inicial ficam em Configurações → '
+          'Tela inicial.',
+          style: TextStyle(fontSize: 11),
+        ),
       ],
     );
   }
@@ -2778,7 +3174,7 @@ class _SettingsPageState extends State<SettingsPage> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          'PotePlay 0.0.16 (beta) — da Taverna do Pote. Catálogo pelo Simkl, '
+          'PotePlay 0.0.17 (beta) — da Taverna do Pote. Catálogo pelo Simkl, '
           'player libmpv. Feito para ser leve: '
           'pôsteres pequenos, cache limitado e blur opcional, '
           'pensando numa TV com 1 GB de RAM.',
@@ -3888,7 +4284,7 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
               ),
             ],
             if (addonStore.addons.any(
-              (a) => a.manifest.catalogs.isNotEmpty,
+              (a) => a.manifest.catalogs.any(catalogIsAddonStore),
             )) ...[
               const SizedBox(height: 16),
               Align(
@@ -4161,13 +4557,16 @@ class _AddonStorePageState extends State<AddonStorePage> {
     final errors = <String>[];
     for (final addon in addonStore.addons) {
       for (final catalog in addon.manifest.catalogs) {
+        // Loja de verdade: catálogo de addons. Catálogo de mídia
+        // comum (filmes/séries) nunca entra aqui.
+        if (!catalogIsAddonStore(catalog)) continue;
         try {
           final metas = await addonStore.client.catalog(
             addon,
             catalog.type,
             catalog.id,
           );
-          if (mounted) setState(() => _metas.addAll(metas));
+          if (mounted) setState(() => _metas.addAll(storeMetasOnly(metas)));
         } catch (e) {
           errors.add('${addon.manifest.name}: $e');
         }
@@ -5039,46 +5438,26 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
 /// Carrosséis de catálogo de extensão ligados neste perfil
 /// (Configurações → Extensões). Esporte vira card horizontal com
 /// capa dividida, escudos, placar (se a extensão mandar) e AO VIVO.
-class _ExtensionCatalogs extends StatefulWidget {
-  const _ExtensionCatalogs();
+/// Um carrossel de catálogo de extensão na Home (opt-in por
+/// perfil, na ordem do gerenciador da tela inicial).
+class _ExtensionCatalogRow extends StatefulWidget {
+  const _ExtensionCatalogRow({required this.rowKey});
+  final String rowKey; // addonId|tipo|catalogo
   @override
-  State<_ExtensionCatalogs> createState() => _ExtensionCatalogsState();
+  State<_ExtensionCatalogRow> createState() => _ExtensionCatalogRowState();
 }
 
-class _ExtensionCatalogsState extends State<_ExtensionCatalogs> {
-  late Future<List<({String title, bool sports, List<MediaItem> items})>>
-  _future = _load();
+class _ExtensionCatalogRowState extends State<_ExtensionCatalogRow> {
+  late final Future<({String title, bool sports, List<MediaItem> items})?> _future =
+      _load();
 
-  @override
-  void initState() {
-    super.initState();
-    appSettings.addListener(_reload);
-    addonStore.addListener(_reload);
-  }
-
-  @override
-  void dispose() {
-    appSettings.removeListener(_reload);
-    addonStore.removeListener(_reload);
-    super.dispose();
-  }
-
-  void _reload() {
-    if (mounted) setState(() => _future = _load());
-  }
-
-  Future<List<({String title, bool sports, List<MediaItem> items})>>
-  _load() async {
-    final rows = <({String title, bool sports, List<MediaItem> items})>[];
+  Future<({String title, bool sports, List<MediaItem> items})?> _load() async {
+    final parts = widget.rowKey.split('|');
+    if (parts.length != 3) return null;
     for (final addon in addonStore.enabled) {
+      if (addon.manifest.id != parts[0]) continue;
       for (final catalog in addon.manifest.catalogs) {
-        if (!appSettings.catalogOnHome(
-          addon.manifest.id,
-          catalog.type,
-          catalog.id,
-        )) {
-          continue;
-        }
+        if (catalog.type != parts[1] || catalog.id != parts[2]) continue;
         try {
           final metas = await addonStore.client.catalog(
             addon,
@@ -5091,39 +5470,30 @@ class _ExtensionCatalogsState extends State<_ExtensionCatalogs> {
               .where((i) => i.title.isNotEmpty)
               .take(30)
               .toList();
-          if (items.isNotEmpty) {
-            rows.add((
-              title: '${addon.manifest.name} · ${catalog.name ?? catalog.id}',
-              sports: sports,
-              items: items,
-            ));
-          }
+          if (items.isEmpty) return null;
+          return (
+            title: '${addon.manifest.name} · ${catalog.name ?? catalog.id}',
+            sports: sports,
+            items: items,
+          );
         } catch (_) {
-          // Catálogo fora do ar não derruba a Home.
+          return null; // catálogo fora do ar não derruba a Home
         }
       }
     }
-    return rows;
+    return null;
   }
 
   @override
   Widget build(BuildContext context) {
-    if (appSettings.homeCatalogs.isEmpty) return const SizedBox.shrink();
-    return FutureBuilder<
-      List<({String title, bool sports, List<MediaItem> items})>
-    >(
+    return FutureBuilder<({String title, bool sports, List<MediaItem> items})?>(
       future: _future,
       builder: (context, snap) {
-        final rows = snap.data ?? const [];
-        return Column(
-          children: [
-            for (final row in rows)
-              if (row.sports)
-                _SportsCarousel(title: row.title, items: row.items)
-              else
-                _Carousel(title: row.title, items: row.items),
-          ],
-        );
+        final row = snap.data;
+        if (row == null) return const SizedBox.shrink();
+        return row.sports
+            ? _SportsCarousel(title: row.title, items: row.items)
+            : _Carousel(title: row.title, items: row.items);
       },
     );
   }

@@ -81,3 +81,25 @@ quando tudo estiver pronto, incluindo APK.**
   bilinear no automático. Configurações → Player e fontes:
   decodificação por hardware liga/desliga e qualidade
   Automática/Alta/Leve (leve reduz escala pra 0.75).
+
+## Notas 0.0.17
+- Correção: vídeo abria em janela separada ('package:media_kit')
+  ao lado do app. Causa: o ajuste 'vo: gpu' da otimização de FPS
+  quebrava o embutimento do media_kit (que usa vo=libmpv pra
+  desenhar na textura do Flutter). Removido o 'vo' (e o
+  video-sync display-resample, que depende dele); hwdec
+  auto-safe continua, decodificando na GPU pra textura.
+  Teste de regressão trava o retorno do 'vo'.
+- Configurações de vídeo completas em Player e fontes, todas com
+  efeito real no motor: decodificador (placa de vídeo segura/auto
+  x processador), qualidade, cache de rede (30s/2min/5min),
+  legendas (tamanho, fonte, cor, fundo), idiomas preferidos de
+  áudio e legenda, pular abertura (automático/botão/desligado) e
+  continuar de onde parou liga/desliga.
+- Reorganização: Configurações → Canais gerencia playlists
+  (adicionar M3U, renomear, reordenar, remover); catálogos saíram
+  de Extensões pra nova categoria Tela inicial (gerenciador de
+  carrosséis: padrões Simkl, Adicionar catálogo Simkl/extensão,
+  reordenar/remover, por perfil); Extensões = só gerenciar + Loja.
+- BUG Loja corrigido: catálogo de mídia comum não é loja — botão
+  e tela só com catálogo tipo addon e itens com manifest.

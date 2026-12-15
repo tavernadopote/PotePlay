@@ -15,6 +15,12 @@ enum LayoutMode { auto, pc, phone }
 /// caprichada) ou leve (pra hardware fraco não travar).
 enum VideoQuality { auto, alta, leve }
 
+/// Decodificador: placa de vídeo (seguro/automático) ou processador.
+enum DecoderMode { gpuSafe, gpuAuto, cpu }
+
+/// Pular abertura/encerramento: automático, só botão ou desligado.
+enum SkipMode { auto, button, off }
+
 class Palette {
   const Palette(this.id, this.name, this.seed, {this.darkBg, this.lightBg});
   final String id;
@@ -98,10 +104,38 @@ class AppSettings extends ChangeNotifier {
   /// chaves 'addonId|tipo|catalogo'. Padrão vazio = só Simkl.
   Set<String> homeCatalogs = {};
 
+  /// Ordem dos carrosséis da tela inicial (deste perfil).
+  /// Chaves: simkl:history/anime/movies/tv/calendar ou
+  /// ext:ID.
+  List<String> homeRows = [...defaultHomeRows];
+  static const defaultHomeRows = [
+    'simkl:history',
+    'simkl:anime',
+    'simkl:movies',
+    'simkl:tv',
+    'simkl:calendar',
+  ];
+
   /// Decodificação por hardware (hwdec). Ligada por padrão: numa
   /// APU como o Ryzen 4600G, tirar o decode da CPU é o que evita
   /// a queda de FPS.
   bool hwdec = true;
+  DecoderMode decoder = DecoderMode.gpuSafe;
+  int cacheSecs = 120;
+  double subSize = 55; // sub-font-size do mpv
+  String subFont = 'sans-serif';
+  String subColor = '#FFFFFF';
+  bool subBackground = false;
+  String audioLang = 'pt,por,pob,eng';
+  String subLang = 'pt,por,pob,eng';
+  SkipMode skipMode = SkipMode.button;
+  bool resumePlayback = true;
+
+  String get hwdecValue => switch (decoder) {
+    DecoderMode.gpuSafe => 'auto-safe',
+    DecoderMode.gpuAuto => 'auto',
+    DecoderMode.cpu => 'no',
+  };
 
   /// Qualidade/escala do vídeo no player.
   VideoQuality videoQuality = VideoQuality.auto;
@@ -127,8 +161,19 @@ class AppSettings extends ChangeNotifier {
     layout = LayoutMode.auto;
     sourceMode = SourceSearchMode.sequential;
     homeCatalogs = {};
+    homeRows = [...defaultHomeRows];
     channelPreview = false;
     hwdec = true;
+    decoder = DecoderMode.gpuSafe;
+    cacheSecs = 120;
+    subSize = 55;
+    subFont = 'sans-serif';
+    subColor = '#FFFFFF';
+    subBackground = false;
+    audioLang = 'pt,por,pob,eng';
+    subLang = 'pt,por,pob,eng';
+    skipMode = SkipMode.button;
+    resumePlayback = true;
     videoQuality = VideoQuality.auto;
     await load();
   }
@@ -152,8 +197,29 @@ class AppSettings extends ChangeNotifier {
         : SourceSearchMode.sequential;
     homeCatalogs = (p.getStringList('${keyPrefix}home_catalogs') ?? const [])
         .toSet();
+    homeRows =
+        p.getStringList('${keyPrefix}home_rows') ??
+        [...defaultHomeRows, for (final k in homeCatalogs) 'ext:$k'];
     channelPreview = p.getBool('${keyPrefix}channel_preview') ?? false;
     hwdec = p.getBool('${keyPrefix}hwdec') ?? true;
+    decoder = switch (p.getString('${keyPrefix}decoder')) {
+      'gpuAuto' => DecoderMode.gpuAuto,
+      'cpu' => DecoderMode.cpu,
+      _ => hwdec ? DecoderMode.gpuSafe : DecoderMode.cpu,
+    };
+    cacheSecs = p.getInt('${keyPrefix}cache_secs') ?? 120;
+    subSize = p.getDouble('${keyPrefix}sub_size') ?? 55;
+    subFont = p.getString('${keyPrefix}sub_font') ?? 'sans-serif';
+    subColor = p.getString('${keyPrefix}sub_color') ?? '#FFFFFF';
+    subBackground = p.getBool('${keyPrefix}sub_background') ?? false;
+    audioLang = p.getString('${keyPrefix}audio_lang') ?? 'pt,por,pob,eng';
+    subLang = p.getString('${keyPrefix}sub_lang') ?? 'pt,por,pob,eng';
+    skipMode = switch (p.getString('${keyPrefix}skip_mode')) {
+      'auto' => SkipMode.auto,
+      'off' => SkipMode.off,
+      _ => SkipMode.button,
+    };
+    resumePlayback = p.getBool('${keyPrefix}resume') ?? true;
     videoQuality = switch (p.getString('${keyPrefix}video_quality')) {
       'alta' => VideoQuality.alta,
       'leve' => VideoQuality.leve,
@@ -176,6 +242,8 @@ class AppSettings extends ChangeNotifier {
         await p.setBool('$keyPrefix$key', v);
       case double v:
         await p.setDouble('$keyPrefix$key', v);
+      case int v:
+        await p.setInt('$keyPrefix$key', v);
     }
   }
 
@@ -225,7 +293,36 @@ class AppSettings extends ChangeNotifier {
       '$addonId|$type|$catalogId';
 
   bool catalogOnHome(String addonId, String type, String catalogId) =>
-      homeCatalogs.contains(catalogKey(addonId, type, catalogId));
+      homeRows.contains('ext:${catalogKey(addonId, type, catalogId)}');
+
+  Future<void> _saveHomeRows() async {
+    homeCatalogs = {
+      for (final r in homeRows)
+        if (r.startsWith('ext:')) r.substring(4),
+    };
+    final p = await SharedPreferences.getInstance();
+    await p.setStringList('${keyPrefix}home_rows', homeRows);
+    await p.setStringList('${keyPrefix}home_catalogs', homeCatalogs.toList());
+    notifyListeners();
+  }
+
+  void addHomeRow(String key) {
+    if (!homeRows.contains(key)) homeRows.add(key);
+    _saveHomeRows();
+  }
+
+  void removeHomeRow(String key) {
+    homeRows.remove(key);
+    _saveHomeRows();
+  }
+
+  void moveHomeRow(int index, int delta) {
+    final target = index + delta;
+    if (target < 0 || target >= homeRows.length) return;
+    final row = homeRows.removeAt(index);
+    homeRows.insert(target, row);
+    _saveHomeRows();
+  }
 
   Future<void> setCatalogOnHome(
     String addonId,
@@ -233,11 +330,8 @@ class AppSettings extends ChangeNotifier {
     String catalogId,
     bool on,
   ) async {
-    final key = catalogKey(addonId, type, catalogId);
-    on ? homeCatalogs.add(key) : homeCatalogs.remove(key);
-    final p = await SharedPreferences.getInstance();
-    await p.setStringList('${keyPrefix}home_catalogs', homeCatalogs.toList());
-    notifyListeners();
+    final key = 'ext:${catalogKey(addonId, type, catalogId)}';
+    on ? addHomeRow(key) : removeHomeRow(key);
   }
 
   void setChannelPreview(bool v) {
@@ -248,7 +342,71 @@ class AppSettings extends ChangeNotifier {
 
   void setHwdec(bool v) {
     hwdec = v;
+    decoder = v ? DecoderMode.gpuSafe : DecoderMode.cpu;
     _save('hwdec', v);
+    _save('decoder', decoder.name);
+    notifyListeners();
+  }
+
+  void setDecoder(DecoderMode v) {
+    decoder = v;
+    hwdec = v != DecoderMode.cpu;
+    _save('decoder', v.name);
+    _save('hwdec', hwdec);
+    notifyListeners();
+  }
+
+  void setCacheSecs(int v) {
+    cacheSecs = v;
+    _save('cache_secs', v);
+    notifyListeners();
+  }
+
+  void setSubSize(double v) {
+    subSize = v;
+    _save('sub_size', v);
+    notifyListeners();
+  }
+
+  void setSubFont(String v) {
+    subFont = v;
+    _save('sub_font', v);
+    notifyListeners();
+  }
+
+  void setSubColor(String v) {
+    subColor = v;
+    _save('sub_color', v);
+    notifyListeners();
+  }
+
+  void setSubBackground(bool v) {
+    subBackground = v;
+    _save('sub_background', v);
+    notifyListeners();
+  }
+
+  void setAudioLang(String v) {
+    audioLang = v;
+    _save('audio_lang', v);
+    notifyListeners();
+  }
+
+  void setSubLang(String v) {
+    subLang = v;
+    _save('sub_lang', v);
+    notifyListeners();
+  }
+
+  void setSkipMode(SkipMode v) {
+    skipMode = v;
+    _save('skip_mode', v.name);
+    notifyListeners();
+  }
+
+  void setResumePlayback(bool v) {
+    resumePlayback = v;
+    _save('resume', v);
     notifyListeners();
   }
 

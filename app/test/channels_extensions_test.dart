@@ -9,6 +9,7 @@ import 'package:poteplay/settings.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => SharedPreferences.setMockInitialValues({}));
+  _lojaDeVerdade();
 
   test('parse M3U com logo, grupo, tvg-id e número', () {
     final channels = parseM3u('''
@@ -217,5 +218,25 @@ https://exemplo/pipe.m3u8|User-Agent=Agente%20X&Referer=https://ref.tv/
     );
     expect(source.httpHeaders['User-Agent'], 'Agente Y');
     expect(source.httpHeaders['Referer'], 'https://r.tv/');
+  });
+}
+
+void _lojaDeVerdade() {
+  test('catálogo de mídia comum não é loja; addon com manifest é', () {
+    expect(
+      catalogIsAddonStore(const AddonCatalog(type: 'movie', id: 'top')),
+      isFalse,
+    );
+    expect(
+      catalogIsAddonStore(const AddonCatalog(type: 'addon', id: 'store')),
+      isTrue,
+    );
+    final metas = [
+      {'name': 'O Rei Leão', 'type': 'movie', 'id': 'tt0110357'},
+      {'name': 'Addon X', 'manifestUrl': 'https://exemplo.com/manifest.json'},
+    ];
+    final store = storeMetasOnly(metas);
+    expect(store.length, 1);
+    expect(store.single['name'], 'Addon X');
   });
 }
