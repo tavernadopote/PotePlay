@@ -314,14 +314,25 @@ void main() {
     await tester.pump();
     await tester.tap(find.text('Player e fontes').first);
     await tester.pumpAndSettle();
-    for (final q in SourceQuality.values) {
-      expect(find.text(q.label), findsOneWidget, reason: q.label);
+    // Chips compactos lado a lado, um por qualidade, todos ligados.
+    expect(find.byType(FilterChip), findsNWidgets(SourceQuality.values.length));
+    for (final label in [
+      '4K',
+      '1440p',
+      '1080p',
+      '720p',
+      '480p',
+      '360p ou menor',
+      'CAM/TS',
+      'Sem informação',
+    ]) {
+      expect(find.text(label), findsOneWidget, reason: label);
     }
     expect(find.text('Melhor qualidade'), findsOneWidget);
     expect(find.text('Melhor sinal'), findsOneWidget);
     // Desliga só o CAM; o resto continua ligado.
-    await tester.ensureVisible(find.text(SourceQuality.cam.label));
-    await tester.tap(find.text(SourceQuality.cam.label));
+    await tester.ensureVisible(find.text('CAM/TS'));
+    await tester.tap(find.text('CAM/TS'));
     await tester.pumpAndSettle();
     expect(appSettings.allowedQualities, isNot(contains(SourceQuality.cam)));
     expect(appSettings.allowedQualities, contains(SourceQuality.q2160));

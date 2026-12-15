@@ -71,6 +71,55 @@ https://exemplo/bola.m3u8
     );
   });
 
+  test('repositório: categorias declaradas viram filtro da loja', () {
+    final repo = parseRepository(
+      'https://x/repo.json',
+      '{"name":"Lista","addons":['
+          '{"name":"A","manifestUrl":"https://a/manifest.json",'
+          '"categories":["http","anime"]},'
+          '{"name":"B","manifestUrl":"https://b/manifest.json",'
+          '"genres":"Filmes, Séries"},'
+          '{"name":"C","manifestUrl":"https://c/manifest.json",'
+          '"manifest":{"types":["movie","series"]}},'
+          '{"name":"D","manifestUrl":"https://d/manifest.json",'
+          '"description":"Torrent P2P com legendas"}'
+          ']}',
+    );
+    expect(repo.addons[0].categories, ['Anime', 'HTTP']);
+    expect(repo.addons[1].categories, ['Filmes', 'Séries']);
+    expect(repo.addons[2].categories, ['Filmes', 'Séries']);
+    // Sem declaração: deriva da descrição.
+    expect(repo.addons[3].categories, containsAll(['P2P', 'Legendas']));
+  });
+
+  test('repositório agrupado por categoria', () {
+    final grouped = parseRepository(
+      'https://x/repo.json',
+      '{"anime":[{"name":"A","manifestUrl":"https://a/manifest.json"}],'
+          '"p2p":[{"name":"B","manifestUrl":"https://b/manifest.json"}]}',
+    );
+    expect(grouped.addons[0].categories, ['Anime']);
+    expect(grouped.addons[1].categories, ['P2P']);
+    final groups = parseRepository(
+      'https://x/repo.json',
+      '{"categories":[{"name":"HTTP","addons":'
+          '[{"name":"C","manifestUrl":"https://c/manifest.json"}]}]}',
+    );
+    expect(groups.addons.single.categories, ['HTTP']);
+  });
+
+  test('categorias sobrevivem ao salvar e reler o repositório', () {
+    final repo = parseRepository(
+      'https://x/repo.json',
+      '[{"name":"A","manifestUrl":"https://a/manifest.json",'
+          '"tags":["anime","http"]}]',
+    );
+    final reread = AddonRepository.fromJson(
+      jsonDecode(jsonEncode(repo.toJson())) as Map<String, dynamic>,
+    );
+    expect(reread.addons.single.categories, ['Anime', 'HTTP']);
+  });
+
   test('meta de esporte vira item ao vivo com placar e cores', () {
     final item = mediaItemFromMeta({
       'id': 'jogo-1',

@@ -1055,17 +1055,24 @@ class RepositoryAddon {
     required this.manifestUrl,
     this.description,
     this.logo,
+    this.categories = const [],
   });
   final String name;
   final String manifestUrl;
   final String? description;
   final String? logo;
 
+  /// Categorias da extensão (HTTP, Anime, Filmes, P2P...): as que
+  /// o repositório declara, ou derivadas dos metadados quando ele
+  /// não declara nenhuma. Alimentam os filtros da loja.
+  final List<String> categories;
+
   Map<String, dynamic> toJson() => {
     'name': name,
     'manifestUrl': manifestUrl,
     if (description != null) 'description': description,
     if (logo != null) 'logo': logo,
+    if (categories.isNotEmpty) 'categories': categories,
   };
 
   factory RepositoryAddon.fromJson(Map<String, dynamic> j) => RepositoryAddon(
@@ -1073,7 +1080,115 @@ class RepositoryAddon {
     manifestUrl: '${j['manifestUrl']}',
     description: j['description']?.toString(),
     logo: j['logo']?.toString(),
+    categories: ((j['categories'] as List?) ?? const [])
+        .map((c) => '$c')
+        .toList(),
   );
+}
+
+/// Nome de exibição de uma categoria crua vinda da fonte: os tipos
+/// do protocolo (movie/series/anime...) e os rótulos que os
+/// repositórios usam (http, p2p, torrent...) viram nomes legíveis;
+/// o resto passa como veio, só com a primeira letra maiúscula.
+String addonCategoryLabel(String raw) {
+  final k = raw.trim().toLowerCase();
+  return switch (k) {
+    'http' || 'https' => 'HTTP',
+    'p2p' || 'torrent' || 'torrents' || 'magnet' => 'P2P',
+    'anime' || 'animes' => 'Anime',
+    'movie' || 'movies' || 'filme' || 'filmes' => 'Filmes',
+    'series' || 'serie' || 'série' || 'séries' || 'tv' || 'shows' => 'Séries',
+    'subtitle' || 'subtitles' || 'legenda' || 'legendas' => 'Legendas',
+    'channel' ||
+    'channels' ||
+    'canal' ||
+    'canais' ||
+    'live' ||
+    'livetv' ||
+    'live tv' ||
+    'iptv' => 'Canais',
+    'sport' || 'sports' || 'esporte' || 'esportes' => 'Esportes',
+    'kids' || 'infantil' => 'Infantil',
+    'adult' || 'adulto' => 'Adulto',
+    'novela' || 'novelas' || 'dorama' || 'doramas' => 'Novelas/Doramas',
+    'catalog' || 'catálogo' || 'catalogo' => 'Catálogos',
+    'meta' || 'metadados' => 'Metadados',
+    _ =>
+      raw.trim().isEmpty
+          ? raw
+          : '${raw.trim()[0].toUpperCase()}${raw.trim().substring(1)}',
+  };
+}
+
+/// Deriva categorias do nome/descrição quando a fonte não declara
+/// nenhuma: palavra-chave clara no texto vira categoria (a extensão
+/// que anuncia "filmes, séries e animes dublados" entra nos três
+/// filtros). Sem palavra-chave, lista vazia — a loja mostra a
+/// origem (nome do repositório) como categoria.
+List<String> deriveAddonCategories(String name, String? description) {
+  final text = ' $name ${description ?? ''} '.toLowerCase();
+  bool has(List<String> words) =>
+      words.any((w) => RegExp('(^|[^a-zà-ÿ])$w([^a-zà-ÿ]|\$)').hasMatch(text));
+  return [
+    if (has(['anime', 'animes'])) 'Anime',
+    if (has(['filme', 'filmes', 'movie', 'movies'])) 'Filmes',
+    if (has(['série', 'séries', 'serie', 'series'])) 'Séries',
+    if (has(['novela', 'novelas', 'dorama', 'doramas'])) 'Novelas/Doramas',
+    if (has(['http', 'https'])) 'HTTP',
+    if (has(['p2p', 'torrent', 'torrents', 'magnet'])) 'P2P',
+    if (has(['legenda', 'legendas', 'subtitle', 'subtitles'])) 'Legendas',
+    if (has(['canal', 'canais', 'iptv', 'ao vivo'])) 'Canais',
+    if (has(['esporte', 'esportes', 'futebol', 'sports'])) 'Esportes',
+  ];
+}
+
+/// Categorias declaradas num item de repositório/catálogo de loja,
+/// nos campos que as fontes usam: categories/category/genres/tags/
+/// types (texto ou lista), inclusive dentro de um manifest
+/// embutido. Sem declaração, deriva do nome/descrição.
+List<String> addonCategoriesOf(
+  Map<String, dynamic> m, {
+  String? name,
+  String? description,
+}) {
+  final found = <String>{};
+  void collect(Object? v) {
+    if (v is String) {
+      for (final part in v.split(RegExp(r'[,;/|]'))) {
+        final t = part.trim();
+        if (t.isNotEmpty && t.length <= 40) found.add(addonCategoryLabel(t));
+      }
+    } else if (v is List) {
+      v.forEach(collect);
+    } else if (v is Map) {
+      // {name: 'Anime'} / {id: 'anime'} dentro da lista.
+      collect(v['name'] ?? v['id'] ?? v['label']);
+    }
+  }
+
+  for (final key in [
+    'categories',
+    'category',
+    'genres',
+    'genre',
+    'tags',
+    'tag',
+    'types',
+    'type',
+  ]) {
+    collect(m[key]);
+  }
+  final manifest = m['manifest'];
+  if (manifest is Map) {
+    final mm = manifest.cast<String, dynamic>();
+    collect(mm['types']);
+    collect(mm['genres']);
+    collect(mm['categories']);
+  }
+  // 'addon'/'addons' é o tipo do item da loja, não categoria.
+  found.removeWhere((c) => c == 'Addon' || c == 'Addons');
+  if (found.isNotEmpty) return found.toList()..sort();
+  return deriveAddonCategories(name ?? '${m['name'] ?? ''}', description);
 }
 
 /// Repositório instalável: uma lista de extensões num endereço que o
@@ -1128,13 +1243,17 @@ String? _manifestUrlIn(Map<String, dynamic> m) {
 AddonRepository parseRepository(String url, String body) {
   final addons = <RepositoryAddon>[];
   var name = 'Repositório';
-  void addEntry(Object? e) {
+  void addEntry(Object? e, {String? groupCategory}) {
     if (e is String) {
       if (e.contains('manifest')) {
+        final host = Uri.tryParse(e)?.host ?? 'Extensão';
         addons.add(
           RepositoryAddon(
-            name: Uri.tryParse(e)?.host ?? 'Extensão',
+            name: host,
             manifestUrl: StremioClient.normalizeManifestUrl(e),
+            categories: groupCategory == null
+                ? deriveAddonCategories(host, null)
+                : [addonCategoryLabel(groupCategory)],
           ),
         );
       }
@@ -1142,14 +1261,39 @@ AddonRepository parseRepository(String url, String body) {
     }
     if (e is! Map) return;
     final m = e.cast<String, dynamic>();
+    // Grupo: {name: 'Anime', addons: [...]} — a categoria do grupo
+    // vale pros itens de dentro.
+    for (final key in ['addons', 'metas', 'extensions', 'items']) {
+      final list = m[key];
+      if (list is List && _manifestUrlIn(m) == null) {
+        final group =
+            groupCategory ?? (m['name'] ?? m['title'] ?? m['category']);
+        for (final item in list) {
+          addEntry(item, groupCategory: group?.toString());
+        }
+        return;
+      }
+    }
     final manifestUrl = _manifestUrlIn(m);
     if (manifestUrl == null) return;
+    final entryName =
+        '${m['name'] ?? m['title'] ?? Uri.parse(manifestUrl).host}';
+    final description = m['description']?.toString();
+    final categories = addonCategoriesOf(
+      m,
+      name: entryName,
+      description: description,
+    );
     addons.add(
       RepositoryAddon(
-        name: '${m['name'] ?? m['title'] ?? Uri.parse(manifestUrl).host}',
+        name: entryName,
         manifestUrl: manifestUrl,
-        description: m['description']?.toString(),
+        description: description,
         logo: (m['logo'] ?? m['poster'])?.toString(),
+        categories: {
+          if (groupCategory != null) addonCategoryLabel(groupCategory),
+          ...categories,
+        }.toList()..sort(),
       ),
     );
   }
@@ -1161,9 +1305,30 @@ AddonRepository parseRepository(String url, String body) {
     } else if (decoded is Map) {
       final m = decoded.cast<String, dynamic>();
       name = '${m['name'] ?? m['title'] ?? name}';
+      var sawList = false;
       for (final key in ['addons', 'metas', 'extensions', 'items']) {
         final list = m[key];
-        if (list is List) list.forEach(addEntry);
+        if (list is List) {
+          sawList = true;
+          list.forEach(addEntry);
+        }
+      }
+      // Agrupado por categoria: {anime: [...], http: [...]} ou
+      // {categories: [{name: 'Anime', addons: [...]}]}.
+      final cats = m['categories'];
+      if (cats is List) {
+        sawList = true;
+        cats.forEach(addEntry);
+      }
+      if (!sawList) {
+        for (final entry in m.entries) {
+          if (entry.value is List && !['name', 'title'].contains(entry.key)) {
+            sawList = true;
+            for (final item in entry.value as List) {
+              addEntry(item, groupCategory: entry.key);
+            }
+          }
+        }
       }
       if (addons.isEmpty) addEntry(m);
     }

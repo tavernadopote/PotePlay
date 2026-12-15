@@ -51,6 +51,86 @@ class SkipSegment {
   final bool isEnding;
 }
 
+/// Faixa de verdade ou pseudo-faixa do mpv ('auto'/'no')?
+/// As pseudo nunca aparecem na lista: eram o "faixa auto / faixa
+/// no" sem informação nenhuma que o Leandro viu.
+bool isRealTrackId(String id) => id != 'auto' && id != 'no';
+
+String _prettyCodec(String? codec) {
+  if (codec == null || codec.isEmpty) return '';
+  return switch (codec.toLowerCase()) {
+    'aac' => 'AAC',
+    'ac3' => 'AC-3',
+    'eac3' => 'E-AC-3',
+    'dts' => 'DTS',
+    'truehd' => 'TrueHD',
+    'flac' => 'FLAC',
+    'opus' => 'Opus',
+    'vorbis' => 'Vorbis',
+    'mp3' => 'MP3',
+    'ass' || 'ssa' => 'ASS',
+    'subrip' || 'srt' => 'SRT',
+    'webvtt' || 'vtt' => 'WebVTT',
+    'hdmv_pgs_subtitle' || 'pgs' => 'PGS',
+    'dvd_subtitle' || 'vobsub' => 'VobSub',
+    _ => codec.toUpperCase(),
+  };
+}
+
+String _channelsLabel(String? channels, int? count) {
+  final c = channels?.trim().toLowerCase();
+  if (c != null && c.isNotEmpty && c != 'unknown') {
+    return switch (c) {
+      'mono' => 'Mono',
+      'stereo' => 'Estéreo',
+      _ => c.replaceAll(' ', ''),
+    };
+  }
+  return switch (count) {
+    1 => 'Mono',
+    2 => 'Estéreo',
+    6 => '5.1',
+    8 => '7.1',
+    null => '',
+    _ => '$count canais',
+  };
+}
+
+/// Rótulo de faixa com informação de verdade: título da faixa,
+/// idioma por extenso, codec, canais, taxa e bitrate — o que
+/// houver. [index] é a posição na lista (1-based), só pra
+/// numerar quando não há título nem idioma.
+({String title, String subtitle}) trackDisplayLabel({
+  required bool audio,
+  required int index,
+  String? title,
+  String? language,
+  String? codec,
+  String? channels,
+  int? channelsCount,
+  int? samplerate,
+  int? bitrate,
+  bool? isDefault,
+}) {
+  final lang = (language == null || language.isEmpty)
+      ? null
+      : languageName(language);
+  final cleanTitle = title?.trim();
+  final main = (cleanTitle != null && cleanTitle.isNotEmpty)
+      ? cleanTitle
+      : (lang ?? '${audio ? 'Áudio' : 'Legenda'} $index');
+  final parts = <String>[
+    if (lang != null && lang != main) lang,
+    _prettyCodec(codec),
+    if (audio) _channelsLabel(channels, channelsCount),
+    if (audio && samplerate != null && samplerate > 0)
+      '${(samplerate / 1000).toStringAsFixed(samplerate % 1000 == 0 ? 0 : 1)} kHz',
+    if (bitrate != null && bitrate > 0) '${(bitrate / 1000).round()} kbps',
+    if (isDefault == true) 'padrão do arquivo',
+  ].where((e) => e.isNotEmpty).toList();
+  return (title: main, subtitle: parts.join(' · '));
+}
+
 /// Player do PotePlay. Interface aprovada: minimalista, controles
 /// pequenos nos cantos, cena ocupando quase tudo, botões acima da
 /// linha do tempo, timeline própria embaixo (tempo atual/restante e
@@ -68,6 +148,7 @@ class PlayerPage extends StatefulWidget {
     required this.source,
     this.episode,
     this.onWatched,
+    this.onPickSource,
   });
 
   final MediaItem item;
@@ -76,6 +157,16 @@ class PlayerPage extends StatefulWidget {
 
   /// Chamado uma vez ao passar de ~90% (marcar assistido no Simkl).
   final Future<void> Function()? onWatched;
+
+  /// Abre a folha de Fontes por cima do player e devolve a fonte
+  /// escolhida (null = ficou na atual). Trocar não sai do vídeo:
+  /// a nova fonte abre na mesma posição. Null aqui = sem botão
+  /// Fontes (ex.: canal ao vivo).
+  final Future<StreamSource?> Function(
+    BuildContext context,
+    StreamSource current,
+  )?
+  onPickSource;
 
   @override
   State<PlayerPage> createState() => _PlayerPageState();
@@ -107,6 +198,10 @@ class _PlayerPageState extends State<PlayerPage> {
   DateTime _lastHudUpdate = DateTime.fromMillisecondsSinceEpoch(0);
   Timer? _diagTimer;
   String? _diagnostic;
+  late StreamSource _source;
+  Track _selected = const Track();
+  double _audioDelay = 0; // segundos; + atrasa o áudio
+  double _subDelay = 0;
   int? _textureWidth;
   int? _textureHeight;
 
@@ -132,9 +227,7 @@ class _PlayerPageState extends State<PlayerPage> {
     if (w == _textureWidth && h == _textureHeight) return;
     _textureWidth = w;
     _textureHeight = h;
-    unawaited(
-      _controller.setSize(width: w, height: h).catchError((_) {}),
-    );
+    unawaited(_controller.setSize(width: w, height: h).catchError((_) {}));
   }
 
   String get _title {
@@ -150,6 +243,7 @@ class _PlayerPageState extends State<PlayerPage> {
   @override
   void initState() {
     super.initState();
+    _source = widget.source;
     _player = Player();
     _controller = VideoController(
       _player,
@@ -224,6 +318,9 @@ class _PlayerPageState extends State<PlayerPage> {
         if (mounted) setState(() => _tracks = v);
         _applyPreferredTracks(v);
       }),
+      _player.stream.track.listen((v) {
+        if (mounted) setState(() => _selected = v);
+      }),
       _player.stream.error.listen((e) {
         // Erro de stream nunca derruba o app: vira tela amigável
         // com tentar de novo.
@@ -257,8 +354,7 @@ class _PlayerPageState extends State<PlayerPage> {
       appSettings.subSecondary,
     );
     if (si >= 0 &&
-        (appSettings.subPrimary != null ||
-            appSettings.subSecondary != null)) {
+        (appSettings.subPrimary != null || appSettings.subSecondary != null)) {
       _guard(() => _player.setSubtitleTrack(tracks.subtitle[si]));
     }
   }
@@ -290,8 +386,8 @@ class _PlayerPageState extends State<PlayerPage> {
     return '$msg\n$raw';
   }
 
-  Future<void> _open() async {
-    final url = widget.source.url;
+  Future<void> _open({Duration? resumeAt}) async {
+    final url = _source.url;
     if (url == null || url.isEmpty) {
       if (mounted) {
         setState(() => _error = 'Esta fonte não tem endereço de vídeo.');
@@ -324,17 +420,16 @@ class _PlayerPageState extends State<PlayerPage> {
           .open(
             Media(
               url,
-              httpHeaders: {
-                'User-Agent': appUserAgent,
-                ...widget.source.httpHeaders,
-              },
+              httpHeaders: {'User-Agent': appUserAgent, ..._source.httpHeaders},
             ),
             play: false,
           )
           .timeout(const Duration(seconds: 20));
-      final resume = widget.item.isLive || !appSettings.resumePlayback
-          ? null
-          : await PlaybackProgress.load(widget.item, widget.episode);
+      final resume =
+          resumeAt ??
+          (widget.item.isLive || !appSettings.resumePlayback
+              ? null
+              : await PlaybackProgress.load(widget.item, widget.episode));
       if (resume != null) await _player.seek(resume);
       await _player.play().timeout(const Duration(seconds: 10));
       _opened = true;
@@ -416,6 +511,8 @@ class _PlayerPageState extends State<PlayerPage> {
       'sub-border-size': appSettings.subBackground ? '0' : '2',
       'alang': appSettings.audioLang,
       'slang': appSettings.subLang,
+      'audio-delay': _audioDelay.toStringAsFixed(2),
+      'sub-delay': _subDelay.toStringAsFixed(2),
     };
     for (final e in props.entries) {
       try {
@@ -579,7 +676,10 @@ class _PlayerPageState extends State<PlayerPage> {
             fit: StackFit.expand,
             children: [
               RepaintBoundary(
-                child: Video(controller: _controller, controls: NoVideoControls),
+                child: Video(
+                  controller: _controller,
+                  controls: NoVideoControls,
+                ),
               ),
               if (_buffering && _error == null)
                 Center(child: CircularProgressIndicator(color: accent)),
@@ -664,6 +764,12 @@ class _PlayerPageState extends State<PlayerPage> {
                   icon: const Icon(Icons.refresh, size: 16),
                   label: const Text('Tentar de novo'),
                 ),
+                if (widget.onPickSource != null)
+                  OutlinedButton.icon(
+                    onPressed: _pickSource,
+                    icon: const Icon(Icons.list_alt, size: 16),
+                    label: const Text('Trocar de fonte'),
+                  ),
                 OutlinedButton(
                   onPressed: () => Navigator.of(context).pop(),
                   child: const Text('Voltar'),
@@ -729,7 +835,7 @@ class _PlayerPageState extends State<PlayerPage> {
             ),
           const SizedBox(width: 8),
           Text(
-            widget.source.addonName,
+            _source.addonName,
             style: const TextStyle(color: Colors.white54, fontSize: 11),
           ),
         ],
@@ -806,18 +912,19 @@ class _PlayerPageState extends State<PlayerPage> {
                 );
               }),
               const Spacer(),
-              if (_tracks.audio.length > 1)
+              if (widget.onPickSource != null)
+                _smallButton(Icons.list_alt, 'Fontes', _pickSource),
+              if (_tracks.audio.where((t) => isRealTrackId(t.id)).length > 1)
                 _smallButton(
                   Icons.audiotrack_outlined,
                   'Áudio',
                   () => _trackMenu(audio: true),
                 ),
-              if (_tracks.subtitle.isNotEmpty)
-                _smallButton(
-                  Icons.subtitles_outlined,
-                  'Legendas',
-                  () => _trackMenu(audio: false),
-                ),
+              _smallButton(
+                Icons.subtitles_outlined,
+                'Legendas',
+                () => _trackMenu(audio: false),
+              ),
               Icon(
                 _volume == 0 ? Icons.volume_off : Icons.volume_up,
                 color: Colors.white70,
@@ -940,69 +1047,364 @@ class _PlayerPageState extends State<PlayerPage> {
     );
   }
 
-  Future<void> _trackMenu({required bool audio}) async {
-    final tracks = audio ? _tracks.audio : _tracks.subtitle;
-    await showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: const Color(0xFF141414),
-      builder: (context) => SafeArea(
-        child: ListView(
-          shrinkWrap: true,
-          children: [
-            ListTile(
-              title: Text(
-                audio ? 'Faixa de áudio' : 'Legendas',
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontWeight: FontWeight.w600,
-                ),
+  /// Botão Fontes: folha por cima do vídeo; escolher outra fonte
+  /// troca sem sair do player, na mesma posição.
+  Future<void> _pickSource() async {
+    final pick = widget.onPickSource;
+    if (pick == null) return;
+    final chosen = await pick(context, _source);
+    if (!mounted || chosen == null) return;
+    if (chosen.url == _source.url && chosen.addonId == _source.addonId) {
+      return; // mesma fonte: não reinicia nada
+    }
+    final at = _position;
+    await _save();
+    setState(() {
+      _source = chosen;
+      _tracks = const Tracks();
+      _selected = const Track();
+      _segments = const [];
+      _autoSkipped.clear();
+      _preferredApplied = false;
+      _error = null;
+      _buffering = true;
+    });
+    await _open(resumeAt: widget.item.isLive ? null : at);
+    _poke();
+  }
+
+  Future<void> _setMpvProperty(String name, String value) async {
+    final platform = _player.platform;
+    if (platform is! NativePlayer) return;
+    try {
+      await platform.setProperty(name, value);
+    } catch (_) {}
+  }
+
+  /// Atraso/adianto de áudio e legenda, ao vivo no motor.
+  void _applyDelay({required bool audio}) {
+    _setMpvProperty(
+      audio ? 'audio-delay' : 'sub-delay',
+      (audio ? _audioDelay : _subDelay).toStringAsFixed(2),
+    );
+  }
+
+  /// Estilo da legenda aplicado na hora (mesmos valores das
+  /// Configurações, persistidos por perfil).
+  void _applySubtitleStyle() {
+    _setMpvProperty('sub-font-size', '${appSettings.subSize.round()}');
+    _setMpvProperty('sub-font', appSettings.subFont);
+    _setMpvProperty('sub-color', appSettings.subColor);
+    _setMpvProperty(
+      'sub-back-color',
+      appSettings.subBackground ? '#B0000000' : '#00000000',
+    );
+    _setMpvProperty('sub-border-size', appSettings.subBackground ? '0' : '2');
+  }
+
+  String _delayLabel(double v) {
+    if (v == 0) return 'sem atraso';
+    final sign = v > 0 ? '+' : '−';
+    return '$sign${v.abs().toStringAsFixed(2).replaceAll('.', ',')} s';
+  }
+
+  /// Linha de ajuste de atraso: −0,5 −0,1 valor +0,1 +0,5 zerar.
+  Widget _delayRow({required bool audio, required StateSetter sheetSetState}) {
+    final value = audio ? _audioDelay : _subDelay;
+    void bump(double delta) {
+      sheetSetState(() {
+        final next = ((value + delta) * 100).round() / 100;
+        if (audio) {
+          _audioDelay = next.clamp(-10, 10);
+        } else {
+          _subDelay = next.clamp(-10, 10);
+        }
+      });
+      _applyDelay(audio: audio);
+    }
+
+    Widget btn(String label, VoidCallback onTap) => OutlinedButton(
+      onPressed: onTap,
+      style: OutlinedButton.styleFrom(
+        foregroundColor: Colors.white,
+        side: const BorderSide(color: Colors.white24),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+        minimumSize: Size.zero,
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      ),
+      child: Text(label, style: const TextStyle(fontSize: 12)),
+    );
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            audio ? 'Atraso do áudio' : 'Atraso da legenda',
+            style: const TextStyle(color: Colors.white70, fontSize: 12),
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              btn('−0,5', () => bump(-0.5)),
+              btn('−0,1', () => bump(-0.1)),
+              Text(
+                _delayLabel(value),
+                style: const TextStyle(color: Colors.white, fontSize: 13),
               ),
-            ),
-            if (!audio)
-              ListTile(
-                leading: const Icon(
-                  Icons.subtitles_off_outlined,
-                  color: Colors.white70,
+              btn('+0,1', () => bump(0.1)),
+              btn('+0,5', () => bump(0.5)),
+              if (value != 0)
+                TextButton(
+                  onPressed: () => bump(-value),
+                  child: const Text('Zerar'),
                 ),
-                title: const Text(
-                  'Desligadas',
-                  style: TextStyle(color: Colors.white),
-                ),
-                onTap: () {
-                  _guard(() => _player.setSubtitleTrack(SubtitleTrack.no()));
-                  Navigator.of(context).pop();
-                },
-              ),
-            for (final t in tracks)
-              ListTile(
-                leading: Icon(
-                  audio ? Icons.audiotrack_outlined : Icons.subtitles_outlined,
-                  color: Colors.white70,
-                ),
-                title: Text(
-                  _trackLabel(t.title, t.language, t.id),
-                  style: const TextStyle(color: Colors.white),
-                ),
-                onTap: () {
-                  if (audio) {
-                    _guard(() => _player.setAudioTrack(t as AudioTrack));
-                  } else {
-                    _guard(() => _player.setSubtitleTrack(t as SubtitleTrack));
-                  }
-                  Navigator.of(context).pop();
-                },
-              ),
-          ],
-        ),
+            ],
+          ),
+          const Text(
+            'Positivo atrasa, negativo adianta — pra corrigir '
+            'quando sai do tempo.',
+            style: TextStyle(color: Colors.white38, fontSize: 11),
+          ),
+        ],
       ),
     );
   }
 
-  String _trackLabel(String? title, String? language, String id) {
-    final parts = [
-      if (title != null && title.isNotEmpty) title,
-      if (language != null && language.isNotEmpty) language.toUpperCase(),
-    ];
-    return parts.isEmpty ? 'Faixa $id' : parts.join(' · ');
+  Future<void> _trackMenu({required bool audio}) async {
+    final accent = Theme.of(context).colorScheme.primary;
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: const Color(0xFF141414),
+      isScrollControlled: true,
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (sheetContext, sheetSetState) {
+          // Só faixas de verdade: 'auto'/'no' do mpv não são opção.
+          final audioTracks = _tracks.audio
+              .where((t) => isRealTrackId(t.id))
+              .toList();
+          final subTracks = _tracks.subtitle
+              .where((t) => isRealTrackId(t.id))
+              .toList();
+          final selectedId = audio ? _selected.audio.id : _selected.subtitle.id;
+          Widget tile({
+            required String id,
+            required IconData icon,
+            required String title,
+            String subtitle = '',
+            required VoidCallback onTap,
+          }) {
+            final selected = id == selectedId;
+            return ListTile(
+              leading: Icon(icon, color: selected ? accent : Colors.white70),
+              title: Text(
+                title,
+                style: TextStyle(
+                  color: Colors.white,
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
+                ),
+              ),
+              subtitle: subtitle.isEmpty
+                  ? null
+                  : Text(
+                      subtitle,
+                      style: const TextStyle(color: Colors.white54),
+                    ),
+              trailing: selected
+                  ? Icon(Icons.check, color: accent, size: 20)
+                  : null,
+              onTap: () {
+                onTap();
+                sheetSetState(() {});
+              },
+            );
+          }
+
+          return SafeArea(
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  ListTile(
+                    title: Text(
+                      audio ? 'Áudio' : 'Legendas',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  if (audio && audioTracks.isEmpty)
+                    const ListTile(
+                      title: Text(
+                        'Nenhuma faixa de áudio nesta fonte.',
+                        style: TextStyle(color: Colors.white70),
+                      ),
+                    ),
+                  if (!audio) ...[
+                    tile(
+                      id: 'no',
+                      icon: Icons.subtitles_off_outlined,
+                      title: 'Desligadas',
+                      onTap: () => _guard(
+                        () => _player.setSubtitleTrack(SubtitleTrack.no()),
+                      ),
+                    ),
+                    if (subTracks.isEmpty)
+                      const ListTile(
+                        title: Text(
+                          'Esta fonte não traz faixas de legenda.',
+                          style: TextStyle(color: Colors.white70),
+                        ),
+                      ),
+                  ],
+                  for (
+                    var i = 0;
+                    i < (audio ? audioTracks.length : subTracks.length);
+                    i++
+                  )
+                    Builder(
+                      builder: (_) {
+                        final t = audio ? audioTracks[i] : subTracks[i];
+                        final label = trackDisplayLabel(
+                          audio: audio,
+                          index: i + 1,
+                          title: t.title,
+                          language: t.language,
+                          codec: t.codec,
+                          channels: t.channels,
+                          channelsCount: t.channelscount,
+                          samplerate: t.samplerate,
+                          bitrate: t.bitrate,
+                          isDefault: t.isDefault,
+                        );
+                        return tile(
+                          id: t.id,
+                          icon: audio
+                              ? Icons.audiotrack_outlined
+                              : Icons.subtitles_outlined,
+                          title: label.title,
+                          subtitle: label.subtitle,
+                          onTap: () {
+                            if (audio) {
+                              _guard(
+                                () => _player.setAudioTrack(t as AudioTrack),
+                              );
+                            } else {
+                              _guard(
+                                () => _player.setSubtitleTrack(
+                                  t as SubtitleTrack,
+                                ),
+                              );
+                            }
+                          },
+                        );
+                      },
+                    ),
+                  const Divider(color: Colors.white12),
+                  _delayRow(audio: audio, sheetSetState: sheetSetState),
+                  if (!audio) _subtitleQuickSettings(sheetSetState, accent),
+                  const SizedBox(height: 8),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+    _poke();
+  }
+
+  /// Configurações rápidas de legenda dentro do player: tamanho,
+  /// fonte, cor e fundo — ao vivo e salvas no perfil.
+  Widget _subtitleQuickSettings(StateSetter sheetSetState, Color accent) {
+    const labelStyle = TextStyle(color: Colors.white70, fontSize: 12);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('Estilo da legenda', style: labelStyle),
+          Row(
+            children: [
+              const Text('Tamanho', style: labelStyle),
+              Expanded(
+                child: SliderTheme(
+                  data: SliderTheme.of(context).copyWith(
+                    activeTrackColor: accent,
+                    thumbColor: accent,
+                    inactiveTrackColor: Colors.white24,
+                  ),
+                  child: Slider(
+                    value: appSettings.subSize.clamp(30, 90),
+                    min: 30,
+                    max: 90,
+                    divisions: 12,
+                    label: '${appSettings.subSize.round()}',
+                    onChanged: (v) {
+                      sheetSetState(() => appSettings.setSubSize(v));
+                      _applySubtitleStyle();
+                    },
+                  ),
+                ),
+              ),
+              Text(
+                '${appSettings.subSize.round()}',
+                style: const TextStyle(color: Colors.white),
+              ),
+            ],
+          ),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final (value, nome) in const [
+                ('sans-serif', 'Sem serifa'),
+                ('serif', 'Com serifa'),
+                ('monospace', 'Mono'),
+              ])
+                ChoiceChip(
+                  label: Text(nome),
+                  selected: appSettings.subFont == value,
+                  onSelected: (_) {
+                    sheetSetState(() => appSettings.setSubFont(value));
+                    _applySubtitleStyle();
+                  },
+                ),
+              for (final (hex, nome) in const [
+                ('#FFFFFF', 'Branco'),
+                ('#FFFF00', 'Amarelo'),
+                ('#00FFFF', 'Ciano'),
+                ('#00FF88', 'Verde'),
+              ])
+                ChoiceChip(
+                  label: Text(nome),
+                  selected: appSettings.subColor == hex,
+                  onSelected: (_) {
+                    sheetSetState(() => appSettings.setSubColor(hex));
+                    _applySubtitleStyle();
+                  },
+                ),
+            ],
+          ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text(
+              'Fundo escuro atrás da legenda',
+              style: TextStyle(color: Colors.white, fontSize: 13),
+            ),
+            value: appSettings.subBackground,
+            onChanged: (v) {
+              sheetSetState(() => appSettings.setSubBackground(v));
+              _applySubtitleStyle();
+            },
+          ),
+        ],
+      ),
+    );
   }
 }

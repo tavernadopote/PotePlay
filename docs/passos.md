@@ -169,3 +169,26 @@ quando tudo estiver pronto, incluindo APK.**
 - Configurações → Sobre ganhou "Copiar diagnóstico" (versão, motor,
   decodificador, qualidade, filtro, última reprodução; sem tokens
   nem URLs) pra mandar quando o vídeo travar.
+
+## 0.0.22 (15/12/2026)
+- Banner do Detalhe: altura proporcional à largura (21:9 largo,
+  16:10 estreito), fundo sólido do tema, capa na frente, título/
+  meta abaixo da foto — sem faixa preta nem corte dos olhos.
+- Sidebar PC: Configurações separada no fundo da coluna.
+- Preto AMOLED opcional no escuro (fundo preto puro, destaque da
+  paleta intacto), persistido por perfil.
+- Loja: categorias de filtro vindas do repositório/extensão
+  (declaradas ou derivadas dos metadados: HTTP, P2P, anime,
+  filmes, séries...), com contagem nos chips.
+- Qualidades das fontes em chips compactos (ligado = destaque,
+  desligado = opaco), em vez de 8 linhas de switch.
+- Player com botão Fontes: folha por cima do vídeo, fonte atual
+  marcada, trocar abre a nova na mesma posição sem sair do
+  player (também na tela de erro: "Trocar de fonte").
+- Faixas de áudio/legenda com informação de verdade: idioma por
+  extenso, título da faixa, codec, canais, taxa, bitrate e check
+  na selecionada. Pseudo-faixas auto/no do mpv fora da lista.
+- Atraso/adianto de áudio e legenda ajustável no player
+  (−0,5/−0,1/+0,1/+0,5 s, zerar), ao vivo no motor.
+- Legenda rápida no player: tamanho, fonte, cor e fundo ao vivo,
+  salvos no perfil (mesmos valores das Configurações).

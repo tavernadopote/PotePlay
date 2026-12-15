@@ -887,7 +887,7 @@ void main() {
     expect(src.contains("'video-sync': appSettings.videoSync"), isTrue);
   });
 
-  testWidgets('detalhe: fanart por cima do fundo, véu só transparente', (
+  testWidgets('detalhe: capa proporcional à largura, título fora da foto', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(1280, 800);
@@ -902,17 +902,15 @@ void main() {
     );
     await tester.pumpWidget(const MaterialApp(home: DetailPage(item: item)));
     await tester.pump();
-    // O fanart mora dentro da AppBar (por cima do fundo da tela),
-    // com a altura do banner — não é camada fixa atrás da rolagem
-    // estendendo além dele.
+    // Largo: altura da capa acompanha a largura (21:9, teto 520) +
+    // pôster abaixo dela. Altura fixa de 360 cortava a foto até
+    // sobrar só os olhos do personagem.
     final appBar = tester.widget<SliverAppBar>(find.byType(SliverAppBar));
-    expect(appBar.expandedHeight, 360); // largo
-    expect(appBar.backgroundColor, Colors.transparent);
-    // Degradê é só véu transparente: foto limpa até 78% e dissolve
-    // pra cor do fundo no finalzinho. Nenhuma faixa escura cobrindo
-    // metade do banner.
+    expect(appBar.expandedHeight, 520 + 132 * 1.5 - 56);
     final ctx = tester.element(find.byType(DetailPage));
     final bg = Theme.of(ctx).scaffoldBackgroundColor;
+    expect(appBar.backgroundColor, bg); // fundo sólido automático
+    // Degradê só no finalzinho da capa, dissolvendo pro fundo.
     final gradientes = tester
         .widgetList<DecoratedBox>(find.byType(DecoratedBox))
         .map((d) => d.decoration)
@@ -922,30 +920,56 @@ void main() {
         .toList();
     expect(gradientes, hasLength(1));
     expect(gradientes.single.colors, [Colors.transparent, bg]);
-    expect(gradientes.single.stops, [0.78, 1]);
-    // Largo: cover alinhado ao centro (topCenter mostrava só o topo
-    // claro da foto e o título branco sumia no tema claro).
+    expect(gradientes.single.stops, [0.82, 1]);
     final fanartImg = tester
         .widgetList<Image>(find.byType(Image))
         .firstWhere((i) => i.alignment == Alignment.center);
     expect(fanartImg.fit, BoxFit.cover);
-    // Título/meta brancos sobre o banner, com fundo só atrás do texto.
+    // Título sobre o fundo sólido, abaixo da capa: cor do tema,
+    // sem faixa escura por cima da foto.
     final titulo = tester.widget<Text>(find.text('Nine to Six'));
-    expect(titulo.style?.color, Colors.white);
+    expect(titulo.style?.color, isNot(Colors.white));
     expect(find.text('Assistir'), findsOneWidget);
 
-    // Estreito: banner menor, cover pelo topo, mesmo véu.
+    // Estreito: capa 16:10 da largura, mesmo desenho.
     tester.view.physicalSize = const Size(400, 800);
     await tester.pump();
     final appBarEstreito = tester.widget<SliverAppBar>(
       find.byType(SliverAppBar),
     );
-    expect(appBarEstreito.expandedHeight, 260);
-    final fanartEstreito = tester
-        .widgetList<Image>(find.byType(Image))
-        .firstWhere((i) => i.alignment == Alignment.topCenter);
-    expect(fanartEstreito.fit, BoxFit.cover);
+    expect(appBarEstreito.expandedHeight, 250 + 96 * 1.5 - 40);
     expect(find.text('Nine to Six'), findsOneWidget);
+  });
+
+  testWidgets('sidebar PC: configurações separada no fundo da coluna', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(const MaterialApp(home: Shell()));
+    await tester.pump();
+    final canais = tester.getCenter(find.byTooltip('Canais'));
+    final config = tester.getCenter(find.byTooltip('Configurações'));
+    // Longe dos atalhos principais, colada no fundo da janela.
+    expect(config.dy - canais.dy, greaterThan(200));
+    expect(config.dy, greaterThan(700));
+  });
+
+  test('preto AMOLED: fundo preto puro, destaque da paleta intacto', () {
+    final s = AppSettings()..paletteId = 'dracula';
+    final normal = s.theme(Brightness.dark);
+    expect(normal.scaffoldBackgroundColor, const Color(0xFF282A36));
+    s.amoledBlack = true;
+    final amoled = s.theme(Brightness.dark);
+    expect(amoled.scaffoldBackgroundColor, Colors.black);
+    expect(amoled.colorScheme.surface, Colors.black);
+    expect(amoled.colorScheme.primary, normal.colorScheme.primary);
+    // No claro o AMOLED não mexe em nada.
+    expect(
+      s.theme(Brightness.light).scaffoldBackgroundColor,
+      isNot(Colors.black),
+    );
   });
 }
 

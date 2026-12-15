@@ -2,7 +2,7 @@
 
 Documento enxuto para qualquer IA/pessoa pegar o projeto sem reler tudo.
 Atualizar a cada mudança estrutural. Última atualização: 15/12/2026,
-versão **0.0.21** (`app/pubspec.yaml`).
+versão **0.0.22** (`app/pubspec.yaml`).
 
 ## O que é
 
@@ -47,7 +47,7 @@ mais leve, sem blur).
 | `channels.dart` | 1702 | Canais ao vivo: listas M3U/M3U8 do usuário (URL/arquivo/colar), Xtream Codes, Stalker/MAG, EPG XMLTV (agora/a seguir), grupos, favoritos, numeração editável, prévia ligável (desligada padrão), página TV aberta (ponte). `ChannelStore` persiste. |
 | `simkl.dart` | 1181 | Cliente da API Simkl (`api.simkl.com`): busca, detalhe, Home (com cache), calendário semana/mês, biblioteca/histórico, episódios, estado assistido, marcar assistido/lista, Descobrir com filtros e paginação. Modelos `MediaItem`, `EpisodeItem`, `DiscoverFilters`. |
 | `extensions.dart` | — | Protocolo Stremio: manifesto, catálogos, busca de fontes em streaming (sequencial por hierarquia padrão, simultânea opcional), repositórios instaláveis, loja via catálogo tipo addon. `AddonStore` persiste instaladas/hierarquia. `StreamSource` guarda todos os campos da fonte (filename/videoSize/notWebReady/bingeGroup/trackers/legendas/logo da extensão); qualidade (4K…CAM/sem info) e dublado/legendado são detectados do texto completo, e `filterAndSortSources` aplica filtro+prioridade. |
-| `player.dart` | — | Player libmpv (media_kit) na interface minimalista aprovada: controles pequenos, pular abertura/encerramento (capítulos), progresso salvo (`PlaybackProgress`), erro de live vira tela amigável com tentar de novo. |
+| `player.dart` | — | Player libmpv (media_kit) na interface minimalista aprovada: controles pequenos, pular abertura/encerramento (capítulos), progresso salvo (`PlaybackProgress`), erro vira tela amigável com tentar de novo/trocar de fonte. Botão Fontes troca de fonte sem sair do vídeo (mesma posição, via `onPickSource` da folha em `main.dart`); faixas com idioma por extenso/codec/canais (pseudo auto/no fora), atraso de áudio/legenda e estilo de legenda rápidos ao vivo. |
 | `settings.dart` | — | `AppSettings` (shared_preferences, prefixo por perfil): paletas Material, fonte/tamanho, layout manual, qualidade/decodificador/cache do player, legendas, idiomas, pular abertura, qualidades de fonte ligadas (cada uma liga/desliga; padrão tudo ligado, sem teto imposto) + prioridade (melhor qualidade × melhor sinal), texto do diagnóstico copiável. |
 | `auth.dart` | 317 | Login Simkl AUTH V2: authorization code + PKCE S256, escopo `media:read media:write`; redirects `poteplay://auth` (celular) e `http://127.0.0.1:8765/callback` (PC). Tokens por perfil. |
 | `profiles.dart` | 201 | Perfis de família locais: emoji, Adulto/Infantil com teto de idade, PIN opcional, tema e Simkl próprios por perfil. `ProfileStore`. |
@@ -57,7 +57,7 @@ mais leve, sem blur).
 | `tmdb.dart` | 107 | Extras que o Simkl não tem: sinopse pt-BR e elenco, com a chave TMDB do próprio usuário (opcional). |
 
 Fora de `lib/`: `app/android/` e `app/linux/` (plataformas Flutter),
-`app/test/` (`widget_test.dart`, `channels_extensions_test.dart`, `source_quality_test.dart`, `languages_test.dart`),
+`app/test/` (`widget_test.dart`, `channels_extensions_test.dart`, `source_quality_test.dart`, `languages_test.dart`, `player_tracks_test.dart`),
 `app/tool/` (build/smoke, abaixo), `.github/workflows/build.yml`
 (APK via GitHub Actions — o Leandro sobe o workflow ele mesmo; a
 integração não empurra workflows).
@@ -142,3 +142,6 @@ código na TV, keystore/releases, abrir o repo. Pendente do teste dele
 na 0.0.20: FPS do player interno (auditoria vs mpv puro + diagnóstico), live da Pluto, idiomas
 primário/secundário, título da janela com versão. Conta do app/nuvem (Firebase candidato) é desenho no
 roadmap, ainda não implementada — perfis hoje são locais.
+
+Regra de fluxo (Leandro, 15/12/2026): se ele não disser que a leva acabou,
+perguntar "foi tudo pra fechar a próxima versão?" antes de gerar build.

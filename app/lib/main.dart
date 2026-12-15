@@ -296,7 +296,10 @@ class _ShellState extends State<Shell> {
                   ),
                 ),
                 const SizedBox(height: 12),
-                for (var i = 0; i < _destinations.length; i++)
+                // Atalhos principais no topo; Configurações fica
+                // separada no fundo da coluna (pedido do Leandro:
+                // colada no Canais ela se confundia com o resto).
+                for (var i = 0; i < _destinations.length - 1; i++)
                   IconButton(
                     tooltip: _destinations[i].$3,
                     icon: Icon(
@@ -307,6 +310,20 @@ class _ShellState extends State<Shell> {
                         : null,
                     onPressed: () => _select(i),
                   ),
+                const Spacer(),
+                IconButton(
+                  tooltip: _destinations.last.$3,
+                  icon: Icon(
+                    _index == _destinations.length - 1
+                        ? _destinations.last.$2
+                        : _destinations.last.$1,
+                  ),
+                  color: _index == _destinations.length - 1
+                      ? Theme.of(context).colorScheme.primary
+                      : null,
+                  onPressed: () => _select(_destinations.length - 1),
+                ),
+                const SizedBox(height: 12),
               ],
             ),
           ),
@@ -2089,8 +2106,10 @@ class _SettingsPageState extends State<SettingsPage> {
     _SettingsCategory(
       icon: Icons.palette_outlined,
       title: 'Aparência',
-      keywords: 'tema cor paleta material escuro claro destaque',
-      summary: () => 'Material · $_themeLabel · ${appSettings.palette.name}',
+      keywords: 'tema cor paleta material escuro claro destaque amoled preto',
+      summary: () =>
+          'Material · $_themeLabel · ${appSettings.palette.name}'
+          '${appSettings.amoledBlack ? ' · AMOLED' : ''}',
       builder: _appearanceContent,
     ),
     _SettingsCategory(
@@ -2468,7 +2487,20 @@ class _SettingsPageState extends State<SettingsPage> {
           selected: {appSettings.themeMode},
           onSelectionChanged: (v) => appSettings.setThemeMode(v.first),
         ),
-        const SizedBox(height: 20),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          dense: true,
+          title: const Text('Preto AMOLED'),
+          subtitle: const Text(
+            'No modo escuro, fundo preto puro; a cor de destaque '
+            'continua nos ícones e botões. Desligado, valem os '
+            'tons da paleta.',
+            style: TextStyle(fontSize: 12),
+          ),
+          value: appSettings.amoledBlack,
+          onChanged: appSettings.setAmoledBlack,
+        ),
+        const SizedBox(height: 12),
         const Text('Cor de destaque'),
         const SizedBox(height: 8),
         Wrap(
@@ -2584,14 +2616,31 @@ class _SettingsPageState extends State<SettingsPage> {
           'o Assistir usa a melhor disponível.',
           style: TextStyle(fontSize: 12),
         ),
-        for (final q in SourceQuality.values)
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            dense: true,
-            title: Text(q.label),
-            value: appSettings.allowedQualities.contains(q),
-            onChanged: (v) => appSettings.setQualityAllowed(q, v),
-          ),
+        const SizedBox(height: 8),
+        // Chips compactos lado a lado (8 linhas de switch ocupavam
+        // a página inteira): ligado = cor de destaque, desligado =
+        // opaco. No máximo umas 3 linhas mesmo no estreito.
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final q in SourceQuality.values)
+              FilterChip(
+                label: Text(switch (q) {
+                  SourceQuality.q2160 => '4K',
+                  SourceQuality.q1440 => '1440p',
+                  SourceQuality.q1080 => '1080p',
+                  SourceQuality.q720 => '720p',
+                  SourceQuality.q480 => '480p',
+                  SourceQuality.q360OrLess => '360p ou menor',
+                  SourceQuality.cam => 'CAM/TS',
+                  SourceQuality.unknown => 'Sem informação',
+                }),
+                selected: appSettings.allowedQualities.contains(q),
+                onSelected: (v) => appSettings.setQualityAllowed(q, v),
+              ),
+          ],
+        ),
         const SizedBox(height: 8),
         const Text('Prioridade das fontes'),
         const SizedBox(height: 8),
@@ -3665,18 +3714,26 @@ class _DetailPageState extends State<DetailPage> {
     };
     final fanart = _item.fanartUrl;
     final bg = Theme.of(context).scaffoldBackgroundColor;
-    final bannerHeight = wide ? 360.0 : 260.0;
-    // Camadas do banner, de baixo pra cima: fundo da tela
-    // (Scaffold) -> fanart -> véu em degradê -> pôster/título.
-    // O fanart mora DENTRO da AppBar (flexibleSpace), por cima do
-    // fundo — antes ele era uma camada fixa atrás da rolagem e o
-    // degradê pra cor do fundo cobria mais da metade da imagem
-    // (dependendo da largura, cortava o banner). Agora o degradê é
-    // só véu transparente: a foto fica limpa e só dissolve pra cor
-    // do fundo no trechinho final, sem corte seco. Chips, botões e
-    // sinopse ficam abaixo, sobre o fundo do tema (legíveis no
-    // claro e no escuro), e rolam por cima de nada.
+    // Banner: fundo sólido do tema, capa NA FRENTE dele e
+    // pôster/título abaixo da capa, sobre o fundo sólido.
+    // Antes a capa ocupava o banner inteiro (360px fixos) com o
+    // título numa faixa escura por cima: em janela larga o cover
+    // cortava a foto na vertical até sobrar só os olhos do
+    // personagem, e a faixa do título cobria o resto. Agora a
+    // altura da capa acompanha a largura numa proporção
+    // cinematográfica (21:9 no largo, 16:10 no estreito), então
+    // o corte é mínimo nos dois formatos, e nada cobre a foto
+    // além do degradê de transição no finalzinho dela.
+    final width = MediaQuery.sizeOf(context).width;
+    final imageHeight = wide
+        ? (width * 9 / 21).clamp(300.0, 520.0)
+        : (width * 10 / 16).clamp(220.0, 340.0);
+    final posterW = wide ? 132.0 : 96.0;
+    final posterH = posterW * 1.5;
+    final overlap = wide ? 56.0 : 40.0; // pôster sobe sobre a capa
+    final bannerHeight = imageHeight + posterH - overlap;
     return Scaffold(
+      backgroundColor: bg,
       body: CustomScrollView(
         slivers: [
           SliverAppBar(
@@ -3696,7 +3753,7 @@ class _DetailPageState extends State<DetailPage> {
                       onPressed: () => Navigator.of(context).maybePop(),
                     ),
                   ),
-            backgroundColor: fanart == null ? null : Colors.transparent,
+            backgroundColor: fanart == null ? null : bg,
             surfaceTintColor: Colors.transparent,
             elevation: 0,
             expandedHeight: fanart == null ? null : bannerHeight,
@@ -3712,43 +3769,55 @@ class _DetailPageState extends State<DetailPage> {
                 ? null
                 : FlexibleSpaceBar(
                     collapseMode: CollapseMode.pin,
-                    background: Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        Image.network(
-                          fanart,
-                          fit: BoxFit.cover,
-                          // Largo: o banner é mais largo que a foto
-                          // e o cover corta na vertical; centro traz
-                          // os rostos pra trás do título. No
-                          // estreito o corte é lateral, topo funciona.
-                          alignment: wide
-                              ? Alignment.center
-                              : Alignment.topCenter,
-                          cacheWidth: 960,
-                          errorBuilder: (_, _, _) =>
-                              const ColoredBox(color: Color(0xFF161616)),
-                        ),
-                        // Véu transparente: foto limpa em quase todo
-                        // o banner, dissolvendo pra cor do fundo só
-                        // no finalzinho (sem linha de corte).
-                        DecoratedBox(
-                          decoration: BoxDecoration(
-                            gradient: LinearGradient(
-                              begin: Alignment.topCenter,
-                              end: Alignment.bottomCenter,
-                              colors: [Colors.transparent, bg],
-                              stops: const [0.78, 1],
+                    background: ColoredBox(
+                      color: bg,
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          Positioned(
+                            top: 0,
+                            left: 0,
+                            right: 0,
+                            height: imageHeight,
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                Image.network(
+                                  fanart,
+                                  fit: BoxFit.cover,
+                                  alignment: Alignment.center,
+                                  cacheWidth: 1280,
+                                  errorBuilder: (_, _, _) => const ColoredBox(
+                                    color: Color(0xFF161616),
+                                  ),
+                                ),
+                                // Transição suave da capa pro fundo
+                                // sólido, só no finalzinho dela.
+                                DecoratedBox(
+                                  decoration: BoxDecoration(
+                                    gradient: LinearGradient(
+                                      begin: Alignment.topCenter,
+                                      end: Alignment.bottomCenter,
+                                      colors: [Colors.transparent, bg],
+                                      stops: const [0.82, 1],
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
-                        ),
-                        Positioned(
-                          left: 16,
-                          right: 16,
-                          bottom: 12,
-                          child: _posterTitle(context, wide, onBanner: true),
-                        ),
-                      ],
+                          Positioned(
+                            left: 16,
+                            right: 16,
+                            bottom: 0,
+                            child: _posterTitle(
+                              context,
+                              wide,
+                              titleTopPadding: overlap + 10,
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
           ),
@@ -3760,11 +3829,14 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
-  /// Pôster + título + meta. Sobre o banner (onBanner) ou no corpo.
+  /// Pôster + título + meta. Com fanart, o pôster sobe um pouco
+  /// sobre a capa e o título fica abaixo dela, sobre o fundo
+  /// sólido do tema — sem faixa escura cobrindo a foto e legível
+  /// no claro e no escuro.
   Widget _posterTitle(
     BuildContext context,
     bool wide, {
-    required bool onBanner,
+    double titleTopPadding = 0,
   }) {
     final url = _item.posterUrl;
     final posterW = wide ? 132.0 : 96.0;
@@ -3791,58 +3863,34 @@ class _DetailPageState extends State<DetailPage> {
         ),
         const SizedBox(width: 16),
         Expanded(
-          // Sobre o banner, fundo escuro SÓ atrás do texto (não uma
-          // faixa cobrindo a foto): título/meta brancos legíveis
-          // sobre qualquer fanart, tema claro ou escuro.
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              color: onBanner
-                  ? Colors.black.withValues(alpha: 0.45)
-                  : Colors.transparent,
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Padding(
-              padding: EdgeInsets.all(onBanner ? 10 : 0),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    _item.title,
-                    style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                      color: onBanner ? Colors.white : null,
-                      shadows: onBanner
-                          ? const [Shadow(blurRadius: 8, color: Colors.black)]
-                          : null,
-                    ),
+          child: Padding(
+            padding: EdgeInsets.only(top: titleTopPadding),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  _item.title,
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  [
+                    if (_item.year != null) '${_item.year}',
+                    _item.typeLabel,
+                    if (_item.rating != null)
+                      '★ ${_item.rating!.toStringAsFixed(1)}',
+                    if (_item.epCount != null) '${_item.epCount} episódios',
+                    if (_statusLabel.isNotEmpty) _statusLabel,
+                    if (_listStatus != null)
+                      'Na sua lista: ${_listLabel(_listStatus!)}',
+                    if (_item.isSample) 'exemplo',
+                  ].join(' · '),
+                  style: TextStyle(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    fontSize: 12,
                   ),
-                  const SizedBox(height: 6),
-                  Text(
-                    [
-                      if (_item.year != null) '${_item.year}',
-                      _item.typeLabel,
-                      if (_item.rating != null)
-                        '★ ${_item.rating!.toStringAsFixed(1)}',
-                      if (_item.epCount != null) '${_item.epCount} episódios',
-                      if (_statusLabel.isNotEmpty) _statusLabel,
-                      if (_listStatus != null)
-                        'Na sua lista: ${_listLabel(_listStatus!)}',
-                      if (_item.isSample) 'exemplo',
-                    ].join(' · '),
-                    style: TextStyle(
-                      color: onBanner
-                          ? Colors.white
-                          : Theme.of(context).colorScheme.onSurfaceVariant,
-                      fontSize: 12,
-                      shadows: onBanner
-                          ? const [
-                              Shadow(blurRadius: 6, color: Colors.black),
-                              Shadow(blurRadius: 12, color: Colors.black54),
-                            ]
-                          : null,
-                    ),
-                  ),
-                ],
-              ),
+                ),
+              ],
             ),
           ),
         ),
@@ -3857,7 +3905,7 @@ class _DetailPageState extends State<DetailPage> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           if (_item.fanartUrl == null) ...[
-            _posterTitle(context, wide, onBanner: false),
+            _posterTitle(context, wide),
             const SizedBox(height: 4),
           ],
           if (_item.network != null ||
@@ -4626,13 +4674,16 @@ class _StoreItem {
   const _StoreItem({
     required this.name,
     required this.manifestUrl,
-    required this.category,
+    required this.categories,
     this.description,
     this.logo,
   });
   final String name;
   final String manifestUrl;
-  final String category;
+
+  /// Categorias do item (HTTP, Anime, P2P...): as declaradas pela
+  /// fonte ou derivadas dos metadados. Vazia = só a origem.
+  final List<String> categories;
   final String? description;
   final String? logo;
 }
@@ -4683,17 +4734,24 @@ class _AddonStorePageState extends State<AddonStorePage> {
             for (final meta in storeMetasOnly(metas)) {
               final url = _manifestUrlOf(meta);
               if (url == null) continue;
-              final genres = (meta['genres'] as List?)
-                  ?.map((g) => '$g')
-                  .toList();
+              final itemName = '${meta['name'] ?? 'Extensão'}';
+              final description = meta['description']?.toString();
               _catalogItems.add(
                 _StoreItem(
-                  name: '${meta['name'] ?? 'Extensão'}',
+                  name: itemName,
                   manifestUrl: url,
-                  category: (genres != null && genres.isNotEmpty)
-                      ? genres.first
-                      : addon.manifest.name,
-                  description: meta['description']?.toString(),
+                  // Categorias que a loja declara (genres/tags/
+                  // types...); sem declaração, deriva do texto.
+                  // Sem nada, a origem vira a categoria.
+                  categories: () {
+                    final cats = addonCategoriesOf(
+                      meta,
+                      name: itemName,
+                      description: description,
+                    );
+                    return cats.isEmpty ? [addon.manifest.name] : cats;
+                  }(),
+                  description: description,
                   logo: meta['poster']?.toString() ?? meta['logo']?.toString(),
                 ),
               );
@@ -4738,24 +4796,43 @@ class _AddonStorePageState extends State<AddonStorePage> {
         _StoreItem(
           name: entry.name,
           manifestUrl: entry.manifestUrl,
-          category: repo.name,
+          // Categorias do repositório (ou derivadas na leitura);
+          // repositório antigo salvo sem categorias deriva aqui do
+          // nome/descrição, e sem nada a origem vira a categoria.
+          categories: entry.categories.isNotEmpty
+              ? entry.categories
+              : () {
+                  final cats = deriveAddonCategories(
+                    entry.name,
+                    entry.description,
+                  );
+                  return cats.isEmpty ? [repo.name] : cats;
+                }(),
           description: entry.description,
           logo: entry.logo,
         ),
   ];
 
-  List<String> get _categories {
-    final seen = <String>{};
+  /// Categorias presentes com quantos itens cada uma tem, pra
+  /// montar os chips de filtro da lojinha.
+  Map<String, int> get _categoryCounts {
+    final counts = <String, int>{};
     for (final item in _allItems) {
-      seen.add(item.category);
+      for (final cat in item.categories) {
+        counts[cat] = (counts[cat] ?? 0) + 1;
+      }
     }
-    return seen.toList()..sort();
+    return counts;
   }
+
+  List<String> get _categories => _categoryCounts.keys.toList()..sort();
 
   List<_StoreItem> get _visible {
     final q = _query.trim().toLowerCase();
     return _allItems.where((item) {
-      if (_category != null && item.category != _category) return false;
+      if (_category != null && !item.categories.contains(_category)) {
+        return false;
+      }
       if (q.isEmpty) return true;
       return item.name.toLowerCase().contains(q) ||
           (item.description ?? '').toLowerCase().contains(q);
@@ -4974,7 +5051,7 @@ class _AddonStorePageState extends State<AddonStorePage> {
                           for (final cat in _categories) ...[
                             const SizedBox(width: 6),
                             ChoiceChip(
-                              label: Text(cat),
+                              label: Text('$cat (${_categoryCounts[cat]})'),
                               selected: _category == cat,
                               onSelected: (on) =>
                                   setState(() => _category = on ? cat : null),
@@ -5034,7 +5111,7 @@ class _AddonStorePageState extends State<AddonStorePage> {
                             title: Text(item.name),
                             subtitle: Text(
                               [
-                                item.category,
+                                item.categories.join(', '),
                                 if (item.description != null) item.description!,
                               ].join(' · '),
                               maxLines: 2,
@@ -5097,25 +5174,41 @@ class _AddonStorePageState extends State<AddonStorePage> {
 }
 
 /// Janela de fontes: pergunta às extensões instaladas e lista o que
-/// voltar, com filtro por extensão. Sem player ainda: tocar numa
-/// fonte mostra os dados dela.
-Future<void> showSourcesSheet(
+/// voltar, com filtro por extensão. Tocar numa fonte HTTP abre o
+/// player; em [pickOnly] (botão Fontes dentro do player) só devolve
+/// a fonte escolhida, pra trocar sem sair do vídeo. [current] é a
+/// fonte tocando agora, marcada na lista.
+Future<StreamSource?> showSourcesSheet(
   BuildContext context,
   MediaItem item, [
   EpisodeItem? episode,
+  bool pickOnly = false,
+  StreamSource? current,
 ]) {
-  return showModalBottomSheet<void>(
+  return showModalBottomSheet<StreamSource>(
     context: context,
     isScrollControlled: true,
     showDragHandle: true,
-    builder: (_) => _SourcesSheet(item: item, episode: episode),
+    builder: (_) => _SourcesSheet(
+      item: item,
+      episode: episode,
+      pickOnly: pickOnly,
+      current: current,
+    ),
   );
 }
 
 class _SourcesSheet extends StatefulWidget {
-  const _SourcesSheet({required this.item, this.episode});
+  const _SourcesSheet({
+    required this.item,
+    this.episode,
+    this.pickOnly = false,
+    this.current,
+  });
   final MediaItem item;
   final EpisodeItem? episode;
+  final bool pickOnly;
+  final StreamSource? current;
   @override
   State<_SourcesSheet> createState() => _SourcesSheetState();
 }
@@ -5375,7 +5468,12 @@ class _SourcesSheetState extends State<_SourcesSheet> {
         if (line != null && line.trim().isNotEmpty && shown.add(line.trim()))
           line.trim(),
     ];
+    final isCurrent =
+        widget.current != null &&
+        s.url == widget.current!.url &&
+        s.addonId == widget.current!.addonId;
     final meta = [
+      if (isCurrent) '▶ tocando agora',
       s.addonName,
       s.quality.label,
       s.isP2p ? 'P2P' : 'HTTP',
@@ -5424,14 +5522,22 @@ class _SourcesSheetState extends State<_SourcesSheet> {
               ),
           ],
         ),
-        trailing: IconButton(
-          icon: const Icon(Icons.info_outline, size: 18),
-          tooltip: 'Ver todos os dados da fonte',
-          onPressed: () => showSourceData(context, s),
+        trailing: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (isCurrent) Icon(Icons.check, color: scheme.primary, size: 20),
+            IconButton(
+              icon: const Icon(Icons.info_outline, size: 18),
+              tooltip: 'Ver todos os dados da fonte',
+              onPressed: () => showSourceData(context, s),
+            ),
+          ],
         ),
         onTap: () {
           if (s.isP2p) {
             showSourceData(context, s);
+          } else if (widget.pickOnly) {
+            Navigator.of(context).pop(s);
           } else {
             Navigator.of(context).pop();
             openPlayer(context, widget.item, s, widget.episode);
@@ -5520,6 +5626,8 @@ Future<void> openPlayer(
         item: item,
         source: source,
         episode: episode,
+        onPickSource: (ctx, current) =>
+            showSourcesSheet(ctx, item, episode, true, current),
         onWatched: () async {
           if (!simklAuth.isLoggedIn) return;
           try {

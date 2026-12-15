@@ -95,6 +95,11 @@ class AppSettings extends ChangeNotifier {
 
   ThemeMode themeMode = ThemeMode.dark;
   String paletteId = 'verde';
+
+  /// Preto AMOLED no modo escuro: fundo preto puro (pixel apagado),
+  /// a paleta continua mandando só nos destaques/ícones. Desligado,
+  /// valem os tons de fundo da paleta escolhida.
+  bool amoledBlack = false;
   double fontScale = 1.0; // tamanho do texto
   double uiScale = 1.0; // escala da interface
   LayoutMode layout = LayoutMode.auto;
@@ -196,6 +201,7 @@ class AppSettings extends ChangeNotifier {
     // Volta aos padrões antes de ler: perfil novo não herda o anterior.
     themeMode = ThemeMode.dark;
     paletteId = 'verde';
+    amoledBlack = false;
     fontScale = 1.0;
     uiScale = 1.0;
     layout = LayoutMode.auto;
@@ -239,6 +245,7 @@ class AppSettings extends ChangeNotifier {
       _ => ThemeMode.dark,
     };
     paletteId = p.getString('${keyPrefix}palette') ?? 'verde';
+    amoledBlack = p.getBool('${keyPrefix}amoled_black') ?? false;
     fontScale = p.getDouble('${keyPrefix}font_scale') ?? 1.0;
     uiScale = p.getDouble('${keyPrefix}ui_scale') ?? 1.0;
     sourceMode = p.getString('${keyPrefix}source_mode') == 'simultaneous'
@@ -331,6 +338,12 @@ class AppSettings extends ChangeNotifier {
   void setThemeMode(ThemeMode v) {
     themeMode = v;
     _save('theme_mode', v.name);
+    notifyListeners();
+  }
+
+  void setAmoledBlack(bool v) {
+    amoledBlack = v;
+    _save('amoled_black', v);
     notifyListeners();
   }
 
@@ -597,12 +610,28 @@ class AppSettings extends ChangeNotifier {
   /// Tema para um brilho, já com paleta, fundo e escala de texto.
   ThemeData theme(Brightness brightness) {
     final dark = brightness == Brightness.dark;
-    final scheme = ColorScheme.fromSeed(
+    final seedScheme = ColorScheme.fromSeed(
       seedColor: palette.seed,
       brightness: brightness,
     );
+    // AMOLED: preto puro no fundo e nas superfícies (cards, barras,
+    // diálogos só um fio acima do preto pra não sumirem); a cor de
+    // destaque da paleta fica intacta.
+    final amoled = dark && amoledBlack;
+    final scheme = amoled
+        ? seedScheme.copyWith(
+            surface: Colors.black,
+            surfaceDim: Colors.black,
+            surfaceBright: const Color(0xFF141414),
+            surfaceContainerLowest: Colors.black,
+            surfaceContainerLow: const Color(0xFF050505),
+            surfaceContainer: const Color(0xFF0A0A0A),
+            surfaceContainerHigh: const Color(0xFF111111),
+            surfaceContainerHighest: const Color(0xFF181818),
+          )
+        : seedScheme;
     final bg = dark
-        ? (palette.darkBg ?? Colors.black)
+        ? (amoled ? Colors.black : (palette.darkBg ?? Colors.black))
         : (palette.lightBg ?? scheme.surface);
     TextStyle s(double size, [FontWeight? w]) =>
         TextStyle(fontSize: size * fontScale, fontWeight: w);
