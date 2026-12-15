@@ -3759,21 +3759,19 @@ class _DetailPageState extends State<DetailPage> {
     final bg = Theme.of(context).scaffoldBackgroundColor;
     // Banner do Detalhe (Leandro, 15/12/2026): largura inteira
     // da janela, sempre — nada de capa pequena centralizada com
-    // fundo dos lados. A altura acompanha a largura na proporção
-    // 21:9 (largo) / 16:10 (estreito), com teto generoso da
-    // altura da janela; quando o teto morde, o cover apara só
-    // um pouco da vertical da foto, sem faixinha e sem blocão:
-    // a imagem continua preenchendo a largura toda. Título e
-    // pôster moram sobre a parte inferior da imagem, com
-    // degradê dissolvendo pra cor do fundo atrás do texto —
-    // atrás do texto aparece o banner, não o fundo sólido.
+    // fundo dos lados. Título e pôster moram sobre a parte
+    // inferior da imagem, com degradê dissolvendo pra cor do
+    // fundo atrás do texto — atrás do texto aparece o banner,
+    // não o fundo sólido.
     final size = MediaQuery.sizeOf(context);
-    final aspect = wide ? 21 / 9 : 16 / 10;
-    final proportionalHeight = size.width / aspect;
-    final maxBannerHeight = size.height * (wide ? 0.60 : 0.50);
-    final bannerHeight = proportionalHeight < maxBannerHeight
-        ? proportionalHeight
-        : maxBannerHeight;
+    // Padrão fixo, independente do formato (Leandro, 15/12/2026):
+    // banner do topo até a borda entre o pôster e as emissoras.
+    // A altura NÃO depende da largura — alargar a janela não
+    // levanta a borda; ela só acompanha a altura da janela, com
+    // piso e teto controlados. A imagem preenche esse espaço
+    // inteiro (cover), sem virar faixa estreita no largo nem
+    // deixar o pôster sobre o fundo sólido no estreito.
+    final bannerHeight = (size.height * 0.52).clamp(360.0, 460.0);
     return Scaffold(
       backgroundColor: bg,
       appBar: fanart == null
@@ -3828,10 +3826,10 @@ class _DetailPageState extends State<DetailPage> {
                         gradient: LinearGradient(
                           begin: Alignment.topCenter,
                           end: Alignment.bottomCenter,
-                          stops: const [0.42, 0.78, 1.0],
+                          stops: const [0.50, 0.86, 1.0],
                           colors: [
                             Colors.transparent,
-                            bg.withValues(alpha: 0.72),
+                            bg.withValues(alpha: 0.55),
                             bg,
                           ],
                         ),
@@ -3894,6 +3892,7 @@ class _DetailPageState extends State<DetailPage> {
         ClipRRect(
           borderRadius: BorderRadius.circular(10),
           child: Container(
+            key: const ValueKey('detail-poster'),
             width: posterW,
             height: posterW * 1.5,
             color: const Color(0xFF161616),

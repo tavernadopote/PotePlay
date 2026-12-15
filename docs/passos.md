@@ -240,3 +240,14 @@ quando tudo estiver pronto, incluindo APK.**
   como estava (aprovado pelo Leandro).
 - Próxima versão: foco só no vídeo embutido travando (na janela
   separada rodou perfeito, embutido trava).
+
+## 0.0.25 (15/12/2026)
+- Banner do Detalhe em padrão fixo, independente do formato:
+  do topo até a borda entre o pôster e as emissoras. Altura só
+  pela altura da janela (52%, piso 360, teto 460) — alargar a
+  janela não levanta a borda inferior. Imagem preenchendo o
+  espaço todo (cover, sem faixa estreita), descendo atrás do
+  pôster e do título/meta e terminando logo abaixo do pôster,
+  antes dos chips, nos dois formatos.
+- Próxima versão: foco só no vídeo embutido travando (na janela
+  separada rodou perfeito, embutido trava).

@@ -2,7 +2,7 @@
 
 Documento enxuto para qualquer IA/pessoa pegar o projeto sem reler tudo.
 Atualizar a cada mudança estrutural. Última atualização: 15/12/2026,
-versão **0.0.24** (`app/pubspec.yaml`).
+versão **0.0.25** (`app/pubspec.yaml`).
 
 ## O que é
 
@@ -87,16 +87,17 @@ Dependências (`app/pubspec.yaml`): `http`, `shared_preferences`,
    compacto/celular Fontes é tela própria, no largo é folha, e
    dentro do player é o painel lateral). Emissoras/gêneros do
    Detalhe têm limite de 6 chips + expandir. O
-   Banner do Detalhe: largura inteira da janela sempre (capa
-   pequena centralizada com fundo dos lados foi rejeitada pelo
-   Leandro), altura proporcional 21:9 largo / 16:10 estreito com
-   teto de 60%/50% da altura da janela (quando o teto morde, o
-   cover apara um pouco da vertical, sem faixinha nem blocão);
-   pôster/título/meta sobre a parte inferior da imagem, com
-   degradê dissolvendo pra cor do fundo atrás do texto. Não
-   voltar à pilha SliverAppBar/FlexibleSpaceBar com teto fixo de
-   altura: era ela que quebrava a proporção no largo (foto
-   virava faixinha + blocão do fundo).
+   Banner do Detalhe: padrão fixo independente do formato —
+   largura inteira da janela, altura só pela altura da janela
+   (52%, piso 360, teto 460; alargar a janela NÃO levanta a
+   borda inferior), imagem preenchendo o espaço todo (cover,
+   sem faixa estreita). Borda inferior na linha entre o pôster
+   e as emissoras: banner desce atrás do pôster/título/meta e
+   termina logo abaixo do pôster, antes dos chips, com degradê
+   dissolvendo pra cor do fundo atrás do texto. Não voltar à
+   altura proporcional à largura nem à pilha
+   SliverAppBar/FlexibleSpaceBar com teto fixo: era isso que
+   quebrava o banner no largo (faixinha + blocão do fundo).
    `extensions.dart` pergunta às extensões instaladas pelo ID da mídia
    (tradução de número de episódio anime corrido × temporada inclusa)
    e devolve `StreamSource`s em streaming.
