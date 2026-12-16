@@ -6,6 +6,10 @@ de dizer, perguntar "foi tudo pra fechar a próxima versão?" antes
 de gerar build. Item que não couber numa leva volta pra fila aqui,
 com o motivo.
 
+## Leva aberta
+
+(nenhuma — 0.0.40 fechada em 16/12/2026)
+
 ## Fila (próximas levas, sem ordem fechada)
 
 - **Temporadas unificadas de anime**: juntar as entradas separadas
@@ -38,6 +42,34 @@ com o motivo.
   fila de pendências não cobre nota).
 
 ## Fechadas
+
+### 0.0.40 (16/12/2026)
+
+- Descobrir: topo compactado de 3 linhas pra 1 linha fixa
+  (busca + resumo/contagem + aviso discreto da base local +
+  botão Filtros com badge de filtros ativos), sem título
+  próprio (cabeçalho já identifica). Filtros abrem em painel
+  flutuante sobre os resultados (grupos Tipo/Refinar/Formato),
+  sem empurrar conteúdo e sem abrir/fechar sozinho ao rolar
+  ou navegar; fecha clicando de novo, voltando ou tocando
+  fora. Abrir restaura o foco no chip selecionado; fechar
+  devolve o foco ao botão. Referências: Netflix (barra
+  persistente no topo, categorias dentro da busca), Stremio
+  (filtros de acesso fácil no Descobrir), YouTube TV
+  (categorias/filtros no topo), Plex (estado do filtro
+  visível) e guias 10-foot (foco restaurado, voltar um nível
+  por vez, sem armadilha de foco).
+- Detalhe TV: Minha lista (split button + stepper) na mesma
+  linha de Assistir/Fontes/Trailer, só botões sem caixa
+  grande, 48 de altura; stepper com − e + focáveis
+  separadamente, contagem no meio, OK aplica na hora.
+  Episódios perto do topo (~2 cliques), emissoras/gêneros
+  abaixo dos episódios, carrossel para nas pontas sem vazar
+  foco pro elenco. Abaixo do elenco: relacionados/
+  recomendados/similares à esquerda, caixa de notas/
+  comunidade/informações em coluna à direita (≥1100px, uma
+  parada de foco; estreito empilha). Painel lateral do topo
+  removido.
 
 ### 0.0.39 (16/12/2026)
 

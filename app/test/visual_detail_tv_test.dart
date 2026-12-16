@@ -49,6 +49,33 @@ const _item = MediaItem(
     'mal': RatingInfo(rating: 8.7, votes: 54321),
   },
   usersStats: {'watching': 3210, 'completed': 8765, 'total': 15000},
+  altTitles: [AltTitle(name: 'Teste no Japão', type: 'ja')],
+  relations: [
+    MediaItem(
+      title: 'Continuação de Teste',
+      year: 2027,
+      endpointType: 'tv',
+      relationType: 'sequel',
+    ),
+    MediaItem(
+      title: 'Anterior de Teste',
+      year: 2024,
+      endpointType: 'tv',
+      relationType: 'prequel',
+    ),
+  ],
+  recommendations: [
+    MediaItem(
+      title: 'Recomendada de Teste',
+      year: 2025,
+      endpointType: 'tv',
+      usersPercent: '87%',
+    ),
+  ],
+  similar: [
+    MediaItem(title: 'Parecida de Teste', year: 2025, endpointType: 'tv'),
+    MediaItem(title: 'Outra Parecida', year: 2023, endpointType: 'tv'),
+  ],
 );
 
 final _episodes = [
@@ -137,6 +164,46 @@ void main() {
       );
     });
   }
+
+  testWidgets('visual detalhe TV abaixo do elenco 1920', (tester) async {
+    await _loadFont();
+    tester.view.physicalSize = const Size(1920, 1080);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: appSettings.theme(Brightness.dark),
+        home: RepaintBoundary(
+          key: const ValueKey('shot-tv-abaixo'),
+          child: DetailPage(
+            item: _item,
+            initialEpisodes: _episodes,
+            initialExtras: _extras,
+            initialWatched: const {'1:1', '1:2'},
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.scrollUntilVisible(
+      find.text('Notas e comunidade'),
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    // Relacionados à esquerda, notas/informações à direita.
+    final related = tester.getRect(find.text('Relacionados'));
+    final panel = tester.getRect(find.text('Notas e comunidade'));
+    expect(panel.left, greaterThan(related.right + 200));
+    FocusManager.instance.primaryFocus?.unfocus();
+    await tester.pump();
+    await expectLater(
+      find.byKey(const ValueKey('shot-tv-abaixo')),
+      matchesGoldenFile('goldens/detalhe-tv-abaixo-1920.png'),
+    );
+  });
 
   testWidgets('TV: foco só nos episódios, OK curto/longo/opções', (
     tester,

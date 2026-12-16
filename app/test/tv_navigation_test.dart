@@ -4,9 +4,9 @@
 // voltar uma vez reabre, voltar de novo vai ao cabeçalho, e o
 // foco não prende na barra de pesquisa. Detalhe TV 16:9: ações
 // e sinopse na coluna central com foco inicial no Assistir,
-// painel lateral de notas/informações como uma parada só,
-// seções de informação sem pular, stepper de episódios em
-// pílula (←/→ ajusta, OK salva).
+// Minha lista (split + stepper −/+) na linha das ações sem
+// caixa, abaixo do elenco relacionados à esquerda e
+// notas/informações em coluna à direita como uma parada só.
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -54,6 +54,17 @@ const _item = MediaItem(
     'mal': RatingInfo(rating: 8.7, votes: 54321),
   },
   usersStats: {'watching': 3210, 'completed': 8765, 'total': 15000},
+  relations: [
+    MediaItem(
+      title: 'Continuação de Teste',
+      year: 2027,
+      endpointType: 'tv',
+      relationType: 'sequel',
+    ),
+  ],
+  similar: [
+    MediaItem(title: 'Parecida de Teste', year: 2025, endpointType: 'tv'),
+  ],
 );
 
 final _episodes = [
@@ -155,35 +166,46 @@ void main() {
     expect(shellTabNotifier.value, 1);
   });
 
-  testWidgets('Detalhe TV 1920: foco no Assistir, painel lateral único', (
+  testWidgets('Detalhe TV 1920: Minha lista nas ações, colunas abaixo', (
     tester,
   ) async {
     await pumpDetail(tester, 1920, 1080);
     // Ação principal é a primeira parada.
     expect(_hasFocus(tester, find.text('Assistir')), isTrue);
-    // Painel lateral com notas/comunidade/informações, sem
-    // repetir as seções embaixo.
+    // Split + stepper na mesma linha das ações, sem caixa:
+    // mesmos topos (uma fileira só).
+    final assistir = tester.getRect(find.text('Assistir'));
+    final split = tester.getRect(find.text('Não adicionado'));
+    final stepper = tester.getRect(
+      find.byKey(const ValueKey('detail-tv-stepper-pill')),
+    );
+    expect((split.top - assistir.top).abs(), lessThan(24));
+    expect((stepper.top - assistir.top).abs(), lessThan(24));
+    expect(split.left, greaterThan(assistir.right));
+    expect(stepper.left, greaterThan(split.right));
+    expect(find.text('2 de 16'), findsOneWidget);
+
+    // Abaixo do elenco: relacionados à esquerda,
+    // notas/informações em coluna à direita, uma vez só.
+    await tester.scrollUntilVisible(
+      find.text('Notas e comunidade'),
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pump();
     expect(find.text('Notas e comunidade'), findsOneWidget);
     expect(find.text('Informações'), findsOneWidget);
     expect(find.text('Rank Simkl'), findsOneWidget);
-    expect(find.text('#42'), findsOneWidget);
     expect(find.text('País'), findsOneWidget);
-    // Painel à direita do pôster/título.
-    final poster = tester.getRect(find.byKey(const ValueKey('detail-poster')));
+    final related = tester.getRect(find.text('Relacionados'));
     final panel = tester.getRect(find.text('Notas e comunidade'));
-    expect(panel.left, greaterThan(poster.right + 400));
+    expect(panel.left, greaterThan(related.right + 200));
+    expect((panel.top - related.top).abs(), lessThan(60));
 
-    // Direita a partir das ações chega no painel como uma
-    // parada só (não linha por linha).
-    var reached = false;
-    for (var i = 0; i < 5 && !reached; i++) {
-      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
-      await tester.pump();
-      reached = _hasFocus(tester, find.text('Rank Simkl'));
-    }
-    expect(reached, isTrue, reason: 'direita cai no painel lateral');
-
-    // Baixo do painel segue o caminho (não prende).
+    // A caixa inteira é uma parada só de foco.
+    Focus.of(tester.element(find.text('Rank Simkl'))).requestFocus();
+    await tester.pump();
+    expect(_hasFocus(tester, find.text('Rank Simkl')), isTrue);
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
     await tester.pump();
     expect(_hasFocus(tester, find.text('Rank Simkl')), isFalse);
@@ -195,13 +217,77 @@ void main() {
     await pumpDetail(tester, 1920, 1080);
     expect(_hasFocus(tester, find.text('Assistir')), isTrue);
     var reached = false;
+    var steps = 0;
     for (var i = 0; i < 10 && !reached; i++) {
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
       await tester.pump(const Duration(milliseconds: 120));
+      steps++;
       reached =
           FocusManager.instance.primaryFocus?.debugLabel == 'tv-episode-focus';
     }
     expect(reached, isTrue, reason: 'caminho até o episódio sem armadilha');
+    // Episódios perto do topo: Assistir → temporadas →
+    // episódios (antes eram ~5 cliques passando por
+    // emissoras/gêneros/Minha lista).
+    expect(steps, lessThanOrEqualTo(3), reason: 'episódio em $steps cliques');
+
+    // Emissoras/gêneros abaixo dos episódios (Minha lista
+    // subiu pra linha das ações).
+    final episodes = tester.getRect(
+      find.byKey(const ValueKey('detail-tv-episode-row')),
+    );
+    final network = tester.getRect(find.text('Emissora X'));
+    expect(network.top, greaterThan(episodes.bottom));
+  });
+
+  testWidgets('Detalhe TV: carrossel para nas pontas, sem cair no elenco', (
+    tester,
+  ) async {
+    await pumpDetail(tester, 1920, 1080);
+    FocusNode episodeNode(String key) {
+      final card = find.byKey(ValueKey('tv-episode-$key'));
+      final focus = tester.widget<Focus>(
+        find.descendant(of: card, matching: find.byType(Focus)).first,
+      );
+      return focus.focusNode!;
+    }
+
+    void focusEpisode(String key) => episodeNode(key).requestFocus();
+    bool episodeFocused(String key) => episodeNode(key).hasFocus;
+
+    // Anda até o último da temporada (a lista é preguiçosa:
+    // o card só existe quando o foco chega perto).
+    focusEpisode('1:1');
+    await tester.pump();
+    for (var i = 0; i < 7; i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump(const Duration(milliseconds: 80));
+    }
+    expect(episodeFocused('1:8'), isTrue);
+
+    // Segurar → no último não desce pro elenco.
+    for (var i = 0; i < 4; i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump(const Duration(milliseconds: 80));
+    }
+    expect(episodeFocused('1:8'), isTrue, reason: 'parou no último episódio');
+
+    // Volta até o primeiro e segura ←: também para.
+    for (var i = 0; i < 7; i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await tester.pump(const Duration(milliseconds: 80));
+    }
+    expect(episodeFocused('1:1'), isTrue);
+    for (var i = 0; i < 4; i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await tester.pump(const Duration(milliseconds: 80));
+    }
+    expect(episodeFocused('1:1'), isTrue, reason: 'parou no primeiro episódio');
+
+    // No meio, → continua andando normalmente.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(episodeFocused('1:2'), isTrue);
   });
 
   testWidgets('Detalhe TV estreito: notas viram parada, sem pular', (
@@ -222,46 +308,56 @@ void main() {
     expect(_hasFocus(tester, find.text('Rank Simkl')), isTrue);
   });
 
-  testWidgets('stepper TV: pílula única, ←/→ ajusta, OK salva', (tester) async {
+  testWidgets('stepper TV: − e + focáveis separados, OK aplica', (
+    tester,
+  ) async {
     await pumpDetail(tester, 1920, 1080);
     expect(find.text('2 de 16'), findsOneWidget);
-    expect(find.text('Episódios: ← → ajusta · OK salva'), findsOneWidget);
-    // Sem campo de texto no modo TV.
+    // Sem campo de texto nem caixa de salvar no modo TV.
     expect(find.byType(TextField), findsNothing);
+    expect(find.text('Salvar'), findsNothing);
 
-    Focus.of(
-      tester.element(find.byKey(const ValueKey('detail-tv-stepper-pill'))),
-    ).requestFocus();
-    await tester.pump();
-    for (var i = 0; i < 3; i++) {
+    final minus = find.byKey(const ValueKey('detail-tv-stepper-minus'));
+    final plus = find.byKey(const ValueKey('detail-tv-stepper-plus'));
+    bool buttonFocused(Finder f) {
+      final ctx = FocusManager.instance.primaryFocus?.context;
+      if (ctx == null) return false;
+      final key = tester.widget(f).key;
+      if (ctx.widget.key == key) return true;
+      var found = false;
+      ctx.visitAncestorElements((e) {
+        if (e.widget.key == key) found = true;
+        return !found;
+      });
+      return found;
+    }
+    expect(minus, findsOneWidget);
+    expect(plus, findsOneWidget);
+
+    // Direita a partir do Assistir anda botão a botão até o
+    // − e depois o + (paradas separadas, contagem não para).
+    var reachedMinus = false;
+    for (var i = 0; i < 8 && !reachedMinus; i++) {
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
       await tester.pump();
+      reachedMinus = buttonFocused(minus);
     }
-    expect(find.text('5 de 16'), findsOneWidget);
-    expect(find.text('OK salva'), findsOneWidget);
-
-    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    expect(reachedMinus, isTrue, reason: 'direita chega no botão −');
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
     await tester.pump();
-    expect(find.text('4 de 16'), findsOneWidget);
+    expect(buttonFocused(plus), isTrue, reason: 'depois cai no botão +');
 
-    await tester.sendKeyEvent(LogicalKeyboardKey.pageUp);
-    await tester.pump();
-    expect(find.text('9 de 16'), findsOneWidget);
-
-    // OK tenta salvar (sem login, avisa e mantém o pendente).
+    // OK no + aplica na hora (sem login, avisa e não muda).
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.textContaining('Entre com sua conta'), findsWidgets);
-    expect(find.text('9 de 16'), findsOneWidget);
+    expect(find.text('2 de 16'), findsOneWidget);
 
-    // ↑/↓ sai da pílula (não prende).
+    // ↓ sai do stepper (não prende).
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
     await tester.pump(const Duration(milliseconds: 120));
-    expect(
-      _hasFocus(tester, find.byKey(const ValueKey('detail-tv-stepper-pill'))),
-      isFalse,
-    );
+    expect(buttonFocused(plus), isFalse);
   });
 
   Future<void> pumpDiscover(
@@ -311,12 +407,16 @@ void main() {
   }
 
   testWidgets(
-    'Descobrir TV: foco sai da busca, filtros encolhem, voltar em 2 passos',
+    'Descobrir TV: barra fixa, painel abre/fecha, voltar em 2 passos',
     (tester) async {
       appSettings.navPlacement = NavPlacement.top;
       await pumpDiscover(tester, 1280, 720);
-      expect(find.text('Filmes'), findsOneWidget);
-      expect(find.text('Filtros'), findsNothing);
+      // Barra fixa de uma linha: busca + Filtros, sem título
+      // próprio (só o "Descobrir" da pílula de navegação) e
+      // painel fechado.
+      expect(find.text('Descobrir'), findsOneWidget);
+      expect(find.text('Filtros'), findsOneWidget);
+      expect(find.text('Filmes'), findsNothing);
 
       // Foco na barra de pesquisa: ↓ sai do campo.
       await tester.tap(find.byType(TextField));
@@ -343,28 +443,47 @@ void main() {
       await tester.pump();
       expect(shellNavFocusNodes.any((n) => n.hasFocus), isTrue);
 
-      // Rolar os resultados encolhe os filtros na barrinha.
+      // Rolar/navegar nos resultados NÃO abre nem fecha nada
+      // sozinho: barra fixa, painel continua fechado.
       await tester.drag(find.byType(PosterGrid), const Offset(0, -400));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.text('Filtros'), findsOneWidget);
-      expect(find.textContaining('Anime'), findsWidgets);
       expect(find.text('Filmes'), findsNothing);
 
-      // Foco num resultado (uso real com controle), aí voltar.
-      Focus.of(
-        tester.element(find.textContaining('Título').first),
-      ).requestFocus();
+      // Clicar em Filtros abre o painel flutuante e restaura
+      // o foco no chip selecionado (Anime é o padrão).
+      await tester.tap(find.text('Filtros'));
       await tester.pump();
-
-      // Voltar uma vez: reabre os filtros e foca o primeiro chip.
-      await tester.binding.handlePopRoute();
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
       expect(find.text('Filmes'), findsOneWidget);
       expect(
         FocusManager.instance.primaryFocus?.debugLabel,
-        'discover-filters-first',
+        'discover-filter-anime',
+      );
+
+      // Clicar de novo fecha.
+      await tester.tap(find.text('Filtros'));
+      await tester.pump();
+      expect(find.text('Filmes'), findsNothing);
+
+      // Abrir e tocar fora (nos resultados) fecha.
+      await tester.tap(find.text('Filtros'));
+      await tester.pump();
+      expect(find.text('Filmes'), findsOneWidget);
+      await tester.tapAt(const Offset(640, 680));
+      await tester.pump();
+      expect(find.text('Filmes'), findsNothing);
+
+      // Abrir e voltar: fecha e o foco volta pro botão.
+      await tester.tap(find.text('Filtros'));
+      await tester.pump();
+      expect(find.text('Filmes'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pump();
+      expect(find.text('Filmes'), findsNothing);
+      expect(
+        FocusManager.instance.primaryFocus?.debugLabel,
+        'discover-filters-button',
       );
 
       // Voltar de novo: foco vai pro cabeçalho.
@@ -375,7 +494,7 @@ void main() {
   );
 
   for (final (w, h) in [(1280.0, 720.0), (400.0, 800.0)]) {
-    testWidgets('visual Descobrir encolhido ${w.toInt()}', (tester) async {
+    testWidgets('visual Descobrir barra fixa ${w.toInt()}', (tester) async {
       appSettings.navPlacement = NavPlacement.top;
       await pumpDiscover(tester, w, h, goldenKey: 'shot-discover-$w');
       await tester.drag(find.byType(PosterGrid), const Offset(0, -400));
@@ -384,9 +503,25 @@ void main() {
       FocusManager.instance.primaryFocus?.unfocus();
       await tester.pump();
       expect(find.text('Filtros'), findsOneWidget);
+      expect(find.text('Filmes'), findsNothing);
       await expectLater(
         find.byKey(ValueKey('shot-discover-$w')),
-        matchesGoldenFile('goldens/descobrir-encolhido-${w.toInt()}.png'),
+        matchesGoldenFile('goldens/descobrir-barra-fixa-${w.toInt()}.png'),
+      );
+    });
+
+    testWidgets('visual Descobrir painel de filtros ${w.toInt()}', (
+      tester,
+    ) async {
+      appSettings.navPlacement = NavPlacement.top;
+      await pumpDiscover(tester, w, h, goldenKey: 'shot-panel-$w');
+      await tester.tap(find.text('Filtros'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(find.text('Filmes'), findsOneWidget);
+      await expectLater(
+        find.byKey(ValueKey('shot-panel-$w')),
+        matchesGoldenFile('goldens/descobrir-painel-filtros-${w.toInt()}.png'),
       );
     });
   }

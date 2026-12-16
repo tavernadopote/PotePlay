@@ -623,3 +623,48 @@ quando tudo estiver pronto, incluindo APK.**
   `test/player_shortcuts_test.dart` (gestos, atalhos, próximo
   episódio, canal de tela cheia). Goldens detalhe-tv
   1920/1280 atualizados e olhados.
+
+## 0.0.40 (16/12/2026)
+
+- Descobrir: topo de 3 linhas virou 1 linha fixa (busca +
+  resumo/contagem + aviso discreto da base local + botão
+  Filtros com badge de filtros ativos), sem título próprio
+  (o cabeçalho já identifica a aba). Filtros abrem em painel
+  flutuante sobre os resultados (grupos Tipo/Refinar/Formato),
+  sem empurrar conteúdo e sem abrir/fechar sozinho ao rolar
+  ou navegar; fecha clicando de novo, voltando ou tocando
+  fora. Abrir restaura o foco no chip selecionado; fechar
+  devolve o foco ao botão; voltar fecha o painel antes de ir
+  pra navegação. Referências pesquisadas: Netflix (barra
+  persistente, categorias na busca), Stremio (filtros de
+  acesso fácil, tipo primeiro), YouTube TV (filter-first),
+  Plex (estado do filtro visível sem abrir) e guias 10-foot
+  (foco restaurado, voltar um nível por vez, sem armadilha).
+- Detalhe TV: Minha lista saiu da caixa grande abaixo dos
+  episódios e subiu pra mesma linha de Assistir/Fontes/
+  Trailer — split button (pílula aprovada) + stepper, só
+  botões, todos com 48 de altura. Do Assistir, direita anda
+  botão a botão (Fontes → Trailer → estado → − → +) e baixo
+  cai nos episódios em ~2 cliques. Stepper refeito: − e +
+  são botões focáveis separadamente, contagem "N de M" no
+  meio sem ser parada de foco, OK aplica na hora (fila local
+  segura se o Simkl estiver fora; sem campo de texto, sem
+  etapa de salvar, sem barra de progresso na TV). Card de
+  rastreio continua só nos modos PC/celular.
+- Detalhe TV: emissoras/gêneros abaixo dos episódios;
+  carrossel de episódios (e temporadas) para nas pontas —
+  segurar ←/→ no primeiro/último não vaza pro elenco.
+- Detalhe TV abaixo do elenco em duas colunas (≥1100px):
+  relacionados/recomendados/similares, trailers e extras do
+  TMDB na esquerda; caixa de notas/comunidade/informações
+  (layout aprovado) na coluna da direita como uma parada só
+  de foco, títulos alternativos/datas alinhados abaixo dela
+  sem repetir o título "Informações". Estreito empilha com a
+  informação primeiro, sem buraco. O painel lateral que
+  ocupava a direita do topo na 0.0.39 foi removido; pôster
+  do TV um pouco menor (184/160) pra episódios subirem.
+- Testes: `tv_navigation_test` atualizado (Minha lista na
+  linha das ações, stepper −/+ separados, colunas abaixo do
+  elenco) e golden novo `detalhe-tv-abaixo-1920.png`;
+  goldens detalhe-tv 1920/1280 e Descobrir atualizados e
+  olhados.

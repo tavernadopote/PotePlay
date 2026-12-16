@@ -2,7 +2,7 @@
 
 Documento enxuto para qualquer IA/pessoa pegar o projeto sem reler tudo.
 Atualizar a cada mudança estrutural. Última atualização: 16/12/2026,
-versão **0.0.39** (`app/pubspec.yaml`, ver fim de `docs/passos.md`).
+versão **0.0.40** (`app/pubspec.yaml`, ver fim de `docs/passos.md`).
 
 ## O que é
 
@@ -281,3 +281,24 @@ escolher devolve o episódio (`openPlayer` retorna
 devolve a fonte escolhida e o Detalhe abre o player.
 Testes: `play_loading`, `player_gate`, `tv_navigation`,
 `player_shortcuts` + goldens detalhe-tv/descobrir-encolhido.
+
+0.0.40 (16/12/2026): Descobrir com barra fixa de uma linha
+(busca + resumo/contagem + aviso discreto + Filtros com badge),
+sem título próprio; filtros em painel flutuante sobre os
+resultados (Tipo/Refinar/Formato), abre/fecha só pelo botão,
+voltar ou tocar fora — nada automático ao rolar/navegar,
+conteúdo nunca é empurrado; abrir restaura o foco no chip
+selecionado, fechar devolve ao botão (referências Netflix/
+Stremio/YouTube TV/Plex/guias 10-foot). Detalhe TV: Minha
+lista (split button + stepper) na mesma linha de
+Assistir/Fontes/Trailer, só botões sem caixa grande, botões
+com 48 de altura; stepper é dois botões de verdade (− e +
+focáveis separadamente, contagem no meio sem parada, OK
+aplica na hora via fila local). Episódios perto do topo
+(~2 cliques), emissoras/gêneros abaixo dos episódios,
+carrossel para nas pontas sem vazar foco pro elenco. Abaixo
+do elenco: relacionados/recomendados/similares (+ trailers/
+extras TMDB) na coluna da esquerda e a caixa de
+notas/comunidade/informações na coluna da direita (≥1100px,
+uma parada de foco; estreito empilha informação primeiro).
+Painel lateral do topo da 0.0.39 não existe mais.

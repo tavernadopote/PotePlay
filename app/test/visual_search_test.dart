@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:poteplay/main.dart';
 import 'package:poteplay/settings.dart';
+import 'package:poteplay/simkl.dart';
 
 Future<void> _loadFont() async {
   for (final path in [
@@ -47,7 +48,12 @@ void main() {
         ),
       );
       await tester.pump();
-      // Modos TMDB visíveis e dentro da tela.
+      // Barra fixa: painel fechado até clicar em Filtros.
+      expect(find.text('Filtros'), findsOneWidget);
+      expect(find.text('Filmes'), findsNothing);
+      await tester.tap(find.text('Filtros'));
+      await tester.pump();
+      // Modos TMDB visíveis no painel flutuante.
       for (final label in [
         'Filmes',
         'Séries',
@@ -63,13 +69,36 @@ void main() {
       // Filtros do Descobrir na mesma tela da busca.
       expect(find.text('Anime'), findsOneWidget);
       expect(find.byType(TextField), findsOneWidget);
-      expect(find.text('Descobrir'), findsOneWidget);
+      // Sem título próprio: o cabeçalho do app identifica a
+      // aba; página solta ganha só o botão de voltar na mesma
+      // linha da busca.
+      expect(find.text('Descobrir'), findsNothing);
+      expect(find.byTooltip('Voltar'), findsOneWidget);
       await expectLater(
         find.byKey(const ValueKey('shot')),
         matchesGoldenFile('goldens/descobrir-busca-tmdb-${w.toInt()}.png'),
       );
     });
   }
+
+  testWidgets('badge conta filtros ativos sem abrir o painel', (tester) async {
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: appSettings.theme(Brightness.dark),
+        home: const DiscoverPage(
+          initialFilters: DiscoverFilters(genre: 'action', year: 2024),
+        ),
+      ),
+    );
+    await tester.pump();
+    // Painel fechado, mas o estado aparece: badge 2 + limpar.
+    expect(find.text('Filmes'), findsNothing);
+    expect(find.text('2'), findsOneWidget);
+    expect(find.byTooltip('Limpar filtros'), findsOneWidget);
+  });
 
   testWidgets('sem chave: só busca Simkl, sem modos TMDB', (tester) async {
     tmdbKeyNotifier.value = '';
@@ -84,6 +113,8 @@ void main() {
     );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
+    await tester.tap(find.text('Filtros'));
+    await tester.pump();
     expect(find.text('Pessoas'), findsNothing);
     expect(find.text('Todos'), findsWidgets);
     expect(find.byType(TextField), findsOneWidget);
@@ -104,6 +135,8 @@ void main() {
     );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
+    await tester.tap(find.text('Filtros'));
+    await tester.pump();
     expect(find.text('Pessoas'), findsNothing);
     expect(find.text('Todos'), findsWidgets);
   });
