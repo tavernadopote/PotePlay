@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_version.dart';
 import 'auth.dart';
+import 'disk_cache.dart';
 
 /// client_id público do PotePlay no Simkl (doc oficial: seguro embutir;
 /// sozinho ele não abre nada — busca exige login do usuário no AUTH V2).
@@ -310,24 +311,24 @@ class MediaItem {
     DateTime? dateOf(dynamic v) =>
         v == null ? null : DateTime.tryParse(v.toString())?.toLocal();
     final airs = asMap(j['airs']);
-    List<MediaItem> relatedList(dynamic list) => asList(list)
-        .whereType<Map>()
-        .map((e) {
-          final m = e.cast<String, dynamic>();
-          final base = MediaItem.fromSimkl(m, fallbackType: fallbackType);
-          return base.withRelation(
-            relationType: m['relation_type']?.toString(),
-            usersPercent: m['users_percent']?.toString(),
-            usersCount: asInt(m['users_count']),
-          );
-        })
-        .where((e) => e.title != 'Sem título')
-        .take(24)
-        .toList();
+    List<MediaItem> relatedList(dynamic list) =>
+        asList(list)
+            .whereType<Map>()
+            .map((e) {
+              final m = e.cast<String, dynamic>();
+              final base = MediaItem.fromSimkl(m, fallbackType: fallbackType);
+              return base.withRelation(
+                relationType: m['relation_type']?.toString(),
+                usersPercent: m['users_percent']?.toString(),
+                usersCount: asInt(m['users_count']),
+              );
+            })
+            .where((e) => e.title != 'Sem título')
+            .take(24)
+            .toList();
     return MediaItem(
       title: (j['title'] ?? j['en_title'] ?? 'Sem título').toString(),
-      simklId:
-          asInt(ids['simkl_id'] ?? ids['simkl']) ?? asInt(j['simkl_id']),
+      simklId: asInt(ids['simkl_id'] ?? ids['simkl']) ?? asInt(j['simkl_id']),
       year:
           asInt(j['year']) ??
           DateTime.tryParse(j['release_date']?.toString() ?? '')?.year,
@@ -344,11 +345,8 @@ class MediaItem {
       certification: (j['certification'] ?? j['age_rating'])?.toString(),
       rating: rating,
       overview: j['overview']?.toString(),
-      genres: asList(j['genres'])
-          .map((e) => e.toString())
-          .toList(),
-      epCount:
-          asInt(j['ep_count']) ?? asInt(j['total_episodes']),
+      genres: asList(j['genres']).map((e) => e.toString()).toList(),
+      epCount: asInt(j['ep_count']) ?? asInt(j['total_episodes']),
       status: j['status']?.toString(),
       ids: {
         for (final e in ids.entries)
@@ -398,10 +396,8 @@ class MediaItem {
       budget: (asInt(j['budget']) ?? 0) > 0 ? asInt(j['budget']) : null,
       revenue: (asInt(j['revenue']) ?? 0) > 0 ? asInt(j['revenue']) : null,
       releaseDates: [
-        for (final r
-            in asList(j['release_dates']).whereType<Map>())
-          for (final d
-              in asList(r['results']).whereType<Map>())
+        for (final r in asList(j['release_dates']).whereType<Map>())
+          for (final d in asList(r['results']).whereType<Map>())
             if (dateOf(d['release_date']) != null)
               ReleaseDateInfo(
                 country: '${r['iso_3166_1'] ?? ''}',
@@ -533,6 +529,12 @@ class MediaItem {
     'status': status,
     'ids': ids,
     'fanartPath': fanartPath,
+    'network': network,
+    'studios': studios,
+    'director': director,
+    'certification': certification,
+    'runtime': runtime,
+    'country': country,
     'airDate': airDate?.toIso8601String(),
     'episodeLabel': episodeLabel,
   };
@@ -550,6 +552,12 @@ class MediaItem {
     status: j['status']?.toString(),
     ids: ((j['ids'] as Map?) ?? const {}).map((k, v) => MapEntry('$k', '$v')),
     fanartPath: j['fanartPath']?.toString(),
+    network: j['network']?.toString(),
+    studios: asList(j['studios']).map((e) => '$e').toList(),
+    director: j['director']?.toString(),
+    certification: j['certification']?.toString(),
+    runtime: asInt(j['runtime']),
+    country: j['country']?.toString(),
     airDate: DateTime.tryParse(j['airDate']?.toString() ?? ''),
     episodeLabel: j['episodeLabel']?.toString(),
   );
@@ -711,11 +719,16 @@ class DiscoverResult {
     required this.page,
     this.totalItems,
     this.pageCount,
+    this.warning,
   });
   final List<MediaItem> items;
   final int page;
   final int? totalItems;
   final int? pageCount;
+
+  /// Aviso amigável quando o resultado veio do cache porque o
+  /// Simkl limitou as consultas (429).
+  final String? warning;
   bool get hasMore =>
       pageCount != null ? page < pageCount! : items.length >= 60;
 }
@@ -727,15 +740,100 @@ class SimklException implements Exception {
   String toString() => message;
 }
 
+/// 429 do Simkl: limite de consultas. Mensagem amigável e, quando o
+/// servidor informa, quanto esperar (Retry-After).
+class SimklRateLimitException extends SimklException {
+  SimklRateLimitException({this.retryAfter})
+    : super(
+        retryAfter == null
+            ? 'O Simkl pediu uma pausa: muitas consultas seguidas. '
+                  'Aguarde alguns segundos e tente de novo.'
+            : 'O Simkl pediu uma pausa: muitas consultas seguidas. '
+                  'Aguarde cerca de ${retryAfter.inSeconds} s e tente de novo.',
+      );
+  final Duration? retryAfter;
+}
+
 /// Cliente da API do Simkl (AUTH V2): busca/descobrir exigem login
 /// (Bearer); detalhe por ID é público, mas manda o token se houver.
 class SimklApi {
-  SimklApi(this.clientId, {http.Client? client, this.auth})
-    : _client = client ?? http.Client();
+  SimklApi(
+    this.clientId, {
+    http.Client? client,
+    this.auth,
+    Future<void> Function(Duration)? delay,
+    DateTime Function()? clock,
+  }) : _client = client ?? http.Client(),
+       _delay = delay ?? Future.delayed,
+       _clock = clock ?? DateTime.now;
 
   final String clientId;
   final SimklAuth? auth;
   final http.Client _client;
+  final Future<void> Function(Duration) _delay;
+  final DateTime Function() _clock;
+
+  // Cache em memória de busca/descobrir (catálogo, não pessoal):
+  // repetir a mesma consulta em minutos não volta ao Simkl — é a
+  // principal defesa contra o 429 ao trocar filtro/aba. Se mesmo
+  // assim limitar, o cache velho (até 6 h) segura a tela.
+  static final _searchCache = <String, (DateTime, List<MediaItem>)>{};
+  static final _discoverCache = <String, (DateTime, DiscoverResult)>{};
+  static const _freshFor = Duration(minutes: 5);
+  static const _staleFor = Duration(hours: 6);
+
+  /// Aviso quando a busca serviu cache por causa do 429.
+  static String? lastSearchWarning;
+
+  static void clearCachesForTest() {
+    _searchCache.clear();
+    _discoverCache.clear();
+    _inflightGet.clear();
+    _lastStart = null;
+    _cooldownUntil = null;
+    lastSearchWarning = null;
+  }
+
+  // Fila serializada global: NUNCA duas chamadas à API do Simkl ao
+  // mesmo tempo (biblioteca/histórico/detalhe pediam em paralelo e
+  // o 429 vinha frequente — outros apps não fazem isso). Começos
+  // espaçados de 350 ms e, num 429, cooldown global: ninguém mais
+  // bate na API até a pausa acabar.
+  static Future<void> _queue = Future.value();
+  static DateTime? _lastStart;
+  static DateTime? _cooldownUntil;
+  static final _inflightGet = <String, Future<http.Response>>{};
+  static const _minInterval = Duration(milliseconds: 350);
+
+  Future<T> _enqueue<T>(Future<T> Function() task) {
+    final run = _queue.then((_) => task());
+    // A fila anda mesmo se uma tarefa falhar.
+    _queue = run.then((_) {}, onError: (_) {});
+    return run;
+  }
+
+  /// Espera o cooldown do 429 e o espaçamento mínimo entre começos.
+  Future<void> _pace() async {
+    final now = _clock();
+    final cooldown = _cooldownUntil;
+    if (cooldown != null && cooldown.isAfter(now)) {
+      final remaining = cooldown.difference(now);
+      if (remaining > const Duration(seconds: 8)) {
+        throw SimklRateLimitException(retryAfter: remaining);
+      }
+      await _delay(remaining);
+    }
+    final last = _lastStart;
+    if (last != null) {
+      final elapsed = _clock().difference(last);
+      if (elapsed < _minInterval) await _delay(_minInterval - elapsed);
+    }
+    _lastStart = _clock();
+  }
+
+  static const _staleWarning =
+      'Mostrando resultados salvos: o Simkl limitou as consultas '
+      'agora. Tente atualizar em instantes.';
 
   static const _base = 'https://api.simkl.com';
 
@@ -763,70 +861,184 @@ class SimklApi {
     };
   }
 
-  /// Executa [send] com Bearer; em 401, renova o token e tenta uma vez.
+  /// Quanto esperar num 429: Retry-After (segundos ou data HTTP),
+  /// senão espera crescente. Null = não vale esperar (pausa longa).
+  Duration? _retryAfter(http.Response res, int attempt) {
+    final raw = res.headers['retry-after']?.trim();
+    Duration? wait;
+    if (raw != null && raw.isNotEmpty) {
+      final secs = int.tryParse(raw);
+      if (secs != null) {
+        wait = Duration(seconds: secs);
+      } else {
+        final when = DateTime.tryParse(raw);
+        if (when != null) wait = when.difference(_clock());
+      }
+    }
+    wait ??= Duration(seconds: 2 << attempt); // 2s, 4s
+    if (wait <= Duration.zero) wait = const Duration(seconds: 1);
+    // Pausa longa não se espera com a tela travada: avisa e o
+    // cache (se houver) segura a tela.
+    return wait > const Duration(seconds: 8) ? null : wait;
+  }
+
+  /// Executa [send] com Bearer; em 401, renova o token e tenta uma
+  /// vez; em 429, espera (Retry-After, teto 8 s) e tenta até 2 vezes
+  /// antes de desistir com mensagem amigável.
   Future<http.Response> _send(
     Future<http.Response> Function(Map<String, String> headers) send, {
     required bool needsAuth,
+  }) => _enqueue(() => _sendQueued(send, needsAuth: needsAuth));
+
+  Future<http.Response> _sendQueued(
+    Future<http.Response> Function(Map<String, String> headers) send, {
+    required bool needsAuth,
   }) async {
-    var res = await send(await _headers(needsAuth: needsAuth))
-        .timeout(const Duration(seconds: 20));
-    if (res.statusCode == 401 && auth != null) {
-      final token = await auth!.refresh(clientId);
-      if (token != null) {
-        res = await send({
-          'User-Agent': appUserAgent,
-          'Authorization': 'Bearer $token',
-        }).timeout(const Duration(seconds: 20));
+    await _pace();
+    var headers = await _headers(needsAuth: needsAuth);
+    var refreshed = false;
+    for (var attempt = 0; ; attempt++) {
+      final res = await send(headers).timeout(const Duration(seconds: 20));
+      if (res.statusCode == 429) {
+        final wait = _retryAfter(res, attempt);
+        final raw = res.headers['retry-after']?.trim();
+        final secs = raw == null ? null : int.tryParse(raw);
+        // Cooldown global: as próximas chamadas esperam a pausa
+        // em vez de empilhar mais 429.
+        final pause = secs != null
+            ? Duration(seconds: secs)
+            : (wait ?? const Duration(seconds: 30));
+        _cooldownUntil = _clock().add(pause);
+        if (wait != null && attempt < 2) {
+          await _delay(wait);
+          _lastStart = _clock();
+          continue;
+        }
+        throw SimklRateLimitException(
+          retryAfter: secs == null ? null : Duration(seconds: secs),
+        );
       }
+      if (res.statusCode == 401 && auth != null && !refreshed) {
+        refreshed = true;
+        final token = await auth!.refresh(clientId);
+        if (token != null) {
+          headers = {
+            'User-Agent': appUserAgent,
+            'Authorization': 'Bearer $token',
+          };
+          continue;
+        }
+      }
+      if (res.statusCode == 401) {
+        throw SimklException(
+          'Sessão do Simkl expirada. Entre de novo em Configurações.',
+        );
+      }
+      if (res.statusCode == 412) {
+        throw SimklException('O Simkl recusou a identificação do aplicativo.');
+      }
+      if (res.statusCode != 200 && res.statusCode != 201) {
+        throw SimklException(
+          'Simkl respondeu ${res.statusCode}. Tente de novo.',
+        );
+      }
+      return res;
     }
-    if (res.statusCode == 401) {
-      throw SimklException(
-        'Sessão do Simkl expirada. Entre de novo em Configurações.',
-      );
-    }
-    if (res.statusCode == 412) {
-      throw SimklException('O Simkl recusou a identificação do aplicativo.');
-    }
-    if (res.statusCode != 200 && res.statusCode != 201) {
-      throw SimklException('Simkl respondeu ${res.statusCode}. Tente de novo.');
-    }
-    return res;
   }
 
-  Future<dynamic> _get(Uri uri, {bool needsAuth = false}) async {
-    final res = await _send(
+  /// GET idêntico já em andamento é reaproveitado (coalescência):
+  /// duas telas pedindo a mesma coisa = uma consulta só.
+  Future<http.Response> _getResponse(Uri uri, {bool needsAuth = false}) {
+    final key = '${identityHashCode(auth)}|$needsAuth|$uri';
+    final pending = _inflightGet[key];
+    if (pending != null) return pending;
+    final future = _send(
       (h) => _client.get(uri, headers: h),
       needsAuth: needsAuth,
     );
+    _inflightGet[key] = future;
+    future.then(
+      (_) {
+        _inflightGet.remove(key);
+      },
+      onError: (_) {
+        _inflightGet.remove(key);
+      },
+    );
+    return future;
+  }
+
+  Future<dynamic> _get(Uri uri, {bool needsAuth = false}) async {
+    final res = await _getResponse(uri, needsAuth: needsAuth);
     return jsonDecode(utf8.decode(res.bodyBytes));
   }
 
   /// Busca por texto. [type]: all | movie | tv | anime.
+  /// Resultado repetido em 5 min vem do cache; num 429, cache de
+  /// até 6 h segura a tela (aviso em [lastSearchWarning]).
   Future<List<MediaItem>> search(
     String type,
     String query, {
     int page = 1,
   }) async {
-    final data = await _get(
-      _uri('/search/$type', {
-        'q': query,
-        'page': '$page',
-        'limit': '50',
-        'extended': 'full',
-      }),
-      needsAuth: true,
-    );
-    if (data is! List) return const [];
-    final fallback = type == 'movie' ? 'movies' : type;
-    return data
-        .whereType<Map>()
-        .map(
-          (e) => MediaItem.fromSimkl(
-            e.cast<String, dynamic>(),
-            fallbackType: fallback == 'all' ? null : fallback,
-          ),
-        )
-        .toList();
+    final key = '$type|${query.trim().toLowerCase()}|$page';
+    var hit = _searchCache[key];
+    if (hit != null && _clock().difference(hit.$1) < _freshFor) {
+      lastSearchWarning = null;
+      return hit.$2;
+    }
+    // Cache em disco: fresco dispensa a rede; velho segura no 429.
+    final disk = await diskCache.get('search|$key');
+    if (disk != null) {
+      try {
+        final items = (jsonDecode(disk.$1) as List)
+            .whereType<Map>()
+            .map((e) => MediaItem.fromCacheJson(e.cast<String, dynamic>()))
+            .toList();
+        hit = (disk.$2, items);
+        _searchCache[key] = hit;
+        if (_clock().difference(disk.$2) < _freshFor) {
+          lastSearchWarning = null;
+          return items;
+        }
+      } catch (_) {}
+    }
+    try {
+      final data = await _get(
+        _uri('/search/$type', {
+          'q': query,
+          'page': '$page',
+          'limit': '50',
+          'extended': 'full',
+        }),
+        needsAuth: true,
+      );
+      if (data is! List) return const [];
+      final fallback = type == 'movie' ? 'movies' : type;
+      final items = data
+          .whereType<Map>()
+          .map(
+            (e) => MediaItem.fromSimkl(
+              e.cast<String, dynamic>(),
+              fallbackType: fallback == 'all' ? null : fallback,
+            ),
+          )
+          .toList();
+      _searchCache[key] = (_clock(), items);
+      await diskCache.put(
+        'search|$key',
+        jsonEncode(items.map((e) => e.toCacheJson()).toList()),
+        storedAt: _clock(),
+      );
+      lastSearchWarning = null;
+      return items;
+    } on SimklRateLimitException {
+      if (hit != null && _clock().difference(hit.$1) < _staleFor) {
+        lastSearchWarning = _staleWarning;
+        return hit.$2;
+      }
+      rethrow;
+    }
   }
 
   /// Resolve um título pelo id TMDB (/search/id) — ponte da
@@ -878,15 +1090,25 @@ class SimklApi {
   );
 
   Future<dynamic> _getCdn(String path) async {
-    final res = await _client
-        .get(_cdn(path), headers: {'User-Agent': appUserAgent})
-        .timeout(const Duration(seconds: 20));
-    if (res.statusCode != 200 && res.statusCode != 201) {
-      throw SimklException(
-        'CDN do Simkl respondeu ${res.statusCode} em $path.',
-      );
+    for (var attempt = 0; ; attempt++) {
+      final res = await _client
+          .get(_cdn(path), headers: {'User-Agent': appUserAgent})
+          .timeout(const Duration(seconds: 20));
+      if (res.statusCode == 429) {
+        final wait = _retryAfter(res, attempt);
+        if (wait != null && attempt < 1) {
+          await _delay(wait);
+          continue;
+        }
+        throw SimklRateLimitException();
+      }
+      if (res.statusCode != 200 && res.statusCode != 201) {
+        throw SimklException(
+          'CDN do Simkl respondeu ${res.statusCode} em $path.',
+        );
+      }
+      return jsonDecode(utf8.decode(res.bodyBytes));
     }
-    return jsonDecode(utf8.decode(res.bodyBytes));
   }
 
   static List<MediaItem> _parseList(dynamic list, String type, int take) {
@@ -962,12 +1184,12 @@ class SimklApi {
     }
 
     final data = HomeData(
-      trendingMovies: safeParse(() => _parseList(trend['movies'], 'movies', 20)),
+      trendingMovies: safeParse(
+        () => _parseList(trend['movies'], 'movies', 20),
+      ),
       trendingTv: safeParse(() => _parseList(trend['tv'], 'tv', 20)),
       trendingAnime: safeParse(() => _parseList(trend['anime'], 'anime', 20)),
-      calendarAnime: safeParse(
-        () => _parseCalendar(calendarRaw, 'anime', now),
-      ),
+      calendarAnime: safeParse(() => _parseCalendar(calendarRaw, 'anime', now)),
     );
     if (data.isEmpty) lastHomeError ??= firstError?.toString();
     if (data.isEmpty) {
@@ -1051,9 +1273,7 @@ class SimklApi {
     Duration window = const Duration(days: 7),
   }) {
     if (data is! Map) return const [];
-    final meta = data['metadata'] is Map
-        ? data['metadata'] as Map
-        : const {};
+    final meta = data['metadata'] is Map ? data['metadata'] as Map : const {};
     final entries =
         (data['calendar'] is List ? data['calendar'] as List : const [])
             .whereType<Map>()
@@ -1080,7 +1300,10 @@ class SimklApi {
       final season = ep?['season'];
       MediaItem base;
       try {
-        base = MediaItem.fromSimkl(m.cast<String, dynamic>(), fallbackType: type);
+        base = MediaItem.fromSimkl(
+          m.cast<String, dynamic>(),
+          fallbackType: type,
+        );
       } catch (_) {
         continue;
       }
@@ -1112,7 +1335,10 @@ class SimklApi {
     return out;
   }
 
-  Future<HomeData?> _homeFromCache(DateTime now, {bool ignoreAge = false}) async {
+  Future<HomeData?> _homeFromCache(
+    DateTime now, {
+    bool ignoreAge = false,
+  }) async {
     try {
       final prefs = await SharedPreferences.getInstance();
       final at = prefs.getInt('home_cache_at');
@@ -1402,39 +1628,97 @@ class SimklApi {
         ],
       });
 
+  /// Remove o título da lista e do histórico (opção "Não adicionado"):
+  /// POST /sync/history/remove sem temporadas/episódios é o caminho
+  /// canônico da doc — sai da biblioteca inteira (e limpa a nota).
+  Future<void> removeFromLibrary(MediaItem item) =>
+      _postSync('/sync/history/remove', {
+        _syncKey(item): [
+          {'ids': _idsPayload(item)},
+        ],
+      });
+
   /// Descobrir completo: navegação filtrada e paginada
   /// (GET /movies|tv|anime/genres/...). 60 por página, até 20 páginas
   /// (1.200 títulos) — o ano inteiro cabe sem cortar. Nota mínima é
   /// filtro local porque esse endpoint não filtra por nota.
+  /// Mesma consulta em 5 min vem do cache; num 429, cache de até
+  /// 6 h segura a tela com aviso no resultado.
   Future<DiscoverResult> discover(DiscoverFilters f, {int page = 1}) async {
-    final res = await _send(
-      (h) => _client.get(
-        _uri(f.path, {'page': '$page', 'limit': '60'}),
-        headers: h,
-      ),
-      needsAuth: true,
-    );
-    final data = jsonDecode(utf8.decode(res.bodyBytes));
-    final fallback = f.type == 'movie' ? 'movies' : f.type;
-    var items = (data is List ? data : const [])
-        .whereType<Map>()
-        .map(
-          (e) => MediaItem.fromSimkl(
-            e.cast<String, dynamic>(),
-            fallbackType: fallback,
-          ),
-        )
-        .toList();
-    if (f.minRating != null) {
-      items = items.where((e) => (e.rating ?? 0) >= f.minRating!).toList();
+    final key = '${f.path}|$page|${f.minRating}';
+    var hit = _discoverCache[key];
+    if (hit != null && _clock().difference(hit.$1) < _freshFor) {
+      return hit.$2;
     }
-    int? headerInt(String name) => int.tryParse(res.headers[name] ?? '');
-    return DiscoverResult(
-      items: items,
-      page: headerInt('x-pagination-page') ?? page,
-      totalItems: headerInt('x-pagination-item-count'),
-      pageCount: headerInt('x-pagination-page-count'),
-    );
+    final disk = await diskCache.get('discover|$key');
+    if (disk != null) {
+      try {
+        final j = (jsonDecode(disk.$1) as Map).cast<String, dynamic>();
+        final result = DiscoverResult(
+          items: (j['items'] as List)
+              .whereType<Map>()
+              .map((e) => MediaItem.fromCacheJson(e.cast<String, dynamic>()))
+              .toList(),
+          page: (j['page'] as num?)?.toInt() ?? page,
+          totalItems: (j['totalItems'] as num?)?.toInt(),
+          pageCount: (j['pageCount'] as num?)?.toInt(),
+        );
+        hit = (disk.$2, result);
+        _discoverCache[key] = hit;
+        if (_clock().difference(disk.$2) < _freshFor) return result;
+      } catch (_) {}
+    }
+    try {
+      final res = await _getResponse(
+        _uri(f.path, {'page': '$page', 'limit': '60'}),
+        needsAuth: true,
+      );
+      final data = jsonDecode(utf8.decode(res.bodyBytes));
+      final fallback = f.type == 'movie' ? 'movies' : f.type;
+      var items = (data is List ? data : const [])
+          .whereType<Map>()
+          .map(
+            (e) => MediaItem.fromSimkl(
+              e.cast<String, dynamic>(),
+              fallbackType: fallback,
+            ),
+          )
+          .toList();
+      if (f.minRating != null) {
+        items = items.where((e) => (e.rating ?? 0) >= f.minRating!).toList();
+      }
+      int? headerInt(String name) => int.tryParse(res.headers[name] ?? '');
+      final result = DiscoverResult(
+        items: items,
+        page: headerInt('x-pagination-page') ?? page,
+        totalItems: headerInt('x-pagination-item-count'),
+        pageCount: headerInt('x-pagination-page-count'),
+      );
+      _discoverCache[key] = (_clock(), result);
+      await diskCache.put(
+        'discover|$key',
+        jsonEncode({
+          'items': result.items.map((e) => e.toCacheJson()).toList(),
+          'page': result.page,
+          'totalItems': result.totalItems,
+          'pageCount': result.pageCount,
+        }),
+        storedAt: _clock(),
+      );
+      return result;
+    } on SimklRateLimitException {
+      if (hit != null && _clock().difference(hit.$1) < _staleFor) {
+        final r = hit.$2;
+        return DiscoverResult(
+          items: r.items,
+          page: r.page,
+          totalItems: r.totalItems,
+          pageCount: r.pageCount,
+          warning: _staleWarning,
+        );
+      }
+      rethrow;
+    }
   }
 
   /// Descobrir: sorteio filtrado do Simkl (POST /search/random).

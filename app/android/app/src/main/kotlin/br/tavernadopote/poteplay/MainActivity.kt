@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import android.os.StatFs
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
@@ -43,6 +44,18 @@ class MainActivity : FlutterActivity() {
                     result.success(openExternalPlayer(call.arguments as? Map<*, *>))
                 } else {
                     result.notImplemented()
+                }
+            }
+        // Cache em disco: pasta de cache do app + espaço livre
+        // (o limite é percentual do livre, com teto e reserva).
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "poteplay/storage")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "cacheDir" -> result.success(cacheDir.absolutePath)
+                    "freeBytes" -> result.success(
+                        StatFs(cacheDir.absolutePath).availableBytes
+                    )
+                    else -> result.notImplemented()
                 }
             }
         // App aberto pelo retorno do login (processo novo).

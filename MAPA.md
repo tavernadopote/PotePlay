@@ -1,8 +1,8 @@
 # PotePlay — mapa do projeto (leia isto em vez do código inteiro)
 
 Documento enxuto para qualquer IA/pessoa pegar o projeto sem reler tudo.
-Atualizar a cada mudança estrutural. Última atualização: 15/12/2026,
-versão **0.0.35** (`app/pubspec.yaml`).
+Atualizar a cada mudança estrutural. Última atualização: 16/12/2026,
+versão **0.0.36** (`app/pubspec.yaml`).
 
 ## O que é
 
@@ -190,6 +190,31 @@ TMDB ativado por padrão, com toggles em Contas → TMDB
 (sinopse/títulos em português/elenco/extras/busca ampliada,
 `TmdbFeatures`) e texto das vantagens. Logo oficial aplicada
 (ícone/sidebar/Sobre/README).
+
+0.0.36 (16/12/2026): Busca e Descobrir viraram uma aba só
+(Descobrir, ícone explore; lupa só no campo). Campo de busca no
+topo + fileira única de chips Todos/Filmes/Séries/Anime e, com
+chave TMDB + busca ampliada, Pessoas/Estúdios/Coleções/
+Palavras-chave ao lado. Sem texto: grade do Descobrir com
+filtros; com texto: busca de títulos com os filtros aplicados
+localmente nos resultados. `SearchPage` removida; Ctrl+K/`/` e
+ícone da Home focam o campo. Conexão Simkl reforçada contra 429:
+fila serializada (nunca 2 chamadas juntas), espaçamento mínimo
+350 ms, coalescing de GETs iguais, Retry-After respeitado com
+backoff (máx. 2 tentativas), cooldown global após 429, mensagem
+amigável, cache RAM+disco (fresco 5 min; vencido até 6 h servido
+com aviso quando o Simkl pede pausa). Cache em disco
+(`lib/disk_cache.dart`): JSON por entrada + índice, LRU, limite =
+menor entre teto e % do espaço livre, reserva de 200 MB nunca
+ocupada; padrão 5%/50 MB, configurável em Configurações →
+Armazenamento (global do aparelho). Minha lista no Detalhe vira
+split button: esquerda estado atual, direita seta abre escolha
+única incluindo "Não adicionado" (remove da lista/histórico via
+`/sync/history/remove`, com confirmação); episódios+Salvar ao
+lado na mesma linha. Correção EGL Linux: override do
+`media_kit_video` pro commit do PR #1466 (freeKC/fix-linux-egl)
+— sem ela, Flutter 3.38+ caía pra S/W rendering e o vídeo
+embutido engasgava; remover o override quando sair release.
 
 Regra de fluxo (Leandro, 15/12/2026): se ele não disser que a leva acabou,
 perguntar "foi tudo pra fechar a próxima versão?" antes de gerar build.

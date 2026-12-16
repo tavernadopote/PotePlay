@@ -428,3 +428,26 @@ quando tudo estiver pronto, incluindo APK.**
   filmografia, extras do Detalhe, busca ampliada) e texto
   explicando as vantagens. Desligar títulos em português volta
   ao título do Simkl.
+
+## 0.0.36 (16/12/2026)
+
+- Busca e Descobrir numa aba só (Descobrir): campo de busca no
+  topo (lupa só no campo), chips Todos/Filmes/Séries/Anime +
+  Pessoas/Estúdios/Coleções/Palavras-chave (TMDB) na mesma
+  fileira; filtros do Descobrir valem também pros resultados da
+  busca (aplicados localmente). Aba Busca removida; Ctrl+K, `/` e
+  ícone da Home focam o campo.
+- 429 do Simkl tratado: fila serializada, espaçamento entre
+  chamadas, GETs iguais coalescidos, Retry-After + backoff,
+  cooldown global, mensagem amigável e cache (RAM + disco)
+  servindo resultado vencido com aviso em vez de erro.
+- Cache em armazenamento local com limite (% do espaço livre
+  com teto, reserva de 200 MB, LRU), padrão 5%/50 MB,
+  configurável em Configurações → Armazenamento.
+- Minha lista vira split button (estado | seta) com opção
+  "Não adicionado" pra remover da lista/histórico;
+  episódios+Salvar ao lado, ocupando menos espaço.
+- Correção EGL do player no Linux (media-kit PR #1466 via
+  dependency_override fixado no commit): volta o H/W rendering
+  que o Flutter 3.38+ tinha quebrado (S/W rendering =
+  engasgo no vídeo embutido).

@@ -11,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'app_version.dart';
 import 'auth.dart';
 import 'channels.dart';
+import 'disk_cache.dart';
 import 'external_player.dart';
 import 'extensions.dart';
 import 'languages.dart';
@@ -53,14 +54,13 @@ class TmdbFeatures {
     bool? extras,
     bool? search,
     bool? localizedTitles,
-  }) =>
-      TmdbFeatures(
-        overview: overview ?? this.overview,
-        cast: cast ?? this.cast,
-        extras: extras ?? this.extras,
-        search: search ?? this.search,
-        localizedTitles: localizedTitles ?? this.localizedTitles,
-      );
+  }) => TmdbFeatures(
+    overview: overview ?? this.overview,
+    cast: cast ?? this.cast,
+    extras: extras ?? this.extras,
+    search: search ?? this.search,
+    localizedTitles: localizedTitles ?? this.localizedTitles,
+  );
 
   static Future<TmdbFeatures> load(SharedPreferences prefs) async =>
       TmdbFeatures(
@@ -176,6 +176,10 @@ Future<void> main() async {
   // Override antigo de client_id: ignorado e limpo.
   await prefs.remove('simkl_client_id');
   overviewLangNotifier.value = prefs.getString('overview_lang') ?? 'pt';
+  diskCacheConfigNotifier.value = DiskCacheConfig(
+    percent: prefs.getInt('disk_cache_percent') ?? 5,
+    capMb: prefs.getInt('disk_cache_cap_mb') ?? 50,
+  );
   tmdbKeyNotifier.value = prefs.getString('tmdb_api_key') ?? '';
   tmdbFeaturesNotifier.value = await TmdbFeatures.load(prefs);
   await profileStore.load();
@@ -271,7 +275,6 @@ class _ShellState extends State<Shell> {
 
   static const _destinations = [
     (Icons.home_outlined, Icons.home, 'Início'),
-    (Icons.search_outlined, Icons.search, 'Busca'),
     (Icons.explore_outlined, Icons.explore, 'Descobrir'),
     (Icons.bookmark_border, Icons.bookmark, 'Minha Lista'),
     (Icons.live_tv_outlined, Icons.live_tv, 'Canais'),
@@ -282,8 +285,7 @@ class _ShellState extends State<Shell> {
   Widget build(BuildContext context) {
     final pages = [
       HomePage(onSearch: goToSearch),
-      const SearchPage(),
-      const DiscoverPage(),
+      const DiscoverPage(embedded: true),
       const LibraryPage(),
       ChannelsPage(
         store: channelStore,
@@ -310,7 +312,7 @@ class _ShellState extends State<Shell> {
       return Scaffold(
         body: SafeArea(child: body),
         bottomNavigationBar: NavigationBar(
-          // Só ícones: com 6 destinos o texto comprimia e
+          // Só ícones: com 5 destinos o texto comprimia e
           // desalinhava no estreito (print do Leandro).
           labelBehavior: NavigationDestinationLabelBehavior.alwaysHide,
           height: 64,
@@ -894,116 +896,120 @@ class HomeBanner extends StatelessWidget {
       child: ClipRRect(
         borderRadius: BorderRadius.circular(appSettings.geoRadius(14)),
         child: Stack(
-        fit: StackFit.expand,
-        children: [
-          if (imageProvider != null)
-            Image(image: imageProvider!, fit: BoxFit.cover)
-          else
-            Image.network(
-              item.fanartUrl!,
-              fit: BoxFit.cover,
-              cacheWidth: wide ? 1600 : 960,
-              errorBuilder: (_, _, _) => ColoredBox(
-                color: Theme.of(context).colorScheme.surfaceContainerHighest,
+          fit: StackFit.expand,
+          children: [
+            if (imageProvider != null)
+              Image(image: imageProvider!, fit: BoxFit.cover)
+            else
+              Image.network(
+                item.fanartUrl!,
+                fit: BoxFit.cover,
+                cacheWidth: wide ? 1600 : 960,
+                errorBuilder: (_, _, _) => ColoredBox(
+                  color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                ),
               ),
-            ),
-          // Degradê só na parte inferior (190/140px): cobrindo o
-          // banner inteiro, no app real o shader clampava a
-          // última cor a 80% da altura e virava faixa preta com
-          // degrau (validado no print do app rodando).
-          Positioned(
-            left: 0,
-            right: 0,
-            bottom: 0,
-            height: wide ? 190 : 140,
-            child: const DecoratedBox(
-              key: ValueKey('home-banner-gradient'),
-              decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                // 3 paradas: transparente -> escuro no rodapé.
-                colors: [
-                  Colors.transparent,
-                  Color(0x40000000),
-                  Color(0xE0000000),
-                ],
-                stops: [0, 0.55, 1],
+            // Degradê só na parte inferior (190/140px): cobrindo o
+            // banner inteiro, no app real o shader clampava a
+            // última cor a 80% da altura e virava faixa preta com
+            // degrau (validado no print do app rodando).
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              height: wide ? 190 : 140,
+              child: const DecoratedBox(
+                key: ValueKey('home-banner-gradient'),
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    // 3 paradas: transparente -> escuro no rodapé.
+                    colors: [
+                      Colors.transparent,
+                      Color(0x40000000),
+                      Color(0xE0000000),
+                    ],
+                    stops: [0, 0.55, 1],
+                  ),
                 ),
               ),
             ),
-          ),
-          Positioned(
-            left: 16,
-            right: 16,
-            bottom: 14,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Em alta',
-                  style: TextStyle(
-                    color: Theme.of(context).colorScheme.primary,
-                    fontWeight: FontWeight.w700,
-                    fontSize: 12,
-                    shadows: const [
-                      Shadow(color: Colors.black87, blurRadius: 6),
+            Positioned(
+              left: 16,
+              right: 16,
+              bottom: 14,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Em alta',
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.primary,
+                      fontWeight: FontWeight.w700,
+                      fontSize: 12,
+                      shadows: const [
+                        Shadow(color: Colors.black87, blurRadius: 6),
+                      ],
+                    ),
+                  ),
+                  Text(
+                    item.title,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 24,
+                      fontWeight: FontWeight.w700,
+                      color: Colors.white,
+                      shadows: [Shadow(color: Colors.black87, blurRadius: 8)],
+                    ),
+                  ),
+                  Text(
+                    [
+                      if (item.year != null) '${item.year}',
+                      item.typeLabel,
+                      if (item.rating != null)
+                        '★ ${item.rating!.toStringAsFixed(1)}',
+                      ...item.genres.take(3),
+                    ].join(' · '),
+                    style: const TextStyle(
+                      color: Colors.white70,
+                      fontSize: 12,
+                      shadows: [Shadow(color: Colors.black87, blurRadius: 6)],
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      FilledButton.icon(
+                        onPressed: () => Navigator.of(context).push(
+                          fadeSlideRoute(
+                            builder: (_) => DetailPage(item: item),
+                          ),
+                        ),
+                        icon: const Icon(Icons.play_arrow, size: 18),
+                        label: const Text('Assistir'),
+                      ),
+                      OutlinedButton(
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: Colors.white,
+                          side: const BorderSide(color: Colors.white70),
+                        ),
+                        onPressed: () => Navigator.of(context).push(
+                          fadeSlideRoute(
+                            builder: (_) => DetailPage(item: item),
+                          ),
+                        ),
+                        child: const Text('Detalhes'),
+                      ),
                     ],
                   ),
-                ),
-                Text(
-                  item.title,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 24,
-                    fontWeight: FontWeight.w700,
-                    color: Colors.white,
-                    shadows: [Shadow(color: Colors.black87, blurRadius: 8)],
-                  ),
-                ),
-                Text(
-                  [
-                    if (item.year != null) '${item.year}',
-                    item.typeLabel,
-                    if (item.rating != null)
-                      '★ ${item.rating!.toStringAsFixed(1)}',
-                    ...item.genres.take(3),
-                  ].join(' · '),
-                  style: const TextStyle(
-                    color: Colors.white70,
-                    fontSize: 12,
-                    shadows: [Shadow(color: Colors.black87, blurRadius: 6)],
-                  ),
-                ),
-                const SizedBox(height: 10),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    FilledButton.icon(
-                      onPressed: () => Navigator.of(context).push(
-                        fadeSlideRoute(builder: (_) => DetailPage(item: item)),
-                      ),
-                      icon: const Icon(Icons.play_arrow, size: 18),
-                      label: const Text('Assistir'),
-                    ),
-                    OutlinedButton(
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: Colors.white,
-                        side: const BorderSide(color: Colors.white70),
-                      ),
-                      onPressed: () => Navigator.of(context).push(
-                        fadeSlideRoute(builder: (_) => DetailPage(item: item)),
-                      ),
-                      child: const Text('Detalhes'),
-                    ),
-                  ],
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
-        ],
+          ],
         ),
       ),
     );
@@ -1122,318 +1128,6 @@ class _CarouselState extends State<_Carousel> {
   }
 }
 
-class SearchPage extends StatefulWidget {
-  const SearchPage({super.key, this.initialQuery, this.initialMode = 'titles'});
-  final String? initialQuery;
-
-  /// titles | people | companies | collections | keywords
-  /// (modos TMDB só com chave + busca ampliada ativada).
-  final String initialMode;
-  @override
-  State<SearchPage> createState() => _SearchPageState();
-}
-
-class _SearchPageState extends State<SearchPage> {
-  late final _controller = TextEditingController(
-    text: widget.initialQuery ?? '',
-  );
-  String _type = 'all';
-  late String _mode = widget.initialMode;
-  final _focusNode = FocusNode();
-
-  static const _modes = [
-    ('titles', 'Títulos'),
-    ('people', 'Pessoas'),
-    ('companies', 'Estúdios'),
-    ('collections', 'Coleções'),
-    ('keywords', 'Palavras-chave'),
-  ];
-
-  bool get _tmdbSearch =>
-      tmdbAvailable && tmdbFeaturesNotifier.value.search;
-
-  @override
-  void initState() {
-    super.initState();
-    searchFocusTick.addListener(_onFocusRequest);
-    if (!_tmdbSearch) _mode = 'titles';
-    if ((widget.initialQuery ?? '').isNotEmpty) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _search());
-    }
-  }
-
-  @override
-  void dispose() {
-    searchFocusTick.removeListener(_onFocusRequest);
-    _controller.dispose();
-    _focusNode.dispose();
-    super.dispose();
-  }
-
-  void _onFocusRequest() {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _focusNode.requestFocus();
-    });
-  }
-
-  List<MediaItem> _items = const [];
-  List<TmdbRef> _refs = const [];
-  int _page = 1;
-  int _totalPages = 1;
-  bool _loading = false;
-  bool _hasMore = false;
-  String? _error;
-  String _lastQuery = '';
-
-  Future<void> _search({bool more = false}) async {
-    final q = _controller.text.trim();
-    if (q.isEmpty) return;
-    if (_mode == 'titles' && !simklAuth.isLoggedIn) {
-      return; // convite na tela, sem erro
-    }
-    setState(() {
-      _loading = true;
-      _error = null;
-      if (!more) _page = 1;
-    });
-    try {
-      if (_mode == 'titles') {
-        final results = await api.search(_type, q, page: more ? _page + 1 : 1);
-        if (!mounted) return;
-        setState(() {
-          _lastQuery = q;
-          _items = more ? [..._items, ...results] : results;
-          _refs = const [];
-          if (more) _page++;
-          _hasMore = results.length >= 50 && _page < 20;
-        });
-      } else {
-        final r = await TmdbApi(tmdbKeyNotifier.value.trim()).searchRefs(
-          _mode,
-          q,
-          page: more ? _page + 1 : 1,
-          language: tmdbLanguage,
-        );
-        if (!mounted) return;
-        setState(() {
-          _lastQuery = q;
-          _refs = more ? [..._refs, ...r.refs] : r.refs;
-          _items = const [];
-          _totalPages = r.totalPages;
-          if (more) _page++;
-          _hasMore = _page < _totalPages;
-        });
-      }
-    } catch (e) {
-      if (mounted) setState(() => _error = e.toString());
-    } finally {
-      if (mounted) setState(() => _loading = false);
-    }
-  }
-
-  void _openRef(TmdbRef ref) {
-    if (_mode == 'people') {
-      Navigator.of(context).push(fadeSlideRoute(
-        builder: (_) => PersonPage(
-          member: CastMember(
-            name: ref.name,
-            id: ref.id,
-            profilePath: ref.imagePath,
-          ),
-        ),
-      ));
-    } else {
-      Navigator.of(context).push(fadeSlideRoute(
-        builder: (_) => TmdbRefPage(kind: _mode, ref: ref),
-      ));
-    }
-  }
-
-  String get _hint => switch (_mode) {
-        'people' => 'Ator, atriz, diretor…',
-        'companies' => 'Estúdio ou empresa…',
-        'collections' => 'Coleção ou franquia…',
-        'keywords' => 'Palavra-chave…',
-        _ => 'Filme, série ou anime…',
-      };
-
-  @override
-  Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: Listenable.merge([tmdbKeyNotifier, tmdbFeaturesNotifier]),
-      builder: (context, _) {
-        final tmdbSearch = _tmdbSearch;
-        final mode = tmdbSearch ? _mode : 'titles';
-        return Scaffold(
-          appBar: AppBar(title: const Text('Busca')),
-          body: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (mode == 'titles')
-                const LoginInvite(
-                  text:
-                      'Buscar títulos no Simkl pede login (regra atual '
-                      'do Simkl). Em alta e calendário na Início são abertos.',
-                ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-                child: TextField(
-                  controller: _controller,
-                  focusNode: _focusNode,
-                  textInputAction: TextInputAction.search,
-                  onSubmitted: (_) => _search(),
-                  decoration: InputDecoration(
-                    hintText: _hint,
-                    prefixIcon: const Icon(Icons.search),
-                    suffixIcon: IconButton(
-                      icon: const Icon(Icons.arrow_forward),
-                      tooltip: 'Buscar',
-                      onPressed: _search,
-                    ),
-                    isDense: true,
-                  ),
-                ),
-              ),
-              if (tmdbSearch)
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  child: Row(
-                    children: [
-                      for (final m in _modes)
-                        Padding(
-                          padding: const EdgeInsets.only(right: 8),
-                          child: ChoiceChip(
-                            label: Text(m.$2),
-                            selected: mode == m.$1,
-                            onSelected: (_) {
-                              setState(() {
-                                _mode = m.$1;
-                                _items = const [];
-                                _refs = const [];
-                                _hasMore = false;
-                              });
-                              if (_controller.text.trim().isNotEmpty) {
-                                _search();
-                              }
-                            },
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-              if (mode == 'titles')
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-                  child: Row(
-                    children: [
-                      for (final t in const [
-                        ('all', 'Todos'),
-                        ('movie', 'Filmes'),
-                        ('tv', 'Séries'),
-                        ('anime', 'Anime'),
-                      ])
-                        Padding(
-                          padding: const EdgeInsets.only(right: 8),
-                          child: ChoiceChip(
-                            label: Text(t.$2),
-                            selected: _type == t.$1,
-                            onSelected: (_) {
-                              setState(() => _type = t.$1);
-                              if (_lastQuery.isNotEmpty) _search();
-                            },
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-              if (_loading) const LinearProgressIndicator(minHeight: 2),
-              if (_error != null)
-                Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Text(
-                    _error!,
-                    style: TextStyle(
-                        color: Theme.of(context).colorScheme.error),
-                  ),
-                ),
-              Expanded(child: _results(context, mode)),
-            ],
-          ),
-        );
-      },
-    );
-  }
-
-  Widget _results(BuildContext context, String mode) {
-    if (mode == 'titles') {
-      if (_items.isEmpty) {
-        return const Center(
-          child: Padding(
-            padding: EdgeInsets.all(24),
-            child: Text('Digite um título e busque no catálogo do Simkl.'),
-          ),
-        );
-      }
-      return PosterGrid(
-        items: _items,
-        footer: _hasMore
-            ? Center(
-                child: FilledButton.tonal(
-                  onPressed: _loading ? null : () => _search(more: true),
-                  child: const Text('Carregar mais'),
-                ),
-              )
-            : null,
-      );
-    }
-    if (_refs.isEmpty) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Text(
-            _lastQuery.isEmpty
-                ? 'Busque no TMDB: $_hint'
-                : 'Nada encontrado para “$_lastQuery”.',
-            textAlign: TextAlign.center,
-          ),
-        ),
-      );
-    }
-    return ListView.builder(
-      padding: const EdgeInsets.symmetric(vertical: 8),
-      itemCount: _refs.length + (_hasMore ? 1 : 0),
-      itemBuilder: (context, i) {
-        if (i >= _refs.length) {
-          return Center(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: FilledButton.tonal(
-                onPressed: _loading ? null : () => _search(more: true),
-                child: const Text('Carregar mais'),
-              ),
-            ),
-          );
-        }
-        final ref = _refs[i];
-        return ListTile(
-          minTileHeight: 56,
-          leading: ref.imageUrl == null
-              ? const CircleAvatar(child: Icon(Icons.label_outline))
-              : CircleAvatar(backgroundImage: NetworkImage(ref.imageUrl!)),
-          title: Text(ref.name),
-          subtitle: (ref.subtitle == null || ref.subtitle!.isEmpty)
-              ? null
-              : Text(ref.subtitle!),
-          trailing: const Icon(Icons.chevron_right),
-          onTap: () => _openRef(ref),
-        );
-      },
-    );
-  }
-}
-
 /// Lista de títulos de uma referência TMDB (estúdio, coleção,
 /// palavra-chave ou emissora). Tocar abre o Detalhe normal.
 class TmdbRefPage extends StatefulWidget {
@@ -1456,9 +1150,11 @@ class _TmdbRefPageState extends State<TmdbRefPage> {
 
   Future<void> _load() async {
     if (!tmdbAvailable) {
-      setState(() => _error =
-          'Esta lista vem do TMDB e precisa da sua chave em '
-          'Configurações → Contas → Conta TMDB.');
+      setState(
+        () => _error =
+            'Esta lista vem do TMDB e precisa da sua chave em '
+            'Configurações → Contas → Conta TMDB.',
+      );
       return;
     }
     try {
@@ -1482,27 +1178,25 @@ class _TmdbRefPageState extends State<TmdbRefPage> {
               ),
             )
           : _titles == null
-              ? const Center(child: CircularProgressIndicator())
-              : _titles!.isEmpty
-                  ? const Center(child: Text('Nenhum título encontrado.'))
-                  : PosterGrid(
-                      items: [
-                        for (final c in _titles!)
-                          MediaItem(
-                            title: c.title,
-                            year: c.year,
-                            endpointType:
-                                c.mediaType == 'tv' ? 'tv' : 'movies',
-                            rating: c.rating,
-                            externalPosterUrl: c.posterUrl,
-                            ids: {'tmdb': '${c.tmdbId}'},
-                          ),
-                      ],
-                    ),
+          ? const Center(child: CircularProgressIndicator())
+          : _titles!.isEmpty
+          ? const Center(child: Text('Nenhum título encontrado.'))
+          : PosterGrid(
+              items: [
+                for (final c in _titles!)
+                  MediaItem(
+                    title: c.title,
+                    year: c.year,
+                    endpointType: c.mediaType == 'tv' ? 'tv' : 'movies',
+                    rating: c.rating,
+                    externalPosterUrl: c.posterUrl,
+                    ids: {'tmdb': '${c.tmdbId}'},
+                  ),
+              ],
+            ),
     );
   }
 }
-
 
 /// Filmografia de uma pessoa do elenco (TMDB combined_credits).
 /// Clicar num ator antes caía na Busca por título e não achava nada:
@@ -1528,9 +1222,11 @@ class _PersonPageState extends State<PersonPage> {
   Future<void> _load() async {
     final key = tmdbKeyNotifier.value.trim();
     if (key.isEmpty || widget.member.id == null) {
-      setState(() => _error =
-          'A filmografia vem do TMDB e precisa da sua chave em '
-          'Configurações → Contas → Conta TMDB.');
+      setState(
+        () => _error =
+            'A filmografia vem do TMDB e precisa da sua chave em '
+            'Configurações → Contas → Conta TMDB.',
+      );
       return;
     }
     try {
@@ -1545,13 +1241,13 @@ class _PersonPageState extends State<PersonPage> {
   }
 
   MediaItem _itemOf(PersonCredit c) => MediaItem(
-        title: c.title,
-        year: c.year,
-        endpointType: c.mediaType == 'tv' ? 'tv' : 'movies',
-        rating: c.rating,
-        externalPosterUrl: c.posterUrl,
-        ids: {'tmdb': '${c.tmdbId}'},
-      );
+    title: c.title,
+    year: c.year,
+    endpointType: c.mediaType == 'tv' ? 'tv' : 'movies',
+    rating: c.rating,
+    externalPosterUrl: c.posterUrl,
+    ids: {'tmdb': '${c.tmdbId}'},
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -1567,27 +1263,38 @@ class _PersonPageState extends State<PersonPage> {
               children: [
                 if (m.photoUrl != null)
                   ClipRRect(
-                    borderRadius:
-                        BorderRadius.circular(appSettings.geoRadius(10)),
-                    child: Image.network(m.photoUrl!,
-                        width: 64, height: 64, fit: BoxFit.cover,
-                        cacheWidth: 185,
-                        errorBuilder: (_, _, _) =>
-                            const Icon(Icons.person_outline, size: 64)),
+                    borderRadius: BorderRadius.circular(
+                      appSettings.geoRadius(10),
+                    ),
+                    child: Image.network(
+                      m.photoUrl!,
+                      width: 64,
+                      height: 64,
+                      fit: BoxFit.cover,
+                      cacheWidth: 185,
+                      errorBuilder: (_, _, _) =>
+                          const Icon(Icons.person_outline, size: 64),
+                    ),
                   ),
                 const SizedBox(width: 14),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(m.name,
-                          style: Theme.of(context).textTheme.titleLarge),
+                      Text(
+                        m.name,
+                        style: Theme.of(context).textTheme.titleLarge,
+                      ),
                       if (m.character != null)
-                        Text('como ${m.character}',
-                            style: Theme.of(context).textTheme.bodyMedium),
+                        Text(
+                          'como ${m.character}',
+                          style: Theme.of(context).textTheme.bodyMedium,
+                        ),
                       if (_credits != null)
-                        Text('${_credits!.length} trabalhos',
-                            style: Theme.of(context).textTheme.bodySmall),
+                        Text(
+                          '${_credits!.length} trabalhos',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
                     ],
                   ),
                 ),
@@ -1603,13 +1310,10 @@ class _PersonPageState extends State<PersonPage> {
                     ),
                   )
                 : _credits == null
-                    ? const Center(child: CircularProgressIndicator())
-                    : _credits!.isEmpty
-                        ? const Center(
-                            child: Text('Nenhum trabalho encontrado.'))
-                        : PosterGrid(
-                            items: [for (final c in _credits!) _itemOf(c)],
-                          ),
+                ? const Center(child: CircularProgressIndicator())
+                : _credits!.isEmpty
+                ? const Center(child: Text('Nenhum trabalho encontrado.'))
+                : PosterGrid(items: [for (final c in _credits!) _itemOf(c)]),
           ),
         ],
       ),
@@ -1617,22 +1321,76 @@ class _PersonPageState extends State<PersonPage> {
   }
 }
 
+/// Descobrir + Busca numa aba só (pedido do Leandro, 16/12/2026):
+/// campo de busca no topo da página de filtros. Sem texto, navega
+/// pelos filtros do Simkl; com texto, busca títulos (Simkl) já
+/// filtrando o resultado pelos mesmos filtros, ou pessoas/estúdios/
+/// coleções/palavras-chave (TMDB, com chave + busca ampliada).
 class DiscoverPage extends StatefulWidget {
-  const DiscoverPage({super.key, this.initialFilters});
+  const DiscoverPage({
+    super.key,
+    this.initialFilters,
+    this.initialQuery,
+    this.initialMode = 'titles',
+    this.embedded = false,
+  });
   final DiscoverFilters? initialFilters;
+  final String? initialQuery;
+
+  /// titles | people | companies | collections | keywords
+  /// (modos TMDB só com chave + busca ampliada ativada).
+  final String initialMode;
+
+  /// Aba do Shell: só carrega ao ser aberta pela primeira vez
+  /// (não gastar consulta do Simkl — e risco de 429 — no arranque).
+  final bool embedded;
   @override
   State<DiscoverPage> createState() => _DiscoverPageState();
 }
 
 class _DiscoverPageState extends State<DiscoverPage> {
   late DiscoverFilters _f = widget.initialFilters ?? const DiscoverFilters();
+  late final _controller = TextEditingController(
+    text: widget.initialQuery ?? '',
+  );
+  final _focusNode = FocusNode();
+  late String _mode = widget.initialMode;
+
+  /// Busca em todos os tipos (chip Todos). Vindo de um clique do
+  /// Detalhe sem contexto de tipo, começa ligado; na aba, o tipo
+  /// selecionado nos filtros é o escopo da busca.
+  late bool _searchAll =
+      (widget.initialQuery ?? '').isNotEmpty && widget.initialMode == 'titles';
+
+  String _activeQuery = '';
+  bool _activated = false;
+  bool _started = false;
+  bool _loading = false;
+  bool _pendingDiscover = false;
+  String? _error;
+  String? _warning;
+  Timer? _debounce;
+
+  // Descobrir (sem texto).
   List<MediaItem> _items = const [];
   int _page = 0;
   int? _total;
   int? _pageCount;
-  bool _loading = false;
-  bool _started = false;
-  String? _error;
+
+  // Busca (com texto): títulos Simkl ou referências TMDB.
+  List<MediaItem> _searchItems = const [];
+  List<TmdbRef> _refs = const [];
+  int _searchPage = 1;
+  int _searchTotalPages = 1;
+  bool _searchHasMore = false;
+
+  static const _modes = [
+    ('titles', 'Títulos'),
+    ('people', 'Pessoas'),
+    ('companies', 'Estúdios'),
+    ('collections', 'Coleções'),
+    ('keywords', 'Palavras-chave'),
+  ];
 
   static const _genres = <String, List<(String, String)>>{
     'movie': [
@@ -1747,28 +1505,86 @@ class _DiscoverPageState extends State<DiscoverPage> {
     ('watched', 'Mais assistidos'),
   ];
 
+  bool get _tmdbSearch => tmdbAvailable && tmdbFeaturesNotifier.value.search;
+  String get _effectiveMode => _tmdbSearch ? _mode : 'titles';
+  bool get _searching => _activeQuery.isNotEmpty;
+  String get _searchType => _searchAll ? 'all' : _f.type;
+
+  String get _hint => switch (_effectiveMode) {
+    'people' => 'Ator, atriz, diretor…',
+    'companies' => 'Estúdio ou empresa…',
+    'collections' => 'Coleção ou franquia…',
+    'keywords' => 'Palavra-chave…',
+    _ => 'Filme, série ou anime…',
+  };
+
   @override
   void initState() {
     super.initState();
+    if (!_tmdbSearch) _mode = 'titles';
     simklAuth.addListener(_onAuth);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _load());
+    searchFocusTick.addListener(_onFocusRequest);
+    shellTabNotifier.addListener(_onTab);
+    _activated = !widget.embedded || shellTabNotifier.value == 1;
+    if (_activated) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _activate());
+    }
   }
 
   @override
   void dispose() {
     simklAuth.removeListener(_onAuth);
+    searchFocusTick.removeListener(_onFocusRequest);
+    shellTabNotifier.removeListener(_onTab);
+    _debounce?.cancel();
+    _controller.dispose();
+    _focusNode.dispose();
     super.dispose();
   }
 
-  void _onAuth() {
-    if (simklAuth.isLoggedIn && !_started) _load();
+  void _onTab() {
+    if (widget.embedded && shellTabNotifier.value == 1 && !_activated) {
+      _activated = true;
+      _activate();
+    }
   }
 
-  Future<void> _load({bool more = false}) async {
-    if (!simklAuth.isLoggedIn || _loading) return;
+  void _activate() {
+    if (!mounted) return;
+    if (_controller.text.trim().isNotEmpty) {
+      _submitSearch();
+    } else if (!_searchAll) {
+      _loadDiscover();
+    }
+  }
+
+  void _onAuth() {
+    if (!_activated || !simklAuth.isLoggedIn) return;
+    if (_searching && _effectiveMode == 'titles' && _searchItems.isEmpty) {
+      _search();
+    } else if (!_searching && !_started && !_searchAll) {
+      _loadDiscover();
+    }
+  }
+
+  void _onFocusRequest() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _focusNode.requestFocus();
+    });
+  }
+
+  // --- Descobrir (sem texto) ---
+
+  Future<void> _loadDiscover({bool more = false}) async {
+    if (!simklAuth.isLoggedIn) return;
+    if (_loading) {
+      _pendingDiscover = true;
+      return;
+    }
     setState(() {
       _loading = true;
       _error = null;
+      _warning = null;
       _started = true;
     });
     try {
@@ -1779,7 +1595,121 @@ class _DiscoverPageState extends State<DiscoverPage> {
         _page = r.page;
         _total = r.totalItems;
         _pageCount = r.pageCount;
+        _warning = r.warning;
       });
+    } catch (e) {
+      if (mounted) setState(() => _error = e.toString());
+    } finally {
+      if (mounted) {
+        setState(() => _loading = false);
+        if (_pendingDiscover && !_searching && !_searchAll) {
+          _pendingDiscover = false;
+          _loadDiscover();
+        }
+      }
+    }
+  }
+
+  bool get _discoverHasMore =>
+      _pageCount != null ? _page < _pageCount! : _items.length >= 60;
+
+  /// Troca de filtro: com busca ativa filtra localmente (sem gastar
+  /// consulta); sem busca, espera 350 ms de quietude antes de pedir
+  /// ao Simkl (trocar vários filtros seguidos = uma consulta só).
+  void _apply(DiscoverFilters f) {
+    setState(() => _f = f);
+    if (_searching || _searchAll) return;
+    _debounce?.cancel();
+    _debounce = Timer(const Duration(milliseconds: 350), () {
+      if (mounted && !_searching && !_searchAll) _loadDiscover();
+    });
+  }
+
+  void _selectType(String t) {
+    if (t == 'all') {
+      setState(() => _searchAll = true);
+      if (_searching) _search();
+      return;
+    }
+    setState(() {
+      _searchAll = false;
+      _f = DiscoverFilters(type: t, sort: _f.sort);
+    });
+    if (_searching) {
+      _search();
+    } else {
+      _loadDiscover();
+    }
+  }
+
+  // --- Busca (com texto) ---
+
+  void _submitSearch() {
+    final q = _controller.text.trim();
+    if (q.isEmpty) {
+      _clearSearch();
+      return;
+    }
+    setState(() => _activeQuery = q);
+    _search();
+  }
+
+  void _clearSearch() {
+    setState(() {
+      _controller.clear();
+      _activeQuery = '';
+      _searchItems = const [];
+      _refs = const [];
+      _searchHasMore = false;
+      _error = null;
+      _warning = null;
+    });
+    if (!_searchAll && _items.isEmpty) _loadDiscover();
+  }
+
+  Future<void> _search({bool more = false}) async {
+    final q = _activeQuery;
+    if (q.isEmpty || _loading) return;
+    if (_effectiveMode == 'titles' && !simklAuth.isLoggedIn) {
+      return; // convite na tela, sem erro
+    }
+    setState(() {
+      _loading = true;
+      _error = null;
+      _warning = null;
+      if (!more) _searchPage = 1;
+    });
+    try {
+      if (_effectiveMode == 'titles') {
+        final results = await api.search(
+          _searchType,
+          q,
+          page: more ? _searchPage + 1 : 1,
+        );
+        if (!mounted) return;
+        setState(() {
+          _searchItems = more ? [..._searchItems, ...results] : results;
+          _refs = const [];
+          if (more) _searchPage++;
+          _searchHasMore = results.length >= 50 && _searchPage < 20;
+          _warning = SimklApi.lastSearchWarning;
+        });
+      } else {
+        final r = await TmdbApi(tmdbKeyNotifier.value.trim()).searchRefs(
+          _effectiveMode,
+          q,
+          page: more ? _searchPage + 1 : 1,
+          language: tmdbLanguage,
+        );
+        if (!mounted) return;
+        setState(() {
+          _refs = more ? [..._refs, ...r.refs] : r.refs;
+          _searchItems = const [];
+          _searchTotalPages = r.totalPages;
+          if (more) _searchPage++;
+          _searchHasMore = _searchPage < _searchTotalPages;
+        });
+      }
     } catch (e) {
       if (mounted) setState(() => _error = e.toString());
     } finally {
@@ -1787,13 +1717,111 @@ class _DiscoverPageState extends State<DiscoverPage> {
     }
   }
 
-  void _apply(DiscoverFilters f) {
-    setState(() => _f = f);
-    _load();
+  void _selectMode(String m, {bool runSearch = true}) {
+    setState(() {
+      _mode = m;
+      _searchItems = const [];
+      _refs = const [];
+      _searchHasMore = false;
+      _error = null;
+      _warning = null;
+    });
+    if (_searching) {
+      if (runSearch) _search();
+    } else if (m == 'titles' && !_searchAll && _items.isEmpty) {
+      _loadDiscover();
+    }
   }
 
-  bool get _hasMore =>
-      _pageCount != null ? _page < _pageCount! : _items.length >= 60;
+  void _openRef(TmdbRef ref) {
+    if (_effectiveMode == 'people') {
+      Navigator.of(context).push(
+        fadeSlideRoute(
+          builder: (_) => PersonPage(
+            member: CastMember(
+              name: ref.name,
+              id: ref.id,
+              profilePath: ref.imagePath,
+            ),
+          ),
+        ),
+      );
+    } else {
+      Navigator.of(context).push(
+        fadeSlideRoute(
+          builder: (_) => TmdbRefPage(kind: _effectiveMode, ref: ref),
+        ),
+      );
+    }
+  }
+
+  // Filtros do Descobrir aplicados ao resultado da busca (local).
+  static String _norm(String s) =>
+      s.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
+
+  bool _genreMatches(MediaItem item) {
+    if (_searchAll || _f.genre == 'all') return true;
+    const aliases = {
+      'sciencefiction': {'sciencefiction', 'scifi'},
+      'scifi': {'scifi', 'sciencefiction'},
+      'koreandrama': {'koreandrama', 'drama'},
+    };
+    final wanted = aliases[_norm(_f.genre)] ?? {_norm(_f.genre)};
+    return item.genres.any((g) => wanted.contains(_norm(g)));
+  }
+
+  bool _formatMatches(MediaItem item) {
+    if (_searchAll) return true;
+    final raw = item.animeType?.toLowerCase();
+    if (_f.type == 'anime' && _f.animeType != 'all') {
+      if (raw == null || raw.isEmpty) return false;
+      final want = _f.animeType.replaceAll(RegExp(r's$'), '');
+      return raw.replaceAll(RegExp(r's$'), '') == want;
+    }
+    if (_f.type == 'tv' && _f.tvType != 'all') {
+      if (raw == null || raw.isEmpty) return true; // formato desconhecido
+      return _norm(raw) == _norm(_f.tvType);
+    }
+    return true;
+  }
+
+  bool _countryMatches(MediaItem item) {
+    if (_searchAll || _f.type == 'anime' || _f.country == 'all') return true;
+    final c = item.country?.trim().toLowerCase();
+    if (c == null || c.isEmpty) return false;
+    const names = {
+      'brazil': 'br',
+      'united states': 'us',
+      'usa': 'us',
+      'united kingdom': 'gb',
+      'japan': 'jp',
+      'south korea': 'kr',
+      'korea': 'kr',
+      'china': 'cn',
+      'taiwan': 'tw',
+      'hong kong': 'hk',
+      'thailand': 'th',
+      'india': 'in',
+      'france': 'fr',
+      'germany': 'de',
+      'spain': 'es',
+      'italy': 'it',
+      'mexico': 'mx',
+      'argentina': 'ar',
+      'portugal': 'pt',
+      'canada': 'ca',
+      'australia': 'au',
+    };
+    return (names[c] ?? c) == _f.country;
+  }
+
+  List<MediaItem> get _filteredSearchItems => _searchItems.where((item) {
+    if (_f.year != null && item.year != _f.year) return false;
+    if (_f.minRating != null && (item.rating ?? 0) < _f.minRating!) {
+      return false;
+    }
+    return _genreMatches(item) && _formatMatches(item) && _countryMatches(item);
+  }).toList();
 
   Widget _dropdown<T>({
     required T value,
@@ -1829,215 +1857,391 @@ class _DiscoverPageState extends State<DiscoverPage> {
     );
   }
 
+  Widget _chipRow(List<Widget> chips, double pad, {double top = 8}) {
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      padding: EdgeInsets.fromLTRB(pad, top, pad, 0),
+      child: Row(children: chips),
+    );
+  }
+
+  Widget _choice(String label, bool selected, VoidCallback onPick) {
+    return Padding(
+      padding: const EdgeInsets.only(right: 8),
+      child: ChoiceChip(
+        label: Text(label),
+        selected: selected,
+        onSelected: (_) => onPick(),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final years = <(int, String)>[
-      (0, 'Qualquer ano'),
-      for (var y = 2026; y >= 1960; y--) (y, '$y'),
-    ];
-    final countText = _total == null
-        ? '${_items.length} títulos'
-        : '${_items.length} de $_total títulos'
-              '${_f.minRating != null ? ' (nota filtrada nos carregados)' : ''}';
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Descobrir'),
-        actions: [
-          if (!_f.isDefault)
-            TextButton.icon(
-              onPressed: () => _apply(DiscoverFilters(type: _f.type)),
-              icon: const Icon(Icons.filter_alt_off_outlined, size: 18),
-              label: const Text('Limpar filtros'),
-            ),
-        ],
-      ),
-      body: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const LoginInvite(
-            text:
-                'Descobrir com filtros pede login no Simkl. '
-                'Em alta e calendário na Início são abertos.',
+    return ListenableBuilder(
+      listenable: Listenable.merge([tmdbKeyNotifier, tmdbFeaturesNotifier]),
+      builder: (context, _) {
+        final mode = _effectiveMode;
+        final wide = MediaQuery.sizeOf(context).width >= 900;
+        final pad = wide ? 24.0 : 16.0;
+        final years = <(int, String)>[
+          (0, 'Qualquer ano'),
+          for (var y = 2026; y >= 1960; y--) (y, '$y'),
+        ];
+        return Scaffold(
+          appBar: AppBar(
+            title: const Text('Descobrir'),
+            actions: [
+              if (!_f.isDefault)
+                TextButton.icon(
+                  onPressed: () =>
+                      _apply(DiscoverFilters(type: _f.type, sort: _f.sort)),
+                  icon: const Icon(Icons.filter_alt_off_outlined, size: 18),
+                  label: const Text('Limpar filtros'),
+                ),
+            ],
           ),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
-            child: Row(
-              children: [
+          body: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (mode == 'titles')
+                const LoginInvite(
+                  text:
+                      'Buscar e descobrir pedem login no Simkl (regra '
+                      'atual do Simkl). Em alta e calendário na Início '
+                      'são abertos.',
+                ),
+              Padding(
+                padding: EdgeInsets.fromLTRB(pad, 12, pad, 0),
+                child: TextField(
+                  controller: _controller,
+                  focusNode: _focusNode,
+                  textInputAction: TextInputAction.search,
+                  onSubmitted: (_) => _submitSearch(),
+                  onChanged: (_) => setState(() {}),
+                  decoration: InputDecoration(
+                    hintText: _hint,
+                    prefixIcon: const Icon(Icons.search),
+                    suffixIcon: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (_controller.text.isNotEmpty)
+                          IconButton(
+                            icon: const Icon(Icons.close),
+                            tooltip: 'Limpar busca',
+                            onPressed: _clearSearch,
+                          ),
+                        IconButton(
+                          icon: const Icon(Icons.arrow_forward),
+                          tooltip: 'Buscar',
+                          onPressed: _submitSearch,
+                        ),
+                      ],
+                    ),
+                    isDense: true,
+                  ),
+                ),
+              ),
+              // Uma fileira só (desenho do Leandro): tipos do Simkl
+              // e, ao lado, as opções TMDB. Ícone da aba é o de
+              // Descobrir; lupa só dentro do campo de busca.
+              _chipRow([
+                _choice('Todos', mode == 'titles' && _searchAll, () {
+                  if (mode != 'titles') _selectMode('titles', runSearch: false);
+                  _selectType('all');
+                }),
                 for (final t in const [
                   ('movie', 'Filmes'),
                   ('tv', 'Séries'),
                   ('anime', 'Anime'),
                 ])
-                  Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: ChoiceChip(
-                      label: Text(t.$2),
-                      selected: _f.type == t.$1,
-                      onSelected: (_) =>
-                          _apply(DiscoverFilters(type: t.$1, sort: _f.sort)),
+                  _choice(
+                    t.$2,
+                    mode == 'titles' && !_searchAll && _f.type == t.$1,
+                    () {
+                      if (mode != 'titles') {
+                        _selectMode('titles', runSearch: false);
+                      }
+                      _selectType(t.$1);
+                    },
+                  ),
+                if (_tmdbSearch)
+                  for (final m in _modes.skip(1))
+                    _choice(m.$2, mode == m.$1, () => _selectMode(m.$1)),
+              ], pad),
+              if (mode == 'titles') ...[
+                _chipRow([
+                  if (!_searchAll) ...[
+                    _dropdown<String>(
+                      value: _f.genre,
+                      options: _genres[_f.type]!,
+                      onChanged: (v) => _apply(_f.copyWith(genre: v)),
+                    ),
+                    const SizedBox(width: 8),
+                  ],
+                  _dropdown<int>(
+                    value: _f.year ?? 0,
+                    options: years,
+                    onChanged: (v) => _apply(
+                      v == 0
+                          ? _f.copyWith(clearYear: true)
+                          : _f.copyWith(year: v),
                     ),
                   ),
-              ],
-            ),
-          ),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-            child: Row(
-              children: [
-                _dropdown<String>(
-                  value: _f.genre,
-                  options: _genres[_f.type]!,
-                  onChanged: (v) => _apply(_f.copyWith(genre: v)),
-                ),
-                const SizedBox(width: 8),
-                _dropdown<int>(
-                  value: _f.year ?? 0,
-                  options: years,
-                  onChanged: (v) => _apply(
-                    v == 0
-                        ? _f.copyWith(clearYear: true)
-                        : _f.copyWith(year: v),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                if (_f.type != 'anime') ...[
-                  _dropdown<String>(
-                    value: _f.country,
-                    options: _countries,
-                    onChanged: (v) => _apply(_f.copyWith(country: v)),
-                  ),
                   const SizedBox(width: 8),
-                ],
-                _dropdown<double>(
-                  value: _f.minRating ?? 0,
-                  options: const [
-                    (0.0, 'Qualquer nota'),
-                    (6.0, 'Nota 6+'),
-                    (7.0, 'Nota 7+'),
-                    (8.0, 'Nota 8+'),
-                    (9.0, 'Nota 9+'),
+                  if (!_searchAll && _f.type != 'anime') ...[
+                    _dropdown<String>(
+                      value: _f.country,
+                      options: _countries,
+                      onChanged: (v) => _apply(_f.copyWith(country: v)),
+                    ),
+                    const SizedBox(width: 8),
                   ],
-                  onChanged: (v) => _apply(
-                    v == 0
-                        ? _f.copyWith(clearRating: true)
-                        : _f.copyWith(minRating: v),
+                  _dropdown<double>(
+                    value: _f.minRating ?? 0,
+                    options: const [
+                      (0.0, 'Qualquer nota'),
+                      (6.0, 'Nota 6+'),
+                      (7.0, 'Nota 7+'),
+                      (8.0, 'Nota 8+'),
+                      (9.0, 'Nota 9+'),
+                    ],
+                    onChanged: (v) => _apply(
+                      v == 0
+                          ? _f.copyWith(clearRating: true)
+                          : _f.copyWith(minRating: v),
+                    ),
                   ),
-                ),
-                const SizedBox(width: 8),
-                _dropdown<String>(
-                  value: _f.sort,
-                  options: _sorts,
-                  onChanged: (v) => _apply(_f.copyWith(sort: v)),
-                ),
-              ],
-            ),
-          ),
-          if (_f.type == 'anime' || _f.type == 'tv')
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-              child: Row(
-                children: [
-                  for (final t
-                      in (_f.type == 'anime'
-                          ? const [
-                              ('all', 'Todos os formatos'),
-                              ('tv', 'TV'),
-                              ('movies', 'Filme'),
-                              ('ovas', 'OVA'),
-                              ('onas', 'ONA'),
-                              ('specials', 'Especial'),
-                              ('music', 'Música'),
-                            ]
-                          : const [
-                              ('all', 'Todos os formatos'),
-                              ('series', 'Série'),
-                              ('mini-series', 'Minissérie'),
-                              ('specials', 'Especial'),
-                            ]))
-                    Padding(
-                      padding: const EdgeInsets.only(right: 8),
-                      child: ChoiceChip(
-                        label: Text(t.$2),
-                        selected:
-                            (_f.type == 'anime' ? _f.animeType : _f.tvType) ==
-                            t.$1,
-                        onSelected: (_) => _apply(
+                  if (!_searching) ...[
+                    const SizedBox(width: 8),
+                    _dropdown<String>(
+                      value: _f.sort,
+                      options: _sorts,
+                      onChanged: (v) => _apply(_f.copyWith(sort: v)),
+                    ),
+                  ],
+                ], pad),
+                if (!_searchAll && (_f.type == 'anime' || _f.type == 'tv'))
+                  _chipRow([
+                    for (final t
+                        in (_f.type == 'anime'
+                            ? const [
+                                ('all', 'Todos os formatos'),
+                                ('tv', 'TV'),
+                                ('movies', 'Filme'),
+                                ('ovas', 'OVA'),
+                                ('onas', 'ONA'),
+                                ('specials', 'Especial'),
+                                ('music', 'Música'),
+                              ]
+                            : const [
+                                ('all', 'Todos os formatos'),
+                                ('series', 'Série'),
+                                ('mini-series', 'Minissérie'),
+                                ('specials', 'Especial'),
+                              ]))
+                      _choice(
+                        t.$2,
+                        (_f.type == 'anime' ? _f.animeType : _f.tvType) == t.$1,
+                        () => _apply(
                           _f.type == 'anime'
                               ? _f.copyWith(animeType: t.$1)
                               : _f.copyWith(tvType: t.$1),
                         ),
                       ),
-                    ),
-                ],
-              ),
-            ),
-          if (_loading) const LinearProgressIndicator(minHeight: 2),
-          if (_error != null)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      _error!,
-                      style: const TextStyle(color: Colors.redAccent),
-                    ),
+                  ], pad),
+              ],
+              if (_loading) const LinearProgressIndicator(minHeight: 2),
+              if (_error != null)
+                Padding(
+                  padding: EdgeInsets.fromLTRB(pad, 10, pad, 0),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          _error!,
+                          style: TextStyle(
+                            color: Theme.of(context).colorScheme.error,
+                          ),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: _loading
+                            ? null
+                            : (_searching ? _search : _loadDiscover),
+                        child: const Text('Tentar de novo'),
+                      ),
+                    ],
                   ),
-                  TextButton(
-                    onPressed: _load,
-                    child: const Text('Tentar de novo'),
+                ),
+              if (_warning != null)
+                Padding(
+                  padding: EdgeInsets.fromLTRB(pad, 10, pad, 0),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.schedule_outlined, size: 18),
+                      const SizedBox(width: 8),
+                      Expanded(child: Text(_warning!)),
+                      TextButton(
+                        onPressed: _loading
+                            ? null
+                            : (_searching ? _search : _loadDiscover),
+                        child: const Text('Atualizar'),
+                      ),
+                    ],
                   ),
-                ],
-              ),
-            ),
-          if (_started && _error == null)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
-              child: Text(
-                countText,
-                style: TextStyle(
-                  color: Theme.of(context).colorScheme.onSurface
-                      .withValues(alpha: 0.6),
-                  fontSize: 12,
+                ),
+              Expanded(child: _results(context, mode, pad)),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _countLine(String text, double pad) => Padding(
+    padding: EdgeInsets.fromLTRB(pad, 10, pad, 0),
+    child: Align(
+      alignment: Alignment.centerLeft,
+      child: Text(
+        text,
+        style: TextStyle(
+          color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.6),
+          fontSize: 12,
+        ),
+      ),
+    ),
+  );
+
+  Widget _empty(String text) => Center(
+    child: Padding(
+      padding: const EdgeInsets.all(24),
+      child: Text(text, textAlign: TextAlign.center),
+    ),
+  );
+
+  Widget _results(BuildContext context, String mode, double pad) {
+    if (mode != 'titles') {
+      if (_refs.isEmpty) {
+        return _empty(
+          _searching
+              ? (_loading
+                    ? 'Buscando…'
+                    : 'Nada encontrado para “$_activeQuery”.')
+              : 'Busque no TMDB: $_hint',
+        );
+      }
+      return ListView.builder(
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        itemCount: _refs.length + (_searchHasMore ? 1 : 0),
+        itemBuilder: (context, i) {
+          if (i >= _refs.length) {
+            return Center(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: FilledButton.tonal(
+                  onPressed: _loading ? null : () => _search(more: true),
+                  child: const Text('Carregar mais'),
                 ),
               ),
-            ),
+            );
+          }
+          final ref = _refs[i];
+          return ListTile(
+            minTileHeight: 56,
+            leading: ref.imageUrl == null
+                ? const CircleAvatar(child: Icon(Icons.label_outline))
+                : CircleAvatar(backgroundImage: NetworkImage(ref.imageUrl!)),
+            title: Text(ref.name),
+            subtitle: (ref.subtitle == null || ref.subtitle!.isEmpty)
+                ? null
+                : Text(ref.subtitle!),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => _openRef(ref),
+          );
+        },
+      );
+    }
+
+    if (_searching) {
+      final items = _filteredSearchItems;
+      if (items.isEmpty) {
+        return _empty(
+          !simklAuth.isLoggedIn
+              ? 'Entre com sua conta do Simkl para buscar.'
+              : _loading
+              ? 'Buscando…'
+              : _searchItems.isEmpty
+              ? 'Nada encontrado para “$_activeQuery”.'
+              : 'Nada para “$_activeQuery” com esses filtros. '
+                    'Afrouxe um pouco.',
+        );
+      }
+      return Column(
+        children: [
+          _countLine(
+            '${items.length} resultado${items.length == 1 ? '' : 's'} '
+            'para “$_activeQuery”'
+            '${items.length != _searchItems.length ? ' (filtros aplicados)' : ''}',
+            pad,
+          ),
           Expanded(
-            child: _items.isEmpty
-                ? Center(
-                    child: Text(
-                      !simklAuth.isLoggedIn
-                          ? 'Entre com sua conta do Simkl para descobrir.'
-                          : _loading
-                          ? 'Carregando…'
-                          : 'Nada com esses filtros. Tente afrouxar um pouco.',
-                      textAlign: TextAlign.center,
-                    ),
-                  )
-                : PosterGrid(
-                    items: _items,
-                    footer: _hasMore
-                        ? Center(
-                            child: FilledButton.tonal(
-                              onPressed: _loading
-                                  ? null
-                                  : () => _load(more: true),
-                              child: Text(
-                                _loading
-                                    ? 'Carregando…'
-                                    : 'Carregar mais (página ${_page + 1}'
-                                          '${_pageCount != null ? ' de $_pageCount' : ''})',
-                              ),
-                            ),
-                          )
-                        : null,
-                  ),
+            child: PosterGrid(
+              items: items,
+              footer: _searchHasMore
+                  ? Center(
+                      child: FilledButton.tonal(
+                        onPressed: _loading ? null : () => _search(more: true),
+                        child: const Text('Carregar mais'),
+                      ),
+                    )
+                  : null,
+            ),
           ),
         ],
-      ),
+      );
+    }
+
+    if (_searchAll) {
+      return _empty('Digite um título e busque no catálogo do Simkl.');
+    }
+    if (_items.isEmpty) {
+      return _empty(
+        !simklAuth.isLoggedIn
+            ? 'Entre com sua conta do Simkl para descobrir.'
+            : _loading || !_started
+            ? 'Carregando…'
+            : 'Nada com esses filtros. Tente afrouxar um pouco.',
+      );
+    }
+    final countText = _total == null
+        ? '${_items.length} títulos'
+        : '${_items.length} de $_total títulos'
+              '${_f.minRating != null ? ' (nota filtrada nos carregados)' : ''}';
+    return Column(
+      children: [
+        if (_error == null) _countLine(countText, pad),
+        Expanded(
+          child: PosterGrid(
+            items: _items,
+            footer: _discoverHasMore
+                ? Center(
+                    child: FilledButton.tonal(
+                      onPressed: _loading
+                          ? null
+                          : () => _loadDiscover(more: true),
+                      child: Text(
+                        _loading
+                            ? 'Carregando…'
+                            : 'Carregar mais (página ${_page + 1}'
+                                  '${_pageCount != null ? ' de $_pageCount' : ''})',
+                      ),
+                    ),
+                  )
+                : null,
+          ),
+        ),
+      ],
     );
   }
 }
@@ -2702,6 +2906,16 @@ class _SettingsPageState extends State<SettingsPage> {
       builder: _extensionsContent,
     ),
     _SettingsCategory(
+      icon: Icons.storage_outlined,
+      title: 'Armazenamento',
+      keywords: 'armazenamento cache disco espaço livre limite limpar memória',
+      summary: () => diskCacheConfigNotifier.value.enabled
+          ? 'Cache em disco: ${diskCacheConfigNotifier.value.percent}% '
+                'do livre, até ${diskCacheConfigNotifier.value.capMb} MB'
+          : 'Cache em disco desligado',
+      builder: _storageContent,
+    ),
+    _SettingsCategory(
       icon: Icons.info_outlined,
       title: 'Sobre',
       keywords: 'sobre versão licença gpl github codec libmpv diagnóstico',
@@ -2829,6 +3043,7 @@ class _SettingsPageState extends State<SettingsPage> {
         overviewLangNotifier,
         tmdbKeyNotifier,
         tmdbFeaturesNotifier,
+        diskCacheConfigNotifier,
       ]),
       builder: (context, _) {
         if (wide) {
@@ -3801,14 +4016,13 @@ class _SettingsPageState extends State<SettingsPage> {
       required String subtitle,
       required bool value,
       required ValueChanged<bool> onChanged,
-    }) =>
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          title: Text(title),
-          subtitle: Text(subtitle),
-          value: value,
-          onChanged: hasKey ? onChanged : null,
-        );
+    }) => SwitchListTile(
+      contentPadding: EdgeInsets.zero,
+      title: Text(title),
+      subtitle: Text(subtitle),
+      value: value,
+      onChanged: hasKey ? onChanged : null,
+    );
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -3906,8 +4120,7 @@ class _SettingsPageState extends State<SettingsPage> {
         ),
         toggle(
           title: 'Títulos em português',
-          subtitle:
-              'Usar o título do TMDB; desligado, vale o título do Simkl',
+          subtitle: 'Usar o título do TMDB; desligado, vale o título do Simkl',
           value: features.localizedTitles,
           onChanged: (v) => update(features.copyWith(localizedTitles: v)),
         ),
@@ -3929,6 +4142,90 @@ class _SettingsPageState extends State<SettingsPage> {
           subtitle: 'Pessoas, estúdios, coleções e palavras-chave na Busca',
           value: features.search,
           onChanged: (v) => update(features.copyWith(search: v)),
+        ),
+      ],
+    );
+  }
+
+  String _mb(int bytes) =>
+      '${(bytes / (1024 * 1024)).toStringAsFixed(bytes < 10 * 1024 * 1024 ? 1 : 0)} MB';
+
+  Future<void> _setDiskCache(DiskCacheConfig config) async {
+    diskCacheConfigNotifier.value = config;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt('disk_cache_percent', config.percent);
+    await prefs.setInt('disk_cache_cap_mb', config.capMb);
+    await diskCache.trim();
+    if (mounted) setState(() {});
+  }
+
+  /// Armazenamento: cache em disco (busca/descobrir) com limite
+  /// percentual do espaço livre, teto máximo e reserva — nunca
+  /// ocupa tudo nem deixa o aparelho sem espaço.
+  Widget _storageContent(BuildContext context) {
+    final config = diskCacheConfigNotifier.value;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _sectionHeader('Cache em disco'),
+        const Text(
+          'Resultados de busca e do Descobrir ficam guardados no '
+          'aparelho: repetir a consulta não volta ao Simkl (menos '
+          'limite de consultas) e, se ele pedir uma pausa, o salvo '
+          'segura a tela. O limite é um percentual do espaço livre, '
+          'com teto máximo e uma reserva que nunca é ocupada; o '
+          'menos usado sai primeiro.',
+        ),
+        const SizedBox(height: 16),
+        const Text('Percentual do espaço livre'),
+        const SizedBox(height: 8),
+        SegmentedButton<int>(
+          segments: const [
+            ButtonSegment(value: 0, label: Text('Desligado')),
+            ButtonSegment(value: 2, label: Text('2%')),
+            ButtonSegment(value: 5, label: Text('5%')),
+            ButtonSegment(value: 10, label: Text('10%')),
+          ],
+          selected: {config.percent},
+          onSelectionChanged: (v) =>
+              _setDiskCache(config.copyWith(percent: v.first)),
+        ),
+        const SizedBox(height: 16),
+        const Text('Teto máximo'),
+        const SizedBox(height: 8),
+        SegmentedButton<int>(
+          segments: const [
+            ButtonSegment(value: 10, label: Text('10 MB')),
+            ButtonSegment(value: 25, label: Text('25 MB')),
+            ButtonSegment(value: 50, label: Text('50 MB')),
+            ButtonSegment(value: 100, label: Text('100 MB')),
+          ],
+          selected: {config.capMb},
+          onSelectionChanged: config.enabled
+              ? (v) => _setDiskCache(config.copyWith(capMb: v.first))
+              : null,
+        ),
+        const SizedBox(height: 16),
+        FutureBuilder<(int, int, int?)>(
+          future: diskCache.usage(),
+          builder: (context, snap) {
+            final (used, limit, free) = snap.data ?? (0, 0, null);
+            return Text(
+              snap.hasData
+                  ? 'Usando ${_mb(used)} de ${_mb(limit)}'
+                        '${free == null ? '' : ' · ${_mb(free)} livres no aparelho'}'
+                  : 'Calculando…',
+            );
+          },
+        ),
+        const SizedBox(height: 12),
+        OutlinedButton.icon(
+          onPressed: () async {
+            await diskCache.clear();
+            if (mounted) setState(() {});
+          },
+          icon: const Icon(Icons.cleaning_services_outlined),
+          label: const Text('Limpar cache em disco'),
         ),
       ],
     );
@@ -4483,8 +4780,11 @@ class _DetailPageState extends State<DetailPage> {
   }
 
   void _searchFor(String term, {String mode = 'titles'}) =>
-      Navigator.of(context).push(fadeSlideRoute(
-          builder: (_) => SearchPage(initialQuery: term, initialMode: mode)));
+      Navigator.of(context).push(
+        fadeSlideRoute(
+          builder: (_) => DiscoverPage(initialQuery: term, initialMode: mode),
+        ),
+      );
 
   /// Clique numa referência TMDB (emissora/estúdio/coleção/
   /// palavra-chave): abre a lista certa; sem id ou sem busca
@@ -4493,21 +4793,28 @@ class _DetailPageState extends State<DetailPage> {
     final canTmdb = tmdbAvailable && tmdbFeaturesNotifier.value.search;
     if (canTmdb && ref != null) {
       Navigator.of(context).push(
-          fadeSlideRoute(builder: (_) => TmdbRefPage(kind: kind, ref: ref)));
+        fadeSlideRoute(
+          builder: (_) => TmdbRefPage(kind: kind, ref: ref),
+        ),
+      );
     } else {
-      _searchFor(fallbackName,
-          mode: canTmdb
-              ? (kind == 'networks' ? 'companies' : kind)
-              : 'titles');
+      _searchFor(
+        fallbackName,
+        mode: canTmdb ? (kind == 'networks' ? 'companies' : kind) : 'titles',
+      );
     }
   }
 
   void _openPerson(String name, TmdbRef? ref) {
     final canTmdb = tmdbAvailable && tmdbFeaturesNotifier.value.search;
     if (canTmdb && ref != null) {
-      Navigator.of(context).push(fadeSlideRoute(
+      Navigator.of(context).push(
+        fadeSlideRoute(
           builder: (_) => PersonPage(
-              member: CastMember(name: ref.name, id: ref.id))));
+            member: CastMember(name: ref.name, id: ref.id),
+          ),
+        ),
+      );
     } else {
       _searchFor(name, mode: canTmdb ? 'people' : 'titles');
     }
@@ -4660,7 +4967,11 @@ class _DetailPageState extends State<DetailPage> {
           tooltip: 'Voltar',
           onPressed: () => Navigator.of(context).maybePop(),
         ),
-        title: Text(_displayTitle, maxLines: 1, overflow: TextOverflow.ellipsis),
+        title: Text(
+          _displayTitle,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
       ),
       // Proporção cheia (Leandro, 15/12/2026): conteúdo +
       // coluna ocupam a largura toda com margem de 24 —
@@ -4825,8 +5136,10 @@ class _DetailPageState extends State<DetailPage> {
             ),
           ),
           visualDensity: VisualDensity.compact,
-          onPressed: () => _openPerson(_item.director!,
-              _refNamed(_extras?.directorRefs, _item.director!)),
+          onPressed: () => _openPerson(
+            _item.director!,
+            _refNamed(_extras?.directorRefs, _item.director!),
+          ),
         ),
     ];
     return [
@@ -4916,9 +5229,7 @@ class _DetailPageState extends State<DetailPage> {
           const SizedBox(height: 16),
           if (_loading) const LinearProgressIndicator(minHeight: 2),
           Text(
-            (tmdbFeaturesNotifier.value.overview
-                    ? _extras?.overview
-                    : null) ??
+            (tmdbFeaturesNotifier.value.overview ? _extras?.overview : null) ??
                 _item.overview ??
                 'Sem sinopse por aqui ainda.',
             style: wide
@@ -4938,7 +5249,155 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
-  // --- Rastreio (Minha lista completa) ---
+  // --- Rastreio (Minha lista: botão dividido) ---
+
+  static const _listOptions = [
+    ('plantowatch', 'Quero assistir'),
+    ('watching', 'Assistindo'),
+    ('completed', 'Assistido'),
+    ('hold', 'Em pausa'),
+    ('dropped', 'Abandonado'),
+  ];
+
+  Future<void> _removeFromLibrary() async {
+    if (!_loggedIn) {
+      _snack('Entre com sua conta do Simkl para usar suas listas.');
+      return;
+    }
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Remover da lista?'),
+        content: const Text(
+          'O título sai da sua lista e do histórico no Simkl '
+          '(episódios marcados e nota também são limpos).',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Remover'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true || !mounted) return;
+    setState(() => _busyList = true);
+    try {
+      await api.removeFromLibrary(_item);
+      if (mounted) {
+        setState(() {
+          _listStatus = null;
+          _watched = {};
+          _countController.text = '0';
+        });
+      }
+      _snack('Removido da lista e do histórico.');
+    } catch (e) {
+      _snack(e.toString());
+    } finally {
+      if (mounted) setState(() => _busyList = false);
+    }
+  }
+
+  /// Botão dividido: esquerda mostra o estado atual, direita
+  /// (seta pra baixo) abre as opções de escolha única, com
+  /// 'Não adicionado' pra remover da lista/histórico.
+  Widget _listSplitButton(BuildContext context) {
+    final theme = Theme.of(context);
+    final label = _listStatus == null
+        ? 'Não adicionado'
+        : _listLabel(_listStatus!);
+    final radius = appSettings.geoRadius(20);
+    PopupMenuItem<String> item(String value, String text) =>
+        PopupMenuItem<String>(
+          value: value,
+          child: Row(
+            children: [
+              Icon(
+                (_listStatus ?? 'none') == value ? Icons.check : Icons.check,
+                size: 18,
+                color: (_listStatus ?? 'none') == value
+                    ? theme.colorScheme.primary
+                    : Colors.transparent,
+              ),
+              const SizedBox(width: 8),
+              Text(text),
+            ],
+          ),
+        );
+    return PopupMenuButton<String>(
+      tooltip: 'Escolher estado da lista',
+      enabled: !_busyList,
+      onSelected: (v) {
+        if (v == 'none') {
+          if (_listStatus != null) _removeFromLibrary();
+        } else {
+          _setStatus(v, _listLabel(v));
+        }
+      },
+      itemBuilder: (context) => [
+        item('none', 'Não adicionado'),
+        const PopupMenuDivider(),
+        for (final st in _listOptions) item(st.$1, st.$2),
+      ],
+      child: Semantics(
+        button: true,
+        label: 'Minha lista: $label. Abrir opções da lista',
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerLeft,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              // Esquerda: estado atual.
+              FilledButton.tonalIcon(
+                onPressed: null,
+                style: FilledButton.styleFrom(
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.horizontal(
+                      left: Radius.circular(radius),
+                    ),
+                  ),
+                  disabledBackgroundColor: theme.colorScheme.secondaryContainer,
+                  disabledForegroundColor:
+                      theme.colorScheme.onSecondaryContainer,
+                ),
+                icon: _busyList
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.bookmark_outline, size: 18),
+                label: Text(label),
+              ),
+              const SizedBox(width: 2),
+              // Direita: seta pra baixo abre as opções.
+              FilledButton.tonal(
+                onPressed: null,
+                style: FilledButton.styleFrom(
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.horizontal(
+                      right: Radius.circular(radius),
+                    ),
+                  ),
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  disabledBackgroundColor: theme.colorScheme.secondaryContainer,
+                  disabledForegroundColor:
+                      theme.colorScheme.onSecondaryContainer,
+                ),
+                child: const Icon(Icons.arrow_drop_down),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 
   Widget _trackingCard(BuildContext context) {
     final theme = Theme.of(context);
@@ -4948,6 +5407,50 @@ class _DetailPageState extends State<DetailPage> {
     if (_countController.text.isEmpty && _isSeries) {
       _countController.text = '$watched';
     }
+
+    final stepper = <Widget>[
+      const Text('Episódios:', style: TextStyle(fontSize: 13)),
+      IconButton(
+        tooltip: 'Um a menos',
+        visualDensity: VisualDensity.compact,
+        onPressed: _busyCount || watched <= 0
+            ? null
+            : () => _applyWatchedCount(watched - 1),
+        icon: const Icon(Icons.remove_circle_outline),
+      ),
+      SizedBox(
+        width: 52,
+        child: TextField(
+          controller: _countController,
+          keyboardType: TextInputType.number,
+          textAlign: TextAlign.center,
+          decoration: const InputDecoration(isDense: true),
+          onSubmitted: (v) {
+            final n = int.tryParse(v.trim());
+            if (n != null) _applyWatchedCount(n);
+          },
+        ),
+      ),
+      IconButton(
+        tooltip: 'Um a mais',
+        visualDensity: VisualDensity.compact,
+        onPressed: _busyCount || (total > 0 && watched >= total)
+            ? null
+            : () => _applyWatchedCount(watched + 1),
+        icon: const Icon(Icons.add_circle_outline),
+      ),
+      if (total > 0) Text('de $total'),
+      FilledButton.tonal(
+        onPressed: _busyCount
+            ? null
+            : () {
+                final n = int.tryParse(_countController.text.trim());
+                if (n != null) _applyWatchedCount(n);
+              },
+        child: const Text('Salvar'),
+      ),
+    ];
+
     return Card(
       margin: EdgeInsets.zero,
       child: Padding(
@@ -4955,108 +5458,22 @@ class _DetailPageState extends State<DetailPage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
-              children: [
-                Icon(
-                  Icons.bookmark_outline,
-                  size: 18,
-                  color: theme.colorScheme.primary,
-                ),
-                const SizedBox(width: 8),
-                Text('Minha lista', style: theme.textTheme.titleSmall),
-                if (_busyList || _busyCount) ...[
-                  const SizedBox(width: 12),
-                  const SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  ),
-                ],
-              ],
-            ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                for (final st in const [
-                  ('plantowatch', 'Quero assistir'),
-                  ('watching', 'Assistindo'),
-                  ('completed', 'Assistido'),
-                  ('hold', 'Em pausa'),
-                  ('dropped', 'Abandonado'),
-                ])
-                  ChoiceChip(
-                    label: Text(st.$2),
-                    labelStyle: const TextStyle(fontSize: 12),
-                    visualDensity: VisualDensity.compact,
-                    selected: _listStatus == st.$1,
-                    onSelected: _busyList
-                        ? null
-                        : (_) => _setStatus(st.$1, st.$2),
-                  ),
-              ],
-            ),
-            if (_isSeries) ...[
-              const SizedBox(height: 8),
-              LayoutBuilder(
-                builder: (context, c) {
-                  final stepper = <Widget>[
-                    IconButton(
-                      tooltip: 'Um a menos',
-                      visualDensity: VisualDensity.compact,
-                      onPressed: _busyCount || watched <= 0
-                          ? null
-                          : () => _applyWatchedCount(watched - 1),
-                      icon: const Icon(Icons.remove_circle_outline),
-                    ),
-                    SizedBox(
-                      width: 60,
-                      child: TextField(
-                        controller: _countController,
-                        keyboardType: TextInputType.number,
-                        textAlign: TextAlign.center,
-                        decoration: const InputDecoration(isDense: true),
-                        onSubmitted: (v) {
-                          final n = int.tryParse(v.trim());
-                          if (n != null) _applyWatchedCount(n);
-                        },
-                      ),
-                    ),
-                    IconButton(
-                      tooltip: 'Um a mais',
-                      visualDensity: VisualDensity.compact,
-                      onPressed: _busyCount || (total > 0 && watched >= total)
-                          ? null
-                          : () => _applyWatchedCount(watched + 1),
-                      icon: const Icon(Icons.add_circle_outline),
-                    ),
-                    Text(total > 0 ? 'de $total' : ''),
-                    const SizedBox(width: 8),
-                    FilledButton.tonal(
-                      onPressed: _busyCount
-                          ? null
-                          : () {
-                              final n = int.tryParse(
-                                _countController.text.trim(),
-                              );
-                              if (n != null) _applyWatchedCount(n);
-                            },
-                      child: const Text('Salvar'),
-                    ),
-                  ];
-                  const label = Text(
-                    'Episódios:',
-                    style: TextStyle(fontSize: 13),
-                  );
-                  // Estreito: rótulo em cima, stepper numa linha
-                  // só (sem quebrar no meio). Largo: tudo inline.
-                  if (c.maxWidth < 340) {
-                    return Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        label,
-                        Row(
+            // Split button + episódios/Salvar ao lado, numa linha
+            // só quando cabe; estreito, episódios descem.
+            LayoutBuilder(
+              builder: (context, c) {
+                final split = _listSplitButton(context);
+                if (!_isSeries) return split;
+                if (c.maxWidth < 430) {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      split,
+                      const SizedBox(height: 8),
+                      FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: Row(
                           children: [
                             for (final w in stepper)
                               if (w is FilledButton)
@@ -5070,25 +5487,29 @@ class _DetailPageState extends State<DetailPage> {
                                 w,
                           ],
                         ),
-                      ],
-                    );
-                  }
-                  return Wrap(
-                    spacing: 4,
-                    runSpacing: 8,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [label, const SizedBox(width: 8), ...stepper],
+                      ),
+                    ],
                   );
-                },
+                }
+                // Mesma linha: split + episódios/Salvar ao lado
+                // (reduz um pouco se a coluna for estreita).
+                return FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [split, const SizedBox(width: 12), ...stepper],
+                  ),
+                );
+              },
+            ),
+            if (_isSeries && total > 0) ...[
+              const SizedBox(height: 8),
+              LinearProgressIndicator(
+                value: (watched / total).clamp(0.0, 1.0),
+                minHeight: 4,
+                borderRadius: BorderRadius.circular(appSettings.geoRadius(3)),
               ),
-              if (total > 0) ...[
-                const SizedBox(height: 8),
-                LinearProgressIndicator(
-                  value: (watched / total).clamp(0.0, 1.0),
-                  minHeight: 4,
-                  borderRadius: BorderRadius.circular(appSettings.geoRadius(3)),
-                ),
-              ],
             ],
             if (!_loggedIn) ...[
               const SizedBox(height: 8),
@@ -5653,8 +6074,7 @@ class _DetailPageState extends State<DetailPage> {
                 avatar: const Icon(Icons.person_outline, size: 14),
                 label: Text(c, style: const TextStyle(fontSize: 12)),
                 visualDensity: VisualDensity.compact,
-                onPressed: () =>
-                    _openPerson(c, _refNamed(ex.creatorRefs, c)),
+                onPressed: () => _openPerson(c, _refNamed(ex.creatorRefs, c)),
               ),
           ],
         ),
@@ -5720,9 +6140,9 @@ class _DetailPageState extends State<DetailPage> {
             itemBuilder: (context, i) {
               final c = _extras!.cast[i];
               return InkWell(
-                onTap: () => Navigator.of(context).push(
-                  fadeSlideRoute(builder: (_) => PersonPage(member: c)),
-                ),
+                onTap: () => Navigator.of(
+                  context,
+                ).push(fadeSlideRoute(builder: (_) => PersonPage(member: c))),
                 borderRadius: BorderRadius.circular(appSettings.geoRadius(8)),
                 child: SizedBox(
                   width: MediaQuery.sizeOf(context).width >= 1200 ? 112 : 84,

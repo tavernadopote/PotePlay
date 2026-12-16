@@ -130,11 +130,12 @@ void main() {
       }
       // Minha lista compacta ao lado do pôster, abaixo dos
       // gêneros — não mais faixa inteira embaixo.
-      final lista = tester.getRect(find.text('Minha lista'));
+      final lista = tester.getRect(find.text('Não adicionado'));
       final genero = tester.getRect(find.text('Shounen'));
       expect(lista.left, greaterThan(poster.right - 1));
       expect(lista.top, greaterThan(genero.bottom));
-      expect(find.text('Quero assistir'), findsOneWidget);
+      // Botão dividido: estado à esquerda, seta à direita.
+      expect(find.byIcon(Icons.arrow_drop_down), findsOneWidget);
       expect(find.text('Episódios:'), findsOneWidget);
       await expectLater(
         find.byKey(const ValueKey('shot')),
@@ -151,6 +152,24 @@ void main() {
         find.byKey(const ValueKey('shot')),
         matchesGoldenFile('goldens/detalhe-${w.toInt()}-baixo.png'),
       );
+      // Seta abre as opções de escolha única, com Não adicionado.
+      await tester.drag(
+        find.byType(CustomScrollView).first,
+        const Offset(0, 900),
+      );
+      await tester.pump();
+      await tester.tap(find.byIcon(Icons.arrow_drop_down));
+      await tester.pumpAndSettle();
+      for (final label in [
+        'Não adicionado',
+        'Quero assistir',
+        'Assistindo',
+        'Assistido',
+        'Em pausa',
+        'Abandonado',
+      ]) {
+        expect(find.text(label), findsWidgets, reason: label);
+      }
     });
   }
 }

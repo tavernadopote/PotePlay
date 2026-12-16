@@ -364,6 +364,15 @@ void main() {
         },
       ],
     });
+    // "Não adicionado": remove da lista/histórico sem temporadas.
+    await api.removeFromLibrary(anime);
+    expect(bodies['/sync/history/remove'], {
+      'anime': [
+        {
+          'ids': {'simkl': 42, 'mal': '7'},
+        },
+      ],
+    });
   });
 
   test('TMDB: sinopse pt, elenco e rede; Simkl: network', () {

@@ -16,7 +16,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 0.0.35+35
+version: 0.0.36+36
 
 environment:
   sdk: ^3.14.3
@@ -41,6 +41,19 @@ dependencies:
   media_kit: ^1.2.6
   media_kit_video: ^2.0.1
   media_kit_libs_video: ^1.0.7
+
+# Correção EGL no Linux (media-kit PR #1466, ainda não lançado):
+# desde o Flutter 3.38 não há contexto EGL corrente na thread da
+# plataforma e o media_kit_video caía pra renderização por software
+# ("EGL display or context is invalid / S/W rendering") — vídeo
+# engasgando embutido. O branch do PR obtém o display do GDK e
+# restaura H/W rendering. Remover quando sair release com a correção.
+dependency_overrides:
+  media_kit_video:
+    git:
+      url: https://github.com/freeKC/media-kit.git
+      ref: 5c533691f0f1d75747b5cdad2456cc09de91ec9b
+      path: media_kit_video
 
 dev_dependencies:
   flutter_test:

@@ -1,5 +1,6 @@
-// Verificação visual da Busca com modos TMDB (0.0.35): chips de
-// modo só com chave + busca ampliada; sem chave, busca Simkl normal.
+// Verificação visual do Descobrir+Busca fundidos: campo de busca
+// e filtros na mesma tela; chips de modo TMDB só com chave + busca
+// ampliada; sem chave, busca Simkl normal com os filtros.
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -31,7 +32,7 @@ void main() {
   });
 
   for (final (w, h) in [(1920.0, 800.0), (1280.0, 800.0), (400.0, 800.0)]) {
-    testWidgets('visual busca TMDB ${w.toInt()}', (tester) async {
+    testWidgets('visual descobrir+busca TMDB ${w.toInt()}', (tester) async {
       tmdbKeyNotifier.value = 'chave-de-teste';
       tester.view.physicalSize = Size(w, h);
       tester.view.devicePixelRatio = 1.0;
@@ -41,14 +42,16 @@ void main() {
           theme: appSettings.theme(Brightness.dark),
           home: const RepaintBoundary(
             key: ValueKey('shot'),
-            child: SearchPage(),
+            child: DiscoverPage(),
           ),
         ),
       );
       await tester.pump();
       // Modos TMDB visíveis e dentro da tela.
       for (final label in [
-        'Títulos',
+        'Filmes',
+        'Séries',
+        'Anime',
         'Pessoas',
         'Estúdios',
         'Coleções',
@@ -56,10 +59,14 @@ void main() {
       ]) {
         expect(find.text(label), findsOneWidget, reason: label);
       }
-      expect(find.text('Todos'), findsOneWidget); // tipos do Simkl
+      expect(find.text('Todos'), findsWidgets); // tipo + gênero
+      // Filtros do Descobrir na mesma tela da busca.
+      expect(find.text('Anime'), findsOneWidget);
+      expect(find.byType(TextField), findsOneWidget);
+      expect(find.text('Descobrir'), findsOneWidget);
       await expectLater(
         find.byKey(const ValueKey('shot')),
-        matchesGoldenFile('goldens/busca-tmdb-${w.toInt()}.png'),
+        matchesGoldenFile('goldens/descobrir-busca-tmdb-${w.toInt()}.png'),
       );
     });
   }
@@ -72,14 +79,15 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         theme: appSettings.theme(Brightness.dark),
-        home: const SearchPage(),
+        home: const DiscoverPage(),
       ),
     );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.text('Pessoas'), findsNothing);
-    expect(find.text('Todos'), findsOneWidget);
-    expect(find.textContaining('catálogo do Simkl'), findsOneWidget);
+    expect(find.text('Todos'), findsWidgets);
+    expect(find.byType(TextField), findsOneWidget);
+    expect(find.textContaining('para descobrir'), findsOneWidget);
   });
 
   testWidgets('busca ampliada desligada: sem modos TMDB', (tester) async {
@@ -91,12 +99,12 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         theme: appSettings.theme(Brightness.dark),
-        home: const SearchPage(),
+        home: const DiscoverPage(),
       ),
     );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.text('Pessoas'), findsNothing);
-    expect(find.text('Todos'), findsOneWidget);
+    expect(find.text('Todos'), findsWidgets);
   });
 }
