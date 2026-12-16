@@ -12,6 +12,53 @@ import 'auth.dart';
 const defaultClientId =
     '73af03f31353f43554764d4fd92553114dfcc9f4a604a7a143e547c356ce0e13';
 
+/// Nota de uma fonte (Simkl/IMDb/MAL) com votos.
+class RatingInfo {
+  const RatingInfo({required this.rating, this.votes});
+  final double rating;
+  final int? votes;
+}
+
+/// Trailer/vídeo do YouTube entregue pelo Simkl.
+class TrailerInfo {
+  const TrailerInfo({
+    required this.name,
+    required this.youtubeId,
+    this.type,
+    this.size,
+  });
+  final String name;
+  final String youtubeId;
+  final String? type;
+  final int? size;
+  String get url => 'https://www.youtube.com/watch?v=$youtubeId';
+  String get thumbUrl => 'https://i.ytimg.com/vi/$youtubeId/mqdefault.jpg';
+}
+
+/// Título alternativo (romaji, original, oficial...).
+class AltTitle {
+  const AltTitle({required this.name, this.type});
+  final String name;
+  final String? type;
+}
+
+/// Data de lançamento por região/tipo (filme).
+class ReleaseDateInfo {
+  const ReleaseDateInfo({required this.country, required this.date, this.type});
+  final String country;
+  final DateTime date;
+  final int? type;
+  String get typeLabel => switch (type) {
+    1 => 'Pré-estreia',
+    2 => 'Cinema (limitado)',
+    3 => 'Cinema',
+    4 => 'Digital',
+    5 => 'Mídia física',
+    6 => 'TV',
+    _ => 'Lançamento',
+  };
+}
+
 /// Um item de catálogo (filme, série ou anime) vindo do Simkl.
 class MediaItem {
   const MediaItem({
@@ -45,6 +92,34 @@ class MediaItem {
     this.awayCrest,
     this.homeColor,
     this.awayColor,
+    this.ratings = const {},
+    this.runtime,
+    this.country,
+    this.originalLanguage,
+    this.rank,
+    this.droprate,
+    this.enTitle,
+    this.altTitles = const [],
+    this.trailers = const [],
+    this.firstAired,
+    this.lastAired,
+    this.released,
+    this.airsDay,
+    this.airsTime,
+    this.airsTimezone,
+    this.seasonNameYear,
+    this.yearStartEnd,
+    this.statusAdditional,
+    this.budget,
+    this.revenue,
+    this.releaseDates = const [],
+    this.usersStats = const {},
+    this.recommendations = const [],
+    this.relations = const [],
+    this.similar = const [],
+    this.relationType,
+    this.usersPercent,
+    this.usersCount,
   });
 
   final String title;
@@ -95,6 +170,38 @@ class MediaItem {
   final String? awayCrest;
   final int? homeColor; // ARGB
   final int? awayColor;
+
+  /// Detalhe completo do Simkl (tudo que a API entrega).
+  final Map<String, RatingInfo> ratings;
+  final int? runtime; // minutos (filme: total; série/anime: por episódio)
+  final String? country;
+  final String? originalLanguage;
+  final int? rank;
+  final String? droprate;
+  final String? enTitle;
+  final List<AltTitle> altTitles;
+  final List<TrailerInfo> trailers;
+  final DateTime? firstAired;
+  final DateTime? lastAired;
+  final DateTime? released;
+  final String? airsDay;
+  final String? airsTime;
+  final String? airsTimezone;
+  final String? seasonNameYear;
+  final String? yearStartEnd;
+  final String? statusAdditional;
+  final int? budget;
+  final int? revenue;
+  final List<ReleaseDateInfo> releaseDates;
+  final Map<String, int> usersStats;
+  final List<MediaItem> recommendations;
+  final List<MediaItem> relations;
+  final List<MediaItem> similar;
+
+  /// Quando este item vem dentro de relations/recommendations.
+  final String? relationType;
+  final String? usersPercent;
+  final int? usersCount;
 
   /// Idade mínima aproximada da classificação, quando reconhecível.
   int? get certificationAge {
@@ -166,14 +273,40 @@ class MediaItem {
     final ids = (j['ids'] as Map?)?.cast<String, dynamic>() ?? const {};
     final ratings = (j['ratings'] as Map?)?.cast<String, dynamic>() ?? const {};
     double? rating;
-    for (final key in ['simkl', 'imdb', 'mal']) {
-      final r = (ratings[key] as Map?)?.cast<String, dynamic>();
+    final parsedRatings = <String, RatingInfo>{};
+    for (final e in ratings.entries) {
+      final r = (e.value as Map?)?.cast<String, dynamic>();
       final v = r?['rating'];
       if (v is num) {
-        rating = v.toDouble();
+        parsedRatings[e.key] = RatingInfo(
+          rating: v.toDouble(),
+          votes: (r?['votes'] as num?)?.toInt(),
+        );
+      }
+    }
+    for (final key in ['simkl', 'imdb', 'mal']) {
+      if (parsedRatings.containsKey(key)) {
+        rating = parsedRatings[key]!.rating;
         break;
       }
     }
+    DateTime? dateOf(dynamic v) =>
+        v == null ? null : DateTime.tryParse(v.toString())?.toLocal();
+    final airs = (j['airs'] as Map?)?.cast<String, dynamic>();
+    List<MediaItem> relatedList(dynamic list) => ((list as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) {
+          final m = e.cast<String, dynamic>();
+          final base = MediaItem.fromSimkl(m, fallbackType: fallbackType);
+          return base.withRelation(
+            relationType: m['relation_type']?.toString(),
+            usersPercent: m['users_percent']?.toString(),
+            usersCount: (m['users_count'] as num?)?.toInt(),
+          );
+        })
+        .where((e) => e.title != 'Sem título')
+        .take(24)
+        .toList();
     return MediaItem(
       title: (j['title'] ?? j['en_title'] ?? 'Sem título').toString(),
       simklId:
@@ -209,8 +342,105 @@ class MediaItem {
         if (ids['simkl_id'] == null && j['simkl_id'] != null)
           'simkl_id': j['simkl_id'].toString(),
       },
+      ratings: parsedRatings,
+      runtime: (j['runtime'] as num?)?.toInt(),
+      country: j['country']?.toString(),
+      originalLanguage: (j['original_language'] ?? j['language'])?.toString(),
+      rank: (j['rank'] as num?)?.toInt(),
+      droprate: j['droprate']?.toString(),
+      enTitle: (j['en_title'] ?? j['title_en'])?.toString(),
+      altTitles: ((j['alt_titles'] as List?) ?? const [])
+          .whereType<Map>()
+          .map(
+            (e) => AltTitle(
+              name: '${e['name'] ?? ''}',
+              type: e['type']?.toString(),
+            ),
+          )
+          .where((e) => e.name.isNotEmpty)
+          .toList(),
+      trailers: ((j['trailers'] as List?) ?? const [])
+          .whereType<Map>()
+          .map(
+            (e) => TrailerInfo(
+              name: '${e['name'] ?? 'Trailer'}',
+              youtubeId: '${e['youtube'] ?? ''}',
+              type: e['type']?.toString(),
+              size: (e['size'] as num?)?.toInt(),
+            ),
+          )
+          .where((e) => e.youtubeId.isNotEmpty)
+          .toList(),
+      firstAired: dateOf(j['first_aired']),
+      lastAired: dateOf(j['last_aired']),
+      released: dateOf(j['released'] ?? j['release_date']),
+      airsDay: airs?['day']?.toString(),
+      airsTime: airs?['time']?.toString(),
+      airsTimezone: airs?['timezone']?.toString(),
+      seasonNameYear: j['season_name_year']?.toString(),
+      yearStartEnd: j['year_start_end']?.toString(),
+      statusAdditional: j['status_additional']?.toString(),
+      budget: ((j['budget'] as num?)?.toInt() ?? 0) > 0
+          ? (j['budget'] as num).toInt()
+          : null,
+      revenue: ((j['revenue'] as num?)?.toInt() ?? 0) > 0
+          ? (j['revenue'] as num).toInt()
+          : null,
+      releaseDates: [
+        for (final r
+            in ((j['release_dates'] as List?) ?? const []).whereType<Map>())
+          for (final d
+              in ((r['results'] as List?) ?? const []).whereType<Map>())
+            if (dateOf(d['release_date']) != null)
+              ReleaseDateInfo(
+                country: '${r['iso_3166_1'] ?? ''}',
+                date: dateOf(d['release_date'])!,
+                type: (d['type'] as num?)?.toInt(),
+              ),
+      ],
+      usersStats: {
+        for (final e in ((j['users_stats'] as Map?) ?? const {}).entries)
+          if (e.value is num) '${e.key}': (e.value as num).toInt(),
+      },
+      recommendations: relatedList(j['users_recommendations']),
+      relations: relatedList(j['relations']),
+      similar: relatedList(j['similar']),
     );
   }
+
+  MediaItem withRelation({
+    String? relationType,
+    String? usersPercent,
+    int? usersCount,
+  }) => MediaItem(
+    title: title,
+    simklId: simklId,
+    year: year,
+    endpointType: endpointType,
+    animeType: animeType,
+    posterPath: posterPath,
+    rating: rating,
+    overview: overview,
+    genres: genres,
+    epCount: epCount,
+    status: status,
+    ids: ids,
+    fanartPath: fanartPath,
+    network: network,
+    studios: studios,
+    director: director,
+    certification: certification,
+    ratings: ratings,
+    runtime: runtime,
+    country: country,
+    originalLanguage: originalLanguage,
+    rank: rank,
+    droprate: droprate,
+    enTitle: enTitle,
+    relationType: relationType ?? this.relationType,
+    usersPercent: usersPercent ?? this.usersPercent,
+    usersCount: usersCount ?? this.usersCount,
+  );
 
   MediaItem mergedWith(MediaItem other) => MediaItem(
     title: other.title,
@@ -244,6 +474,38 @@ class MediaItem {
     awayCrest: awayCrest ?? other.awayCrest,
     homeColor: homeColor ?? other.homeColor,
     awayColor: awayColor ?? other.awayColor,
+    ratings: other.ratings.isNotEmpty ? other.ratings : ratings,
+    runtime: other.runtime ?? runtime,
+    country: other.country ?? country,
+    originalLanguage: other.originalLanguage ?? originalLanguage,
+    rank: other.rank ?? rank,
+    droprate: other.droprate ?? droprate,
+    enTitle: other.enTitle ?? enTitle,
+    altTitles: other.altTitles.isNotEmpty ? other.altTitles : altTitles,
+    trailers: other.trailers.isNotEmpty ? other.trailers : trailers,
+    firstAired: other.firstAired ?? firstAired,
+    lastAired: other.lastAired ?? lastAired,
+    released: other.released ?? released,
+    airsDay: other.airsDay ?? airsDay,
+    airsTime: other.airsTime ?? airsTime,
+    airsTimezone: other.airsTimezone ?? airsTimezone,
+    seasonNameYear: other.seasonNameYear ?? seasonNameYear,
+    yearStartEnd: other.yearStartEnd ?? yearStartEnd,
+    statusAdditional: other.statusAdditional ?? statusAdditional,
+    budget: other.budget ?? budget,
+    revenue: other.revenue ?? revenue,
+    releaseDates: other.releaseDates.isNotEmpty
+        ? other.releaseDates
+        : releaseDates,
+    usersStats: other.usersStats.isNotEmpty ? other.usersStats : usersStats,
+    recommendations: other.recommendations.isNotEmpty
+        ? other.recommendations
+        : recommendations,
+    relations: other.relations.isNotEmpty ? other.relations : relations,
+    similar: other.similar.isNotEmpty ? other.similar : similar,
+    relationType: relationType ?? other.relationType,
+    usersPercent: usersPercent ?? other.usersPercent,
+    usersCount: usersCount ?? other.usersCount,
   );
 
   /// Forma enxuta para cache local da Home (sem sinopse pesada).
@@ -1009,6 +1271,39 @@ class SimklApi {
         ],
     };
     return _postSync(watched ? '/sync/history' : '/sync/history/remove', {
+      _syncKey(item): [entry],
+    });
+  }
+
+  /// Marca/desmarca vários episódios de uma vez (caixa de
+  /// "quantos já assisti" do Detalhe). Agrupa por temporada.
+  Future<void> setEpisodesWatched(
+    MediaItem item,
+    List<EpisodeItem> eps,
+    bool watched,
+  ) async {
+    if (eps.isEmpty) return;
+    final entry = <String, dynamic>{'ids': _idsPayload(item)};
+    if (item.endpointType == 'anime') {
+      entry['episodes'] = [
+        for (final e in eps) {'number': e.number},
+      ];
+    } else {
+      final bySeason = <int, List<int>>{};
+      for (final e in eps) {
+        bySeason.putIfAbsent(e.season ?? 1, () => []).add(e.number);
+      }
+      entry['seasons'] = [
+        for (final s in bySeason.entries)
+          {
+            'number': s.key,
+            'episodes': [
+              for (final n in s.value) {'number': n},
+            ],
+          },
+      ];
+    }
+    await _postSync(watched ? '/sync/history' : '/sync/history/remove', {
       _syncKey(item): [entry],
     });
   }

@@ -310,3 +310,29 @@ quando tudo estiver pronto, incluindo APK.**
   Detalhe em 1920/1280/400 (`test/goldens/`) e asserções de
   geometria (margem 24, coluna na margem direita, pôster
   proporcional); prints olhados antes de fechar.
+
+## 0.0.31 (15/12/2026)
+
+- Detalhe usando tudo que o Simkl oferece (app de rastreio):
+  notas separadas com votos (Simkl/IMDb/MAL), rank, taxa de
+  abandono, estatísticas da comunidade (assistindo/querem/
+  assistiram/pausa/abandonaram/total), duração, país, idioma
+  original, classificação etária na tela, título em inglês,
+  títulos alternativos, datas (estreia/último episódio/
+  lançamento/Brasil + todas as regiões), horário de exibição
+  (airs), temporada/anos, orçamento e bilheteria (filme),
+  trailers e vídeos do YouTube, relacionados, recomendados
+  pela comunidade e similares (carrosséis clicáveis).
+- Minha lista vira controle completo de rastreio: chips de
+  estado (Quero assistir/Assistindo/Assistido/Em pausa/
+  Abandonado) + caixa editável de episódios assistidos
+  (-/+, digitar e Salvar, barra de progresso), sincronizando
+  no Simkl (marca os primeiros N, desmarca o resto, ajusta o
+  estado para Assistindo/Assistido conforme o progresso).
+- TMDB embaixo ("Mais do TMDB") só com o que não repete o
+  Simkl: onde assistir no Brasil (streaming/grátis/aluguel/
+  compra com logo), criação, coleção/franquia, palavras-chave
+  e tagline. Sinopse localizada e elenco do TMDB ficam.
+- Verificação visual 1920/1280/400 olhada (topo + rolado);
+  a foto do 400 pegou estouro da linha do contador, corrigido
+  com Wrap antes de fechar.

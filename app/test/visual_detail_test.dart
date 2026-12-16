@@ -18,9 +18,8 @@ Future<void> _loadFont() async {
       ..addFont(Future.value(ByteData.view(Uint8List.fromList(bytes).buffer)));
     await loader.load();
   }
-  final bold = File(
-    '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',
-  ).readAsBytesSync();
+  final bold = File('/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf')
+      .readAsBytesSync();
   final loader = FontLoader('Roboto')
     ..addFont(Future.value(ByteData.view(Uint8List.fromList(bold).buffer)));
   await loader.load();
@@ -44,6 +43,53 @@ void main() {
         'excepcionais, Asta é a única pessoa do mundo desprovida desse dom. '
         'Aos quinze anos, ambos recebem grimórios — livros mágicos que '
         'amplificam os poderes do detentor.',
+    runtime: 24,
+    certification: 'TV-14',
+    country: 'JP',
+    originalLanguage: 'ja',
+    rank: 42,
+    droprate: '1,1%',
+    enTitle: 'Black Clover Season 2',
+    ratings: {
+      'simkl': RatingInfo(rating: 8.8, votes: 1234),
+      'mal': RatingInfo(rating: 8.6, votes: 456000),
+    },
+    usersStats: {
+      'watching': 32918,
+      'plan_to_watch': 5866,
+      'completed': 45186,
+      'hold': 653,
+      'dropped': 570,
+      'total': 85193,
+    },
+    altTitles: [AltTitle(name: 'ブラッククローバー', type: 'original')],
+    trailers: [
+      TrailerInfo(
+        name: 'Trailer oficial',
+        youtubeId: 'abc123',
+        type: 'trailer',
+        size: 1080,
+      ),
+    ],
+    relations: [
+      MediaItem(
+        title: 'Black Clover',
+        year: 2017,
+        endpointType: 'anime',
+        relationType: 'prequel',
+      ),
+    ],
+    recommendations: [
+      MediaItem(
+        title: 'Jujutsu Kaisen',
+        year: 2020,
+        endpointType: 'anime',
+        usersPercent: '24%',
+      ),
+    ],
+    similar: [
+      MediaItem(title: 'Fairy Tail', year: 2009, endpointType: 'anime'),
+    ],
   );
 
   for (final (w, h) in [(1920.0, 1080.0), (1280.0, 800.0), (400.0, 800.0)]) {
@@ -84,6 +130,17 @@ void main() {
       await expectLater(
         find.byKey(const ValueKey('shot')),
         matchesGoldenFile('goldens/detalhe-${w.toInt()}.png'),
+      );
+      // Segunda foto rolada: notas/comunidade/informações.
+      await tester.drag(
+        find.byType(CustomScrollView).first,
+        const Offset(0, -900),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await expectLater(
+        find.byKey(const ValueKey('shot')),
+        matchesGoldenFile('goldens/detalhe-${w.toInt()}-baixo.png'),
       );
     });
   }
