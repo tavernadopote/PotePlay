@@ -390,3 +390,21 @@ quando tudo estiver pronto, incluindo APK.**
 - Tema claro: textos brancos fixos viraram cores do tema
   (filtros do Descobrir, meta dos cards, placeholders);
   branco só sobre imagem/vídeo. Print golden em claro.
+
+## 0.0.34 (16/12/2026)
+
+- Bug grave do Início, causa real achada: nos arquivos do
+  CDN (data.simkl.in), `runtime` vem em texto ("25m",
+  "2h 9m") e o cast pra número lançava exceção no parse,
+  fora do try — derrubava a Home inteira sempre (entrou na
+  0.0.31 com o campo duração; a 0.0.33 tratou rede, não o
+  parse). Correção: parse defensivo de todos os campos
+  (runtime texto→minutos, tipos errados não lançam), item
+  malformado é pulado, arquivo malformado não derruba o
+  outro. Tela de falha mostra o erro real com botão
+  "Copiar erro". Validado no app rodando com rede real:
+  Home carregou banner + carrosséis (20 filmes, 20 séries,
+  20 anime, 20 calendário) e salvou cache; print em
+  `app/home-validacao-0034.png`. Testes novos em
+  `test/home_cdn_test.dart` (formato real do CDN, JSON
+  quebrado, rede caindo com diagnóstico).

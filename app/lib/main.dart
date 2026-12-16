@@ -634,6 +634,9 @@ class _HomePageState extends State<HomePage> {
                   text: snap.hasError
                       ? 'Não deu para carregar o catálogo agora.'
                       : 'Nada por aqui ainda.',
+                  detail: snap.hasError
+                      ? (SimklApi.lastHomeError ?? '${snap.error}')
+                      : null,
                   onRetry: _reload,
                 );
               }
@@ -647,8 +650,9 @@ class _HomePageState extends State<HomePage> {
                       title: const Text(
                         'Não deu para carregar o catálogo do Simkl agora.',
                       ),
-                      subtitle: const Text(
-                        'O resto da tela inicial continua funcionando.',
+                      subtitle: Text(
+                        'O resto da tela inicial continua funcionando.'
+                        '${SimklApi.lastHomeError == null ? '' : '\nDetalhe: ${SimklApi.lastHomeError}'}',
                       ),
                       trailing: FilledButton.tonal(
                         onPressed: _reload,
@@ -731,26 +735,53 @@ class _HomePageState extends State<HomePage> {
 }
 
 class _HomeMessage extends StatelessWidget {
-  const _HomeMessage({required this.icon, required this.text, this.onRetry});
+  const _HomeMessage({
+    required this.icon,
+    required this.text,
+    this.detail,
+    this.onRetry,
+  });
   final IconData icon;
   final String text;
+
+  /// Erro real, visível pra reportar (diagnóstico).
+  final String? detail;
   final VoidCallback? onRetry;
   @override
   Widget build(BuildContext context) => Center(
-    child: Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(icon, size: 40, color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.38)),
-        const SizedBox(height: 12),
-        Text(text, style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.7))),
-        if (onRetry != null) ...[
+    child: Padding(
+      padding: const EdgeInsets.all(24),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 40, color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.38)),
           const SizedBox(height: 12),
-          FilledButton.tonal(
-            onPressed: onRetry,
-            child: const Text('Tentar de novo'),
-          ),
+          Text(text, style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.7))),
+          if (detail != null && detail!.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            SelectableText(
+              'Detalhe do erro: $detail',
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.55),
+              ),
+            ),
+            TextButton.icon(
+              onPressed: () =>
+                  Clipboard.setData(ClipboardData(text: detail!)),
+              icon: const Icon(Icons.copy, size: 16),
+              label: const Text('Copiar erro'),
+            ),
+          ],
+          if (onRetry != null) ...[
+            const SizedBox(height: 12),
+            FilledButton.tonal(
+              onPressed: onRetry,
+              child: const Text('Tentar de novo'),
+            ),
+          ],
         ],
-      ],
+      ),
     ),
   );
 }

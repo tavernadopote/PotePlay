@@ -2,7 +2,7 @@
 
 Documento enxuto para qualquer IA/pessoa pegar o projeto sem reler tudo.
 Atualizar a cada mudança estrutural. Última atualização: 15/12/2026,
-versão **0.0.33** (`app/pubspec.yaml`).
+versão **0.0.34** (`app/pubspec.yaml`).
 
 ## O que é
 

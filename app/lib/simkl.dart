@@ -12,6 +12,23 @@ import 'auth.dart';
 const defaultClientId =
     '73af03f31353f43554764d4fd92553114dfcc9f4a604a7a143e547c356ce0e13';
 
+/// Parse defensivo: o CDN manda tipos diferentes da API
+/// (ex.: runtime "25m"/"2h 9m" em texto — cast pra num
+/// lançava e derrubava a Home inteira, bug 0.0.31-0.0.33).
+Map<String, dynamic> asMap(dynamic v) =>
+    v is Map ? v.cast<String, dynamic>() : const {};
+List<dynamic> asList(dynamic v) => v is List ? v : const [];
+int? asInt(dynamic v) => v is num ? v.toInt() : int.tryParse('$v');
+int? runtimeOf(dynamic v) {
+  if (v is num) return v.toInt();
+  if (v is! String) return null;
+  final h = RegExp(r'(\d+)\s*h').firstMatch(v);
+  final m = RegExp(r'(\d+)\s*m').firstMatch(v);
+  if (h == null && m == null) return int.tryParse(v.trim());
+  return (int.tryParse(h?.group(1) ?? '0') ?? 0) * 60 +
+      (int.tryParse(m?.group(1) ?? '0') ?? 0);
+}
+
 /// Nota de uma fonte (Simkl/IMDb/MAL) com votos.
 class RatingInfo {
   const RatingInfo({required this.rating, this.votes});
@@ -270,17 +287,17 @@ class MediaItem {
           : 'https://wsrv.nl/?url=simkl.in/posters/${posterPath}_m.webp&w=240&q=80');
 
   factory MediaItem.fromSimkl(Map<String, dynamic> j, {String? fallbackType}) {
-    final ids = (j['ids'] as Map?)?.cast<String, dynamic>() ?? const {};
-    final ratings = (j['ratings'] as Map?)?.cast<String, dynamic>() ?? const {};
+    final ids = asMap(j['ids']);
+    final ratings = asMap(j['ratings']);
     double? rating;
     final parsedRatings = <String, RatingInfo>{};
     for (final e in ratings.entries) {
-      final r = (e.value as Map?)?.cast<String, dynamic>();
-      final v = r?['rating'];
+      final r = asMap(e.value);
+      final v = r['rating'];
       if (v is num) {
         parsedRatings[e.key] = RatingInfo(
           rating: v.toDouble(),
-          votes: (r?['votes'] as num?)?.toInt(),
+          votes: asInt(r['votes']),
         );
       }
     }
@@ -292,8 +309,8 @@ class MediaItem {
     }
     DateTime? dateOf(dynamic v) =>
         v == null ? null : DateTime.tryParse(v.toString())?.toLocal();
-    final airs = (j['airs'] as Map?)?.cast<String, dynamic>();
-    List<MediaItem> relatedList(dynamic list) => ((list as List?) ?? const [])
+    final airs = asMap(j['airs']);
+    List<MediaItem> relatedList(dynamic list) => asList(list)
         .whereType<Map>()
         .map((e) {
           final m = e.cast<String, dynamic>();
@@ -301,7 +318,7 @@ class MediaItem {
           return base.withRelation(
             relationType: m['relation_type']?.toString(),
             usersPercent: m['users_percent']?.toString(),
-            usersCount: (m['users_count'] as num?)?.toInt(),
+            usersCount: asInt(m['users_count']),
           );
         })
         .where((e) => e.title != 'Sem título')
@@ -310,17 +327,16 @@ class MediaItem {
     return MediaItem(
       title: (j['title'] ?? j['en_title'] ?? 'Sem título').toString(),
       simklId:
-          ((ids['simkl_id'] ?? ids['simkl']) as num?)?.toInt() ??
-          (j['simkl_id'] as num?)?.toInt(),
+          asInt(ids['simkl_id'] ?? ids['simkl']) ?? asInt(j['simkl_id']),
       year:
-          (j['year'] as num?)?.toInt() ??
+          asInt(j['year']) ??
           DateTime.tryParse(j['release_date']?.toString() ?? '')?.year,
       endpointType: (j['endpoint_type'] ?? fallbackType ?? 'movies').toString(),
       animeType: (j['anime_type'] ?? j['type'])?.toString(),
       posterPath: j['poster']?.toString(),
       fanartPath: j['fanart']?.toString(),
       network: j['network']?.toString(),
-      studios: ((j['studios'] as List?) ?? const [])
+      studios: asList(j['studios'])
           .map((e) => e is Map ? '${e['name'] ?? ''}' : '$e')
           .where((n) => n.isNotEmpty)
           .toList(),
@@ -328,12 +344,11 @@ class MediaItem {
       certification: (j['certification'] ?? j['age_rating'])?.toString(),
       rating: rating,
       overview: j['overview']?.toString(),
-      genres: ((j['genres'] as List?) ?? const [])
+      genres: asList(j['genres'])
           .map((e) => e.toString())
           .toList(),
       epCount:
-          (j['ep_count'] as num?)?.toInt() ??
-          (j['total_episodes'] as num?)?.toInt(),
+          asInt(j['ep_count']) ?? asInt(j['total_episodes']),
       status: j['status']?.toString(),
       ids: {
         for (final e in ids.entries)
@@ -343,13 +358,13 @@ class MediaItem {
           'simkl_id': j['simkl_id'].toString(),
       },
       ratings: parsedRatings,
-      runtime: (j['runtime'] as num?)?.toInt(),
+      runtime: runtimeOf(j['runtime']),
       country: j['country']?.toString(),
       originalLanguage: (j['original_language'] ?? j['language'])?.toString(),
-      rank: (j['rank'] as num?)?.toInt(),
-      droprate: j['droprate']?.toString(),
+      rank: asInt(j['rank']),
+      droprate: (j['droprate'] ?? j['drop_rate'])?.toString(),
       enTitle: (j['en_title'] ?? j['title_en'])?.toString(),
-      altTitles: ((j['alt_titles'] as List?) ?? const [])
+      altTitles: asList(j['alt_titles'])
           .whereType<Map>()
           .map(
             (e) => AltTitle(
@@ -359,14 +374,14 @@ class MediaItem {
           )
           .where((e) => e.name.isNotEmpty)
           .toList(),
-      trailers: ((j['trailers'] as List?) ?? const [])
+      trailers: asList(j['trailers'])
           .whereType<Map>()
           .map(
             (e) => TrailerInfo(
               name: '${e['name'] ?? 'Trailer'}',
               youtubeId: '${e['youtube'] ?? ''}',
               type: e['type']?.toString(),
-              size: (e['size'] as num?)?.toInt(),
+              size: asInt(e['size']),
             ),
           )
           .where((e) => e.youtubeId.isNotEmpty)
@@ -374,33 +389,29 @@ class MediaItem {
       firstAired: dateOf(j['first_aired']),
       lastAired: dateOf(j['last_aired']),
       released: dateOf(j['released'] ?? j['release_date']),
-      airsDay: airs?['day']?.toString(),
-      airsTime: airs?['time']?.toString(),
-      airsTimezone: airs?['timezone']?.toString(),
+      airsDay: airs['day']?.toString(),
+      airsTime: airs['time']?.toString(),
+      airsTimezone: airs['timezone']?.toString(),
       seasonNameYear: j['season_name_year']?.toString(),
       yearStartEnd: j['year_start_end']?.toString(),
       statusAdditional: j['status_additional']?.toString(),
-      budget: ((j['budget'] as num?)?.toInt() ?? 0) > 0
-          ? (j['budget'] as num).toInt()
-          : null,
-      revenue: ((j['revenue'] as num?)?.toInt() ?? 0) > 0
-          ? (j['revenue'] as num).toInt()
-          : null,
+      budget: (asInt(j['budget']) ?? 0) > 0 ? asInt(j['budget']) : null,
+      revenue: (asInt(j['revenue']) ?? 0) > 0 ? asInt(j['revenue']) : null,
       releaseDates: [
         for (final r
-            in ((j['release_dates'] as List?) ?? const []).whereType<Map>())
+            in asList(j['release_dates']).whereType<Map>())
           for (final d
-              in ((r['results'] as List?) ?? const []).whereType<Map>())
+              in asList(r['results']).whereType<Map>())
             if (dateOf(d['release_date']) != null)
               ReleaseDateInfo(
                 country: '${r['iso_3166_1'] ?? ''}',
                 date: dateOf(d['release_date'])!,
-                type: (d['type'] as num?)?.toInt(),
+                type: asInt(d['type']),
               ),
       ],
       usersStats: {
-        for (final e in ((j['users_stats'] as Map?) ?? const {}).entries)
-          if (e.value is num) '${e.key}': (e.value as num).toInt(),
+        for (final e in asMap(j['users_stats']).entries)
+          if (e.value is num) e.key: (e.value as num).toInt(),
       },
       recommendations: relatedList(j['users_recommendations']),
       relations: relatedList(j['relations']),
@@ -534,7 +545,7 @@ class MediaItem {
     animeType: j['animeType']?.toString(),
     posterPath: j['posterPath']?.toString(),
     rating: (j['rating'] as num?)?.toDouble(),
-    genres: ((j['genres'] as List?) ?? const []).map((e) => '$e').toList(),
+    genres: asList(j['genres']).map((e) => '$e').toList(),
     epCount: (j['epCount'] as num?)?.toInt(),
     status: j['status']?.toString(),
     ids: ((j['ids'] as Map?) ?? const {}).map((k, v) => MapEntry('$k', '$v')),
@@ -590,7 +601,7 @@ class EpisodeItem {
       season: (j['season'] as num?)?.toInt(),
       title: j['title']?.toString(),
       description: j['description']?.toString(),
-      runtime: (j['runtime'] as num?)?.toInt(),
+      runtime: runtimeOf(j['runtime']),
       date: DateTime.tryParse(j['date']?.toString() ?? '')?.toLocal(),
       imgPath: j['img']?.toString(),
       isSpecial: j['type']?.toString() == 'special',
@@ -838,6 +849,9 @@ class SimklApi {
 
   // --- Home: arquivos públicos data.simkl.in (sem token, mesmo no V2) ---
 
+  /// Último erro real da Home (diagnóstico visível na tela).
+  static String? lastHomeError;
+
   static HomeData? _homeMemory;
   static DateTime? _homeMemoryAt;
 
@@ -854,22 +868,28 @@ class SimklApi {
         .get(_cdn(path), headers: {'User-Agent': appUserAgent})
         .timeout(const Duration(seconds: 20));
     if (res.statusCode != 200 && res.statusCode != 201) {
-      throw SimklException('Simkl respondeu ${res.statusCode}.');
+      throw SimklException(
+        'CDN do Simkl respondeu ${res.statusCode} em $path.',
+      );
     }
     return jsonDecode(utf8.decode(res.bodyBytes));
   }
 
-  static List<MediaItem> _parseList(dynamic list, String type, int take) =>
-      (list is List ? list : const [])
-          .whereType<Map>()
-          .take(take)
-          .map(
-            (e) => MediaItem.fromSimkl(
-              e.cast<String, dynamic>(),
-              fallbackType: type,
-            ),
-          )
-          .toList();
+  static List<MediaItem> _parseList(dynamic list, String type, int take) {
+    final out = <MediaItem>[];
+    for (final e in (list is List ? list : const []).whereType<Map>()) {
+      if (out.length >= take) break;
+      try {
+        out.add(
+          MediaItem.fromSimkl(e.cast<String, dynamic>(), fallbackType: type),
+        );
+      } catch (e) {
+        // Item malformado é pulado; nunca derruba a Home.
+        lastHomeError ??= 'item ignorado: $e';
+      }
+    }
+    return out;
+  }
 
   /// Em alta de hoje (filmes/séries/anime num arquivo só) + calendário
   /// de anime dos próximos 7 dias. Cache enxuto de 6 h (os arquivos do
@@ -918,12 +938,24 @@ class SimklApi {
     final trend = trendRaw is Map
         ? trendRaw.cast<String, dynamic>()
         : const <String, dynamic>{};
+    List<MediaItem> safeParse(List<MediaItem> Function() f) {
+      try {
+        return f();
+      } catch (e) {
+        firstError ??= e;
+        return const [];
+      }
+    }
+
     final data = HomeData(
-      trendingMovies: _parseList(trend['movies'], 'movies', 20),
-      trendingTv: _parseList(trend['tv'], 'tv', 20),
-      trendingAnime: _parseList(trend['anime'], 'anime', 20),
-      calendarAnime: _parseCalendar(calendarRaw, 'anime', now),
+      trendingMovies: safeParse(() => _parseList(trend['movies'], 'movies', 20)),
+      trendingTv: safeParse(() => _parseList(trend['tv'], 'tv', 20)),
+      trendingAnime: safeParse(() => _parseList(trend['anime'], 'anime', 20)),
+      calendarAnime: safeParse(
+        () => _parseCalendar(calendarRaw, 'anime', now),
+      ),
     );
+    if (data.isEmpty) lastHomeError ??= firstError?.toString();
     if (data.isEmpty) {
       final stale = await _homeFromCache(now, ignoreAge: true);
       if (stale != null && !stale.isEmpty) return stale;
@@ -1005,9 +1037,11 @@ class SimklApi {
     Duration window = const Duration(days: 7),
   }) {
     if (data is! Map) return const [];
-    final meta = (data['metadata'] as Map?) ?? const {};
+    final meta = data['metadata'] is Map
+        ? data['metadata'] as Map
+        : const {};
     final entries =
-        ((data['calendar'] as List?) ?? const [])
+        (data['calendar'] is List ? data['calendar'] as List : const [])
             .whereType<Map>()
             .map((e) => e.cast<String, dynamic>())
             .toList()
@@ -1025,13 +1059,17 @@ class SimklApi {
       if (dedupe && !seen.add(id)) continue;
       final m = meta[id];
       if (m is! Map) continue;
-      final ep = (e['episode'] as Map?)?.cast<String, dynamic>();
+      final ep = e['episode'] is Map
+          ? (e['episode'] as Map).cast<String, dynamic>()
+          : null;
       final epNum = ep?['episode'];
       final season = ep?['season'];
-      final base = MediaItem.fromSimkl(
-        m.cast<String, dynamic>(),
-        fallbackType: type,
-      );
+      MediaItem base;
+      try {
+        base = MediaItem.fromSimkl(m.cast<String, dynamic>(), fallbackType: type);
+      } catch (_) {
+        continue;
+      }
       out.add(
         MediaItem(
           title: base.title,
