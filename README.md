@@ -9,11 +9,28 @@ o próprio usuário instala (protocolo de addon do Stremio); canais ao vivo
 com EPG; perfis de família; rodando em celular, tablet, TV e computador,
 leve o bastante para televisões fracas e aparelhos antigos.
 
+## Como este app está sendo criado
+
+O PotePlay está sendo criado com o **Muse** (o Graven): o Leandro desenha,
+decide e testa cada tela; o Muse escreve o código, valida no aplicativo
+rodando e só fecha cada versão com a correção comprovada. É um projeto
+feito em conversa — mockups aprovados, correções uma a uma, prints de
+verificação visual antes de cada entrega.
+
 ## Estado
 
-Em desenho e prototipação. O documento vivo do projeto está em
-[`docs/roadmap.md`](docs/roadmap.md) e as telas validadas estão indexadas em
-[`docs/mockups-indice.md`](docs/mockups-indice.md).
+Beta `0.0.xxx` em desenvolvimento ativo. Hoje roda como AppImage no Linux
+(PC); o APK para celular e TV (incluindo aparelhos fracos armeabi-v7a) é a
+próxima fase. O documento vivo do projeto está em
+[`docs/roadmap.md`](docs/roadmap.md), o passo a passo em
+[`docs/passos.md`](docs/passos.md) e o mapa do projeto em
+[`MAPA.md`](MAPA.md).
+
+Já funciona: catálogo/busca/descoberta pelo Simkl, rastreamento completo
+(estados e episódios assistidos), extensões no protocolo do Stremio com
+loja via catálogo instalado, canais ao vivo das listas do usuário
+(M3U/Xtream/Stalker) com EPG, perfis de família, temas Material 3 com
+geometria configurável e player interno libmpv.
 
 ## Princípios
 
@@ -25,8 +42,8 @@ Em desenho e prototipação. O documento vivo do projeto está em
   loja própria; repositórios são instaláveis.
 - **Perfis de família**: uma conta do app, vários perfis, um Simkl por
   perfil.
-- **Dois estilos de interface**: vidro (blur, pegada macOS/iOS) e Material
-  (Material 3 / Material You). O player é fixo nos dois.
+- **Nenhuma configuração decorativa**: o que aparece nas configurações
+  funciona de verdade.
 
 ## Licença
 
