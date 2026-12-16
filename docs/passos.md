@@ -295,3 +295,18 @@ quando tudo estiver pronto, incluindo APK.**
   logo depois do conteúdo principal, sem o buraco no meio
   que a 0.0.28 criava em janela larga (coluna colada na
   borda direita, sinopse com largura de leitura à esquerda).
+
+## 0.0.30 (15/12/2026)
+
+- Detalhe PC em proporção cheia: fora o teto de 1320px (sobrava
+  vazio dos lados). Conteúdo + coluna ocupam a largura toda com
+  margem de 24; coluna de episódios proporcional (28% da janela,
+  400–540px, miniatura 128), pôster proporcional (152/184/208
+  conforme a largura), título headlineSmall, meta/chips maiores,
+  sinopse bodyLarge em largura total do conteúdo, elenco maior
+  (112) em janela >= 1200.
+- Verificação visual obrigatória (skill professional_app_ui):
+  novo `test/visual_detail_test.dart` com prints golden do
+  Detalhe em 1920/1280/400 (`test/goldens/`) e asserções de
+  geometria (margem 24, coluna na margem direita, pôster
+  proporcional); prints olhados antes de fechar.

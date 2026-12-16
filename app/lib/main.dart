@@ -3779,7 +3779,12 @@ class _DetailPageState extends State<DetailPage> {
       slivers: [
         SliverToBoxAdapter(
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+            padding: EdgeInsets.fromLTRB(
+              wide ? 24 : 16,
+              wide ? 24 : 16,
+              wide ? 24 : 16,
+              0,
+            ),
             child: _posterTitle(context, wide),
           ),
         ),
@@ -3802,23 +3807,21 @@ class _DetailPageState extends State<DetailPage> {
         ),
         title: Text(_item.title, maxLines: 1, overflow: TextOverflow.ellipsis),
       ),
-      // Conjunto centralizado com largura máxima: a coluna
-      // fica logo depois do conteúdo (sinopse tem largura
-      // de leitura), sem buraco no meio em janela larga —
-      // era pra usar o espaço que já tinha, não criar um
-      // novo (Leandro, 15/12/2026).
+      // Proporção cheia (Leandro, 15/12/2026): conteúdo +
+      // coluna ocupam a largura toda com margem de 24 —
+      // sem vazio dos lados (teto de 1320 da 0.0.29) e sem
+      // buraco no meio (0.0.28). Coluna proporcional:
+      // 28% da janela, entre 400 e 540.
       body: pcEpisodes
           ? Padding(
-              padding: EdgeInsets.symmetric(
-                horizontal: width > 1320 ? (width - 1320) / 2 : 0,
-              ),
+              padding: const EdgeInsets.only(right: 24),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Expanded(child: mainScroll),
                   const VerticalDivider(width: 1),
                   SizedBox(
-                    width: 380,
+                    width: (width * 0.28).clamp(400.0, 540.0),
                     child: DetailEpisodeColumn(
                       episodes: _episodes,
                       loading: _loadingEps,
@@ -3842,7 +3845,14 @@ class _DetailPageState extends State<DetailPage> {
   /// pôster, aproveitando o espaço vazio (sem outdoor).
   Widget _posterTitle(BuildContext context, bool wide) {
     final url = _item.posterUrl;
-    final posterW = wide ? 132.0 : 96.0;
+    final w = MediaQuery.sizeOf(context).width;
+    final posterW = !wide
+        ? 96.0
+        : w >= 1600
+        ? 208.0
+        : w >= 1200
+        ? 184.0
+        : 152.0;
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -3865,12 +3875,17 @@ class _DetailPageState extends State<DetailPage> {
                   ),
           ),
         ),
-        const SizedBox(width: 16),
+        SizedBox(width: wide ? 24 : 16),
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(_item.title, style: Theme.of(context).textTheme.titleLarge),
+              Text(
+                _item.title,
+                style: wide
+                    ? Theme.of(context).textTheme.headlineSmall
+                    : Theme.of(context).textTheme.titleLarge,
+              ),
               const SizedBox(height: 6),
               Text(
                 [
@@ -3886,7 +3901,7 @@ class _DetailPageState extends State<DetailPage> {
                 ].join(' · '),
                 style: TextStyle(
                   color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  fontSize: 12,
+                  fontSize: wide ? 14 : 12,
                 ),
               ),
               ..._detailChips(context),
@@ -3907,21 +3922,21 @@ class _DetailPageState extends State<DetailPage> {
       })
         ActionChip(
           avatar: const Icon(Icons.tv, size: 14),
-          label: Text(n, style: const TextStyle(fontSize: 12)),
+          label: Text(n, style: TextStyle(fontSize: MediaQuery.sizeOf(context).width >= 900 ? 13 : 12)),
           visualDensity: VisualDensity.compact,
           onPressed: () => _searchFor(n),
         ),
       for (final st in _item.studios)
         ActionChip(
           avatar: const Icon(Icons.business_outlined, size: 14),
-          label: Text(st, style: const TextStyle(fontSize: 12)),
+          label: Text(st, style: TextStyle(fontSize: MediaQuery.sizeOf(context).width >= 900 ? 13 : 12)),
           visualDensity: VisualDensity.compact,
           onPressed: () => _searchFor(st),
         ),
       if (_item.director != null)
         ActionChip(
           avatar: const Icon(Icons.movie_outlined, size: 14),
-          label: Text(_item.director!, style: const TextStyle(fontSize: 12)),
+          label: Text(_item.director!, style: TextStyle(fontSize: MediaQuery.sizeOf(context).width >= 900 ? 13 : 12)),
           visualDensity: VisualDensity.compact,
           onPressed: () => _searchFor(_item.director!),
         ),
@@ -3937,7 +3952,7 @@ class _DetailPageState extends State<DetailPage> {
           chips: [
             for (final g in _item.genres)
               ActionChip(
-                label: Text(g, style: const TextStyle(fontSize: 12)),
+                label: Text(g, style: TextStyle(fontSize: MediaQuery.sizeOf(context).width >= 900 ? 13 : 12)),
                 visualDensity: VisualDensity.compact,
                 onPressed: () => Navigator.of(context).push(
                   fadeSlideRoute(builder: (_) => SearchPage(initialQuery: g)),
@@ -3951,7 +3966,7 @@ class _DetailPageState extends State<DetailPage> {
 
   Widget _header(BuildContext context, bool wide) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+      padding: EdgeInsets.fromLTRB(wide ? 24 : 16, 12, wide ? 24 : 16, 0),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -4029,13 +4044,13 @@ class _DetailPageState extends State<DetailPage> {
           ),
           const SizedBox(height: 16),
           if (_loading) const LinearProgressIndicator(minHeight: 2),
-          ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 860),
-            child: Text(
-              _extras?.overview ??
-                  _item.overview ??
-                  'Sem sinopse por aqui ainda.',
-            ),
+          Text(
+            _extras?.overview ??
+                _item.overview ??
+                'Sem sinopse por aqui ainda.',
+            style: wide
+                ? Theme.of(context).textTheme.bodyLarge
+                : Theme.of(context).textTheme.bodyMedium,
           ),
           if (_extras != null && _extras!.cast.isNotEmpty) ...[
             const SizedBox(height: 20),
@@ -4057,7 +4072,7 @@ class _DetailPageState extends State<DetailPage> {
         ),
         const SizedBox(height: 10),
         ArrowCarousel(
-          height: 148,
+          height: MediaQuery.sizeOf(context).width >= 1200 ? 196 : 148,
           child: (controller) => ListView.separated(
             controller: controller,
             scrollDirection: Axis.horizontal,
@@ -4069,15 +4084,15 @@ class _DetailPageState extends State<DetailPage> {
                 onTap: () => _searchFor(c.name),
                 borderRadius: BorderRadius.circular(8),
                 child: SizedBox(
-                  width: 84,
+                  width: MediaQuery.sizeOf(context).width >= 1200 ? 112 : 84,
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       ClipRRect(
                         borderRadius: BorderRadius.circular(8),
                         child: Container(
-                          width: 84,
-                          height: 84,
+                          width: MediaQuery.sizeOf(context).width >= 1200 ? 112 : 84,
+                          height: MediaQuery.sizeOf(context).width >= 1200 ? 112 : 84,
                           color: const Color(0xFF161616),
                           child: c.photoUrl == null
                               ? const Center(
@@ -4584,8 +4599,8 @@ class _DetailEpisodeColumnState extends State<DetailEpisodeColumn> {
                   ClipRRect(
                     borderRadius: BorderRadius.circular(8),
                     child: Container(
-                      width: 104,
-                      height: 104 * 9 / 16,
+                      width: 128,
+                      height: 128 * 9 / 16,
                       color: const Color(0xFF161616),
                       child: ep.imgUrl == null
                           ? Center(
@@ -4613,7 +4628,7 @@ class _DetailEpisodeColumnState extends State<DetailEpisodeColumn> {
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            fontSize: 13,
+                            fontSize: 14,
                             fontWeight: FontWeight.w600,
                             color: watched ? Colors.white54 : null,
                           ),
