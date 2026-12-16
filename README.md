@@ -1,5 +1,7 @@
 # PotePlay
 
+![PotePlay](assets/logo.png)
+
 Catálogo de filmes, séries e anime com o **Simkl no centro**, da
 [Taverna do Pote](https://github.com/tavernadopote).
 

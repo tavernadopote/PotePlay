@@ -6,8 +6,9 @@ import 'package:http/http.dart' as http;
 
 /// Um ator do elenco (TMDB credits).
 class CastMember {
-  const CastMember({required this.name, this.character, this.profilePath});
+  const CastMember({required this.name, this.id, this.character, this.profilePath});
   final String name;
+  final int? id; // id da pessoa no TMDB (filmografia)
   final String? character;
   final String? profilePath;
 
@@ -18,9 +19,43 @@ class CastMember {
 
   factory CastMember.fromTmdb(Map<String, dynamic> j) => CastMember(
     name: j['name']?.toString() ?? '',
+    id: j['id'] is num ? (j['id'] as num).toInt() : int.tryParse('${j['id']}'),
     character: j['character']?.toString(),
     profilePath: j['profile_path']?.toString(),
   );
+}
+
+/// Referência nomeada do TMDB (pessoa, empresa/estúdio, emissora,
+/// coleção ou palavra-chave) — o id abre a lista certa de títulos.
+class TmdbRef {
+  const TmdbRef({required this.id, required this.name, this.subtitle, this.imagePath});
+  final int id;
+  final String name;
+  final String? subtitle;
+  final String? imagePath;
+  String? get imageUrl => imagePath == null
+      ? null
+      : 'https://image.tmdb.org/t/p/w185$imagePath';
+  static TmdbRef? fromTmdb(Map<String, dynamic> j, {String? subtitle}) {
+    final id = j['id'] is num ? (j['id'] as num).toInt() : int.tryParse('${j['id']}');
+    final name = (j['name'] ?? j['title'] ?? '').toString().trim();
+    if (id == null || name.isEmpty) return null;
+    return TmdbRef(
+      id: id,
+      name: name,
+      subtitle: subtitle ??
+          (j['known_for_department'] ?? j['origin_country'])?.toString(),
+      imagePath: (j['profile_path'] ?? j['logo_path'] ?? j['poster_path'])
+          ?.toString(),
+    );
+  }
+}
+
+/// Resultado paginado de busca TMDB.
+class TmdbSearchResult {
+  const TmdbSearchResult({this.refs = const [], this.totalPages = 1});
+  final List<TmdbRef> refs;
+  final int totalPages;
 }
 
 /// Onde assistir (TMDB watch/providers, dados JustWatch).
@@ -58,6 +93,13 @@ class TmdbExtras {
     this.collection,
     this.keywords = const [],
     this.tagline,
+    this.localizedTitle,
+    this.networkRefs = const [],
+    this.companyRefs = const [],
+    this.creatorRefs = const [],
+    this.directorRefs = const [],
+    this.collectionRef,
+    this.keywordRefs = const [],
   });
   final String? overview;
   final List<CastMember> cast;
@@ -70,6 +112,16 @@ class TmdbExtras {
   final String? collection;
   final List<String> keywords;
   final String? tagline;
+
+  /// Título no idioma pedido (pt-BR) e referências com id, para os
+  /// cliques do Detalhe abrirem a lista certa em vez de busca vazia.
+  final String? localizedTitle;
+  final List<TmdbRef> networkRefs;
+  final List<TmdbRef> companyRefs;
+  final List<TmdbRef> creatorRefs;
+  final List<TmdbRef> directorRefs;
+  final TmdbRef? collectionRef;
+  final List<TmdbRef> keywordRefs;
 
   bool get hasBottomExtras =>
       providersBr.isNotEmpty ||
@@ -132,6 +184,152 @@ class TmdbApi {
     return data is Map ? data.cast<String, dynamic>() : null;
   }
 
+  Future<Map<String, dynamic>?> _getJson(
+    String path, {
+    Map<String, String> params = const {},
+    String language = 'pt-BR',
+  }) async {
+    final isBearer = apiKey.startsWith('eyJ');
+    final uri = Uri.parse('https://api.themoviedb.org/3/$path').replace(
+      queryParameters: {
+        'language': language,
+        ...params,
+        if (!isBearer) 'api_key': apiKey,
+      },
+    );
+    final res = await _client.get(uri, headers: {
+      'User-Agent': appUserAgent,
+      if (isBearer) 'Authorization': 'Bearer $apiKey',
+    }).timeout(const Duration(seconds: 15));
+    if (res.statusCode != 200) return null;
+    final data = jsonDecode(utf8.decode(res.bodyBytes));
+    return data is Map ? data.cast<String, dynamic>() : null;
+  }
+
+  /// Busca ampliada: people | companies | collections | keywords.
+  Future<TmdbSearchResult> searchRefs(
+    String kind,
+    String query, {
+    int page = 1,
+    String language = 'pt-BR',
+  }) async {
+    final endpoint = switch (kind) {
+      'people' => 'search/person',
+      'companies' => 'search/company',
+      'collections' => 'search/collection',
+      'keywords' => 'search/keyword',
+      _ => null,
+    };
+    if (endpoint == null) return const TmdbSearchResult();
+    final data = await _getJson(endpoint,
+        params: {'query': query, 'page': '$page'}, language: language);
+    if (data == null) return const TmdbSearchResult();
+    return parseSearchRefs(data);
+  }
+
+  static TmdbSearchResult parseSearchRefs(Map<String, dynamic> j) {
+    final refs = <TmdbRef>[];
+    for (final e in ((j['results'] as List?) ?? const []).whereType<Map>()) {
+      final ref = TmdbRef.fromTmdb(e.cast<String, dynamic>());
+      if (ref != null) refs.add(ref);
+    }
+    final total = j['total_pages'];
+    return TmdbSearchResult(
+      refs: refs,
+      totalPages: total is num ? total.toInt() : 1,
+    );
+  }
+
+  /// Títulos de uma referência: pessoa (filmografia), empresa,
+  /// coleção, palavra-chave ou emissora.
+  Future<List<PersonCredit>> titlesForRef(
+    String kind,
+    int id, {
+    String language = 'pt-BR',
+  }) async {
+    switch (kind) {
+      case 'people':
+        return personCredits(id, language: language);
+      case 'collections':
+        final data = await _getJson('collection/$id', language: language);
+        if (data == null) return const [];
+        return parseTitleList(data['parts'], mediaType: 'movie');
+      case 'companies':
+      case 'keywords':
+      case 'networks':
+        final param = switch (kind) {
+          'companies' => 'with_companies',
+          'keywords' => 'with_keywords',
+          _ => 'with_networks',
+        };
+        final kinds = kind == 'networks' ? const ['tv'] : const ['movie', 'tv'];
+        final seen = <String>{};
+        final out = <PersonCredit>[];
+        for (final k in kinds) {
+          final data = await _getJson('discover/$k',
+              params: {param: '$id', 'sort_by': 'popularity.desc'},
+              language: language);
+          for (final t in parseTitleList(data?['results'], mediaType: k)) {
+            if (seen.add('${t.mediaType}:${t.tmdbId}')) out.add(t);
+          }
+        }
+        out.sort((a, b) => (b.year ?? 0).compareTo(a.year ?? 0));
+        return out;
+      default:
+        return const [];
+    }
+  }
+
+  static List<PersonCredit> parseTitleList(dynamic list,
+      {required String mediaType}) {
+    final out = <PersonCredit>[];
+    for (final e in ((list as List?) ?? const []).whereType<Map>()) {
+      final m = Map<String, dynamic>.from(e.cast<String, dynamic>());
+      m['media_type'] ??= mediaType;
+      final t = PersonCredit.fromTmdb(m);
+      if (t != null) out.add(t);
+    }
+    return out;
+  }
+
+  /// Filmografia da pessoa (combined_credits: filmes + séries,
+  /// atuação e equipe), mais recentes primeiro.
+  Future<List<PersonCredit>> personCredits(int personId,
+      {String language = 'pt-BR'}) async {
+    final isBearer = apiKey.startsWith('eyJ');
+    final uri = Uri.parse(
+            'https://api.themoviedb.org/3/person/$personId/combined_credits')
+        .replace(queryParameters: {
+      'language': language,
+      if (!isBearer) 'api_key': apiKey,
+    });
+    final res = await _client.get(uri, headers: {
+      'User-Agent': appUserAgent,
+      if (isBearer) 'Authorization': 'Bearer $apiKey',
+    }).timeout(const Duration(seconds: 15));
+    if (res.statusCode != 200) return const [];
+    final data = jsonDecode(utf8.decode(res.bodyBytes));
+    return data is Map
+        ? parsePersonCredits(data.cast<String, dynamic>())
+        : const [];
+  }
+
+  static List<PersonCredit> parsePersonCredits(Map<String, dynamic> j) {
+    final seen = <String>{};
+    final out = <PersonCredit>[];
+    for (final listName in const ['cast', 'crew']) {
+      for (final e in ((j[listName] as List?) ?? const []).whereType<Map>()) {
+        final m = e.cast<String, dynamic>();
+        final credit = PersonCredit.fromTmdb(m, crew: listName == 'crew');
+        if (credit == null) continue;
+        if (!seen.add('${credit.mediaType}:${credit.tmdbId}')) continue;
+        out.add(credit);
+      }
+    }
+    out.sort((a, b) => (b.year ?? 0).compareTo(a.year ?? 0));
+    return out;
+  }
+
   static TmdbExtras parse(Map<String, dynamic> j) {
     final credits = (j['credits'] as Map?)?.cast<String, dynamic>() ?? const {};
     final cast = ((credits['cast'] as List?) ?? const [])
@@ -163,6 +361,19 @@ class TmdbApi {
     ];
     final kw = (j['keywords'] as Map?)?.cast<String, dynamic>() ?? const {};
     final tagline = j['tagline']?.toString().trim();
+    List<TmdbRef> refs(dynamic list) => [
+          for (final e in ((list as List?) ?? const []).whereType<Map>())
+            if (TmdbRef.fromTmdb(e.cast<String, dynamic>()) != null)
+              TmdbRef.fromTmdb(e.cast<String, dynamic>())!,
+        ];
+    final crew = ((credits['crew'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => e.cast<String, dynamic>())
+        .where((e) => e['job'] == 'Director')
+        .toList();
+    final collectionMap =
+        (j['belongs_to_collection'] as Map?)?.cast<String, dynamic>();
+    final localized = (j['title'] ?? j['name'])?.toString().trim();
     return TmdbExtras(
       overview: (overview == null || overview.isEmpty) ? null : overview,
       cast: cast,
@@ -174,6 +385,58 @@ class TmdbApi {
       collection: (j['belongs_to_collection'] as Map?)?['name']?.toString(),
       keywords: names(kw['keywords'] ?? kw['results']),
       tagline: (tagline == null || tagline.isEmpty) ? null : tagline,
+      localizedTitle:
+          (localized == null || localized.isEmpty) ? null : localized,
+      networkRefs: refs(j['networks']),
+      companyRefs: refs(j['production_companies']),
+      creatorRefs: refs(j['created_by']),
+      directorRefs: refs(crew),
+      collectionRef:
+          collectionMap == null ? null : TmdbRef.fromTmdb(collectionMap),
+      keywordRefs: refs(kw['keywords'] ?? kw['results']),
+    );
+  }
+}
+
+
+/// Um trabalho da filmografia (TMDB combined_credits).
+class PersonCredit {
+  const PersonCredit({
+    required this.tmdbId,
+    required this.mediaType, // movie | tv
+    required this.title,
+    this.year,
+    this.posterPath,
+    this.role,
+    this.rating,
+  });
+  final int tmdbId;
+  final String mediaType;
+  final String title;
+  final int? year;
+  final String? posterPath;
+  final String? role; // personagem ou função
+  final double? rating;
+
+  String? get posterUrl => posterPath == null
+      ? null
+      : 'https://image.tmdb.org/t/p/w342$posterPath';
+
+  static PersonCredit? fromTmdb(Map<String, dynamic> j, {bool crew = false}) {
+    final id = j['id'] is num ? (j['id'] as num).toInt() : int.tryParse('${j['id']}');
+    final title = (j['title'] ?? j['name'] ?? '').toString().trim();
+    if (id == null || title.isEmpty) return null;
+    final date = (j['release_date'] ?? j['first_air_date'] ?? '').toString();
+    return PersonCredit(
+      tmdbId: id,
+      mediaType: j['media_type']?.toString() == 'tv' ? 'tv' : 'movie',
+      title: title,
+      year: date.length >= 4 ? int.tryParse(date.substring(0, 4)) : null,
+      posterPath: j['poster_path']?.toString(),
+      role: (crew ? j['job'] : j['character'])?.toString(),
+      rating: j['vote_average'] is num
+          ? (j['vote_average'] as num).toDouble()
+          : null,
     );
   }
 }

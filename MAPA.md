@@ -2,7 +2,7 @@
 
 Documento enxuto para qualquer IA/pessoa pegar o projeto sem reler tudo.
 Atualizar a cada mudança estrutural. Última atualização: 15/12/2026,
-versão **0.0.34** (`app/pubspec.yaml`).
+versão **0.0.35** (`app/pubspec.yaml`).
 
 ## O que é
 
@@ -58,7 +58,7 @@ mais leve, sem blur).
 | `app_version.dart` | 14 | Constante única da versão (`appVersion`), título da janela e User-Agent. Subir versão = aqui + `pubspec.yaml` + título em `linux/runner/my_application.cc`. |
 | `languages.dart` | — | Lista de idiomas dos seletores primário/secundário. |
 | `external_player.dart` | — | Player externo opcional (MPV/VLC do sistema, player do aparelho via intent Android): detecção, args com URL/headers/posição. Interno é o padrão; externo abre em janela própria. |
-| `tmdb.dart` | 107 | Extras que o Simkl não tem: sinopse pt-BR e elenco, com a chave TMDB do próprio usuário (opcional). |
+| `tmdb.dart` | 107 | Extras que o Simkl não tem: sinopse/título pt-BR, elenco/filmografia, onde assistir BR, busca ampliada (pessoa/empresa/coleção/palavra-chave/emissora), com a chave TMDB do usuário (opcional) e toggles por recurso. |
 
 Fora de `lib/`: `app/android/` e `app/linux/` (plataformas Flutter),
 `app/test/` (`widget_test.dart`, `channels_extensions_test.dart`, `source_quality_test.dart`, `languages_test.dart`, `player_tracks_test.dart`),
@@ -177,5 +177,21 @@ embutido trava — foco é só isso** (fluidez não foi mexida na
 0.0.23/0.0.24 de propósito). Conta do app/nuvem (Firebase candidato) é desenho no
 roadmap, ainda não implementada — perfis hoje são locais.
 
+0.0.35 (16/12/2026): clicar num ator abre a filmografia
+(`PersonPage`, TMDB combined_credits; título resolve no Simkl via
+`/search/id?tmdb=`). Banner da Home com degradê suave em 4 pontos +
+sombra no texto (sem faixa preta no largo) e hover do `PosterCard`
+recortado no próprio card. Busca com modos TMDB
+(Títulos/Pessoas/Estúdios/Coleções/Palavras-chave) e cliques do
+Detalhe (emissora/estúdio/diretor/criador/coleção/palavra-chave)
+abrindo a lista certa (`TmdbRefPage`); gênero abre o Descobrir
+filtrado. Sem chave TMDB: busca normal Simkl. Com chave: tudo do
+TMDB ativado por padrão, com toggles em Contas → TMDB
+(sinopse/títulos em português/elenco/extras/busca ampliada,
+`TmdbFeatures`) e texto das vantagens. Logo oficial aplicada
+(ícone/sidebar/Sobre/README).
+
 Regra de fluxo (Leandro, 15/12/2026): se ele não disser que a leva acabou,
 perguntar "foi tudo pra fechar a próxima versão?" antes de gerar build.
+
+- Logo oficial (2026-12-16, feita pelo Leandro no Gemini): pote verde + play dourado em `assets/` (icon/logo/logo-mark, fundo branco removido por flood-fill); ícone Android/AppImage, sidebar e Sobre usam; README com logo.

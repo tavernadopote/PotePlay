@@ -408,3 +408,23 @@ quando tudo estiver pronto, incluindo APK.**
   `app/home-validacao-0034.png`. Testes novos em
   `test/home_cdn_test.dart` (formato real do CDN, JSON
   quebrado, rede caindo com diagnóstico).
+
+## 0.0.35 (16/12/2026)
+
+- Logo oficial do Leandro (pote verde + play dourado): ícone
+  Android/AppImage, sidebar, Sobre e README.
+- Banner da Home: degradê suave em qualquer largura (sem faixa
+  preta no largo) + sombra no texto; hover do card recortado no
+  próprio card (não vaza pros filtros do Descobrir).
+- Clicar num ator abre a filmografia (`PersonPage`); título da
+  filmografia resolve no Simkl pelo id TMDB.
+- Busca com modos TMDB — Títulos (Simkl) / Pessoas / Estúdios /
+  Coleções / Palavras-chave — e cliques do Detalhe
+  (emissora/estúdio/diretor/criador/coleção/palavra-chave)
+  abrindo a lista certa; gênero abre o Descobrir filtrado.
+- Sem chave TMDB: busca normal do Simkl. Com chave: tudo do
+  TMDB ativado por padrão, com toggles em Contas → TMDB
+  (sinopse localizada, títulos em português, elenco e
+  filmografia, extras do Detalhe, busca ampliada) e texto
+  explicando as vantagens. Desligar títulos em português volta
+  ao título do Simkl.

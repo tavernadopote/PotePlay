@@ -829,6 +829,20 @@ class SimklApi {
         .toList();
   }
 
+  /// Resolve um título pelo id TMDB (/search/id) — ponte da
+  /// filmografia do TMDB de volta pro catálogo Simkl.
+  Future<MediaItem?> byTmdbId(String tmdbId) async {
+    try {
+      final data = await _get(_uri('/search/id', {'tmdb': tmdbId}));
+      final list = data is List ? data : (data is Map ? [data] : const []);
+      for (final e in list.whereType<Map>()) {
+        final item = MediaItem.fromSimkl(e.cast<String, dynamic>());
+        if (item.simklId != null) return item;
+      }
+    } catch (_) {}
+    return null;
+  }
+
   /// Detalhe completo (sinopse, gêneros...) pelo ID do Simkl.
   Future<MediaItem?> detail(MediaItem item) async {
     if (item.simklId == null) return null;
