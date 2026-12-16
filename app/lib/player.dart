@@ -568,14 +568,17 @@ class _PlayerPageState extends State<PlayerPage> {
         final isEnding =
             t.contains('ending') || t == 'ed' || t.contains('encerramento');
         if (!isOpening && !isEnding) continue;
+        // Fim real: próximo capítulo, ou o fim do arquivo.
+        // Sem fim conhecido, não inventa (nada de chute de 90s).
         final end = i + 1 < starts.length
             ? starts[i + 1].$1
-            : start + const Duration(seconds: 90);
+            : _duration;
+        if (end <= start) continue;
         found.add(SkipSegment(start, end, isEnding: isEnding));
       }
       if (mounted && found.isNotEmpty) setState(() => _segments = found);
     } catch (_) {
-      // Sem capítulos: fica o botão de pular +90s no começo.
+      // Sem capítulos com tempos: nenhum botão de pular.
     }
   }
 
@@ -653,14 +656,6 @@ class _PlayerPageState extends State<PlayerPage> {
     return null;
   }
 
-  /// Sem capítulo de abertura: botão aparece nos primeiros 5 min e
-  /// pula 90 segundos (duração típica de abertura).
-  bool get _showGenericSkip =>
-      appSettings.skipMode != SkipMode.off &&
-      !widget.item.isLive &&
-      _segments.isEmpty &&
-      _duration > const Duration(minutes: 10) &&
-      _position < const Duration(minutes: 5);
 
   String _fmt(Duration d) {
     final h = d.inHours;
@@ -742,7 +737,7 @@ class _PlayerPageState extends State<PlayerPage> {
                   ),
                 ),
               if (appSettings.skipMode == SkipMode.button &&
-                  (_activeSegment != null || _showGenericSkip))
+                  _activeSegment != null)
                 _skipButton(),
             ],
           ),
@@ -880,14 +875,12 @@ class _PlayerPageState extends State<PlayerPage> {
         label: Text(
           segment?.isEnding == true ? 'Pular encerramento' : 'Pular abertura',
         ),
-        onPressed: () {
-          if (segment != null) {
-            _guard(() => _player.seek(segment.end));
-          } else {
-            _guard(() => _player.seek(_position + const Duration(seconds: 90)));
-          }
-          _poke();
-        },
+        onPressed: segment == null
+            ? null
+            : () {
+                _guard(() => _player.seek(segment.end));
+                _poke();
+              },
       ),
     );
   }

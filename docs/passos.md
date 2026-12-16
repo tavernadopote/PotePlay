@@ -366,3 +366,27 @@ quando tudo estiver pronto, incluindo APK.**
   Conta Simkl e Conta TMDB (sinopse/elenco/chave moram na
   seção TMDB; a categoria "Sinopse e elenco" some). Contas
   futuras entram ali como seção nova.
+
+## 0.0.33 (16/12/2026)
+
+- Geometria padrão de fábrica = Bem redondo, já ativado sem
+  precisar clicar (quem escolheu outra mantém a escolha).
+- Layout ganha TV (Automático/PC/Celular/TV): barra lateral,
+  foco bem visível pra direcionais+OK+voltar, episódios em
+  carrossel embaixo (coluna direita é só do PC). Segurar OK
+  (ou toque longo) num episódio abre menu: marcar este e
+  todos os anteriores como assistidos, ou marcar/desmarcar
+  só este — sem caçar o botãozinho.
+- Bug do Início corrigido: um arquivo do CDN do Simkl
+  falhando não derruba mais a Home inteira (antes o
+  Future.wait fazia tudo dar "não deu para carregar o
+  catálogo", nem catálogo de extensão aparecia). Agora cada
+  arquivo é independente, cache velho serve de reserva e,
+  se o Simkl cair, histórico + catálogos de extensão
+  continuam na tela com aviso e tentar de novo.
+- Pular abertura/encerramento só com tempos reais
+  (capítulos do arquivo); sem essa informação, nenhum botão
+  e nenhum chute de 90s.
+- Tema claro: textos brancos fixos viraram cores do tema
+  (filtros do Descobrir, meta dos cards, placeholders);
+  branco só sobre imagem/vídeo. Print golden em claro.

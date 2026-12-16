@@ -1060,7 +1060,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const Icon(Icons.live_tv_outlined, size: 44, color: Colors.white38),
+          Icon(Icons.live_tv_outlined, size: 44, color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.38)),
           const SizedBox(height: 12),
           Text(text, textAlign: TextAlign.center),
           if (action != null) ...[const SizedBox(height: 14), action],
@@ -1087,9 +1087,9 @@ class _ChannelsPageState extends State<ChannelsPage> {
             child: Text(
               '${store.numberOf(channel, index)}',
               textAlign: TextAlign.right,
-              style: const TextStyle(
+              style: TextStyle(
                 fontWeight: FontWeight.w700,
-                color: Colors.white60,
+                color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.6),
               ),
             ),
           ),
@@ -1099,7 +1099,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
             child: Container(
               width: 52,
               height: 36,
-              color: const Color(0xFF161616),
+              color: Theme.of(context).colorScheme.surfaceContainerHighest,
               child: channel.logo == null
                   ? const Icon(Icons.live_tv_outlined, size: 18)
                   : Image.network(
@@ -1320,9 +1320,9 @@ class _ChannelsPageState extends State<ChannelsPage> {
                   ],
                   if (kind != 'm3u') ...[
                     const SizedBox(height: 8),
-                    const Text(
+                    Text(
                       'As credenciais ficam só neste aparelho.',
-                      style: TextStyle(fontSize: 11, color: Colors.white54),
+                      style: TextStyle(fontSize: 11, color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.62)),
                     ),
                   ],
                 ],
@@ -1659,10 +1659,10 @@ class _OpenTvPageState extends State<OpenTvPage> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                const Icon(
+                Icon(
                   Icons.settings_input_antenna_outlined,
                   size: 52,
-                  color: Colors.white38,
+                  color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.38),
                 ),
                 const SizedBox(height: 14),
                 const Text(
@@ -1680,7 +1680,7 @@ class _OpenTvPageState extends State<OpenTvPage> {
                             'na TV/celular Android, abrindo o app de TV '
                             'do sistema.',
                   textAlign: TextAlign.center,
-                  style: const TextStyle(color: Colors.white60),
+                  style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.6)),
                 ),
                 if (_error != null) ...[
                   const SizedBox(height: 12),

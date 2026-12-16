@@ -6,7 +6,7 @@ import 'extensions.dart';
 import 'languages.dart';
 
 /// Layout forçado ou automático pela largura da janela.
-enum LayoutMode { auto, pc, phone }
+enum LayoutMode { auto, pc, phone, tv }
 
 /// Qualidade de reprodução: automática (equilíbrio), alta (escala
 /// caprichada) ou leve (pra hardware fraco não travar).
@@ -149,7 +149,7 @@ class AppSettings extends ChangeNotifier {
   /// a paleta continua mandando só nos destaques/ícones. Desligado,
   /// valem os tons de fundo da paleta escolhida.
   bool amoledBlack = false;
-  GeometryPreset geometry = GeometryPreset.arredondado;
+  GeometryPreset geometry = GeometryPreset.redondo;
   double fontScale = 1.0; // tamanho do texto
   double uiScale = 1.0; // escala da interface
   LayoutMode layout = LayoutMode.auto;
@@ -252,7 +252,7 @@ class AppSettings extends ChangeNotifier {
     themeMode = ThemeMode.dark;
     paletteId = 'verde';
     amoledBlack = false;
-    geometry = GeometryPreset.arredondado;
+    geometry = GeometryPreset.redondo;
     fontScale = 1.0;
     uiScale = 1.0;
     layout = LayoutMode.auto;
@@ -300,8 +300,9 @@ class AppSettings extends ChangeNotifier {
     geometry = switch (p.getString('${keyPrefix}geometry')) {
       'quadrado' => GeometryPreset.quadrado,
       'suave' => GeometryPreset.suave,
-      'redondo' => GeometryPreset.redondo,
-      _ => GeometryPreset.arredondado,
+      'arredondado' => GeometryPreset.arredondado,
+      // Sem escolha salva = padrão de fábrica Bem redondo.
+      _ => GeometryPreset.redondo,
     };
     fontScale = p.getDouble('${keyPrefix}font_scale') ?? 1.0;
     uiScale = p.getDouble('${keyPrefix}ui_scale') ?? 1.0;
@@ -373,6 +374,7 @@ class AppSettings extends ChangeNotifier {
     layout = switch (p.getString('${keyPrefix}layout_mode')) {
       'pc' => LayoutMode.pc,
       'phone' => LayoutMode.phone,
+      'tv' => LayoutMode.tv,
       _ => LayoutMode.auto,
     };
     notifyListeners();
@@ -706,6 +708,13 @@ class AppSettings extends ChangeNotifier {
       colorScheme: scheme,
       scaffoldBackgroundColor: bg,
       visualDensity: VisualDensity.compact,
+      // TV: foco bem visível pra navegar só com direcionais.
+      focusColor: layout == LayoutMode.tv
+          ? scheme.primary.withValues(alpha: 0.35)
+          : null,
+      hoverColor: layout == LayoutMode.tv
+          ? scheme.primary.withValues(alpha: 0.18)
+          : null,
       appBarTheme: AppBarTheme(
         backgroundColor: bg,
         surfaceTintColor: Colors.transparent,

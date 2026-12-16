@@ -2,7 +2,7 @@
 
 Documento enxuto para qualquer IA/pessoa pegar o projeto sem reler tudo.
 Atualizar a cada mudança estrutural. Última atualização: 15/12/2026,
-versão **0.0.32** (`app/pubspec.yaml`).
+versão **0.0.33** (`app/pubspec.yaml`).
 
 ## O que é
 
@@ -36,7 +36,7 @@ funcionar de verdade); nenhuma fonte/lista embutida; nenhuma loja
 própria (loja só via catálogo de addon instalado); catálogo padrão é
 Simkl, catálogos de extensão são opt-in por perfil; player minimalista
 aprovado é fixo. Interface é só Material 3, com Geometria em Aparência
-(Quadrado/Suave/Arredondado padrão/Bem redondo, por perfil,
+(Quadrado/Suave/Arredondado/Bem redondo padrão de fábrica, por perfil,
 aplicada no tema + `geoRadius` nos raios fixos; Texto e
 layout é seção de Aparência, não categoria; Contas reúne
 Conta do app/Simkl/TMDB em seções) — o tema Vidro foi
@@ -113,8 +113,9 @@ Dependências (`app/pubspec.yaml`): `http`, `shared_preferences`,
    até 2 linhas recolhido, Mostrar mais/menos, selecionar
    recolhe, busca só com >12 temporadas) e lista rolável da
    temporada. Compacto/TV: carrossel embaixo como antes.
-   Como não há LayoutMode.tv, PC = layout PC ou automático
-   em desktop (Linux/Windows/macOS) com janela >= 900px.
+   LayoutMode.tv existe (0.0.33): sidebar, foco visível,
+   carrossel de episódios, segurar OK abre menu de assistido;
+   coluna direita é só PC/automático desktop >= 900px.
    `extensions.dart` pergunta às extensões instaladas pelo ID da mídia
    (tradução de número de episódio anime corrido × temporada inclusa)
    e devolve `StreamSource`s em streaming.

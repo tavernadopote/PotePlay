@@ -234,7 +234,7 @@ class _ShellState extends State<Shell> {
       const SettingsPage(),
     ];
     final wide = switch (appSettings.layout) {
-      LayoutMode.pc => true,
+      LayoutMode.pc || LayoutMode.tv => true,
       LayoutMode.phone => false,
       LayoutMode.auto => MediaQuery.sizeOf(context).width >= 720,
     };
@@ -345,7 +345,7 @@ class NoClientBanner extends StatelessWidget {
       builder: (context, _) {
         if (simklAuth.isLoggedIn) return const SizedBox.shrink();
         return Card(
-          color: const Color(0xFF1A1405),
+          color: Theme.of(context).colorScheme.surfaceContainerHigh,
           margin: const EdgeInsets.fromLTRB(12, 12, 12, 4),
           child: ListTile(
             leading: const Icon(Icons.key_outlined, color: Colors.amber),
@@ -377,14 +377,14 @@ class LoginInvite extends StatelessWidget {
       builder: (context, _) {
         if (simklAuth.isLoggedIn) return const SizedBox.shrink();
         return Card(
-          color: const Color(0xFF101410),
+          color: Theme.of(context).colorScheme.surfaceContainerHigh,
           margin: const EdgeInsets.fromLTRB(12, 12, 12, 4),
           child: Padding(
             padding: const EdgeInsets.all(14),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(text, style: const TextStyle(color: Colors.white70)),
+                Text(text, style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.7))),
                 const SizedBox(height: 10),
                 FilledButton.icon(
                   onPressed: simklAuth.busy ? null : () => loginSimkl(context),
@@ -465,7 +465,7 @@ class _PosterCardState extends State<PosterCard> {
                   ),
                   child: Container(
                     width: double.infinity,
-                    color: const Color(0xFF161616),
+                    color: Theme.of(context).colorScheme.surfaceContainerHighest,
                     child: url == null
                         ? Center(
                             child: Text(
@@ -511,7 +511,7 @@ class _PosterCardState extends State<PosterCard> {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: Theme.of(context).textTheme.labelSmall
-                    ?.copyWith(color: Colors.white60),
+                    ?.copyWith(color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.6)),
               ),
             ],
           ),
@@ -621,12 +621,49 @@ class _HomePageState extends State<HomePage> {
               return const Center(child: CircularProgressIndicator());
             }
             if (snap.hasError || snap.data == null || snap.data!.$1.isEmpty) {
-              return _HomeMessage(
-                icon: Icons.cloud_off_outlined,
-                text: snap.hasError
-                    ? 'Não deu para carregar o catálogo agora.'
-                    : 'Nada por aqui ainda.',
-                onRetry: _reload,
+              // Simkl fora do ar não esconde o resto: catálogos
+              // de extensão e histórico continuam aparecendo,
+              // com aviso e tentar de novo no topo.
+              final extRows = appSettings.homeRows
+                  .where((r) => r.startsWith('ext:'))
+                  .toList();
+              final history = snap.data?.$2 ?? const <MediaItem>[];
+              if (extRows.isEmpty && history.isEmpty) {
+                return _HomeMessage(
+                  icon: Icons.cloud_off_outlined,
+                  text: snap.hasError
+                      ? 'Não deu para carregar o catálogo agora.'
+                      : 'Nada por aqui ainda.',
+                  onRetry: _reload,
+                );
+              }
+              return ListView(
+                padding: const EdgeInsets.only(bottom: 24),
+                children: [
+                  Card(
+                    margin: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+                    child: ListTile(
+                      leading: const Icon(Icons.cloud_off_outlined),
+                      title: const Text(
+                        'Não deu para carregar o catálogo do Simkl agora.',
+                      ),
+                      subtitle: const Text(
+                        'O resto da tela inicial continua funcionando.',
+                      ),
+                      trailing: FilledButton.tonal(
+                        onPressed: _reload,
+                        child: const Text('Tentar de novo'),
+                      ),
+                    ),
+                  ),
+                  if (history.isNotEmpty)
+                    _Carousel(
+                      title: 'Continuar / últimos assistidos',
+                      items: history,
+                    ),
+                  for (final row in extRows)
+                    _ExtensionCatalogRow(rowKey: row.substring(4)),
+                ],
               );
             }
             final (home, history) = snap.data!;
@@ -703,9 +740,9 @@ class _HomeMessage extends StatelessWidget {
     child: Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Icon(icon, size: 40, color: Colors.white38),
+        Icon(icon, size: 40, color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.38)),
         const SizedBox(height: 12),
-        Text(text, style: const TextStyle(color: Colors.white70)),
+        Text(text, style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.7))),
         if (onRetry != null) ...[
           const SizedBox(height: 12),
           FilledButton.tonal(
@@ -724,7 +761,7 @@ class _Banner extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final wide = switch (appSettings.layout) {
-      LayoutMode.pc => true,
+      LayoutMode.pc || LayoutMode.tv => true,
       LayoutMode.phone => false,
       LayoutMode.auto => MediaQuery.sizeOf(context).width >= 720,
     };
@@ -743,7 +780,7 @@ class _Banner extends StatelessWidget {
             fit: BoxFit.cover,
             cacheWidth: 960,
             errorBuilder: (_, _, _) =>
-                const ColoredBox(color: Color(0xFF161616)),
+                ColoredBox(color: Theme.of(context).colorScheme.surfaceContainerHighest),
           ),
           const DecoratedBox(
             decoration: BoxDecoration(
@@ -846,7 +883,7 @@ class _CarouselState extends State<_Carousel> {
   Widget build(BuildContext context) {
     if (widget.items.isEmpty) return const SizedBox.shrink();
     final wide = switch (appSettings.layout) {
-      LayoutMode.pc => true,
+      LayoutMode.pc || LayoutMode.tv => true,
       LayoutMode.phone => false,
       LayoutMode.auto => MediaQuery.sizeOf(context).width >= 720,
     };
@@ -1275,15 +1312,15 @@ class _DiscoverPageState extends State<DiscoverPage> {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10),
       decoration: BoxDecoration(
-        border: Border.all(color: Colors.white24),
+        border: Border.all(color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.24)),
         borderRadius: BorderRadius.circular(appSettings.geoRadius(20)),
       ),
       child: DropdownButton<T>(
         value: value,
         isDense: true,
         underline: const SizedBox.shrink(),
-        style: const TextStyle(fontSize: 13, color: Colors.white),
-        dropdownColor: const Color(0xFF141414),
+        style: TextStyle(fontSize: 13, color: Theme.of(context).colorScheme.onSurface),
+        dropdownColor: Theme.of(context).colorScheme.surfaceContainerHigh,
         items: [
           for (final o in options)
             DropdownMenuItem(value: o.$1, child: Text(o.$2)),
@@ -1464,7 +1501,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
               padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
               child: Text(
                 countText,
-                style: const TextStyle(color: Colors.white60, fontSize: 12),
+                style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.6), fontSize: 12),
               ),
             ),
           Expanded(
@@ -1649,7 +1686,7 @@ class _LibraryPageState extends State<LibraryPage> {
                           child: Text(
                             '${items.length} '
                             '${items.length == 1 ? 'título' : 'títulos'}',
-                            style: const TextStyle(color: Colors.white60),
+                            style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.6)),
                           ),
                         ),
                         Expanded(child: PosterGrid(items: items)),
@@ -1732,13 +1769,13 @@ class _CalendarPageState extends State<CalendarPage> {
                 width: 30,
                 height: 42,
                 child: item.posterUrl == null
-                    ? const ColoredBox(color: Color(0xFF161616))
+                    ? ColoredBox(color: Theme.of(context).colorScheme.surfaceContainerHighest)
                     : Image.network(
                         item.posterUrl!,
                         fit: BoxFit.cover,
                         cacheWidth: 90,
                         errorBuilder: (_, _, _) =>
-                            const ColoredBox(color: Color(0xFF161616)),
+                            ColoredBox(color: Theme.of(context).colorScheme.surfaceContainerHighest),
                       ),
               ),
             ),
@@ -1935,14 +1972,14 @@ class _CalendarPageState extends State<CalendarPage> {
                                 width: 14,
                                 height: 20,
                                 child: item.posterUrl == null
-                                    ? const ColoredBox(color: Color(0xFF161616))
+                                    ? ColoredBox(color: Theme.of(context).colorScheme.surfaceContainerHighest)
                                     : Image.network(
                                         item.posterUrl!,
                                         fit: BoxFit.cover,
                                         cacheWidth: 42,
                                         errorBuilder: (_, _, _) =>
-                                            const ColoredBox(
-                                              color: Color(0xFF161616),
+                                            ColoredBox(
+                                              color: Theme.of(context).colorScheme.surfaceContainerHighest,
                                             ),
                                       ),
                               ),
@@ -2105,7 +2142,7 @@ class _SettingsPageState extends State<SettingsPage> {
     _SettingsCategory(
       icon: Icons.palette_outlined,
       title: 'Aparência',
-      keywords: 'tema cor paleta material escuro claro destaque amoled preto geometria quadrado arredondado redondo fonte tamanho escala layout pc celular janela barra texto',
+      keywords: 'tema cor paleta material escuro claro destaque amoled preto geometria quadrado arredondado redondo fonte tamanho escala layout pc celular tv controle janela barra texto',
       summary: () =>
           'Material · $_themeLabel · ${appSettings.palette.name}'
           '${appSettings.amoledBlack ? ' · AMOLED' : ''}'
@@ -2581,6 +2618,11 @@ class _SettingsPageState extends State<SettingsPage> {
               icon: Icon(Icons.smartphone_outlined),
               label: Text('Celular'),
             ),
+            ButtonSegment(
+              value: LayoutMode.tv,
+              icon: Icon(Icons.tv_outlined),
+              label: Text('TV'),
+            ),
           ],
           selected: {appSettings.layout},
           onSelectionChanged: (v) => appSettings.setLayout(v.first),
@@ -2588,7 +2630,9 @@ class _SettingsPageState extends State<SettingsPage> {
         const SizedBox(height: 8),
         const Text(
           'Automático: barra lateral no PC/TV, barra inferior '
-          'no celular, conforme a largura da janela.',
+          'no celular, conforme a largura da janela. TV: '
+          'navegação só com direcionais, OK e voltar; segurar '
+          'OK num episódio abre o menu de assistido.',
         ),
       ],
     );
@@ -3473,7 +3517,7 @@ class _ArrowCarouselState extends State<ArrowCarousel> {
   @override
   Widget build(BuildContext context) {
     final wide = switch (appSettings.layout) {
-      LayoutMode.pc => true,
+      LayoutMode.pc || LayoutMode.tv => true,
       LayoutMode.phone => false,
       LayoutMode.auto => MediaQuery.sizeOf(context).width >= 720,
     };
@@ -3672,6 +3716,82 @@ class _DetailPageState extends State<DetailPage> {
     }
   }
 
+
+  /// Segurar OK (TV) ou toque longo num episódio: menu de
+  /// assistido sem precisar caçar o botãozinho de marcar.
+  Future<void> _episodeMenu(EpisodeItem ep) async {
+    if (!_loggedIn) {
+      _snack('Entre com sua conta do Simkl para marcar episódios.');
+      return;
+    }
+    final watched = _watched.contains(ep.key);
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              title: Text(
+                'Episódio ${ep.number}'
+                '${ep.title != null ? ' · ${ep.title}' : ''}',
+              ),
+            ),
+            ListTile(
+              leading: const Icon(Icons.done_all),
+              title: const Text(
+                'Marcar este e todos os anteriores como assistidos',
+              ),
+              onTap: () => Navigator.pop(context, 'previous'),
+            ),
+            ListTile(
+              leading: Icon(
+                watched ? Icons.remove_done : Icons.check_circle_outline,
+              ),
+              title: Text(
+                watched
+                    ? 'Desmarcar este episódio'
+                    : 'Marcar este episódio como assistido',
+              ),
+              onTap: () => Navigator.pop(context, 'toggle'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (choice == 'toggle') {
+      await _toggleEpisode(ep);
+    } else if (choice == 'previous') {
+      await _markUpTo(ep);
+    }
+  }
+
+  /// Marca [ep] e todos os regulares anteriores (ordem da lista)
+  /// como assistidos, em lote no Simkl.
+  Future<void> _markUpTo(EpisodeItem ep) async {
+    final regular = _regularEpisodes;
+    final idx = regular.indexWhere((e) => e.key == ep.key);
+    if (idx < 0) return;
+    final target = regular.take(idx + 1).where((e) => e.aired).toList();
+    final toAdd = target.where((e) => !_watched.contains(e.key)).toList();
+    setState(() => _busyEps.add(ep.key));
+    try {
+      await api.setEpisodesWatched(_item, toAdd, true);
+      if (mounted) {
+        setState(() {
+          _watched = {..._watched, ...target.map((e) => e.key)};
+          _countController.text = '${_watchedRegularCount()}';
+        });
+      }
+      _snack('Marcados até o episódio ${ep.number}.');
+    } catch (e) {
+      _snack(e.toString());
+    } finally {
+      if (mounted) setState(() => _busyEps.remove(ep.key));
+    }
+  }
+
   Future<void> _setStatus(String status, String label) async {
     if (!_loggedIn) {
       _snack('Entre com sua conta do Simkl para usar suas listas.');
@@ -3828,7 +3948,7 @@ class _DetailPageState extends State<DetailPage> {
   @override
   Widget build(BuildContext context) {
     final wide = switch (appSettings.layout) {
-      LayoutMode.pc => true,
+      LayoutMode.pc || LayoutMode.tv => true,
       LayoutMode.phone => false,
       LayoutMode.auto => MediaQuery.sizeOf(context).width >= 720,
     };
@@ -3841,15 +3961,15 @@ class _DetailPageState extends State<DetailPage> {
     // Modo PC (decisão 15/12/2026): episódios em lista na
     // coluna direita, aproveitando o espaço ao lado da
     // sinopse/elenco. Compacto e TV seguem com o carrossel
-    // embaixo. Como ainda não há LayoutMode.tv, PC é o
-    // layout PC escolhido ou automático em desktop largo.
+    // embaixo. TV (LayoutMode.tv) também usa o carrossel:
+    // coluna direita é só do PC com mouse.
     final width = MediaQuery.sizeOf(context).width;
     final pcEpisodes =
         _isSeries &&
         width >= 900 &&
         switch (appSettings.layout) {
           LayoutMode.pc => true,
-          LayoutMode.phone => false,
+          LayoutMode.phone || LayoutMode.tv => false,
           LayoutMode.auto =>
             Platform.isLinux || Platform.isWindows || Platform.isMacOS,
         };
@@ -3910,6 +4030,7 @@ class _DetailPageState extends State<DetailPage> {
                       onTapEpisode: (ep) =>
                           showSourcesSheet(context, _item, ep),
                       onToggleEpisode: _toggleEpisode,
+                      onLongPressEpisode: _episodeMenu,
                     ),
                   ),
                 ],
@@ -3940,7 +4061,7 @@ class _DetailPageState extends State<DetailPage> {
             key: const ValueKey('detail-poster'),
             width: posterW,
             height: posterW * 1.5,
-            color: const Color(0xFF161616),
+            color: Theme.of(context).colorScheme.surfaceContainerHighest,
             child: url == null
                 ? const Center(child: Icon(Icons.movie_outlined, size: 48))
                 : Image.network(
@@ -4612,7 +4733,7 @@ class _DetailPageState extends State<DetailPage> {
                               errorBuilder: (_, _, _) => Container(
                                 width: 200,
                                 height: 100,
-                                color: const Color(0xFF161616),
+                                color: Theme.of(context).colorScheme.surfaceContainerHighest,
                               ),
                             ),
                             const Icon(
@@ -4729,7 +4850,7 @@ class _DetailPageState extends State<DetailPage> {
                     child: Container(
                       width: 120,
                       height: 180,
-                      color: const Color(0xFF161616),
+                      color: Theme.of(context).colorScheme.surfaceContainerHighest,
                       child: m.posterUrl == null
                           ? const Center(
                               child: Icon(Icons.movie_outlined, size: 36),
@@ -4930,7 +5051,7 @@ class _DetailPageState extends State<DetailPage> {
                           height: MediaQuery.sizeOf(context).width >= 1200
                               ? 112
                               : 84,
-                          color: const Color(0xFF161616),
+                          color: Theme.of(context).colorScheme.surfaceContainerHighest,
                           child: c.photoUrl == null
                               ? const Center(
                                   child: Icon(Icons.person_outline, size: 36),
@@ -4957,9 +5078,9 @@ class _DetailPageState extends State<DetailPage> {
                           c.character!,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 11,
-                            color: Colors.white54,
+                            color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.62),
                           ),
                         ),
                     ],
@@ -5018,7 +5139,7 @@ class _DetailPageState extends State<DetailPage> {
         .where((e) => _watched.contains(e.key))
         .length;
     final wide = switch (appSettings.layout) {
-      LayoutMode.pc => true,
+      LayoutMode.pc || LayoutMode.tv => true,
       LayoutMode.phone => false,
       LayoutMode.auto => MediaQuery.sizeOf(context).width >= 720,
     };
@@ -5085,6 +5206,7 @@ class _DetailPageState extends State<DetailPage> {
         borderRadius: BorderRadius.circular(appSettings.geoRadius(10)),
         focusColor: primary.withValues(alpha: 0.22),
         onTap: ep.aired ? () => showSourcesSheet(context, _item, ep) : null,
+        onLongPress: ep.aired ? () => _episodeMenu(ep) : null,
         child: SizedBox(
           width: cardW,
           child: Column(
@@ -5099,7 +5221,7 @@ class _DetailPageState extends State<DetailPage> {
                     child: Container(
                       width: cardW,
                       height: cardW * 9 / 16,
-                      color: const Color(0xFF161616),
+                      color: Theme.of(context).colorScheme.surfaceContainerHighest,
                       child: ep.imgUrl == null
                           ? Center(
                               child: Text(
@@ -5160,7 +5282,7 @@ class _DetailPageState extends State<DetailPage> {
                 style: TextStyle(
                   fontSize: 13,
                   fontWeight: FontWeight.w600,
-                  color: watched ? Colors.white54 : null,
+                  color: watched ? Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.62) : null,
                 ),
               ),
               Text(
@@ -5172,7 +5294,7 @@ class _DetailPageState extends State<DetailPage> {
                 ].join(' · '),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 11, color: Colors.white54),
+                style: TextStyle(fontSize: 11, color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.62)),
               ),
             ],
           ),
@@ -5249,6 +5371,7 @@ class DetailEpisodeColumn extends StatefulWidget {
     required this.loggedIn,
     required this.onTapEpisode,
     required this.onToggleEpisode,
+    this.onLongPressEpisode,
     this.loading = false,
     this.error,
   });
@@ -5261,6 +5384,7 @@ class DetailEpisodeColumn extends StatefulWidget {
   final String? error;
   final void Function(EpisodeItem) onTapEpisode;
   final void Function(EpisodeItem) onToggleEpisode;
+  final void Function(EpisodeItem)? onLongPressEpisode;
 
   @override
   State<DetailEpisodeColumn> createState() => _DetailEpisodeColumnState();
@@ -5429,6 +5553,9 @@ class _DetailEpisodeColumnState extends State<DetailEpisodeColumn> {
             borderRadius: BorderRadius.circular(appSettings.geoRadius(10)),
             focusColor: primary.withValues(alpha: 0.22),
             onTap: ep.aired ? () => widget.onTapEpisode(ep) : null,
+            onLongPress: ep.aired && widget.onLongPressEpisode != null
+                ? () => widget.onLongPressEpisode!(ep)
+                : null,
             child: Padding(
               padding: const EdgeInsets.all(6),
               child: Row(
@@ -5441,7 +5568,7 @@ class _DetailEpisodeColumnState extends State<DetailEpisodeColumn> {
                     child: Container(
                       width: 128,
                       height: 128 * 9 / 16,
-                      color: const Color(0xFF161616),
+                      color: Theme.of(context).colorScheme.surfaceContainerHighest,
                       child: ep.imgUrl == null
                           ? Center(
                               child: Text(
@@ -5470,7 +5597,7 @@ class _DetailEpisodeColumnState extends State<DetailEpisodeColumn> {
                           style: TextStyle(
                             fontSize: 14,
                             fontWeight: FontWeight.w600,
-                            color: watched ? Colors.white54 : null,
+                            color: watched ? Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.62) : null,
                           ),
                         ),
                         const SizedBox(height: 2),
@@ -5483,9 +5610,9 @@ class _DetailEpisodeColumnState extends State<DetailEpisodeColumn> {
                           ].join(' · '),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 11,
-                            color: Colors.white54,
+                            color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.62),
                           ),
                         ),
                       ],
@@ -5734,9 +5861,9 @@ class _ExtensionsManagerState extends State<ExtensionsManager> {
                       children: [
                         Text(
                           '${addonStore.addons.indexOf(addon) + 1}. ',
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 13,
-                            color: Colors.white54,
+                            color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.62),
                           ),
                         ),
                         Expanded(
@@ -5778,9 +5905,9 @@ class _ExtensionsManagerState extends State<ExtensionsManager> {
                         '${addon.manifest.catalogs.length} catálogos',
                         addon.manifest.resources.map((r) => r.name).join(', '),
                       ].where((e) => e.isNotEmpty).join(' · '),
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 11,
-                        color: Colors.white54,
+                        color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.62),
                       ),
                     ),
                     if (addon.manifest.description != null) ...[
@@ -6453,7 +6580,7 @@ Future<StreamSource?> showSourcesSheet(
   // folha como antes. Dentro do player o painel lateral não muda.
   final compact = switch (appSettings.layout) {
     LayoutMode.phone => true,
-    LayoutMode.pc => false,
+    LayoutMode.pc || LayoutMode.tv => false,
     LayoutMode.auto => MediaQuery.sizeOf(context).width < 720,
   };
   if (compact) {
@@ -7559,10 +7686,10 @@ class _SportsCard extends StatelessWidget {
                         fit: BoxFit.cover,
                         cacheWidth: 520,
                         errorBuilder: (_, _, _) =>
-                            const ColoredBox(color: Color(0xFF161616)),
+                            ColoredBox(color: Theme.of(context).colorScheme.surfaceContainerHighest),
                       )
                     else
-                      const ColoredBox(color: Color(0xFF161616)),
+                      ColoredBox(color: Theme.of(context).colorScheme.surfaceContainerHighest),
                     if (cover != null &&
                         (item.homeColor != null || item.awayColor != null))
                       Opacity(

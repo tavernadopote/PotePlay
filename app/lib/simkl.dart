@@ -891,19 +891,45 @@ class SimklApi {
         return cached;
       }
     }
-    final results = await Future.wait([
-      _getCdn('/discover/trending/today_100.json'),
-      _getCdn('/calendar/v2/anime.json'),
+    // Cada arquivo por si: um falhar não derruba o outro
+    // (antes, Future.wait fazia a Home inteira dar erro —
+    // bug relatado na 0.0.32, nem catálogo de extensão
+    // aparecia). Só erro se os dois falharem e não houver
+    // cache, mesmo velho.
+    dynamic trendRaw;
+    dynamic calendarRaw;
+    Object? firstError;
+    await Future.wait([
+      () async {
+        try {
+          trendRaw = await _getCdn('/discover/trending/today_100.json');
+        } catch (e) {
+          firstError ??= e;
+        }
+      }(),
+      () async {
+        try {
+          calendarRaw = await _getCdn('/calendar/v2/anime.json');
+        } catch (e) {
+          firstError ??= e;
+        }
+      }(),
     ]);
-    final trend = results[0] is Map
-        ? (results[0] as Map).cast<String, dynamic>()
+    final trend = trendRaw is Map
+        ? trendRaw.cast<String, dynamic>()
         : const <String, dynamic>{};
     final data = HomeData(
       trendingMovies: _parseList(trend['movies'], 'movies', 20),
       trendingTv: _parseList(trend['tv'], 'tv', 20),
       trendingAnime: _parseList(trend['anime'], 'anime', 20),
-      calendarAnime: _parseCalendar(results[1], 'anime', now),
+      calendarAnime: _parseCalendar(calendarRaw, 'anime', now),
     );
+    if (data.isEmpty) {
+      final stale = await _homeFromCache(now, ignoreAge: true);
+      if (stale != null && !stale.isEmpty) return stale;
+      if (firstError != null) throw firstError!;
+      return data;
+    }
     _homeMemory = data;
     _homeMemoryAt = now;
     await _homeToCache(data, now);
@@ -1034,14 +1060,15 @@ class SimklApi {
     return out;
   }
 
-  Future<HomeData?> _homeFromCache(DateTime now) async {
+  Future<HomeData?> _homeFromCache(DateTime now, {bool ignoreAge = false}) async {
     try {
       final prefs = await SharedPreferences.getInstance();
       final at = prefs.getInt('home_cache_at');
       final raw = prefs.getString('home_cache_json');
       if (at == null || raw == null) return null;
-      if (now.millisecondsSinceEpoch - at >
-          const Duration(hours: 6).inMilliseconds) {
+      if (!ignoreAge &&
+          now.millisecondsSinceEpoch - at >
+              const Duration(hours: 6).inMilliseconds) {
         return null;
       }
       final j = (jsonDecode(raw) as Map).cast<String, dynamic>();
