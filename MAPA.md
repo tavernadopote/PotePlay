@@ -2,7 +2,7 @@
 
 Documento enxuto para qualquer IA/pessoa pegar o projeto sem reler tudo.
 Atualizar a cada mudança estrutural. Última atualização: 15/12/2026,
-versão **0.0.31** (`app/pubspec.yaml`).
+versão **0.0.32** (`app/pubspec.yaml`).
 
 ## O que é
 
@@ -35,7 +35,11 @@ Regras de ouro: nenhuma configuração decorativa (o que aparece tem de
 funcionar de verdade); nenhuma fonte/lista embutida; nenhuma loja
 própria (loja só via catálogo de addon instalado); catálogo padrão é
 Simkl, catálogos de extensão são opt-in por perfil; player minimalista
-aprovado é fixo. Interface é só Material 3 — o tema Vidro foi
+aprovado é fixo. Interface é só Material 3, com Geometria em Aparência
+(Quadrado/Suave/Arredondado padrão/Bem redondo, por perfil,
+aplicada no tema + `geoRadius` nos raios fixos; Texto e
+layout é seção de Aparência, não categoria; Contas reúne
+Conta do app/Simkl/TMDB em seções) — o tema Vidro foi
 descartado na 0.0.19 (nunca virou vidro de verdade; Material é
 mais leve, sem blur).
 
@@ -75,7 +79,9 @@ Dependências (`app/pubspec.yaml`): `http`, `shared_preferences`,
 2. **Simkl**: `auth.dart` loga (AUTH V2 exige login até para busca;
    só resumo por ID/episódios/em alta são anônimos) → `simkl.dart`
    alimenta Home, Busca, Descobrir, Detalhe, Minha Lista, Calendário.
-   `client_id` público embutido como padrão, trocável em Configurações.
+   `client_id` público embutido e fixo, sem UI de troca
+   (0.0.32, decisão do Leandro pelo risco de mau uso;
+   override salvo antigo é limpo na abertura).
    `tmdb.dart` só complementa sinopse/elenco se houver chave do usuário.
 3. **Detalhe → assistir**: botões **Assistir** (automático: primeira
    fonte HTTP depois do filtro de qualidade + prioridade do perfil;
@@ -91,6 +97,10 @@ Dependências (`app/pubspec.yaml`): `http`, `shared_preferences`,
    título/meta e logo abaixo emissoras/estúdios/diretor e
    gêneros (limite de 6 chips + expandir) aproveitando o
    espaço ao lado do pôster. Não reintroduzir outdoor.
+   Minha lista (rastreio Simkl completo: estados + caixa de
+   episódios) mora compacta nesse mesmo espaço, abaixo dos
+   gêneros (0.0.32, largura máx. 640), não mais em faixa
+   inteira embaixo.
    Modo PC (0.0.28): episódios em lista na coluna direita
    ao lado da sinopse/elenco. Proporção cheia (0.0.30):
    sem teto de largura nem vazio lateral, margem 24,

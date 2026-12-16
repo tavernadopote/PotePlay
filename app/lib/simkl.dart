@@ -774,9 +774,7 @@ class SimklApi {
       );
     }
     if (res.statusCode == 412) {
-      throw SimklException(
-        'client_id recusado pelo Simkl. Confira em Configurações.',
-      );
+      throw SimklException('O Simkl recusou a identificação do aplicativo.');
     }
     if (res.statusCode != 200 && res.statusCode != 201) {
       throw SimklException('Simkl respondeu ${res.statusCode}. Tente de novo.');

@@ -1000,7 +1000,6 @@ class _ChannelsPageState extends State<ChannelsPage> {
                   decoration: const InputDecoration(
                     labelText: 'Buscar canal',
                     prefixIcon: Icon(Icons.search, size: 18),
-                    border: OutlineInputBorder(),
                     isDense: true,
                   ),
                   onChanged: (v) => setState(() => _query = v),
@@ -1096,7 +1095,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
           ),
           const SizedBox(width: 10),
           ClipRRect(
-            borderRadius: BorderRadius.circular(6),
+            borderRadius: BorderRadius.circular(appSettings.geoRadius(6)),
             child: Container(
               width: 52,
               height: 36,
@@ -1195,7 +1194,6 @@ class _ChannelsPageState extends State<ChannelsPage> {
           keyboardType: TextInputType.number,
           decoration: const InputDecoration(
             labelText: 'Número (vazio = voltar ao da lista)',
-            border: OutlineInputBorder(),
             isDense: true,
           ),
         ),
@@ -1250,7 +1248,6 @@ class _ChannelsPageState extends State<ChannelsPage> {
                     controller: name,
                     decoration: const InputDecoration(
                       labelText: 'Nome da lista',
-                      border: OutlineInputBorder(),
                       isDense: true,
                     ),
                   ),
@@ -1276,7 +1273,6 @@ class _ChannelsPageState extends State<ChannelsPage> {
                           'file' => 'Caminho do arquivo neste aparelho',
                           _ => 'Conteúdo da lista',
                         },
-                        border: const OutlineInputBorder(),
                         isDense: true,
                       ),
                     ),
@@ -1285,7 +1281,6 @@ class _ChannelsPageState extends State<ChannelsPage> {
                       controller: source,
                       decoration: const InputDecoration(
                         labelText: 'Servidor (ex.: http://servidor:8080)',
-                        border: OutlineInputBorder(),
                         isDense: true,
                       ),
                     ),
@@ -1294,7 +1289,6 @@ class _ChannelsPageState extends State<ChannelsPage> {
                       controller: user,
                       decoration: const InputDecoration(
                         labelText: 'Usuário',
-                        border: OutlineInputBorder(),
                         isDense: true,
                       ),
                     ),
@@ -1304,7 +1298,6 @@ class _ChannelsPageState extends State<ChannelsPage> {
                       obscureText: true,
                       decoration: const InputDecoration(
                         labelText: 'Senha',
-                        border: OutlineInputBorder(),
                         isDense: true,
                       ),
                     ),
@@ -1313,7 +1306,6 @@ class _ChannelsPageState extends State<ChannelsPage> {
                       controller: source,
                       decoration: const InputDecoration(
                         labelText: 'Portal (ex.: http://portal/c/)',
-                        border: OutlineInputBorder(),
                         isDense: true,
                       ),
                     ),
@@ -1322,7 +1314,6 @@ class _ChannelsPageState extends State<ChannelsPage> {
                       controller: user,
                       decoration: const InputDecoration(
                         labelText: 'MAC (ex.: 00:1A:79:XX:XX:XX)',
-                        border: OutlineInputBorder(),
                         isDense: true,
                       ),
                     ),
@@ -1463,7 +1454,6 @@ class _ChannelsPageState extends State<ChannelsPage> {
                 controller: epgController,
                 decoration: const InputDecoration(
                   labelText: 'URL do EPG (.xml)',
-                  border: OutlineInputBorder(),
                   isDense: true,
                 ),
               ),
@@ -1570,7 +1560,7 @@ class _ChannelPreviewState extends State<_ChannelPreview> {
               child: DecoratedBox(
                 decoration: BoxDecoration(
                   color: Colors.black54,
-                  borderRadius: BorderRadius.circular(6),
+                  borderRadius: BorderRadius.circular(appSettings.geoRadius(6)),
                 ),
                 child: Padding(
                   padding: const EdgeInsets.symmetric(
@@ -1614,9 +1604,8 @@ Future<void> openChannelPlayer(BuildContext context, Channel channel) async {
       title: channel.name,
     );
     if (session.error != null && context.mounted) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(session.error!)));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(session.error!)));
     }
     return;
   }

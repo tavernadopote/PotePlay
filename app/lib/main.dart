@@ -20,8 +20,9 @@ import 'settings.dart';
 import 'simkl.dart';
 import 'tmdb.dart';
 
-/// client_id do Simkl (padrão embutido; trocável em Configurações).
-final clientIdNotifier = ValueNotifier<String>(defaultClientId);
+// client_id do Simkl: embutido e fixo (defaultClientId em
+// simkl.dart). Sem UI de troca — decisão do Leandro
+// (15/12/2026) pelo risco de uso mal-intencionado.
 
 /// Idioma da sinopse: pt (TMDB, exige chave do usuário) ou en (Simkl).
 final overviewLangNotifier = ValueNotifier<String>('pt');
@@ -114,8 +115,8 @@ Future<void> main() async {
     ..maximumSize = 100
     ..maximumSizeBytes = 16 << 20;
   final prefs = await SharedPreferences.getInstance();
-  final saved = prefs.getString('simkl_client_id')?.trim() ?? '';
-  clientIdNotifier.value = saved.isEmpty ? defaultClientId : saved;
+  // Override antigo de client_id: ignorado e limpo.
+  await prefs.remove('simkl_client_id');
   overviewLangNotifier.value = prefs.getString('overview_lang') ?? 'pt';
   tmdbKeyNotifier.value = prefs.getString('tmdb_api_key') ?? '';
   await profileStore.load();
@@ -126,7 +127,7 @@ Future<void> main() async {
   runApp(const PotePlayApp());
 }
 
-SimklApi get api => SimklApi(clientIdNotifier.value.trim(), auth: simklAuth);
+SimklApi get api => SimklApi(defaultClientId, auth: simklAuth);
 
 class PotePlayApp extends StatelessWidget {
   const PotePlayApp({super.key});
@@ -403,7 +404,7 @@ class LoginInvite extends StatelessWidget {
 
 Future<void> loginSimkl(BuildContext context) async {
   try {
-    await simklAuth.login(clientIdNotifier.value.trim());
+    await simklAuth.login(defaultClientId);
     if (context.mounted) {
       ScaffoldMessenger.of(context)
           .showSnackBar(const SnackBar(content: Text('Login no Simkl feito!')));
@@ -437,7 +438,7 @@ class _PosterCardState extends State<PosterCard> {
           '${item.title}, ${item.typeLabel}'
           '${item.year != null ? ', ${item.year}' : ''}',
       child: InkWell(
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.circular(appSettings.geoRadius(10)),
         hoverColor: primary.withValues(alpha: 0.12),
         focusColor: primary.withValues(alpha: 0.22),
         onFocusChange: (f) => setState(() => _focused = f),
@@ -447,7 +448,7 @@ class _PosterCardState extends State<PosterCard> {
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 150),
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(10),
+            borderRadius: BorderRadius.circular(appSettings.geoRadius(10)),
             border: Border.all(
               color: _focused ? primary : Colors.transparent,
               width: 2,
@@ -459,7 +460,9 @@ class _PosterCardState extends State<PosterCard> {
             children: [
               Expanded(
                 child: ClipRRect(
-                  borderRadius: BorderRadius.circular(10),
+                  borderRadius: BorderRadius.circular(
+                    appSettings.geoRadius(10),
+                  ),
                   child: Container(
                     width: double.infinity,
                     color: const Color(0xFF161616),
@@ -729,7 +732,9 @@ class _Banner extends StatelessWidget {
       height: wide ? 300 : 210,
       margin: const EdgeInsets.fromLTRB(12, 12, 12, 4),
       clipBehavior: Clip.antiAlias,
-      decoration: BoxDecoration(borderRadius: BorderRadius.circular(14)),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(appSettings.geoRadius(14)),
+      ),
       child: Stack(
         fit: StackFit.expand,
         children: [
@@ -834,7 +839,6 @@ class _CarouselState extends State<_Carousel> {
 
   @override
   void dispose() {
-    _controller.dispose();
     super.dispose();
   }
 
@@ -854,7 +858,7 @@ class _CarouselState extends State<_Carousel> {
           padding: const EdgeInsets.fromLTRB(12, 18, 12, 8),
           child: InkWell(
             onTap: widget.onTitleTap,
-            borderRadius: BorderRadius.circular(6),
+            borderRadius: BorderRadius.circular(appSettings.geoRadius(6)),
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -1021,7 +1025,6 @@ class _SearchPageState extends State<SearchPage> {
                   tooltip: 'Buscar',
                   onPressed: _search,
                 ),
-                border: const OutlineInputBorder(),
                 isDense: true,
               ),
             ),
@@ -1273,7 +1276,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
       padding: const EdgeInsets.symmetric(horizontal: 10),
       decoration: BoxDecoration(
         border: Border.all(color: Colors.white24),
-        borderRadius: BorderRadius.circular(20),
+        borderRadius: BorderRadius.circular(appSettings.geoRadius(20)),
       ),
       child: DropdownButton<T>(
         value: value,
@@ -1718,13 +1721,13 @@ class _CalendarPageState extends State<CalendarPage> {
       onTap: () =>
           Navigator.of(context)
               .push(fadeSlideRoute(builder: (_) => DetailPage(item: item))),
-      borderRadius: BorderRadius.circular(6),
+      borderRadius: BorderRadius.circular(appSettings.geoRadius(6)),
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 3),
         child: Row(
           children: [
             ClipRRect(
-              borderRadius: BorderRadius.circular(4),
+              borderRadius: BorderRadius.circular(appSettings.geoRadius(4)),
               child: SizedBox(
                 width: 30,
                 height: 42,
@@ -1793,7 +1796,9 @@ class _CalendarPageState extends State<CalendarPage> {
                   decoration: BoxDecoration(
                     color: Theme.of(context).colorScheme.surfaceContainer
                         .withValues(alpha: 0.5),
-                    borderRadius: BorderRadius.circular(10),
+                    borderRadius: BorderRadius.circular(
+                      appSettings.geoRadius(10),
+                    ),
                     border: isToday
                         ? Border.all(
                             color: Theme.of(context).colorScheme.primary,
@@ -1887,13 +1892,13 @@ class _CalendarPageState extends State<CalendarPage> {
             final isSelected = day == selected;
             return InkWell(
               onTap: () => setState(() => _selectedDay = day),
-              borderRadius: BorderRadius.circular(8),
+              borderRadius: BorderRadius.circular(appSettings.geoRadius(8)),
               child: Container(
                 padding: const EdgeInsets.all(4),
                 decoration: BoxDecoration(
                   color: Theme.of(context).colorScheme.surfaceContainer
                       .withValues(alpha: 0.5),
-                  borderRadius: BorderRadius.circular(8),
+                  borderRadius: BorderRadius.circular(appSettings.geoRadius(8)),
                   border: Border.all(
                     color: isSelected
                         ? Theme.of(context).colorScheme.primary
@@ -1923,7 +1928,9 @@ class _CalendarPageState extends State<CalendarPage> {
                         child: Row(
                           children: [
                             ClipRRect(
-                              borderRadius: BorderRadius.circular(2),
+                              borderRadius: BorderRadius.circular(
+                                appSettings.geoRadius(2),
+                              ),
                               child: SizedBox(
                                 width: 14,
                                 height: 20,
@@ -2053,9 +2060,6 @@ class SettingsPage extends StatefulWidget {
 }
 
 class _SettingsPageState extends State<SettingsPage> {
-  late final TextEditingController _controller = TextEditingController(
-    text: clientIdNotifier.value,
-  );
   late final TextEditingController _tmdbController = TextEditingController(
     text: tmdbKeyNotifier.value,
   );
@@ -2065,11 +2069,9 @@ class _SettingsPageState extends State<SettingsPage> {
 
   /// No estreito, null = mostrando a lista; senão, a categoria aberta.
   int? _openNarrow;
-  bool _showClientId = false;
 
   @override
   void dispose() {
-    _controller.dispose();
     _tmdbController.dispose();
     _searchController.dispose();
     super.dispose();
@@ -2079,11 +2081,6 @@ class _SettingsPageState extends State<SettingsPage> {
     ThemeMode.dark => 'Escuro',
     ThemeMode.light => 'Claro',
     ThemeMode.system => 'Sistema',
-  };
-  String get _layoutLabel => switch (appSettings.layout) {
-    LayoutMode.auto => 'Automático',
-    LayoutMode.pc => 'PC',
-    LayoutMode.phone => 'Celular',
   };
 
   List<_SettingsCategory> get _categories => [
@@ -2098,18 +2095,21 @@ class _SettingsPageState extends State<SettingsPage> {
     ),
     _SettingsCategory(
       icon: Icons.account_circle_outlined,
-      title: 'Conta Simkl',
-      keywords: 'login entrar sair conta simkl client_id avançado',
-      summary: () => simklAuth.isLoggedIn ? 'Conectado' : 'Não conectado',
+      title: 'Contas',
+      keywords: 'login entrar sair conta contas simkl tmdb sinopse elenco chave português idioma atores app',
+      summary: () =>
+          'Simkl ${simklAuth.isLoggedIn ? 'conectado' : 'não conectado'}'
+          '${tmdbKeyNotifier.value.isEmpty ? '' : ' · TMDB ligado'}',
       builder: _accountContent,
     ),
     _SettingsCategory(
       icon: Icons.palette_outlined,
       title: 'Aparência',
-      keywords: 'tema cor paleta material escuro claro destaque amoled preto',
+      keywords: 'tema cor paleta material escuro claro destaque amoled preto geometria quadrado arredondado redondo fonte tamanho escala layout pc celular janela barra texto',
       summary: () =>
           'Material · $_themeLabel · ${appSettings.palette.name}'
-          '${appSettings.amoledBlack ? ' · AMOLED' : ''}',
+          '${appSettings.amoledBlack ? ' · AMOLED' : ''}'
+          ' · ${appSettings.geometry.label}',
       builder: _appearanceContent,
     ),
     _SettingsCategory(
@@ -2118,15 +2118,6 @@ class _SettingsPageState extends State<SettingsPage> {
       keywords: 'tela inicial home catálogos carrosséis ordem simkl extensão',
       summary: () => '${appSettings.homeRows.length} carrossel(éis)',
       builder: _homeContent,
-    ),
-    _SettingsCategory(
-      icon: Icons.text_fields_outlined,
-      title: 'Texto e layout',
-      keywords: 'fonte tamanho escala layout pc celular janela barra',
-      summary: () =>
-          'Fonte ${(appSettings.fontScale * 100).round()}% · '
-          '$_layoutLabel',
-      builder: _textLayoutContent,
     ),
     _SettingsCategory(
       icon: Icons.play_circle_outline,
@@ -2156,15 +2147,6 @@ class _SettingsPageState extends State<SettingsPage> {
           : '${addonStore.addons.length} instalada(s), '
                 '${addonStore.enabled.length} ligada(s)',
       builder: _extensionsContent,
-    ),
-    _SettingsCategory(
-      icon: Icons.subtitles_outlined,
-      title: 'Sinopse e elenco',
-      keywords: 'sinopse elenco tmdb português idioma chave atores',
-      summary: () =>
-          '${overviewLangNotifier.value == 'pt' ? 'Português' : 'Inglês'}'
-          '${tmdbKeyNotifier.value.isEmpty ? ' · sem chave TMDB' : ' · TMDB ligado'}',
-      builder: _overviewContent,
     ),
     _SettingsCategory(
       icon: Icons.info_outlined,
@@ -2203,7 +2185,9 @@ class _SettingsPageState extends State<SettingsPage> {
                     setState(() => _query = '');
                   },
                 ),
-          border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
+          ),
           isDense: true,
         ),
         onChanged: (v) => setState(() => _query = v),
@@ -2222,7 +2206,9 @@ class _SettingsPageState extends State<SettingsPage> {
       dense: true,
       selected: selected,
       selectedTileColor: scheme.primary.withValues(alpha: 0.12),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
+      ),
       leading: Icon(
         c.icon,
         size: 22,
@@ -2369,10 +2355,25 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
+  Widget _sectionHeader(String title) => Padding(
+    padding: const EdgeInsets.only(bottom: 8),
+    child: Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
+  );
+
+  /// Contas: conta do app, Simkl e TMDB num lugar só — contas
+  /// futuras entram aqui como seção nova.
   Widget _accountContent(BuildContext context) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        _sectionHeader('Conta do app'),
+        const Text(
+          'Ainda não há conta do PotePlay: perfis e configurações '
+          'ficam neste aparelho. Quando a conta do app chegar '
+          '(sincronizar perfis e configurações), ela mora aqui.',
+        ),
+        const SizedBox(height: 24),
+        _sectionHeader('Conta Simkl'),
         Text(
           simklAuth.isLoggedIn
               ? 'Você está conectado ao Simkl.'
@@ -2382,7 +2383,7 @@ class _SettingsPageState extends State<SettingsPage> {
         if (simklAuth.isLoggedIn)
           OutlinedButton.icon(
             onPressed: () async {
-              await simklAuth.logout(clientIdNotifier.value.trim());
+              await simklAuth.logout(defaultClientId);
               if (context.mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(
                   const SnackBar(content: Text('Você saiu do Simkl.')),
@@ -2401,62 +2402,67 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
           ),
         const SizedBox(height: 24),
-        ExpansionTile(
-          tilePadding: EdgeInsets.zero,
-          title: const Text('Avançado'),
-          subtitle: const Text('client_id próprio (opcional)'),
-          children: [
-            const Align(
-              alignment: Alignment.centerLeft,
-              child: Text(
-                'O client_id do PotePlay já vem embutido (ele é público). '
-                'Troque abaixo só se você registrou seu próprio aplicativo '
-                'em simkl.com/settings/developer.',
-              ),
+        _sectionHeader('Conta TMDB'),
+        _tmdbSection(context),
+      ],
+    );
+  }
+
+  /// Botão grande de pré-configuração da geometria: símbolo da
+  /// forma dentro, desenhado com o próprio raio da opção.
+  Widget _geometryButton(BuildContext context, GeometryPreset g) {
+    final scheme = Theme.of(context).colorScheme;
+    final selected = appSettings.geometry == g;
+    final symbolRadius = switch (g) {
+      GeometryPreset.quadrado => 0.0,
+      GeometryPreset.suave => 6.0,
+      GeometryPreset.arredondado => 14.0,
+      GeometryPreset.redondo => 999.0,
+    };
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: 'Geometria ${g.label}',
+      child: InkWell(
+        onTap: () => appSettings.setGeometry(g),
+        borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
+        child: Container(
+          width: 132,
+          height: 96,
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: selected
+                ? scheme.primary.withValues(alpha: 0.16)
+                : scheme.surfaceContainerHighest.withValues(alpha: 0.5),
+            border: Border.all(
+              color: selected ? scheme.primary : scheme.outlineVariant,
+              width: selected ? 2 : 1,
             ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _controller,
-              obscureText: !_showClientId,
-              decoration: InputDecoration(
-                labelText: 'client_id do Simkl',
-                border: const OutlineInputBorder(),
-                isDense: true,
-                suffixIcon: IconButton(
-                  icon: Icon(
-                    _showClientId ? Icons.visibility_off : Icons.visibility,
-                    size: 18,
-                  ),
-                  tooltip: _showClientId ? 'Ocultar' : 'Mostrar',
-                  onPressed: () =>
-                      setState(() => _showClientId = !_showClientId),
+            borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
+          ),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Container(
+                width: 56,
+                height: 36,
+                decoration: BoxDecoration(
+                  color: selected ? scheme.primary : scheme.onSurfaceVariant,
+                  borderRadius: BorderRadius.circular(symbolRadius),
                 ),
               ),
-            ),
-            const SizedBox(height: 12),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: FilledButton(
-                onPressed: () async {
-                  final value = _controller.text.trim();
-                  final prefs = await SharedPreferences.getInstance();
-                  await prefs.setString('simkl_client_id', value);
-                  clientIdNotifier.value = value;
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text('client_id salvo neste aparelho.'),
-                      ),
-                    );
-                  }
-                },
-                child: const Text('Salvar'),
+              const SizedBox(height: 8),
+              Text(
+                g.label,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                ),
               ),
-            ),
-            const SizedBox(height: 8),
-          ],
+            ],
+          ),
         ),
-      ],
+      ),
     );
   }
 
@@ -2516,14 +2522,28 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
           ],
         ),
-      ],
-    );
-  }
-
-  Widget _textLayoutContent(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
+        const SizedBox(height: 20),
+        const Text('Geometria', style: TextStyle(fontWeight: FontWeight.w600)),
+        const SizedBox(height: 4),
+        const Text(
+          'O quanto o app é quadrado ou arredondado — vale pra '
+          'botões, chips, cards, campos e painéis.',
+          style: TextStyle(fontSize: 12),
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final g in GeometryPreset.values) _geometryButton(context, g),
+          ],
+        ),
+        const SizedBox(height: 24),
+        const Text(
+          'Texto e layout',
+          style: TextStyle(fontWeight: FontWeight.w600),
+        ),
+        const SizedBox(height: 12),
         Text('Tamanho da fonte: ${(appSettings.fontScale * 100).round()}%'),
         Slider(
           value: appSettings.fontScale,
@@ -3040,7 +3060,6 @@ class _SettingsPageState extends State<SettingsPage> {
           controller: nameController,
           decoration: const InputDecoration(
             labelText: 'Nome da lista',
-            border: OutlineInputBorder(),
             isDense: true,
           ),
         ),
@@ -3050,7 +3069,6 @@ class _SettingsPageState extends State<SettingsPage> {
           keyboardType: TextInputType.url,
           decoration: const InputDecoration(
             labelText: 'URL da lista .m3u/.m3u8',
-            border: OutlineInputBorder(),
             isDense: true,
           ),
         ),
@@ -3208,7 +3226,7 @@ class _SettingsPageState extends State<SettingsPage> {
     return const ExtensionsManager();
   }
 
-  Widget _overviewContent(BuildContext context) {
+  Widget _tmdbSection(BuildContext context) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -3240,7 +3258,6 @@ class _SettingsPageState extends State<SettingsPage> {
           obscureText: true,
           decoration: const InputDecoration(
             labelText: 'Chave do TMDB (opcional)',
-            border: OutlineInputBorder(),
             isDense: true,
           ),
         ),
@@ -3450,7 +3467,6 @@ class _ArrowCarouselState extends State<ArrowCarousel> {
 
   @override
   void dispose() {
-    _controller.dispose();
     super.dispose();
   }
 
@@ -3919,7 +3935,7 @@ class _DetailPageState extends State<DetailPage> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         ClipRRect(
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(appSettings.geoRadius(10)),
           child: Container(
             key: const ValueKey('detail-poster'),
             width: posterW,
@@ -3972,6 +3988,15 @@ class _DetailPageState extends State<DetailPage> {
                 ),
               ),
               ..._detailChips(context),
+              // Minha lista no espaço vazio abaixo dos gêneros,
+              // ao lado do pôster (Leandro, 15/12/2026): card
+              // compacto com largura máxima, sem ocupar a faixa
+              // inteira da tela como antes.
+              const SizedBox(height: 12),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 640),
+                child: _trackingCard(context),
+              ),
             ],
           ),
         ),
@@ -4096,8 +4121,6 @@ class _DetailPageState extends State<DetailPage> {
             ],
           ),
           const SizedBox(height: 16),
-          _trackingCard(context),
-          const SizedBox(height: 16),
           if (_loading) const LinearProgressIndicator(minHeight: 2),
           Text(
             _extras?.overview ??
@@ -4131,7 +4154,7 @@ class _DetailPageState extends State<DetailPage> {
     return Card(
       margin: EdgeInsets.zero,
       child: Padding(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.all(12),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -4139,11 +4162,11 @@ class _DetailPageState extends State<DetailPage> {
               children: [
                 Icon(
                   Icons.bookmark_outline,
-                  size: 20,
+                  size: 18,
                   color: theme.colorScheme.primary,
                 ),
                 const SizedBox(width: 8),
-                Text('Minha lista', style: theme.textTheme.titleMedium),
+                Text('Minha lista', style: theme.textTheme.titleSmall),
                 if (_busyList || _busyCount) ...[
                   const SizedBox(width: 12),
                   const SizedBox(
@@ -4154,7 +4177,7 @@ class _DetailPageState extends State<DetailPage> {
                 ],
               ],
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 8),
             Wrap(
               spacing: 8,
               runSpacing: 8,
@@ -4168,6 +4191,8 @@ class _DetailPageState extends State<DetailPage> {
                 ])
                   ChoiceChip(
                     label: Text(st.$2),
+                    labelStyle: const TextStyle(fontSize: 12),
+                    visualDensity: VisualDensity.compact,
                     selected: _listStatus == st.$1,
                     onSelected: _busyList
                         ? null
@@ -4176,72 +4201,102 @@ class _DetailPageState extends State<DetailPage> {
               ],
             ),
             if (_isSeries) ...[
-              const SizedBox(height: 16),
-              Wrap(
-                spacing: 4,
-                runSpacing: 8,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  const Text('Episódios assistidos:'),
-                  const SizedBox(width: 12),
-                  IconButton(
-                    tooltip: 'Um a menos',
-                    onPressed: _busyCount || watched <= 0
-                        ? null
-                        : () => _applyWatchedCount(watched - 1),
-                    icon: const Icon(Icons.remove_circle_outline),
-                  ),
-                  SizedBox(
-                    width: 72,
-                    child: TextField(
-                      controller: _countController,
-                      keyboardType: TextInputType.number,
-                      textAlign: TextAlign.center,
-                      decoration: const InputDecoration(
-                        isDense: true,
-                        border: OutlineInputBorder(),
-                      ),
-                      onSubmitted: (v) {
-                        final n = int.tryParse(v.trim());
-                        if (n != null) _applyWatchedCount(n);
-                      },
+              const SizedBox(height: 8),
+              LayoutBuilder(
+                builder: (context, c) {
+                  final stepper = <Widget>[
+                    IconButton(
+                      tooltip: 'Um a menos',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: _busyCount || watched <= 0
+                          ? null
+                          : () => _applyWatchedCount(watched - 1),
+                      icon: const Icon(Icons.remove_circle_outline),
                     ),
-                  ),
-                  IconButton(
-                    tooltip: 'Um a mais',
-                    onPressed: _busyCount || (total > 0 && watched >= total)
-                        ? null
-                        : () => _applyWatchedCount(watched + 1),
-                    icon: const Icon(Icons.add_circle_outline),
-                  ),
-                  Text(total > 0 ? 'de $total' : ''),
-                  const SizedBox(width: 8),
-                  FilledButton.tonal(
-                    onPressed: _busyCount
-                        ? null
-                        : () {
-                            final n = int.tryParse(
-                              _countController.text.trim(),
-                            );
-                            if (n != null) _applyWatchedCount(n);
-                          },
-                    child: const Text('Salvar'),
-                  ),
-                ],
+                    SizedBox(
+                      width: 60,
+                      child: TextField(
+                        controller: _countController,
+                        keyboardType: TextInputType.number,
+                        textAlign: TextAlign.center,
+                        decoration: const InputDecoration(isDense: true),
+                        onSubmitted: (v) {
+                          final n = int.tryParse(v.trim());
+                          if (n != null) _applyWatchedCount(n);
+                        },
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'Um a mais',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: _busyCount || (total > 0 && watched >= total)
+                          ? null
+                          : () => _applyWatchedCount(watched + 1),
+                      icon: const Icon(Icons.add_circle_outline),
+                    ),
+                    Text(total > 0 ? 'de $total' : ''),
+                    const SizedBox(width: 8),
+                    FilledButton.tonal(
+                      onPressed: _busyCount
+                          ? null
+                          : () {
+                              final n = int.tryParse(
+                                _countController.text.trim(),
+                              );
+                              if (n != null) _applyWatchedCount(n);
+                            },
+                      child: const Text('Salvar'),
+                    ),
+                  ];
+                  const label = Text(
+                    'Episódios:',
+                    style: TextStyle(fontSize: 13),
+                  );
+                  // Estreito: rótulo em cima, stepper numa linha
+                  // só (sem quebrar no meio). Largo: tudo inline.
+                  if (c.maxWidth < 340) {
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        label,
+                        Row(
+                          children: [
+                            for (final w in stepper)
+                              if (w is FilledButton)
+                                IconButton.filledTonal(
+                                  tooltip: 'Salvar',
+                                  visualDensity: VisualDensity.compact,
+                                  onPressed: w.onPressed,
+                                  icon: const Icon(Icons.check, size: 18),
+                                )
+                              else
+                                w,
+                          ],
+                        ),
+                      ],
+                    );
+                  }
+                  return Wrap(
+                    spacing: 4,
+                    runSpacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [label, const SizedBox(width: 8), ...stepper],
+                  );
+                },
               ),
               if (total > 0) ...[
                 const SizedBox(height: 8),
                 LinearProgressIndicator(
                   value: (watched / total).clamp(0.0, 1.0),
-                  minHeight: 6,
-                  borderRadius: BorderRadius.circular(3),
+                  minHeight: 4,
+                  borderRadius: BorderRadius.circular(appSettings.geoRadius(3)),
                 ),
               ],
             ],
             if (!_loggedIn) ...[
               const SizedBox(height: 8),
               Text(
-                'Entre com sua conta do Simkl para sincronizar estado e progresso.',
+                'Entre com sua conta do Simkl para sincronizar.',
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: theme.colorScheme.onSurfaceVariant,
                 ),
@@ -4534,7 +4589,7 @@ class _DetailPageState extends State<DetailPage> {
             itemBuilder: (context, i) {
               final t = item.trailers[i];
               return InkWell(
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: BorderRadius.circular(appSettings.geoRadius(10)),
                 onTap: () => openExternalUrl(t.url),
                 child: SizedBox(
                   width: 200,
@@ -4542,7 +4597,9 @@ class _DetailPageState extends State<DetailPage> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       ClipRRect(
-                        borderRadius: BorderRadius.circular(10),
+                        borderRadius: BorderRadius.circular(
+                          appSettings.geoRadius(10),
+                        ),
                         child: Stack(
                           alignment: Alignment.center,
                           children: [
@@ -4656,7 +4713,7 @@ class _DetailPageState extends State<DetailPage> {
         itemBuilder: (context, i) {
           final m = items[i];
           return InkWell(
-            borderRadius: BorderRadius.circular(10),
+            borderRadius: BorderRadius.circular(appSettings.geoRadius(10)),
             onTap: () =>
                 Navigator.of(context)
                     .push(fadeSlideRoute(builder: (_) => DetailPage(item: m))),
@@ -4666,7 +4723,9 @@ class _DetailPageState extends State<DetailPage> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   ClipRRect(
-                    borderRadius: BorderRadius.circular(10),
+                    borderRadius: BorderRadius.circular(
+                      appSettings.geoRadius(10),
+                    ),
                     child: Container(
                       width: 120,
                       height: 180,
@@ -4854,14 +4913,16 @@ class _DetailPageState extends State<DetailPage> {
               final c = _extras!.cast[i];
               return InkWell(
                 onTap: () => _searchFor(c.name),
-                borderRadius: BorderRadius.circular(8),
+                borderRadius: BorderRadius.circular(appSettings.geoRadius(8)),
                 child: SizedBox(
                   width: MediaQuery.sizeOf(context).width >= 1200 ? 112 : 84,
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       ClipRRect(
-                        borderRadius: BorderRadius.circular(8),
+                        borderRadius: BorderRadius.circular(
+                          appSettings.geoRadius(8),
+                        ),
                         child: Container(
                           width: MediaQuery.sizeOf(context).width >= 1200
                               ? 112
@@ -5021,7 +5082,7 @@ class _DetailPageState extends State<DetailPage> {
       button: true,
       label: 'Episódio ${ep.number}, ver fontes',
       child: InkWell(
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.circular(appSettings.geoRadius(10)),
         focusColor: primary.withValues(alpha: 0.22),
         onTap: ep.aired ? () => showSourcesSheet(context, _item, ep) : null,
         child: SizedBox(
@@ -5032,7 +5093,9 @@ class _DetailPageState extends State<DetailPage> {
               Stack(
                 children: [
                   ClipRRect(
-                    borderRadius: BorderRadius.circular(10),
+                    borderRadius: BorderRadius.circular(
+                      appSettings.geoRadius(10),
+                    ),
                     child: Container(
                       width: cardW,
                       height: cardW * 9 / 16,
@@ -5270,7 +5333,6 @@ class _DetailEpisodeColumnState extends State<DetailEpisodeColumn> {
                 isDense: true,
                 hintText: 'Temporada…',
                 prefixIcon: Icon(Icons.search, size: 18),
-                border: OutlineInputBorder(),
               ),
               onChanged: (v) => setState(() => _query = v.trim()),
             ),
@@ -5364,7 +5426,7 @@ class _DetailEpisodeColumnState extends State<DetailEpisodeColumn> {
           button: true,
           label: 'Episódio ${ep.number}, ver fontes',
           child: InkWell(
-            borderRadius: BorderRadius.circular(10),
+            borderRadius: BorderRadius.circular(appSettings.geoRadius(10)),
             focusColor: primary.withValues(alpha: 0.22),
             onTap: ep.aired ? () => widget.onTapEpisode(ep) : null,
             child: Padding(
@@ -5373,7 +5435,9 @@ class _DetailEpisodeColumnState extends State<DetailEpisodeColumn> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   ClipRRect(
-                    borderRadius: BorderRadius.circular(8),
+                    borderRadius: BorderRadius.circular(
+                      appSettings.geoRadius(8),
+                    ),
                     child: Container(
                       width: 128,
                       height: 128 * 9 / 16,
@@ -5496,7 +5560,6 @@ class _ExtensionsManagerState extends State<ExtensionsManager> {
 
   @override
   void dispose() {
-    _controller.dispose();
     super.dispose();
   }
 
@@ -5622,7 +5685,6 @@ class _ExtensionsManagerState extends State<ExtensionsManager> {
                   decoration: const InputDecoration(
                     labelText: 'Endereço da extensão',
                     hintText: 'https://…/manifest.json',
-                    border: OutlineInputBorder(),
                     isDense: true,
                   ),
                 ),
@@ -6099,7 +6161,6 @@ class _AddonStorePageState extends State<AddonStorePage> {
                     decoration: const InputDecoration(
                       labelText: 'Endereço da loja ou do repositório',
                       hintText: 'https://…/manifest.json',
-                      border: OutlineInputBorder(),
                       isDense: true,
                     ),
                   ),
@@ -6155,7 +6216,6 @@ class _AddonStorePageState extends State<AddonStorePage> {
                       decoration: const InputDecoration(
                         labelText: 'Buscar na loja',
                         prefixIcon: Icon(Icons.search, size: 18),
-                        border: OutlineInputBorder(),
                         isDense: true,
                       ),
                     ),
@@ -6219,7 +6279,9 @@ class _AddonStorePageState extends State<AddonStorePage> {
                             leading: item.logo == null
                                 ? const Icon(Icons.extension_outlined)
                                 : ClipRRect(
-                                    borderRadius: BorderRadius.circular(6),
+                                    borderRadius: BorderRadius.circular(
+                                      appSettings.geoRadius(6),
+                                    ),
                                     child: Image.network(
                                       item.logo!,
                                       width: 40,
@@ -6762,7 +6824,7 @@ class _SourcesPanelState extends State<SourcesPanel> {
                 color: scheme.primary,
               )
             : ClipRRect(
-                borderRadius: BorderRadius.circular(8),
+                borderRadius: BorderRadius.circular(appSettings.geoRadius(8)),
                 child: Image.network(
                   s.addonLogo!,
                   width: 36,
@@ -7088,13 +7150,13 @@ class _ProfileCard extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     return Card(
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(appSettings.geoRadius(16)),
         side: selected
             ? BorderSide(color: scheme.primary, width: 2)
             : BorderSide.none,
       ),
       child: InkWell(
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(appSettings.geoRadius(16)),
         onTap: onTap,
         onLongPress: onEdit,
         child: Stack(
@@ -7289,11 +7351,7 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
           const SizedBox(height: 16),
           TextField(
             controller: _name,
-            decoration: const InputDecoration(
-              labelText: 'Nome',
-              border: OutlineInputBorder(),
-              isDense: true,
-            ),
+            decoration: const InputDecoration(labelText: 'Nome', isDense: true),
           ),
           const SizedBox(height: 16),
           SegmentedButton<bool>(
@@ -7345,7 +7403,6 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
                 labelText: editing && widget.profile!.hasPin
                     ? 'Novo PIN (vazio mantém o atual)'
                     : 'PIN (4 a 8 números)',
-                border: const OutlineInputBorder(),
                 isDense: true,
               ),
             ),
@@ -7474,7 +7531,7 @@ class _SportsCard extends StatelessWidget {
     return SizedBox(
       width: 260,
       child: InkWell(
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
         onTap: () =>
             Navigator.of(context)
                 .push(fadeSlideRoute(builder: (_) => DetailPage(item: item))),
@@ -7482,7 +7539,7 @@ class _SportsCard extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             ClipRRect(
-              borderRadius: BorderRadius.circular(12),
+              borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
               child: SizedBox(
                 height: 118,
                 width: double.infinity,
@@ -7534,7 +7591,9 @@ class _SportsCard extends StatelessWidget {
                         child: DecoratedBox(
                           decoration: BoxDecoration(
                             color: Colors.black54,
-                            borderRadius: BorderRadius.circular(8),
+                            borderRadius: BorderRadius.circular(
+                              appSettings.geoRadius(8),
+                            ),
                           ),
                           child: Padding(
                             padding: const EdgeInsets.symmetric(
@@ -7559,7 +7618,9 @@ class _SportsCard extends StatelessWidget {
                         child: DecoratedBox(
                           decoration: BoxDecoration(
                             color: Colors.red.shade700,
-                            borderRadius: BorderRadius.circular(4),
+                            borderRadius: BorderRadius.circular(
+                              appSettings.geoRadius(4),
+                            ),
                           ),
                           child: const Padding(
                             padding: EdgeInsets.symmetric(

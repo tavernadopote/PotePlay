@@ -722,7 +722,9 @@ class _PlayerPageState extends State<PlayerPage> {
                   child: DecoratedBox(
                     decoration: BoxDecoration(
                       color: Colors.black54,
-                      borderRadius: BorderRadius.circular(6),
+                      borderRadius: BorderRadius.circular(
+                        appSettings.geoRadius(6),
+                      ),
                     ),
                     child: Padding(
                       padding: const EdgeInsets.symmetric(
@@ -803,7 +805,7 @@ class _PlayerPageState extends State<PlayerPage> {
   Widget _topBar(Color accent) {
     return Container(
       padding: const EdgeInsets.fromLTRB(8, 8, 16, 24),
-      decoration: const BoxDecoration(
+      decoration: BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
@@ -836,7 +838,7 @@ class _PlayerPageState extends State<PlayerPage> {
             DecoratedBox(
               decoration: BoxDecoration(
                 color: Colors.red.shade700,
-                borderRadius: BorderRadius.circular(4),
+                borderRadius: BorderRadius.circular(appSettings.geoRadius(4)),
               ),
               child: const Padding(
                 padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
@@ -1128,22 +1130,24 @@ class _PlayerPageState extends State<PlayerPage> {
           width: width,
           constraints: BoxConstraints(maxHeight: maxHeight),
           margin: const EdgeInsets.only(right: 8),
-          decoration: const BoxDecoration(
+          decoration: BoxDecoration(
             // Mesmo fundo da barra do player (um tiquinho mais
             // opaco pra ler por cima de cena clara).
-            color: Color(0xE60A0A0A),
-            borderRadius: BorderRadius.vertical(top: Radius.circular(12)),
+            color: const Color(0xE60A0A0A),
+            borderRadius: BorderRadius.vertical(
+              top: Radius.circular(appSettings.geoRadius(12)),
+            ),
           ),
           child: Theme(
             // Player é sempre escuro, mesmo com o app no claro.
-            data: ThemeData(
-              brightness: Brightness.dark,
-              useMaterial3: true,
-              colorScheme: ColorScheme.fromSeed(
-                seedColor: accent,
-                brightness: Brightness.dark,
-              ),
-            ),
+            data: appSettings
+                .theme(Brightness.dark)
+                .copyWith(
+                  colorScheme: ColorScheme.fromSeed(
+                    seedColor: accent,
+                    brightness: Brightness.dark,
+                  ),
+                ),
             child: content,
           ),
         ),

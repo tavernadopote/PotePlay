@@ -25,6 +25,55 @@ enum SkipMode { auto, button, off }
 /// do programa maduro dele.
 enum PlayerEngine { internal, mpvSystem, vlc, device }
 
+/// Geometria da interface: o quanto o app é quadrado ou
+/// arredondado (Leandro, 15/12/2026). Padrão = arredondado
+/// atual do Material 3.
+enum GeometryPreset { quadrado, suave, arredondado, redondo }
+
+extension GeometryPresetX on GeometryPreset {
+  String get label => switch (this) {
+    GeometryPreset.quadrado => 'Quadrado',
+    GeometryPreset.suave => 'Suave',
+    GeometryPreset.arredondado => 'Arredondado',
+    GeometryPreset.redondo => 'Bem redondo',
+  };
+
+  /// Raios por componente: botão, chip, card, campo, painel.
+  ({double button, double chip, double card, double field, double panel})
+  get radii => switch (this) {
+    GeometryPreset.quadrado => (
+      button: 0,
+      chip: 0,
+      card: 0,
+      field: 0,
+      panel: 0,
+    ),
+    GeometryPreset.suave => (button: 8, chip: 6, card: 8, field: 6, panel: 12),
+    GeometryPreset.arredondado => (
+      button: 999,
+      chip: 8,
+      card: 12,
+      field: 4,
+      panel: 28,
+    ),
+    GeometryPreset.redondo => (
+      button: 999,
+      chip: 999,
+      card: 24,
+      field: 16,
+      panel: 32,
+    ),
+  };
+
+  /// Escala um raio fixo do código (pôster, miniatura...).
+  double scale(double current) => switch (this) {
+    GeometryPreset.quadrado => 0,
+    GeometryPreset.suave => current * 0.6,
+    GeometryPreset.arredondado => current,
+    GeometryPreset.redondo => current * 1.8,
+  };
+}
+
 class Palette {
   const Palette(this.id, this.name, this.seed, {this.darkBg, this.lightBg});
   final String id;
@@ -100,6 +149,7 @@ class AppSettings extends ChangeNotifier {
   /// a paleta continua mandando só nos destaques/ícones. Desligado,
   /// valem os tons de fundo da paleta escolhida.
   bool amoledBlack = false;
+  GeometryPreset geometry = GeometryPreset.arredondado;
   double fontScale = 1.0; // tamanho do texto
   double uiScale = 1.0; // escala da interface
   LayoutMode layout = LayoutMode.auto;
@@ -202,6 +252,7 @@ class AppSettings extends ChangeNotifier {
     themeMode = ThemeMode.dark;
     paletteId = 'verde';
     amoledBlack = false;
+    geometry = GeometryPreset.arredondado;
     fontScale = 1.0;
     uiScale = 1.0;
     layout = LayoutMode.auto;
@@ -246,6 +297,12 @@ class AppSettings extends ChangeNotifier {
     };
     paletteId = p.getString('${keyPrefix}palette') ?? 'verde';
     amoledBlack = p.getBool('${keyPrefix}amoled_black') ?? false;
+    geometry = switch (p.getString('${keyPrefix}geometry')) {
+      'quadrado' => GeometryPreset.quadrado,
+      'suave' => GeometryPreset.suave,
+      'redondo' => GeometryPreset.redondo,
+      _ => GeometryPreset.arredondado,
+    };
     fontScale = p.getDouble('${keyPrefix}font_scale') ?? 1.0;
     uiScale = p.getDouble('${keyPrefix}ui_scale') ?? 1.0;
     sourceMode = p.getString('${keyPrefix}source_mode') == 'simultaneous'
@@ -346,6 +403,15 @@ class AppSettings extends ChangeNotifier {
     _save('amoled_black', v);
     notifyListeners();
   }
+
+  void setGeometry(GeometryPreset v) {
+    geometry = v;
+    _save('geometry', v.name);
+    notifyListeners();
+  }
+
+  /// Raio fixo do código já escalado pela geometria escolhida.
+  double geoRadius(double current) => geometry.scale(current);
 
   void setPalette(String id) {
     paletteId = id;
@@ -644,6 +710,87 @@ class AppSettings extends ChangeNotifier {
         backgroundColor: bg,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
+      ),
+      filledButtonTheme: FilledButtonThemeData(
+        style: FilledButton.styleFrom(
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(geometry.radii.button),
+          ),
+        ),
+      ),
+      elevatedButtonTheme: ElevatedButtonThemeData(
+        style: ElevatedButton.styleFrom(
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(geometry.radii.button),
+          ),
+        ),
+      ),
+      outlinedButtonTheme: OutlinedButtonThemeData(
+        style: OutlinedButton.styleFrom(
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(geometry.radii.button),
+          ),
+        ),
+      ),
+      textButtonTheme: TextButtonThemeData(
+        style: TextButton.styleFrom(
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(geometry.radii.button),
+          ),
+        ),
+      ),
+      chipTheme: ChipThemeData(
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(geometry.radii.chip),
+        ),
+      ),
+      cardTheme: CardThemeData(
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(geometry.radii.card),
+        ),
+      ),
+      inputDecorationTheme: InputDecorationTheme(
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(geometry.radii.field),
+          borderSide: BorderSide(color: scheme.outline),
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(geometry.radii.field),
+          borderSide: BorderSide(color: scheme.outline),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(geometry.radii.field),
+          borderSide: BorderSide(color: scheme.primary, width: 2),
+        ),
+      ),
+      dialogTheme: DialogThemeData(
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(geometry.radii.panel),
+        ),
+      ),
+      bottomSheetTheme: BottomSheetThemeData(
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(
+            top: Radius.circular(geometry.radii.panel),
+          ),
+        ),
+      ),
+      popupMenuTheme: PopupMenuThemeData(
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(geometry.radii.card),
+        ),
+      ),
+      segmentedButtonTheme: SegmentedButtonThemeData(
+        style: SegmentedButton.styleFrom(
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(geometry.radii.button),
+          ),
+        ),
+      ),
+      floatingActionButtonTheme: FloatingActionButtonThemeData(
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(geometry.radii.card),
+        ),
       ),
       textTheme: TextTheme(
         titleLarge: s(20, FontWeight.w600),

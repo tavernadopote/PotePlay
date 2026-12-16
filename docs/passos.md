@@ -336,3 +336,33 @@ quando tudo estiver pronto, incluindo APK.**
 - Verificação visual 1920/1280/400 olhada (topo + rolado);
   a foto do 400 pegou estouro da linha do contador, corrigido
   com Wrap antes de fechar.
+
+## 0.0.32 (15/12/2026)
+
+- Minha lista sai da faixa inteira embaixo dos botões e vai
+  compacta pro espaço vazio abaixo dos gêneros, ao lado do
+  pôster (largura máxima 640, chips menores, padding 12),
+  sem perder estados nem a caixa de episódios. No estreito
+  (400) o rótulo "Episódios:" fica em cima e o stepper numa
+  linha só, com Salvar virando botão de ícone (✓).
+- Verificação visual 1920/1280/400 olhada; teste de
+  geometria trava Minha lista à direita do pôster e abaixo
+  dos gêneros. A foto do 400 pegou quebra feia/overflow do
+  stepper, corrigido antes de fechar.
+- Removido o "Avançado"/client_id editável de Conta Simkl
+  (risco de uso mal-intencionado): client_id embutido fixo,
+  override salvo antigo ignorado e limpo na abertura.
+- Aparência ganha a seção Geometria: botões grandes de
+  pré-configuração com símbolo da forma dentro (Quadrado /
+  Suave / Arredondado — padrão atual / Bem redondo),
+  aplicando de verdade em botões, chips, cards, campos,
+  painéis/diálogos/folhas e nos raios fixos do código
+  (pôsteres, miniaturas), por perfil. Texto e layout deixa
+  de ser categoria própria e vira seção dentro de
+  Aparência. Print golden da Aparência olhado
+  (`test/goldens/aparencia-geometria.png`).
+- Configurações: "Conta Simkl" vira "Contas", com seções
+  Conta do app (ainda local, sem conta — texto honesto),
+  Conta Simkl e Conta TMDB (sinopse/elenco/chave moram na
+  seção TMDB; a categoria "Sinopse e elenco" some). Contas
+  futuras entram ali como seção nova.

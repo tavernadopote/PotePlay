@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:poteplay/main.dart';
+import 'package:poteplay/settings.dart';
 import 'package:poteplay/simkl.dart';
 
 Future<void> _loadFont() async {
@@ -100,7 +101,7 @@ void main() {
       addTearDown(tester.view.reset);
       await tester.pumpWidget(
         MaterialApp(
-          theme: ThemeData.dark(useMaterial3: true),
+          theme: appSettings.theme(Brightness.dark),
           home: RepaintBoundary(
             key: const ValueKey('shot'),
             child: const DetailPage(item: item),
@@ -127,6 +128,14 @@ void main() {
         expect(poster.left, 16);
         expect(find.byType(DetailEpisodeColumn), findsNothing);
       }
+      // Minha lista compacta ao lado do pôster, abaixo dos
+      // gêneros — não mais faixa inteira embaixo.
+      final lista = tester.getRect(find.text('Minha lista'));
+      final genero = tester.getRect(find.text('Shounen'));
+      expect(lista.left, greaterThan(poster.right - 1));
+      expect(lista.top, greaterThan(genero.bottom));
+      expect(find.text('Quero assistir'), findsOneWidget);
+      expect(find.text('Episódios:'), findsOneWidget);
       await expectLater(
         find.byKey(const ValueKey('shot')),
         matchesGoldenFile('goldens/detalhe-${w.toInt()}.png'),

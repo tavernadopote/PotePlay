@@ -787,7 +787,7 @@ void main() {
     expect(store.addons.length, 2);
   });
 
-  testWidgets('configurações em categorias, busca e client_id oculto', (
+  testWidgets('configurações em categorias, busca e sem client_id editável', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(1280, 800);
@@ -798,27 +798,28 @@ void main() {
     // Lista de categorias com resumo; duas colunas na janela larga.
     for (final title in [
       'Perfis',
-      'Conta Simkl',
+      'Contas',
       'Aparência',
-      'Texto e layout',
       'Player e fontes',
       'Canais',
       'Extensões',
-      'Sinopse e elenco',
       'Sobre',
     ]) {
       expect(find.text(title), findsWidgets, reason: title);
     }
     expect(find.textContaining('Principal'), findsWidgets);
-    // Conta Simkl: client_id só atrás do Avançado, e oculto.
-    await tester.tap(find.text('Conta Simkl').first);
+    // Contas: seções Conta do app / Simkl / TMDB; sem
+    // Avançado/client_id editável (fixo embutido, decisão
+    // do Leandro 15/12/2026).
+    expect(find.text('Sinopse e elenco'), findsNothing);
+    await tester.tap(find.text('Contas').first);
     await tester.pumpAndSettle();
-    expect(find.text('Avançado'), findsOneWidget);
-    expect(find.byType(TextField), findsOneWidget); // só a busca
-    await tester.tap(find.text('Avançado'));
-    await tester.pumpAndSettle();
-    final field = tester.widget<TextField>(find.byType(TextField).last);
-    expect(field.obscureText, isTrue);
+    expect(find.text('Conta do app'), findsOneWidget);
+    expect(find.text('Conta Simkl'), findsOneWidget);
+    expect(find.text('Conta TMDB'), findsOneWidget);
+    expect(find.text('Avançado'), findsNothing);
+    expect(find.textContaining('client_id'), findsNothing);
+    expect(find.byType(TextField), findsNWidgets(2)); // busca + chave TMDB
     // Busca filtra as categorias.
     await tester.enterText(find.byType(TextField).first, 'paleta');
     await tester.pump();
