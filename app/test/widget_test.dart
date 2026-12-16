@@ -24,6 +24,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => SharedPreferences.setMockInitialValues({}));
   _regressaoVo();
+  detailEpisodeColumnTests();
   test('parse de item do Simkl com nota e pôster pequeno', () {
     final item = MediaItem.fromSimkl({
       'title': 'Teste',
@@ -1016,5 +1017,83 @@ void _regressaoVo() {
     final player = File('lib/player.dart').readAsStringSync();
     expect(player.contains("'vd-lavc-threads': '0'"), isTrue);
     expect(player.contains("'framedrop': leve ? 'decoder+vo' : 'vo'"), isTrue);
+  });
+}
+
+void detailEpisodeColumnTests() {
+  test(
+    'temporadas: ordem crescente, anime é Temporada 1, especiais por último',
+    () {
+      final groups = episodeSeasonGroups(const [
+        EpisodeItem(number: 1, season: 3),
+        EpisodeItem(number: 1),
+        EpisodeItem(number: 2, season: 2),
+        EpisodeItem(number: 1, isSpecial: true),
+      ]);
+      expect(groups.keys.toList(), [
+        'Temporada 1',
+        'Temporada 2',
+        'Temporada 3',
+        'Especiais',
+      ]);
+    },
+  );
+
+  test('chips de temporada: recolhido cabe em 2 linhas', () {
+    final labels = [for (var i = 1; i <= 20; i++) 'Temporada $i'];
+    final visible = visibleSeasonChips(labels, 348);
+    expect(visible, lessThan(20));
+    expect(visible, greaterThanOrEqualTo(4));
+    expect(visibleSeasonChips(const ['Temporada 1'], 348), 1);
+  });
+
+  testWidgets('coluna PC: temporadas, mostrar mais/menos, lista da temporada', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    final episodes = [
+      for (var season = 1; season <= 15; season++)
+        EpisodeItem(number: 1, season: season, title: 'Estreia $season'),
+      const EpisodeItem(number: 2, season: 1, title: 'Segundo'),
+    ];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Align(
+            alignment: Alignment.centerRight,
+            child: SizedBox(
+              width: 380,
+              child: DetailEpisodeColumn(
+                episodes: episodes,
+                watched: const {},
+                busy: const {},
+                loggedIn: false,
+                onTapEpisode: (_) {},
+                onToggleEpisode: (_) {},
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    // Recolhido: Temporada 1 visível, última escondida, busca presente.
+    expect(find.text('Temporada 1'), findsOneWidget);
+    expect(find.text('Temporada 15'), findsNothing);
+    expect(find.byTooltip('Buscar temporada'), findsOneWidget);
+    expect(find.text('2. Segundo'), findsOneWidget);
+    // Expandir mostra todas + Mostrar menos.
+    await tester.tap(find.text('Mostrar mais'));
+    await tester.pump();
+    expect(find.text('Temporada 15'), findsOneWidget);
+    expect(find.text('Mostrar menos'), findsOneWidget);
+    // Selecionar recolhe sozinho e troca a lista.
+    await tester.tap(find.text('Temporada 15'));
+    await tester.pump();
+    expect(find.text('Mostrar menos'), findsNothing);
+    expect(find.text('1. Estreia 15'), findsOneWidget);
+    expect(find.text('2. Segundo'), findsNothing);
   });
 }

@@ -3759,8 +3759,35 @@ class _DetailPageState extends State<DetailPage> {
     // 15/12/2026): padrão limpo sobre o fundo do tema.
     // Pôster à esquerda; título/meta e, logo abaixo,
     // emissoras/estúdios/diretor e gêneros aproveitando o
-    // espaço ao lado do pôster. Botões/sinopse/elenco/
-    // episódios em largura total embaixo.
+    // espaço ao lado do pôster.
+    // Modo PC (decisão 15/12/2026): episódios em lista na
+    // coluna direita, aproveitando o espaço ao lado da
+    // sinopse/elenco. Compacto e TV seguem com o carrossel
+    // embaixo. Como ainda não há LayoutMode.tv, PC é o
+    // layout PC escolhido ou automático em desktop largo.
+    final width = MediaQuery.sizeOf(context).width;
+    final pcEpisodes =
+        _isSeries &&
+        width >= 900 &&
+        switch (appSettings.layout) {
+          LayoutMode.pc => true,
+          LayoutMode.phone => false,
+          LayoutMode.auto =>
+            Platform.isLinux || Platform.isWindows || Platform.isMacOS,
+        };
+    final mainScroll = CustomScrollView(
+      slivers: [
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+            child: _posterTitle(context, wide),
+          ),
+        ),
+        SliverToBoxAdapter(child: _header(context, wide)),
+        if (_isSeries && !pcEpisodes) ..._episodeSlivers(context),
+        const SliverToBoxAdapter(child: SizedBox(height: 32)),
+      ],
+    );
     return Scaffold(
       backgroundColor: bg,
       appBar: AppBar(
@@ -3775,19 +3802,28 @@ class _DetailPageState extends State<DetailPage> {
         ),
         title: Text(_item.title, maxLines: 1, overflow: TextOverflow.ellipsis),
       ),
-      body: CustomScrollView(
-        slivers: [
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
-              child: _posterTitle(context, wide),
-            ),
-          ),
-          SliverToBoxAdapter(child: _header(context, wide)),
-          if (_isSeries) ..._episodeSlivers(context),
-          const SliverToBoxAdapter(child: SizedBox(height: 32)),
-        ],
-      ),
+      body: pcEpisodes
+          ? Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(child: mainScroll),
+                const VerticalDivider(width: 1),
+                SizedBox(
+                  width: 380,
+                  child: DetailEpisodeColumn(
+                    episodes: _episodes,
+                    loading: _loadingEps,
+                    error: _epsError,
+                    watched: _watched,
+                    busy: _busyEps,
+                    loggedIn: _loggedIn,
+                    onTapEpisode: (ep) => showSourcesSheet(context, _item, ep),
+                    onToggleEpisode: _toggleEpisode,
+                  ),
+                ),
+              ],
+            )
+          : mainScroll,
     );
   }
 
@@ -4112,15 +4148,7 @@ class _DetailPageState extends State<DetailPage> {
       ];
     }
     if (_episodes.isEmpty) return const [];
-    final groups = <String, List<EpisodeItem>>{};
-    for (final ep in _episodes) {
-      final name = ep.isSpecial
-          ? 'Especiais'
-          : (_item.endpointType == 'anime'
-                ? 'Episódios'
-                : 'Temporada ${ep.season ?? 1}');
-      groups.putIfAbsent(name, () => []).add(ep);
-    }
+    final groups = episodeSeasonGroups(_episodes);
     final selected = groups.containsKey(_season) ? _season! : groups.keys.first;
     final eps = groups[selected]!;
     final watchedCount = _episodes
@@ -4285,6 +4313,349 @@ class _DetailPageState extends State<DetailPage> {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// Agrupa episódios por temporada em ordem crescente
+/// (Especiais por último). Anime regular é Temporada 1 —
+/// sempre existe pelo menos ela (decisão do Leandro).
+Map<String, List<EpisodeItem>> episodeSeasonGroups(List<EpisodeItem> episodes) {
+  final bySeason = <int, List<EpisodeItem>>{};
+  final specials = <EpisodeItem>[];
+  for (final ep in episodes) {
+    if (ep.isSpecial) {
+      specials.add(ep);
+    } else {
+      bySeason.putIfAbsent(ep.season ?? 1, () => []).add(ep);
+    }
+  }
+  final seasons = bySeason.keys.toList()..sort();
+  return {
+    for (final n in seasons) 'Temporada $n': bySeason[n]!,
+    if (specials.isNotEmpty) 'Especiais': specials,
+  };
+}
+
+/// Quantos chips de temporada cabem em 2 linhas na largura
+/// dada, reservando espaço pro chip "Mostrar mais" quando
+/// sobra temporada escondida. Largura estimada pelo texto.
+int visibleSeasonChips(List<String> labels, double width) {
+  double chipW(String t) => 34 + t.length * 6.5;
+  bool fits(int count, bool withMore) {
+    var lines = 1;
+    var x = 0.0;
+    final items = [
+      for (var i = 0; i < count; i++) labels[i],
+      if (withMore) 'Mostrar mais',
+    ];
+    for (final t in items) {
+      final w = chipW(t);
+      if (x > 0 && x + 8 + w > width) {
+        lines++;
+        x = w;
+      } else {
+        x += (x > 0 ? 8 : 0) + w;
+      }
+      if (lines > 2) return false;
+    }
+    return true;
+  }
+
+  if (fits(labels.length, false)) return labels.length;
+  var count = 0;
+  while (count < labels.length && fits(count + 1, true)) {
+    count++;
+  }
+  return count == 0 ? 1 : count;
+}
+
+/// Coluna direita de episódios do Detalhe no modo PC:
+/// cabeçalho com botões arredondados de temporada (filtro,
+/// sempre pelo menos Temporada 1, até 2 linhas recolhido,
+/// Mostrar mais/menos, busca só com muitas temporadas) e
+/// lista rolável dos episódios da temporada selecionada.
+class DetailEpisodeColumn extends StatefulWidget {
+  const DetailEpisodeColumn({
+    super.key,
+    required this.episodes,
+    required this.watched,
+    required this.busy,
+    required this.loggedIn,
+    required this.onTapEpisode,
+    required this.onToggleEpisode,
+    this.loading = false,
+    this.error,
+  });
+
+  final List<EpisodeItem> episodes;
+  final Set<String> watched;
+  final Set<String> busy;
+  final bool loggedIn;
+  final bool loading;
+  final String? error;
+  final void Function(EpisodeItem) onTapEpisode;
+  final void Function(EpisodeItem) onToggleEpisode;
+
+  @override
+  State<DetailEpisodeColumn> createState() => _DetailEpisodeColumnState();
+}
+
+class _DetailEpisodeColumnState extends State<DetailEpisodeColumn> {
+  String? _season;
+  bool _expanded = false;
+  bool _searching = false;
+  String _query = '';
+
+  @override
+  Widget build(BuildContext context) {
+    final groups = episodeSeasonGroups(widget.episodes);
+    final labels = groups.isEmpty
+        ? const ['Temporada 1']
+        : groups.keys.toList();
+    final selected = labels.contains(_season) ? _season! : labels.first;
+    final eps = groups[selected] ?? const <EpisodeItem>[];
+    final watchedCount = widget.episodes
+        .where((e) => widget.watched.contains(e.key))
+        .length;
+    final manySeasons = labels.length > 12;
+    final shown = _searching && _query.isNotEmpty
+        ? labels
+              .where((l) => l.toLowerCase().contains(_query.toLowerCase()))
+              .toList()
+        : labels;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 16, 8, 8),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  widget.loggedIn && widget.episodes.isNotEmpty
+                      ? 'Episódios · $watchedCount de '
+                            '${widget.episodes.length} assistidos'
+                      : 'Episódios',
+                  style: const TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              if (manySeasons)
+                IconButton(
+                  tooltip: 'Buscar temporada',
+                  icon: Icon(
+                    _searching ? Icons.search_off : Icons.search,
+                    size: 20,
+                  ),
+                  onPressed: () => setState(() {
+                    _searching = !_searching;
+                    _query = '';
+                    if (_searching) _expanded = true;
+                  }),
+                ),
+            ],
+          ),
+        ),
+        if (_searching)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: TextField(
+              autofocus: true,
+              decoration: const InputDecoration(
+                isDense: true,
+                hintText: 'Temporada…',
+                prefixIcon: Icon(Icons.search, size: 18),
+                border: OutlineInputBorder(),
+              ),
+              onChanged: (v) => setState(() => _query = v.trim()),
+            ),
+          ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final visible = _expanded || _searching
+                  ? shown.length
+                  : visibleSeasonChips(shown, constraints.maxWidth);
+              final overflow = visible < shown.length;
+              return Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final name in shown.take(visible))
+                    ChoiceChip(
+                      label: Text(name, style: const TextStyle(fontSize: 12)),
+                      visualDensity: VisualDensity.compact,
+                      selected: name == selected,
+                      onSelected: groups.isEmpty
+                          ? null
+                          : (_) => setState(() {
+                              _season = name;
+                              // Selecionar recolhe sozinho.
+                              _expanded = false;
+                              _searching = false;
+                              _query = '';
+                            }),
+                    ),
+                  if (overflow)
+                    ActionChip(
+                      label: const Text(
+                        'Mostrar mais',
+                        style: TextStyle(fontSize: 12),
+                      ),
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => setState(() => _expanded = true),
+                    ),
+                  if (_expanded && !_searching)
+                    ActionChip(
+                      label: const Text(
+                        'Mostrar menos',
+                        style: TextStyle(fontSize: 12),
+                      ),
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => setState(() => _expanded = false),
+                    ),
+                ],
+              );
+            },
+          ),
+        ),
+        const SizedBox(height: 8),
+        Expanded(child: _episodeList(context, eps)),
+      ],
+    );
+  }
+
+  Widget _episodeList(BuildContext context, List<EpisodeItem> eps) {
+    if (widget.loading) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (widget.error != null) {
+      return Padding(
+        padding: const EdgeInsets.all(16),
+        child: Text(
+          widget.error!,
+          style: const TextStyle(color: Colors.redAccent),
+        ),
+      );
+    }
+    if (eps.isEmpty) {
+      return const Padding(
+        padding: EdgeInsets.all(16),
+        child: Text('Sem episódios por aqui ainda.'),
+      );
+    }
+    final primary = Theme.of(context).colorScheme.primary;
+    return ListView.separated(
+      padding: const EdgeInsets.fromLTRB(12, 4, 12, 16),
+      itemCount: eps.length,
+      separatorBuilder: (_, _) => const SizedBox(height: 4),
+      itemBuilder: (context, i) {
+        final ep = eps[i];
+        final watched = widget.watched.contains(ep.key);
+        final busy = widget.busy.contains(ep.key);
+        final date = ep.date;
+        return Semantics(
+          button: true,
+          label: 'Episódio ${ep.number}, ver fontes',
+          child: InkWell(
+            borderRadius: BorderRadius.circular(10),
+            focusColor: primary.withValues(alpha: 0.22),
+            onTap: ep.aired ? () => widget.onTapEpisode(ep) : null,
+            child: Padding(
+              padding: const EdgeInsets.all(6),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: Container(
+                      width: 104,
+                      height: 104 * 9 / 16,
+                      color: const Color(0xFF161616),
+                      child: ep.imgUrl == null
+                          ? Center(
+                              child: Text(
+                                '${ep.number}',
+                                style: TextStyle(color: primary, fontSize: 22),
+                              ),
+                            )
+                          : Image.network(
+                              ep.imgUrl!,
+                              fit: BoxFit.cover,
+                              cacheWidth: 260,
+                              errorBuilder: (_, _, _) =>
+                                  Center(child: Text('${ep.number}')),
+                            ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '${ep.number}. ${ep.title ?? 'Episódio ${ep.number}'}',
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: watched ? Colors.white54 : null,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          [
+                            if (!ep.aired) 'Ainda não saiu',
+                            if (date != null)
+                              '${date.day.toString().padLeft(2, '0')}/${date.month.toString().padLeft(2, '0')}/${date.year}',
+                            if (ep.runtime != null) '${ep.runtime} min',
+                          ].join(' · '),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 11,
+                            color: Colors.white54,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  busy
+                      ? const Padding(
+                          padding: EdgeInsets.all(10),
+                          child: SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          ),
+                        )
+                      : IconButton(
+                          visualDensity: VisualDensity.compact,
+                          tooltip: watched
+                              ? 'Desmarcar assistido'
+                              : 'Marcar assistido',
+                          icon: Icon(
+                            watched
+                                ? Icons.check_circle
+                                : Icons.check_circle_outline,
+                            size: 20,
+                            color: watched ? primary : Colors.white70,
+                          ),
+                          onPressed: ep.aired
+                              ? () => widget.onToggleEpisode(ep)
+                              : null,
+                        ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 }

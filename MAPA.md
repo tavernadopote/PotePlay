@@ -2,7 +2,7 @@
 
 Documento enxuto para qualquer IA/pessoa pegar o projeto sem reler tudo.
 Atualizar a cada mudança estrutural. Última atualização: 15/12/2026,
-versão **0.0.27** (`app/pubspec.yaml`).
+versão **0.0.28** (`app/pubspec.yaml`).
 
 ## O que é
 
@@ -91,6 +91,14 @@ Dependências (`app/pubspec.yaml`): `http`, `shared_preferences`,
    título/meta e logo abaixo emissoras/estúdios/diretor e
    gêneros (limite de 6 chips + expandir) aproveitando o
    espaço ao lado do pôster. Não reintroduzir outdoor.
+   Modo PC (0.0.28): episódios em lista na coluna direita
+   (380px) ao lado da sinopse/elenco, cabeçalho com chips
+   arredondados de temporada (sempre pelo menos Temporada 1,
+   até 2 linhas recolhido, Mostrar mais/menos, selecionar
+   recolhe, busca só com >12 temporadas) e lista rolável da
+   temporada. Compacto/TV: carrossel embaixo como antes.
+   Como não há LayoutMode.tv, PC = layout PC ou automático
+   em desktop (Linux/Windows/macOS) com janela >= 900px.
    `extensions.dart` pergunta às extensões instaladas pelo ID da mídia
    (tradução de número de episódio anime corrido × temporada inclusa)
    e devolve `StreamSource`s em streaming.

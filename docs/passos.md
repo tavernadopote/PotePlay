@@ -272,3 +272,18 @@ quando tudo estiver pronto, incluindo APK.**
   Botões/sinopse/elenco/episódios em largura total embaixo.
 - Próxima versão: foco só no vídeo embutido travando (na janela
   separada rodou perfeito, embutido trava).
+
+## 0.0.28 (15/12/2026)
+
+- Detalhe no modo PC: episódios saem do carrossel de baixo e
+  viram lista na coluna direita (380px), aproveitando o espaço
+  ao lado da sinopse/elenco. Cabeçalho com botões arredondados
+  de temporada como filtro (sempre pelo menos Temporada 1,
+  inclusive anime), chips em ordem crescente, recolhido em até
+  2 linhas com Mostrar mais; expandido mostra todos com
+  Mostrar menos; selecionar temporada recolhe sozinho; busca
+  de temporada só com mais de 12. Abaixo, lista rolável dos
+  episódios da temporada (miniatura, título, data/duração,
+  marcar assistido, toque abre Fontes). Compacto e TV seguem
+  com o carrossel embaixo. Sem LayoutMode.tv ainda: PC é o
+  layout PC ou automático em desktop com janela >= 900px.
