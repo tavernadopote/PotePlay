@@ -3802,26 +3802,37 @@ class _DetailPageState extends State<DetailPage> {
         ),
         title: Text(_item.title, maxLines: 1, overflow: TextOverflow.ellipsis),
       ),
+      // Conjunto centralizado com largura máxima: a coluna
+      // fica logo depois do conteúdo (sinopse tem largura
+      // de leitura), sem buraco no meio em janela larga —
+      // era pra usar o espaço que já tinha, não criar um
+      // novo (Leandro, 15/12/2026).
       body: pcEpisodes
-          ? Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Expanded(child: mainScroll),
-                const VerticalDivider(width: 1),
-                SizedBox(
-                  width: 380,
-                  child: DetailEpisodeColumn(
-                    episodes: _episodes,
-                    loading: _loadingEps,
-                    error: _epsError,
-                    watched: _watched,
-                    busy: _busyEps,
-                    loggedIn: _loggedIn,
-                    onTapEpisode: (ep) => showSourcesSheet(context, _item, ep),
-                    onToggleEpisode: _toggleEpisode,
+          ? Padding(
+              padding: EdgeInsets.symmetric(
+                horizontal: width > 1320 ? (width - 1320) / 2 : 0,
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(child: mainScroll),
+                  const VerticalDivider(width: 1),
+                  SizedBox(
+                    width: 380,
+                    child: DetailEpisodeColumn(
+                      episodes: _episodes,
+                      loading: _loadingEps,
+                      error: _epsError,
+                      watched: _watched,
+                      busy: _busyEps,
+                      loggedIn: _loggedIn,
+                      onTapEpisode: (ep) =>
+                          showSourcesSheet(context, _item, ep),
+                      onToggleEpisode: _toggleEpisode,
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             )
           : mainScroll,
     );

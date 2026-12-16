@@ -2,7 +2,7 @@
 
 Documento enxuto para qualquer IA/pessoa pegar o projeto sem reler tudo.
 Atualizar a cada mudança estrutural. Última atualização: 15/12/2026,
-versão **0.0.28** (`app/pubspec.yaml`).
+versão **0.0.29** (`app/pubspec.yaml`).
 
 ## O que é
 
@@ -92,7 +92,9 @@ Dependências (`app/pubspec.yaml`): `http`, `shared_preferences`,
    gêneros (limite de 6 chips + expandir) aproveitando o
    espaço ao lado do pôster. Não reintroduzir outdoor.
    Modo PC (0.0.28): episódios em lista na coluna direita
-   (380px) ao lado da sinopse/elenco, cabeçalho com chips
+   (380px) ao lado da sinopse/elenco, conjunto
+   centralizado com largura máxima de 1320px (0.0.29:
+   sem buraco no meio em janela larga), cabeçalho com chips
    arredondados de temporada (sempre pelo menos Temporada 1,
    até 2 linhas recolhido, Mostrar mais/menos, selecionar
    recolhe, busca só com >12 temporadas) e lista rolável da

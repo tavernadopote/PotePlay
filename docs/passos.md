@@ -287,3 +287,11 @@ quando tudo estiver pronto, incluindo APK.**
   marcar assistido, toque abre Fontes). Compacto e TV seguem
   com o carrossel embaixo. Sem LayoutMode.tv ainda: PC é o
   layout PC ou automático em desktop com janela >= 900px.
+
+## 0.0.29 (15/12/2026)
+
+- Detalhe PC: conjunto conteúdo + coluna de episódios
+  centralizado com largura máxima de 1320px. A coluna fica
+  logo depois do conteúdo principal, sem o buraco no meio
+  que a 0.0.28 criava em janela larga (coluna colada na
+  borda direita, sinopse com largura de leitura à esquerda).
