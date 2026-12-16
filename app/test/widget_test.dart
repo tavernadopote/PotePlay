@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:poteplay/auth.dart';
 import 'package:poteplay/extensions.dart';
 import 'package:poteplay/external_player.dart';
+import 'package:poteplay/local_base.dart';
 import 'package:poteplay/main.dart';
 import 'package:poteplay/player.dart';
 import 'package:poteplay/profiles.dart';
@@ -22,7 +23,12 @@ http.Response _json(Object body, [int status = 200]) =>
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  setUp(() => SharedPreferences.setMockInitialValues({}));
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    SimklApi.clearCachesForTest();
+    LocalBase.clearForTest();
+    addTearDown(LocalBase.clearForTest);
+  });
   _regressaoVo();
   detailEpisodeColumnTests();
   test('parse de item do Simkl com nota e pôster pequeno', () {
@@ -126,62 +132,72 @@ void main() {
     expect(home.calendarAnime.single.malId, '7');
   });
 
-  test(
-    'histórico: watching + completed ordenado por last_watched_at',
-    () async {
-      SharedPreferences.setMockInitialValues({
-        'simkl_access_token': 'simkl_at_teste',
-        'simkl_refresh_token': 'simkl_rt_teste',
-        'simkl_token_expires_at': DateTime.now()
-            .add(const Duration(days: 1))
-            .millisecondsSinceEpoch,
-      });
-      final auth = SimklAuth(client: MockClient((_) async => _json({})));
-      await auth.load();
-      final api = SimklApi(
-        'meu-client',
-        auth: auth,
-        client: MockClient((req) async {
-          expect(req.headers['Authorization'], 'Bearer simkl_at_teste');
-          if (req.url.path.contains('/anime/')) {
-            return _json({
-              'anime': [
-                {
-                  'last_watched_at': '2026-12-14T10:00:00Z',
-                  'status': 'watching',
-                  'next_to_watch': {'season': 1, 'episode': 6},
-                  'show': {
-                    'title': 'Anime Visto',
-                    'poster': '1/a',
-                    'ids': {'simkl': 10, 'mal': '5'},
-                  },
-                },
-              ],
-            });
-          }
-          if (req.url.path.contains('/movies/')) {
-            return _json({
-              'movies': [
-                {
-                  'last_watched_at': '2026-12-10T10:00:00Z',
-                  'movie': {
-                    'title': 'Filme Visto',
-                    'ids': {'simkl': 11, 'imdb': 'tt11'},
-                  },
-                },
-              ],
-            });
-          }
-          return _json({'shows': []});
-        }),
-      );
-      final history = await api.history();
-      expect(history.map((e) => e.title), ['Anime Visto', 'Filme Visto']);
-      expect(history.first.episodeLabel, 'Próximo: T1 E6');
-      expect(history.first.simklId, 10);
-      expect(history.last.imdbId, 'tt11');
-    },
-  );
+  test('histórico: cópia local via activities + 1 all-items', () async {
+    SharedPreferences.setMockInitialValues({
+      'simkl_access_token': 'simkl_at_teste',
+      'simkl_refresh_token': 'simkl_rt_teste',
+      'simkl_token_expires_at': DateTime.now()
+          .add(const Duration(days: 1))
+          .millisecondsSinceEpoch,
+    });
+    final auth = SimklAuth(client: MockClient((_) async => _json({})));
+    await auth.load();
+    final paths = <String>[];
+    final api = SimklApi(
+      'meu-client',
+      auth: auth,
+      delay: (_) async {},
+      client: MockClient((req) async {
+        paths.add(req.url.path);
+        expect(req.headers['Authorization'], startsWith('Bearer '));
+        if (req.url.path == '/sync/activities') {
+          return _json({
+            'all': '2026-12-14T10:00:00Z',
+            'anime': {'watching': '2026-12-14T10:00:00Z'},
+            'movies': {'completed': '2026-12-10T10:00:00Z'},
+            'tv_shows': {},
+          });
+        }
+        expect(req.url.path, '/sync/all-items');
+        return _json({
+          'anime': [
+            {
+              'last_watched_at': '2026-12-14T10:00:00Z',
+              'status': 'watching',
+              'next_to_watch': {'season': 1, 'episode': 6},
+              'show': {
+                'title': 'Anime Visto',
+                'poster': '1/a',
+                'ids': {'simkl': 10, 'mal': '5'},
+              },
+            },
+          ],
+          'movies': [
+            {
+              'last_watched_at': '2026-12-10T10:00:00Z',
+              'status': 'completed',
+              'movie': {
+                'title': 'Filme Visto',
+                'ids': {'simkl': 11, 'imdb': 'tt11'},
+              },
+            },
+          ],
+          'shows': [],
+        });
+      }),
+    );
+    final history = await api.history();
+    expect(history.map((e) => e.title), ['Anime Visto', 'Filme Visto']);
+    expect(history.first.episodeLabel, 'Próximo: T1 E6');
+    expect(history.first.simklId, 10);
+    expect(history.last.imdbId, 'tt11');
+    // Portão + biblioteca inteira: 2 chamadas, e repetir dentro
+    // da janela do portão não chama nada.
+    expect(paths, ['/sync/activities', '/sync/all-items']);
+    await api.history();
+    await api.library('watching', 'all');
+    expect(paths.length, 2);
+  });
 
   testWidgets('app abre na tela inicial; busca sem login é convite', (
     tester,
@@ -190,7 +206,31 @@ void main() {
     tester.view.physicalSize = const Size(400, 800);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
+    // Semeia a Home (CDN mockado) p/ tela abrir com catálogo.
+    await tester.runAsync(
+      () => SimklApi(
+        'meu-client',
+        client: MockClient((req) async {
+          if (req.url.path.contains('trending')) {
+            return _json({
+              'movies': [
+                {
+                  'title': 'Filme Alta',
+                  'poster': '1/abc',
+                  'fanart': '2/def',
+                  'ids': {'simkl_id': 1},
+                },
+              ],
+              'tv': [],
+              'anime': [],
+            });
+          }
+          return _json({'calendar': [], 'metadata': {}});
+        }),
+      ).home(force: true),
+    );
     await tester.pumpWidget(const PotePlayApp());
+    await tester.pump();
     await tester.pump();
     // Sem barra superior solta na Home (0.0.37): nada de
     // atualizar/busca/calendário/perfil no topo.
@@ -198,6 +238,8 @@ void main() {
     expect(find.byTooltip('Busca'), findsNothing);
     expect(find.byTooltip('Calendário da semana'), findsNothing);
     // Catálogo padrão é anônimo; busca pede login com convite, sem erro.
+    await tester.drag(find.byType(ListView).first, const Offset(0, -600));
+    await tester.pump();
     expect(
       find.text('Faça login no Simkl para ver seu histórico e favoritos'),
       findsWidgets,
@@ -207,6 +249,8 @@ void main() {
     expect(bar.labelBehavior, NavigationDestinationLabelBehavior.alwaysHide);
     // Calendário virou destino: 6 no total.
     expect(bar.destinations.length, 6);
+    // Dispara o timer de salvamento da base local (2 s).
+    await tester.pump(const Duration(seconds: 3));
   });
 
   test('episódios: parse TV/anime, especiais e still pequeno', () {
@@ -405,7 +449,7 @@ void main() {
     }, fallbackType: 'anime');
     expect(item.network, 'Fuji TV');
   });
-  test('minha lista: status x tipo, todos = 3 chamadas', () async {
+  test('minha lista: status x tipo da cópia local, delta no gate', () async {
     SharedPreferences.setMockInitialValues({
       'simkl_access_token': 'simkl_at_teste',
       'simkl_refresh_token': 'simkl_rt_teste',
@@ -415,56 +459,86 @@ void main() {
     });
     final auth = SimklAuth(client: MockClient((_) async => _json({})));
     await auth.load();
-    final paths = <String>[];
+    final requests = <Uri>[];
+    var activitiesAll = '2026-12-14T10:00:00Z';
     final api = SimklApi(
       'meu-client',
       auth: auth,
+      delay: (_) async {},
       client: MockClient((req) async {
-        paths.add(req.url.path);
-        if (req.url.path == '/sync/all-items/anime/plantowatch') {
+        requests.add(req.url);
+        if (req.url.path == '/sync/activities') {
+          return _json({
+            'all': activitiesAll,
+            'anime': {'plantowatch': activitiesAll},
+            'movies': {'plantowatch': '2026-12-14T10:00:00Z'},
+            'tv_shows': {},
+          });
+        }
+        if (req.url.queryParameters.containsKey('date_from')) {
+          // Delta: só o anime novo que entrou na fila.
           return _json({
             'anime': [
               {
                 'status': 'plantowatch',
-                'added_at': '2026-12-13T10:00:00Z',
+                'added_at': '2026-12-15T10:00:00Z',
                 'show': {
-                  'title': 'Anime Na Fila',
-                  'poster': '1/a',
-                  'ids': {'simkl': 20, 'mal': '8'},
+                  'title': 'Anime Novo',
+                  'ids': {'simkl': 22},
                 },
               },
             ],
           });
         }
-        if (req.url.path == '/sync/all-items/movies/plantowatch') {
-          return _json({
-            'movies': [
-              {
-                'status': 'plantowatch',
-                'added_at': '2026-12-14T10:00:00Z',
-                'movie': {
-                  'title': 'Filme Na Fila',
-                  'ids': {'simkl': 21, 'imdb': 'tt21'},
-                },
+        return _json({
+          'anime': [
+            {
+              'status': 'plantowatch',
+              'added_at': '2026-12-13T10:00:00Z',
+              'show': {
+                'title': 'Anime Na Fila',
+                'poster': '1/a',
+                'ids': {'simkl': 20, 'mal': '8'},
               },
-            ],
-          });
-        }
-        return _json({'shows': []});
+            },
+          ],
+          'movies': [
+            {
+              'status': 'plantowatch',
+              'added_at': '2026-12-14T10:00:00Z',
+              'movie': {
+                'title': 'Filme Na Fila',
+                'ids': {'simkl': 21, 'imdb': 'tt21'},
+              },
+            },
+          ],
+          'shows': [],
+        });
       }),
     );
     final all = await api.library('plantowatch', 'all');
-    expect(paths.toSet(), {
-      '/sync/all-items/movies/plantowatch',
-      '/sync/all-items/tv/plantowatch',
-      '/sync/all-items/anime/plantowatch',
-    });
     // Mais recente primeiro; tipo preservado p/ detalhe/ponte.
     expect(all.map((e) => e.title), ['Filme Na Fila', 'Anime Na Fila']);
     expect(all.last.endpointType, 'anime');
     expect(all.last.malId, '8');
+    // Trocar tipo/status lê da cópia: nenhuma chamada nova.
     final onlyAnime = await api.library('plantowatch', 'anime');
     expect(onlyAnime.single.title, 'Anime Na Fila');
+    expect(requests.length, 2);
+    // Atualizar explícito com nada mexido: só o portão.
+    await api.library('plantowatch', 'all', force: true);
+    expect(requests.length, 3);
+    expect(requests.last.path, '/sync/activities');
+    // Balde mexeu fora daqui: portão + 1 delta com date_from.
+    activitiesAll = '2026-12-15T10:00:00Z';
+    final updated = await api.library('plantowatch', 'all', force: true);
+    expect(updated.map((e) => e.title), [
+      'Anime Novo',
+      'Filme Na Fila',
+      'Anime Na Fila',
+    ]);
+    expect(requests.length, 5);
+    expect(requests.last.queryParameters['date_from'], '2026-12-14T10:00:00Z');
   });
 
   test('calendário da semana: sem dedupe, janela de hoje a +7d', () {

@@ -36,6 +36,16 @@ class SimklAuth extends ChangeNotifier {
   bool get isLoggedIn => _refreshToken != null;
   bool get busy => _busy;
 
+  /// Escopo dos caches pessoais (biblioteca/estado): perfil + conta,
+  /// sem expor token. Trocar de conta no mesmo perfil não mistura
+  /// a biblioteca de um com a do outro.
+  String get accountScope {
+    final token = _refreshToken;
+    if (token == null) return '${keyPrefix}anon';
+    final hash = sha256.convert(utf8.encode(token)).toString();
+    return '$keyPrefix${hash.substring(0, 16)}';
+  }
+
   // TODO(segurança): shared_preferences não é cofre. Antes de distribuir,
   // mover tokens para armazenamento seguro da plataforma (Keystore no
   // Android, libsecret no Linux). Tokens NUNCA vão para o Git.

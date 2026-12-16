@@ -12,6 +12,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:poteplay/main.dart';
 import 'package:poteplay/settings.dart';
+import 'package:poteplay/simkl.dart';
 
 Future<void> _loadFont() async {
   for (final path in [
@@ -33,6 +34,7 @@ void main() {
     appSettings.layout = LayoutMode.auto;
     appSettings.navPlacement = NavPlacement.side;
     shellTabNotifier.value = 0;
+    SimklApi.clearCachesForTest();
   });
   tearDown(() {
     appSettings.layout = LayoutMode.auto;
@@ -56,9 +58,25 @@ void main() {
       ),
     );
     await tester.pump();
-    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pump();
+    // Home carrega de verdade (CDN mockado 400): espera o
+    // spinner sair, com teto — a primeira carga é a mais lenta.
+    for (var i = 0; i < 25; i++) {
+      if (find.byType(CircularProgressIndicator).evaluate().isEmpty) {
+        break;
+      }
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 200)),
+      );
+      await tester.pump();
+    }
     await tester.pump();
   }
+
+  testWidgets('aquecimento: fonte e logo carregam', (tester) async {
+    await pumpShell(tester, 800, 600, 'shot-warm');
+  });
 
   for (final (w, h) in [(1920.0, 800.0), (1280.0, 800.0)]) {
     testWidgets('visual coluna ${w.toInt()}', (tester) async {

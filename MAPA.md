@@ -2,7 +2,7 @@
 
 Documento enxuto para qualquer IA/pessoa pegar o projeto sem reler tudo.
 Atualizar a cada mudança estrutural. Última atualização: 16/12/2026,
-versão **0.0.37** (`app/pubspec.yaml`).
+versão **0.0.38** (`app/pubspec.yaml`, ver fim de `docs/passos.md`).
 
 ## O que é
 
@@ -58,7 +58,8 @@ mais leve, sem blur).
 | `app_version.dart` | 14 | Constante única da versão (`appVersion`), título da janela e User-Agent. Subir versão = aqui + `pubspec.yaml` + título em `linux/runner/my_application.cc`. |
 | `languages.dart` | — | Lista de idiomas dos seletores primário/secundário. |
 | `external_player.dart` | — | Player externo opcional (MPV/VLC do sistema, player do aparelho via intent Android): detecção, args com URL/headers/posição. Interno é o padrão; externo abre em janela própria. |
-| `tmdb.dart` | 107 | Extras que o Simkl não tem: sinopse/título pt-BR, elenco/filmografia, onde assistir BR, busca ampliada (pessoa/empresa/coleção/palavra-chave/emissora), com a chave TMDB do usuário (opcional) e toggles por recurso. |
+| `local_base.dart` | — | Base local de texto (até 6000 títulos, capas só caminho/URL): tudo que o app viu + pré-carga TMDB 1×/24 h; busca/Descobrir respondem dela sem cota/rede. |
+| `tmdb.dart` | — | Extras que o Simkl não tem: sinopse/título pt-BR, elenco/filmografia, onde assistir BR, busca ampliada (pessoa/empresa/coleção/palavra-chave/emissora), com a chave TMDB do usuário (opcional) e toggles por recurso. |
 
 Fora de `lib/`: `app/android/` e `app/linux/` (plataformas Flutter),
 `app/test/` (`widget_test.dart`, `channels_extensions_test.dart`, `source_quality_test.dart`, `languages_test.dart`, `player_tracks_test.dart`),
@@ -234,3 +235,14 @@ atualizar = re-clicar no Início/Calendário; modo TV escolhe
 coluna à esquerda × cabeçalho no topo em Aparência →
 Navegação na TV (`NavPlacement`, por perfil; PC coluna,
 celular barra inferior).
+
+0.0.38 (16/12/2026): requisições mínimas (biblioteca local
+sincronizada por `/sync/activities` + delta, contador de cota
+no Sobre), base local de texto pré-carregada
+(`lib/local_base.dart`) e busca híbrida (TMDB no comum de
+filme/série, Simkl no exclusivo e em todo anime, filtros só
+os comuns). Fila local de alterações pendentes
+(`PendingSyncChange` em `simkl.dart`, persistida por conta):
+edição com o Simkl fora vale local na hora e sobe sozinha
+antes da próxima sincronização; Contas → Simkl lista o que
+falta e tem "Forçar sincronização" (`forceSync`).

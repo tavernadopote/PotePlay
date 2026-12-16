@@ -1,0 +1,256 @@
+// Base local, híbrido TMDB/Simkl, portão activities e contador
+// de cota (leva pós-0.0.37, sem fechar versão).
+import 'dart:convert';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:poteplay/auth.dart';
+import 'package:poteplay/local_base.dart';
+import 'package:poteplay/main.dart' show mediaItemOfTmdbTitle;
+import 'package:poteplay/simkl.dart';
+import 'package:poteplay/tmdb.dart';
+
+http.Response _json(
+  Object body, [
+  int status = 200,
+  Map<String, String> headers = const {},
+]) => http.Response.bytes(
+  utf8.encode(jsonEncode(body)),
+  status,
+  headers: headers,
+);
+
+MediaItem _item(
+  String title, {
+  int? simklId,
+  String endpointType = 'movies',
+  int? year,
+  List<String> genres = const [],
+  double? rating,
+  Map<String, String> ids = const {},
+}) => MediaItem(
+  title: title,
+  simklId: simklId,
+  endpointType: endpointType,
+  year: year,
+  genres: genres,
+  rating: rating,
+  ids: ids,
+);
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    SimklApi.clearCachesForTest();
+    LocalBase.clearForTest();
+  });
+  tearDown(LocalBase.clearForTest);
+
+  test('base local: busca sem acento e browse com filtros', () async {
+    await localBase.remember([
+      _item(
+        'Ação em Lisboa',
+        simklId: 1,
+        year: 2024,
+        genres: ['Action'],
+        rating: 8,
+      ),
+      _item(
+        'Drama Calmo',
+        simklId: 2,
+        year: 2020,
+        genres: ['Drama'],
+        rating: 9,
+      ),
+      _item(
+        'Anime X',
+        simklId: 3,
+        endpointType: 'anime',
+        year: 2024,
+        genres: ['Action'],
+      ),
+    ]);
+    final found = await localBase.search('acao lisboa', 'movie');
+    expect(found.map((e) => e.title), ['Ação em Lisboa']);
+    final browse = await localBase.browse(
+      const DiscoverFilters(type: 'movie', genre: 'action', year: 2024),
+    );
+    expect(browse.map((e) => e.title), ['Ação em Lisboa']);
+  });
+
+  test('base local: merge enriquece sem duplicar', () async {
+    await localBase.remember([
+      _item('Filme', simklId: 7, ids: {'tmdb': '70'}),
+    ]);
+    await localBase.remember([
+      MediaItem(
+        title: 'Filme',
+        endpointType: 'movies',
+        overview: 'Sinopse completa',
+        ids: {'tmdb': '70'},
+      ),
+    ]);
+    expect(localBase.size, 1);
+    final found = await localBase.search('filme', 'movie');
+    expect(found.single.simklId, 7);
+    expect(found.single.overview, 'Sinopse completa');
+  });
+
+  test('TMDB: searchTitles parseia gênero, ano e capa externa', () async {
+    final tmdb = TmdbApi(
+      'chave',
+      client: MockClient((req) async {
+        expect(req.url.path, contains('/search/movie'));
+        return _json({
+          'page': 1,
+          'total_pages': 3,
+          'results': [
+            {
+              'id': 42,
+              'title': 'Filme TMDB',
+              'release_date': '2023-05-01',
+              'genre_ids': [28, 878],
+              'poster_path': '/p.jpg',
+              'backdrop_path': '/b.jpg',
+              'vote_average': 7.5,
+              'overview': 'Texto',
+              'original_language': 'en',
+            },
+          ],
+        });
+      }),
+    );
+    final r = await tmdb.searchTitles('movie', 'filme');
+    expect(r.totalPages, 3);
+    final item = mediaItemOfTmdbTitle(r.titles.single);
+    expect(item.tmdbId, '42');
+    expect(item.simklId, isNull);
+    expect(item.year, 2023);
+    expect(item.genres, ['Action', 'Science Fiction']);
+    expect(item.externalPosterUrl, contains('/p.jpg'));
+  });
+
+  test('merge TMDB→anime Simkl adota tipo anime (marcação segura)', () {
+    final tmdbItem = _item('Anime Y', endpointType: 'tv', ids: {'tmdb': '99'});
+    final resolved = _item('Anime Y', simklId: 5, endpointType: 'anime');
+    final merged = tmdbItem.mergedWith(resolved);
+    expect(merged.endpointType, 'anime');
+    expect(merged.simklId, 5);
+  });
+
+  Future<SimklApi> loggedApi(
+    Future<http.Response> Function(http.Request) handler,
+  ) async {
+    SharedPreferences.setMockInitialValues({
+      'simkl_access_token': 'simkl_at_teste',
+      'simkl_refresh_token': 'simkl_rt_teste',
+      'simkl_token_expires_at': DateTime.now()
+          .add(const Duration(days: 1))
+          .millisecondsSinceEpoch,
+    });
+    final auth = SimklAuth(client: MockClient((_) async => _json({})));
+    await auth.load();
+    return SimklApi(
+      'meu-client',
+      auth: auth,
+      delay: (_) async {},
+      client: MockClient(handler),
+    );
+  }
+
+  Map<String, dynamic> activities(String all, {String? removed}) => {
+    'all': all,
+    'movies': {
+      'completed': all,
+      'removed_from_list': ?removed,
+    },
+    'tv_shows': {},
+    'anime': {},
+  };
+
+  Map<String, dynamic> allItems(List<int> movieIds) => {
+    'movies': [
+      for (final id in movieIds)
+        {
+          'status': 'completed',
+          'last_watched_at': '2026-12-14T10:00:00Z',
+          'movie': {
+            'title': 'Filme $id',
+            'ids': {'simkl': id},
+          },
+        },
+    ],
+    'shows': [],
+    'anime': [],
+  };
+
+  test('activities sem mudança: force custa só o portão; '
+      'contador de cota lê headers e persiste', () async {
+    final paths = <String>[];
+    final api = await loggedApi((req) async {
+      paths.add(req.url.path);
+      if (req.url.path == '/sync/activities') {
+        return _json(activities('2026-12-14T10:00:00Z'), 200, {
+          'x-ratelimit-remaining': '431',
+          'x-ratelimit-limit': '500',
+        });
+      }
+      return _json(allItems([11]));
+    });
+    await api.library('completed', 'movies');
+    expect(paths, ['/sync/activities', '/sync/all-items']);
+    expect(SimklApi.rateLimitRemaining, 431);
+    expect(SimklApi.rateLimitLimit, 500);
+    // Refresh explícito com nada mexido: 1 chamada (o portão).
+    await api.library('completed', 'movies', force: true);
+    expect(paths, ['/sync/activities', '/sync/all-items', '/sync/activities']);
+    await Future<void>.delayed(Duration.zero);
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getInt('simkl_quota_remaining'), 431);
+  });
+
+  test('remoção: removed_from_list dispara ids-only e some da cópia', () async {
+    final paths = <String>[];
+    var round = 0;
+    final api = await loggedApi((req) async {
+      paths.add('${req.url.path}?${req.url.query}');
+      if (req.url.path == '/sync/activities') {
+        round++;
+        return _json(
+          round == 1
+              ? activities('2026-12-14T10:00:00Z')
+              : activities(
+                  '2026-12-15T10:00:00Z',
+                  removed: '2026-12-15T10:00:00Z',
+                ),
+        );
+      }
+      if (req.url.queryParameters['extended'] == 'simkl_ids_only') {
+        return _json({
+          'movies': [
+            {
+              'movie': {
+                'ids': {'simkl': 11},
+              },
+            },
+          ],
+          'shows': [],
+          'anime': [],
+        });
+      }
+      if (req.url.queryParameters.containsKey('date_from')) {
+        return _json(allItems([]));
+      }
+      return _json(allItems([11, 12]));
+    });
+    var items = await api.library('completed', 'movies');
+    expect(items.map((e) => e.simklId), containsAll([11, 12]));
+    items = await api.library('completed', 'movies', force: true);
+    expect(items.map((e) => e.simklId), [11]);
+    expect(paths.where((p) => p.contains('simkl_ids_only')), hasLength(1));
+    expect(paths.where((p) => p.contains('date_from')), hasLength(1));
+  });
+}

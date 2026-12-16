@@ -15,6 +15,7 @@ import 'disk_cache.dart';
 import 'external_player.dart';
 import 'extensions.dart';
 import 'languages.dart';
+import 'local_base.dart';
 import 'player.dart';
 import 'profiles.dart';
 import 'settings.dart';
@@ -87,6 +88,61 @@ final tmdbFeaturesNotifier = ValueNotifier<TmdbFeatures>(const TmdbFeatures());
 bool get tmdbAvailable => tmdbKeyNotifier.value.trim().isNotEmpty;
 String get tmdbLanguage =>
     overviewLangNotifier.value == 'pt' ? 'pt-BR' : 'en-US';
+
+/// Título TMDB virando item do catálogo (busca híbrida/pré-carga).
+/// O id TMDB fica em ids: abrir o Detalhe resolve no Simkl pela
+/// ponte (pública, cacheada) p/ rastreio e fontes.
+MediaItem mediaItemOfTmdbTitle(TmdbTitle t) => MediaItem(
+  title: t.title,
+  year: t.year,
+  endpointType: t.mediaType == 'tv' ? 'tv' : 'movies',
+  rating: t.rating,
+  overview: t.overview,
+  genres: t.genres,
+  ids: {'tmdb': '${t.tmdbId}'},
+  externalPosterUrl: t.posterUrl,
+  externalFanartUrl: t.backdropUrl,
+  originalLanguage: t.originalLanguage,
+  enTitle: t.originalTitle == t.title ? null : t.originalTitle,
+);
+
+bool _preloadStarted = false;
+
+/// Pré-carga automática da base local (texto primeiro): populares
+/// de filme/série do TMDB, no máximo 1×/24 h, em segundo plano e
+/// sequencial. Capas não baixam aqui — só o caminho fica salvo e
+/// a imagem carrega quando aparece na tela. Sem chave TMDB, a
+/// base se alimenta do CDN do Simkl (Home/calendário) e do uso,
+/// sem gastar cota.
+Future<void> preloadLocalBase() async {
+  if (_preloadStarted) return;
+  _preloadStarted = true;
+  try {
+    await localBase.ensureLoaded();
+    final at = localBase.preloadedAt;
+    if (at != null &&
+        DateTime.now().difference(at) < const Duration(hours: 24)) {
+      return;
+    }
+    final key = tmdbKeyNotifier.value.trim();
+    if (key.isEmpty || !tmdbFeaturesNotifier.value.search) return;
+    final tmdb = TmdbApi(key);
+    for (final kind in const ['movie', 'tv']) {
+      for (var page = 1; page <= 3; page++) {
+        final r = await tmdb.discoverPopular(
+          kind,
+          page: page,
+          language: tmdbLanguage,
+        );
+        if (r.titles.isEmpty) break;
+        await localBase.remember(r.titles.map(mediaItemOfTmdbTitle));
+      }
+    }
+    localBase.markPreloaded();
+  } catch (_) {
+    // Pré-carga é bônus: falhar não aparece pro usuário.
+  }
+}
 
 /// Sessão do Simkl (AUTH V2), tokens do perfil ativo.
 final simklAuth = SimklAuth();
@@ -828,11 +884,23 @@ class _HomePageState extends State<HomePage> {
     var history = const <MediaItem>[];
     if (simklAuth.isLoggedIn) {
       try {
-        history = await api.history();
+        history = await api.history(force: force);
       } catch (_) {
         history = const [];
       }
     }
+    // Base local: o que a Home viu fica pesquisável sem rede;
+    // pré-carga TMDB roda atrás, sem travar a tela.
+    unawaited(
+      localBase.remember([
+        ...home.trendingMovies,
+        ...home.trendingTv,
+        ...home.trendingAnime,
+        ...home.calendarAnime,
+        ...history,
+      ]),
+    );
+    unawaited(preloadLocalBase());
     return (home, history);
   }
 
@@ -1768,6 +1836,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
     });
     try {
       final r = await api.discover(_f, page: more ? _page + 1 : 1);
+      unawaited(localBase.remember(r.items));
       if (!mounted) return;
       setState(() {
         _items = more ? [..._items, ...r.items] : r.items;
@@ -1777,7 +1846,22 @@ class _DiscoverPageState extends State<DiscoverPage> {
         _warning = r.warning;
       });
     } catch (e) {
-      if (mounted) setState(() => _error = e.toString());
+      // Cota acabou/rede caiu: Descobrir responde da base local.
+      final local = more ? const <MediaItem>[] : await localBase.browse(_f);
+      if (!mounted) return;
+      if (local.isNotEmpty) {
+        setState(() {
+          _items = local;
+          _page = 1;
+          _total = local.length;
+          _pageCount = 1;
+          _warning =
+              'Mostrando a base local do aparelho: o Simkl não '
+              'respondeu agora (cota ou rede).';
+        });
+      } else {
+        setState(() => _error = e.toString());
+      }
     } finally {
       if (mounted) {
         setState(() => _loading = false);
@@ -1829,7 +1913,12 @@ class _DiscoverPageState extends State<DiscoverPage> {
       _clearSearch();
       return;
     }
-    setState(() => _activeQuery = q);
+    setState(() {
+      _activeQuery = q;
+      if (!_genreOptions.any((g) => g.$1 == _f.genre)) {
+        _f = _f.copyWith(genre: 'all');
+      }
+    });
     _search();
   }
 
@@ -1849,8 +1938,19 @@ class _DiscoverPageState extends State<DiscoverPage> {
   Future<void> _search({bool more = false}) async {
     final q = _activeQuery;
     if (q.isEmpty || _loading) return;
-    if (_effectiveMode == 'titles' && !simklAuth.isLoggedIn) {
-      return; // convite na tela, sem erro
+    if (_effectiveMode == 'titles' && !simklAuth.isLoggedIn && !_tmdbSearch) {
+      // Sem login e sem TMDB: tenta a base local antes do convite.
+      final local = await localBase.search(q, _searchType);
+      if (!mounted) return;
+      if (local.isNotEmpty) {
+        setState(() {
+          _searchItems = local;
+          _refs = const [];
+          _searchHasMore = false;
+          _warning = 'Resultados da base local do aparelho.';
+        });
+      }
+      return;
     }
     setState(() {
       _loading = true;
@@ -1860,18 +1960,67 @@ class _DiscoverPageState extends State<DiscoverPage> {
     });
     try {
       if (_effectiveMode == 'titles') {
-        final results = await api.search(
-          _searchType,
-          q,
-          page: more ? _searchPage + 1 : 1,
-        );
+        final page = more ? _searchPage + 1 : 1;
+        // Híbrida: com TMDB, filme/série (o que existe nos dois)
+        // puxa do TMDB e a base local complementa com o que só o
+        // Simkl tem; anime é território Simkl (TMDB é fraco
+        // nele). Sem TMDB, tudo Simkl. TMDB vazio/erro cai pro
+        // Simkl; Simkl sem cota cai pra base local.
+        final useTmdb = _tmdbSearch && _searchType != 'anime';
+        List<MediaItem>? results;
+        var hasMore = false;
+        String? warning;
+        if (useTmdb) {
+          try {
+            final kind = switch (_searchType) {
+              'movie' => 'movie',
+              'tv' => 'tv',
+              _ => 'multi',
+            };
+            final r = await TmdbApi(tmdbKeyNotifier.value.trim())
+                .searchTitles(kind, q, page: page, language: tmdbLanguage);
+            if (r.titles.isNotEmpty) {
+              results = r.titles.map(mediaItemOfTmdbTitle).toList();
+              hasMore = page < r.totalPages;
+              unawaited(localBase.remember(results));
+              if (!more) {
+                final seen = {for (final e in results) e.tmdbId};
+                final local = await localBase.search(q, _searchType);
+                results = [
+                  ...results,
+                  for (final e in local)
+                    if (e.simklId != null && !seen.contains(e.tmdbId)) e,
+                ];
+              }
+            }
+          } catch (_) {
+            results = null; // cai pro Simkl abaixo
+          }
+        }
+        if (results == null) {
+          try {
+            results = await api.search(_searchType, q, page: page);
+            hasMore = results.length >= 50 && page < 20;
+            warning = SimklApi.lastSearchWarning;
+            unawaited(localBase.remember(results));
+          } catch (e) {
+            final local = more
+                ? const <MediaItem>[]
+                : await localBase.search(q, _searchType);
+            if (local.isEmpty) rethrow;
+            results = local;
+            warning =
+                'Mostrando a base local do aparelho: o Simkl não '
+                'respondeu agora (cota ou rede).';
+          }
+        }
         if (!mounted) return;
         setState(() {
-          _searchItems = more ? [..._searchItems, ...results] : results;
+          _searchItems = more ? [..._searchItems, ...results!] : results!;
           _refs = const [];
           if (more) _searchPage++;
-          _searchHasMore = results.length >= 50 && _searchPage < 20;
-          _warning = SimklApi.lastSearchWarning;
+          _searchHasMore = hasMore;
+          _warning = warning;
         });
       } else {
         final r = await TmdbApi(tmdbKeyNotifier.value.trim()).searchRefs(
@@ -1999,8 +2148,35 @@ class _DiscoverPageState extends State<DiscoverPage> {
     if (_f.minRating != null && (item.rating ?? 0) < _f.minRating!) {
       return false;
     }
+    // Na busca só filtros que funcionam nos dois serviços
+    // (TMDB + Simkl): gênero comum, ano e nota. País e formato
+    // são vocabulário do Simkl — ficam no Descobrir (navegação),
+    // fora da busca híbrida.
+    if (_searching) return _genreMatches(item);
     return _genreMatches(item) && _formatMatches(item) && _countryMatches(item);
   }).toList();
+
+  /// Gêneros da busca: só os que existem nos dois serviços.
+  /// TV no TMDB não tem aventura/fantasia/terror/romance/
+  /// suspense separados (nem dorama/minissérie, que são do
+  /// Simkl); anime é território Simkl, mantém tudo.
+  List<(String, String)> get _genreOptions {
+    final all = _genres[_f.type]!;
+    if (!_searching || _f.type != 'tv') return all;
+    const simklOnly = {
+      'adventure',
+      'fantasy',
+      'horror',
+      'korean-drama',
+      'mini-series',
+      'romance',
+      'thriller',
+    };
+    return [
+      for (final g in all)
+        if (!simklOnly.contains(g.$1)) g,
+    ];
+  }
 
   Widget _dropdown<T>({
     required T value,
@@ -2152,8 +2328,10 @@ class _DiscoverPageState extends State<DiscoverPage> {
                 _chipRow([
                   if (!_searchAll) ...[
                     _dropdown<String>(
-                      value: _f.genre,
-                      options: _genres[_f.type]!,
+                      value: _genreOptions.any((g) => g.$1 == _f.genre)
+                          ? _f.genre
+                          : 'all',
+                      options: _genreOptions,
                       onChanged: (v) => _apply(_f.copyWith(genre: v)),
                     ),
                     const SizedBox(width: 8),
@@ -2168,7 +2346,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
                     ),
                   ),
                   const SizedBox(width: 8),
-                  if (!_searchAll && _f.type != 'anime') ...[
+                  if (!_searchAll && !_searching && _f.type != 'anime') ...[
                     _dropdown<String>(
                       value: _f.country,
                       options: _countries,
@@ -2200,7 +2378,9 @@ class _DiscoverPageState extends State<DiscoverPage> {
                     ),
                   ],
                 ], pad),
-                if (!_searchAll && (_f.type == 'anime' || _f.type == 'tv'))
+                if (!_searchAll &&
+                    !_searching &&
+                    (_f.type == 'anime' || _f.type == 'tv'))
                   _chipRow([
                     for (final t
                         in (_f.type == 'anime'
@@ -2471,12 +2651,20 @@ class _LibraryPageState extends State<LibraryPage> {
     if (logged != _wasLoggedIn) {
       _wasLoggedIn = logged;
       setState(() {
-        _future = logged ? api.library(_status, _type) : null;
+        _future = logged ? _libraryFuture() : null;
       });
     }
   }
 
-  void _load() => setState(() => _future = api.library(_status, _type));
+  Future<List<MediaItem>> _libraryFuture({bool force = false}) async {
+    final items = await api.library(_status, _type, force: force);
+    // Biblioteca também alimenta a base local de texto.
+    unawaited(localBase.remember(items));
+    return items;
+  }
+
+  void _load({bool force = false}) =>
+      setState(() => _future = _libraryFuture(force: force));
 
   Widget _chips(
     List<(String, String)> options,
@@ -2516,7 +2704,7 @@ class _LibraryPageState extends State<LibraryPage> {
             IconButton(
               icon: const Icon(Icons.refresh),
               tooltip: 'Atualizar',
-              onPressed: _load,
+              onPressed: () => _load(force: true),
             ),
         ],
       ),
@@ -2660,8 +2848,8 @@ class _CalendarPageState extends State<CalendarPage> {
 
   void _reload() {
     setState(() {
-      _weekFuture = api.calendarCurrentWeek();
-      if (_month) _monthFuture = api.calendarMonth();
+      _weekFuture = api.calendarCurrentWeek(force: true);
+      if (_month) _monthFuture = api.calendarMonth(force: true);
     });
     _weekFuture?.ignore();
     _monthFuture?.ignore();
@@ -3366,6 +3554,7 @@ class _SettingsPageState extends State<SettingsPage> {
               : 'Buscar e descobrir exigem login no Simkl.',
         ),
         const SizedBox(height: 12),
+        if (simklAuth.isLoggedIn) _simklSyncStatus(context),
         if (simklAuth.isLoggedIn)
           OutlinedButton.icon(
             onPressed: () async {
@@ -3391,6 +3580,77 @@ class _SettingsPageState extends State<SettingsPage> {
         _sectionHeader('Conta TMDB'),
         _tmdbSection(context),
       ],
+    );
+  }
+
+  /// Sincronização com o Simkl: alterações feitas com o Simkl
+  /// indisponível ficam guardadas no aparelho e sobem sozinhas;
+  /// aqui dá pra ver o que falta e forçar o envio agora.
+  Widget _simklSyncStatus(BuildContext context) {
+    // Carrega a fila persistida (o notifier atualiza a tela).
+    api.pendingChanges();
+    return ValueListenableBuilder<List<PendingSyncChange>>(
+      valueListenable: SimklApi.pendingNotifier,
+      builder: (context, pending, _) {
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                pending.isEmpty
+                    ? 'Tudo sincronizado com o Simkl.'
+                    : '${pending.length} alteração(ões) guardada(s) '
+                          'neste aparelho, aguardando subir pro Simkl. '
+                          'Elas já valem aqui e sobem sozinhas quando '
+                          'o Simkl voltar.',
+              ),
+              for (final change in pending.take(5))
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Text(
+                    '• ${change.title} — ${change.description}',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ),
+              if (pending.length > 5)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Text(
+                    '• e mais ${pending.length - 5}…',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ),
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                onPressed: () async {
+                  final messenger = ScaffoldMessenger.of(context);
+                  try {
+                    final sent = await api.forceSync();
+                    final left = SimklApi.pendingNotifier.value.length;
+                    messenger.showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          left == 0
+                              ? 'Sincronizado com o Simkl.'
+                              : 'Subiram $sent; ainda faltam $left '
+                                    '(o Simkl segue indisponível).',
+                        ),
+                      ),
+                    );
+                  } catch (e) {
+                    messenger.showSnackBar(
+                      SnackBar(content: Text('Não deu pra sincronizar: $e')),
+                    );
+                  }
+                },
+                icon: const Icon(Icons.sync),
+                label: const Text('Forçar sincronização'),
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 
@@ -4392,7 +4652,10 @@ class _SettingsPageState extends State<SettingsPage> {
           'Onde assistir no Brasil, criação, coleção/franquia e '
               'palavras-chave no Detalhe',
           'Busca ampliada: pessoas, estúdios, coleções e '
-              'palavras-chave, além dos títulos do Simkl',
+              'palavras-chave',
+          'Busca híbrida de filmes/séries pelo TMDB, poupando a '
+              'cota diária do Simkl (anime continua no Simkl) e '
+              'pré-carga da base local do aparelho',
         ])
           Padding(
             padding: const EdgeInsets.only(bottom: 4),
@@ -4409,7 +4672,9 @@ class _SettingsPageState extends State<SettingsPage> {
         const Text(
           'Sem chave, fica só o Simkl. Com a chave, tudo vem '
           'ativado por padrão — desative abaixo o que não quiser '
-          'usar do TMDB.',
+          'usar do TMDB. O rastreio é sempre do Simkl; e se a cota '
+          'dele acabar, o app segue com a base local de texto '
+          'salva no aparelho.',
         ),
         const SizedBox(height: 16),
         const Text('Idioma da sinopse'),
@@ -4659,6 +4924,30 @@ class _DiagnosticSection extends StatefulWidget {
 
 class _DiagnosticSectionState extends State<_DiagnosticSection> {
   late final Future<String> _info = _load();
+
+  @override
+  void initState() {
+    super.initState();
+    // Contador de cota salvo da última chamada autenticada.
+    SimklApi.loadPersistedRateLimit();
+  }
+
+  String _quotaText((int?, int?, DateTime?) q) {
+    final (remaining, limit, at) = q;
+    if (remaining == null) {
+      return 'Consultas ao Simkl hoje: ainda sem leitura — '
+          'aparece depois da primeira consulta com login.';
+    }
+    final when = at == null
+        ? ''
+        : ' (lido às ${at.hour.toString().padLeft(2, '0')}:'
+              '${at.minute.toString().padLeft(2, '0')})';
+    return 'Consultas ao Simkl hoje: restam $remaining'
+        '${limit == null ? '' : ' de $limit'}$when. '
+        'A cota é da conta e vale pra todos os apps conectados; '
+        'libera à meia-noite do leste dos EUA.';
+  }
+
   bool _copied = false;
   Timer? _copiedTimer;
 
@@ -4684,7 +4973,11 @@ class _DiagnosticSectionState extends State<_DiagnosticSection> {
     // Espera a detecção do motor pra cópia ir completa.
     final engineInfo = await _info;
     await Clipboard.setData(
-      ClipboardData(text: appSettings.diagnosticReport(engineInfo)),
+      ClipboardData(
+        text:
+            '${appSettings.diagnosticReport(engineInfo)}\n'
+            '${_quotaText(SimklApi.rateLimitNotifier.value)}',
+      ),
     );
     if (!mounted) return;
     setState(() => _copied = true);
@@ -4711,6 +5004,11 @@ class _DiagnosticSectionState extends State<_DiagnosticSection> {
           future: _info,
           builder: (context, snapshot) =>
               SelectableText(snapshot.data ?? 'Motor de vídeo: detectando…'),
+        ),
+        const SizedBox(height: 8),
+        ValueListenableBuilder<(int?, int?, DateTime?)>(
+          valueListenable: SimklApi.rateLimitNotifier,
+          builder: (context, quota, _) => SelectableText(_quotaText(quota)),
         ),
         const SizedBox(height: 8),
         ListenableBuilder(
@@ -4927,6 +5225,7 @@ class _DetailPageState extends State<DetailPage> {
       setState(() => _loading = true);
       try {
         final full = await a.detail(_item);
+        if (full != null) unawaited(localBase.remember([full]));
         if (mounted && full != null) setState(() => _item = full);
       } catch (_) {}
       if (mounted) setState(() => _loading = false);

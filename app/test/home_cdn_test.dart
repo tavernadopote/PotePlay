@@ -24,6 +24,7 @@ Map<String, dynamic> cdnItem(String title, Object? runtime) => {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(SimklApi.clearCachesForTest);
 
   test('runtime em texto do CDN vira minutos', () {
     expect(MediaItem.fromSimkl(cdnItem('A', '25m')).runtime, 25);

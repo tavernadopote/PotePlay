@@ -85,6 +85,16 @@ class DiskCache {
   int? _freeCache;
   DateTime? _freeCacheAt;
 
+  /// Teste: a fila serial é global; operação pendente de um teste
+  /// (zona fake descartada) travaria os próximos.
+  void resetForTest() {
+    _chain = Future.value();
+    _index = null;
+    _dir = null;
+    _freeCache = null;
+    _freeCacheAt = null;
+  }
+
   Future<T> _serial<T>(Future<T> Function() op) {
     final run = _chain.then((_) => op());
     _chain = run.then((_) {}, onError: (_) {});

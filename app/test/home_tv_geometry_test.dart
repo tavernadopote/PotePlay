@@ -16,6 +16,7 @@ import 'package:poteplay/simkl.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(SimklApi.clearCachesForTest);
 
   test('geometria de fábrica é Bem redondo, sem clicar', () async {
     SharedPreferences.setMockInitialValues({});

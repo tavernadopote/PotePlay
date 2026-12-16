@@ -116,39 +116,49 @@ void main() {
       }),
     );
     await api.discover(const DiscoverFilters());
-    now = now.add(const Duration(minutes: 30)); // passou o fresco
+    now = now.add(const Duration(hours: 7)); // passou o fresco (6 h)
     limited = true;
     final r = await api.discover(const DiscoverFilters());
     expect(r.items.single.title, 'Salvo');
     expect(r.warning, contains('resultados salvos'));
   });
 
-  test('Retry-After da cota diária: formato humano, sem segundos crus',
-      () async {
-    final api = SimklApi(
-      'client',
-      auth: await _auth(),
-      delay: (_) async {},
-      client: MockClient(
-        (_) async =>
-            http.Response('quota', 429, headers: {'retry-after': '40550'}),
-      ),
-    );
-    await expectLater(
-      api.search('anime', 'x'),
-      throwsA(
-        isA<SimklRateLimitException>()
-            .having((e) => e.retryAfter, 'retryAfter',
-                const Duration(seconds: 40550))
-            .having((e) => e.toString(), 'mensagem',
-                allOf(contains('cota diária'), contains('11h16'),
-                    isNot(contains('40550')))),
-      ),
-    );
-  });
+  test(
+    'Retry-After da cota diária: formato humano, sem segundos crus',
+    () async {
+      final api = SimklApi(
+        'client',
+        auth: await _auth(),
+        delay: (_) async {},
+        client: MockClient(
+          (_) async =>
+              http.Response('quota', 429, headers: {'retry-after': '40550'}),
+        ),
+      );
+      await expectLater(
+        api.search('anime', 'x'),
+        throwsA(
+          isA<SimklRateLimitException>()
+              .having(
+                (e) => e.retryAfter,
+                'retryAfter',
+                const Duration(seconds: 40550),
+              )
+              .having(
+                (e) => e.toString(),
+                'mensagem',
+                allOf(
+                  contains('cota diária'),
+                  contains('11h16'),
+                  isNot(contains('40550')),
+                ),
+              ),
+        ),
+      );
+    },
+  );
 
-  test('cooldown da cota não bloqueia episódio (público, sem token)',
-      () async {
+  test('cooldown da cota não bloqueia episódio (público, sem token)', () async {
     String? episodeAuth;
     final api = SimklApi(
       'client',
@@ -161,12 +171,13 @@ void main() {
             {'episode': 1, 'season': 1, 'title': 'Piloto'},
           ]);
         }
-        return http.Response('quota', 429,
-            headers: {'retry-after': '40550'});
+        return http.Response('quota', 429, headers: {'retry-after': '40550'});
       }),
     );
     await expectLater(
-        api.search('anime', 'x'), throwsA(isA<SimklRateLimitException>()));
+      api.search('anime', 'x'),
+      throwsA(isA<SimklRateLimitException>()),
+    );
     final eps = await api.episodes(
       const MediaItem(title: 'Série', endpointType: 'tv', simklId: 987654),
     );

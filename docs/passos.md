@@ -481,3 +481,49 @@ quando tudo estiver pronto, incluindo APK.**
   (perfil à esquerda, destinos no meio com ícone + nome,
   Configurações no canto); PC mantém a coluna, celular a
   barra inferior.
+
+## 0.0.38 (16/12/2026)
+
+- Simkl continua a base; requisições reduzidas ao máximo:
+  biblioteca/histórico viram cópia local completa sincronizada
+  pelo modelo oficial de duas fases (`/sync/activities` como
+  portão, no máximo 1×/15 min; fase 1 uma chamada
+  `/sync/all-items`; fase 2 delta `date_from` só se balde de
+  lista mexeu; remoção só via `removed_from_list` +
+  `extended=simkl_ids_only`). Trocar status/tipo = 0 chamadas.
+  Escrita própria reflete na cópia na hora. Caches mais longos
+  (busca 24 h, Descobrir 6 h, detalhe 72 h, episódios 24 h,
+  estado assistido 24 h, CDN trending/calendário 6 h
+  compartilhado Home×Calendário), stale servido em qualquer
+  erro. Contador de consultas restantes no Sobre (headers
+  X-RateLimit-*, persistido).
+- Base local de texto pré-carregada automaticamente
+  (`lib/local_base.dart`, até 6000 títulos, capas só
+  caminho/URL — imagem sob demanda): alimenta de Home,
+  Descobrir, busca, Detalhe, biblioteca e, com chave TMDB,
+  populares TMDB 1×/24 h. Sem cota/rede, busca e Descobrir
+  respondem da base local.
+- Busca híbrida fechada pelo Leandro: com TMDB, filme/série
+  puxa do TMDB (o que existe nos dois) e a base local
+  complementa com o que só o Simkl tem; anime sempre Simkl;
+  sem TMDB, tudo Simkl. Filtros da busca só os comuns aos
+  dois (tipo, gênero comum, ano, nota); país/formato/ordem
+  ficam na navegação do Descobrir. Rastreamento sempre Simkl:
+  item TMDB resolve pro Simkl no Detalhe antes de episódios/
+  marcação; anime resolvido adota o tipo anime do Simkl
+  (numeração corrida, sem temporada).
+- Fila local de alterações pendentes: toda edição (estado da
+  lista, episódio marcado/desmarcado, filme assistido, remoção)
+  vale na hora no aparelho (cópia local + estado salvo) e, se o
+  Simkl estiver indisponível (cota diária, rede, 5xx), o POST
+  fica guardado numa fila persistida por conta (SharedPreferences,
+  não o cache em disco que pode estar desligado) e sobe sozinho
+  antes da próxima sincronização da biblioteca. Mesma alteração
+  de novo substitui a anterior; remover o título limpa as
+  pendências dele; erro permanente (título não reconhecido,
+  sessão expirada) não entra na fila e aparece na tela. Contas →
+  Simkl mostra o que falta subir (título + o que é) e o botão
+  "Forçar sincronização" (sobe a fila + relê a biblioteca sem o
+  portão de 15 min). Progresso de reprodução já era local
+  (`PlaybackProgress`); nota do usuário ainda não tem UI, então
+  não há o que enfileirar dela por ora.
