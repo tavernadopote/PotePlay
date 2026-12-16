@@ -2,7 +2,7 @@
 
 Documento enxuto para qualquer IA/pessoa pegar o projeto sem reler tudo.
 Atualizar a cada mudança estrutural. Última atualização: 16/12/2026,
-versão **0.0.38** (`app/pubspec.yaml`, ver fim de `docs/passos.md`).
+versão **0.0.39** (`app/pubspec.yaml`, ver fim de `docs/passos.md`).
 
 ## O que é
 
@@ -26,6 +26,10 @@ cache enxuto.
 - `docs/passos.md` — passo a passo por fases com o que já foi feito e
   notas de cada versão (0.0.15, 0.0.16, 0.0.18...). Atualizar a cada
   entrega.
+- `docs/levas.md` — o que entra em cada build + fila das próximas
+  levas (temporadas unificadas de anime, carrosséis Home TMDB,
+  recomendações mescladas, enriquecimento de episódios, calendário
+  TMDB...). Item que não couber numa leva volta pra fila aqui.
 - `docs/mockups-indice.md` — índice das 26 telas validadas pelo Leandro
   (estrutura/proporção contam; pôsteres e nomes fictícios dos mockups,
   não).
@@ -246,3 +250,34 @@ os comuns). Fila local de alterações pendentes
 edição com o Simkl fora vale local na hora e sobe sozinha
 antes da próxima sincronização; Contas → Simkl lista o que
 falta e tem "Forçar sincronização" (`forceSync`).
+
+0.0.39 (16/12/2026): EGL confirmado no PC do Leandro (player
+não trava). Bug dos players empilhados corrigido em camadas
+(`_play` sem reentrada, `PlayerGate` um player por vez,
+Fontes/menu sem empilhar). Clique em episódio/Assistir abre na
+hora a tela de carregamento (`PlayLoadingPage`, logo pulsando,
+Cancelar sem foco inicial); player substitui a tela na pilha,
+cancelar descarta o resultado sem gerar outra chamada.
+Navegação TV: coluna ↔ cabeçalho aplica na hora (Shell/Detalhe
+escutam `appSettings`), cabeçalho (`TvTopNavBar`) persiste na
+página do título. Descobrir: filtros encolhem pra barrinha
+(busca + resumo + Filtros) ao rolar/navegar nos resultados,
+voltar uma vez reabre focando o primeiro chip, voltar de novo
+vai pra navegação (`PopScope` só na aba ativa do modo TV);
+setas ↑/↓ saem do campo de busca. Detalhe TV 16:9: ações +
+sinopse na coluna central (foco inicial no Assistir), painel
+lateral notas/comunidade/informações como uma parada só de
+foco (≥1100px, sem repetir embaixo), seções só de informação
+com parada própria (`DetailSectionFocus`), stepper de
+episódios em pílula única (←/→ ajusta local, OK salva, sem
+campo de texto). Player: dois cliques do mouse = tela cheia
+(botão/F também; canal `poteplay/window` no runner Linux GTK,
+imersivo no Android, sai ao fechar), toque duplo nos lados
+±10s e centro pausa, atalhos de teclado (espaço/K, J/L, setas
+só fora do modo TV, M/N/E/S/A/C, Esc, teclas de mídia), botão
+Próximo episódio + painel Episódios como o de Fontes —
+escolher devolve o episódio (`openPlayer` retorna
+`EpisodeItem?`) e o Detalhe toca pelo `_play`; folha de Fontes
+devolve a fonte escolhida e o Detalhe abre o player.
+Testes: `play_loading`, `player_gate`, `tv_navigation`,
+`player_shortcuts` + goldens detalhe-tv/descobrir-encolhido.

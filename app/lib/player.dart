@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
@@ -142,7 +144,150 @@ String _channelsLabel(String? channels, int? count) {
 /// compatível com a GPL-3.0 do PotePlay). Android depois: Media3 ou
 /// libmpv, mesma interface.
 /// Painel compacto aberto sobre o canto da barra do player.
-enum _PlayerPanel { none, sources, audio, subtitles }
+enum _PlayerPanel { none, sources, audio, subtitles, episodes }
+
+/// Um player por vez, no app inteiro (bug 16/12/2026: abrir um
+/// episódio empilhou ~5 players tocando ao mesmo tempo). Quem vai
+/// abrir (interno ou externo, filme/episódio/canal) pega a trava
+/// antes e devolve quando o player fecha; com a trava pega, as
+/// outras aberturas são ignoradas em silêncio.
+class PlayerGate {
+  static bool _open = false;
+
+  static bool get isOpen => _open;
+
+  /// true se pegou a trava (pode abrir); false se já há player
+  /// aberto ou abrindo.
+  static bool tryEnter() {
+    if (_open) return false;
+    _open = true;
+    return true;
+  }
+
+  static void leave() => _open = false;
+}
+
+/// Tela cheia da janela (Linux via canal próprio no runner GTK;
+/// Android/TV via modo imersivo do sistema). Falha em silêncio
+/// onde não há suporte — o botão nunca quebra o player.
+class WindowFullscreen {
+  static const _channel = MethodChannel('poteplay/window');
+
+  static Future<bool> set(bool fullscreen) async {
+    try {
+      await _channel.invokeMethod<void>('setFullscreen', fullscreen);
+      return true;
+    } on MissingPluginException {
+      // Sem canal nativo (Android): imersivo do sistema.
+      try {
+        await SystemChrome.setEnabledSystemUIMode(
+          fullscreen ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge,
+        );
+        return true;
+      } catch (_) {
+        return false;
+      }
+    } catch (_) {
+      return false;
+    }
+  }
+}
+
+/// O que o toque/clique duplo faz (Leandro, 16/12/2026):
+/// mouse = tela cheia; toque nos lados = voltar/avançar 10s
+/// (gesto de celular); toque no centro = pausar/tocar.
+enum DoubleTapAction { fullscreen, seekBack, seekForward, playPause }
+
+DoubleTapAction doubleTapAction({
+  required PointerDeviceKind kind,
+  required double x,
+  required double width,
+}) {
+  if (kind == PointerDeviceKind.mouse) return DoubleTapAction.fullscreen;
+  if (width <= 0) return DoubleTapAction.playPause;
+  final frac = x / width;
+  if (frac < 0.35) return DoubleTapAction.seekBack;
+  if (frac > 0.65) return DoubleTapAction.seekForward;
+  return DoubleTapAction.playPause;
+}
+
+/// Atalhos de teclado do player. No modo TV as setas NÃO entram
+/// aqui: elas navegam nos controles com o controle remoto.
+enum PlayerShortcut {
+  playPause,
+  seekBack5,
+  seekForward5,
+  seekBack10,
+  seekForward10,
+  volumeUp,
+  volumeDown,
+  mute,
+  fullscreen,
+  exitFullscreenOrPanel,
+  nextEpisode,
+  episodesPanel,
+  sourcesPanel,
+  audioPanel,
+  subtitlesPanel,
+  seekStart,
+  seekEnd,
+}
+
+PlayerShortcut? playerShortcutFor(
+  LogicalKeyboardKey key, {
+  required bool tvLayout,
+}) {
+  if (key == LogicalKeyboardKey.space ||
+      key == LogicalKeyboardKey.keyK ||
+      key == LogicalKeyboardKey.mediaPlayPause ||
+      key == LogicalKeyboardKey.mediaPlay ||
+      key == LogicalKeyboardKey.mediaPause) {
+    return PlayerShortcut.playPause;
+  }
+  if (key == LogicalKeyboardKey.mediaRewind) {
+    return PlayerShortcut.seekBack10;
+  }
+  if (key == LogicalKeyboardKey.mediaFastForward) {
+    return PlayerShortcut.seekForward10;
+  }
+  if (key == LogicalKeyboardKey.mediaTrackNext) {
+    return PlayerShortcut.nextEpisode;
+  }
+  if (key == LogicalKeyboardKey.keyF) return PlayerShortcut.fullscreen;
+  if (key == LogicalKeyboardKey.escape) {
+    return PlayerShortcut.exitFullscreenOrPanel;
+  }
+  if (key == LogicalKeyboardKey.keyM) return PlayerShortcut.mute;
+  if (key == LogicalKeyboardKey.keyN) return PlayerShortcut.nextEpisode;
+  if (key == LogicalKeyboardKey.keyE) return PlayerShortcut.episodesPanel;
+  if (key == LogicalKeyboardKey.keyS) return PlayerShortcut.sourcesPanel;
+  if (key == LogicalKeyboardKey.keyA) return PlayerShortcut.audioPanel;
+  if (key == LogicalKeyboardKey.keyC) return PlayerShortcut.subtitlesPanel;
+  if (key == LogicalKeyboardKey.keyJ) return PlayerShortcut.seekBack10;
+  if (key == LogicalKeyboardKey.keyL) return PlayerShortcut.seekForward10;
+  if (tvLayout) return null;
+  if (key == LogicalKeyboardKey.arrowLeft) return PlayerShortcut.seekBack5;
+  if (key == LogicalKeyboardKey.arrowRight) {
+    return PlayerShortcut.seekForward5;
+  }
+  if (key == LogicalKeyboardKey.arrowUp) return PlayerShortcut.volumeUp;
+  if (key == LogicalKeyboardKey.arrowDown) return PlayerShortcut.volumeDown;
+  if (key == LogicalKeyboardKey.home) return PlayerShortcut.seekStart;
+  if (key == LogicalKeyboardKey.end) return PlayerShortcut.seekEnd;
+  return null;
+}
+
+/// Próximo episódio depois do atual (na ordem da lista, que já
+/// vem por temporada/número). Null no último ou sem lista.
+EpisodeItem? nextEpisodeAfter(
+  List<EpisodeItem> episodes,
+  EpisodeItem? current,
+) {
+  if (current == null || episodes.isEmpty) return null;
+  final i = episodes.indexWhere((e) => e.key == current.key);
+  if (i < 0 || i + 1 >= episodes.length) return null;
+  return episodes[i + 1];
+}
 
 class PlayerPage extends StatefulWidget {
   const PlayerPage({
@@ -150,6 +295,8 @@ class PlayerPage extends StatefulWidget {
     required this.item,
     required this.source,
     this.episode,
+    this.episodes = const [],
+    this.watchedEpisodes = const {},
     this.onWatched,
     this.sourcesPanelBuilder,
   });
@@ -157,6 +304,12 @@ class PlayerPage extends StatefulWidget {
   final MediaItem item;
   final StreamSource source;
   final EpisodeItem? episode;
+
+  /// Lista de episódios pro painel Episódios e pro botão
+  /// Próximo. Escolher um fecha o player devolvendo o episódio
+  /// (quem abriu toca o escolhido); vazio = sem esses botões.
+  final List<EpisodeItem> episodes;
+  final Set<String> watchedEpisodes;
 
   /// Chamado uma vez ao passar de ~90% (marcar assistido no Simkl).
   final Future<void> Function()? onWatched;
@@ -212,6 +365,12 @@ class _PlayerPageState extends State<PlayerPage> {
   double _subDelay = 0;
   int? _textureWidth;
   int? _textureHeight;
+  bool _fullscreen = false;
+  double _volumeBeforeMute = 100;
+  (IconData, String)? _feedback;
+  Timer? _feedbackTimer;
+  final FocusNode _playerFocusNode = FocusNode(debugLabel: 'player-keys');
+  final GlobalKey _currentEpisodeKey = GlobalKey();
 
   /// Textura do vídeo no máximo no tamanho físico da janela:
   /// renderizar 4K numa janela 1080p (e o Flutter reduzir
@@ -570,9 +729,7 @@ class _PlayerPageState extends State<PlayerPage> {
         if (!isOpening && !isEnding) continue;
         // Fim real: próximo capítulo, ou o fim do arquivo.
         // Sem fim conhecido, não inventa (nada de chute de 90s).
-        final end = i + 1 < starts.length
-            ? starts[i + 1].$1
-            : _duration;
+        final end = i + 1 < starts.length ? starts[i + 1].$1 : _duration;
         if (end <= start) continue;
         found.add(SkipSegment(start, end, isEnding: isEnding));
       }
@@ -637,6 +794,9 @@ class _PlayerPageState extends State<PlayerPage> {
 
   @override
   void dispose() {
+    if (_fullscreen) unawaited(WindowFullscreen.set(false));
+    _feedbackTimer?.cancel();
+    _playerFocusNode.dispose();
     _diagTimer?.cancel();
     _save();
     _hideTimer?.cancel();
@@ -656,12 +816,171 @@ class _PlayerPageState extends State<PlayerPage> {
     return null;
   }
 
-
   String _fmt(Duration d) {
     final h = d.inHours;
     final m = d.inMinutes.remainder(60).toString().padLeft(2, '0');
     final s = d.inSeconds.remainder(60).toString().padLeft(2, '0');
     return h > 0 ? '$h:$m:$s' : '$m:$s';
+  }
+
+  EpisodeItem? get _nextEpisode =>
+      nextEpisodeAfter(widget.episodes, widget.episode);
+
+  void _showFeedback(IconData icon, String label) {
+    _feedbackTimer?.cancel();
+    setState(() => _feedback = (icon, label));
+    _feedbackTimer = Timer(const Duration(milliseconds: 650), () {
+      if (mounted) setState(() => _feedback = null);
+    });
+  }
+
+  void _seekBy(int seconds) {
+    var target = _position + Duration(seconds: seconds);
+    if (target < Duration.zero) target = Duration.zero;
+    if (_duration > Duration.zero && target > _duration) {
+      target = _duration;
+    }
+    _guard(() => _player.seek(target));
+    _showFeedback(
+      seconds < 0 ? Icons.replay_10 : Icons.forward_10,
+      '${seconds > 0 ? '+' : ''}${seconds}s',
+    );
+    _poke();
+  }
+
+  void _setVolume(double v) {
+    _guard(() => _player.setVolume(v.clamp(0, 100)));
+    _poke();
+  }
+
+  void _toggleMute() {
+    if (_volume > 0) {
+      _volumeBeforeMute = _volume;
+      _setVolume(0);
+      _showFeedback(Icons.volume_off, 'Mudo');
+    } else {
+      _setVolume(_volumeBeforeMute <= 0 ? 100 : _volumeBeforeMute);
+      _showFeedback(Icons.volume_up, 'Som');
+    }
+  }
+
+  Future<void> _toggleFullscreen() async {
+    final target = !_fullscreen;
+    final ok = await WindowFullscreen.set(target);
+    if (!mounted) return;
+    if (ok) {
+      setState(() => _fullscreen = target);
+      _showFeedback(
+        target ? Icons.fullscreen : Icons.fullscreen_exit,
+        target ? 'Tela cheia' : 'Janela',
+      );
+    }
+    _poke();
+  }
+
+  void _chooseEpisode(EpisodeItem ep) {
+    if (ep.key == widget.episode?.key) {
+      _closePanel();
+      return;
+    }
+    // Devolve o episódio pra quem abriu o player tocar.
+    Navigator.of(context).pop(ep);
+  }
+
+  void _onDoubleTapDown(TapDownDetails details) {
+    final width = MediaQuery.sizeOf(context).width;
+    switch (doubleTapAction(
+      kind: details.kind ?? PointerDeviceKind.touch,
+      x: details.globalPosition.dx,
+      width: width,
+    )) {
+      case DoubleTapAction.fullscreen:
+        _toggleFullscreen();
+      case DoubleTapAction.seekBack:
+        _seekBy(-10);
+      case DoubleTapAction.seekForward:
+        _seekBy(10);
+      case DoubleTapAction.playPause:
+        _guard(_player.playOrPause);
+        _showFeedback(
+          _playing ? Icons.pause : Icons.play_arrow,
+          _playing ? 'Pausado' : 'Tocando',
+        );
+        _poke();
+    }
+  }
+
+  KeyEventResult _onPlayerKey(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    final shortcut = playerShortcutFor(
+      event.logicalKey,
+      tvLayout: appSettings.layout == LayoutMode.tv,
+    );
+    if (shortcut == null) return KeyEventResult.ignored;
+    switch (shortcut) {
+      case PlayerShortcut.playPause:
+        _guard(_player.playOrPause);
+        _poke();
+      case PlayerShortcut.seekBack5:
+        _seekBy(-5);
+      case PlayerShortcut.seekForward5:
+        _seekBy(5);
+      case PlayerShortcut.seekBack10:
+        _seekBy(-10);
+      case PlayerShortcut.seekForward10:
+        _seekBy(10);
+      case PlayerShortcut.volumeUp:
+        _setVolume(_volume + 5);
+        _showFeedback(
+          Icons.volume_up,
+          '${(_volume + 5).clamp(0, 100).round()}%',
+        );
+      case PlayerShortcut.volumeDown:
+        _setVolume(_volume - 5);
+        _showFeedback(
+          Icons.volume_down,
+          '${(_volume - 5).clamp(0, 100).round()}%',
+        );
+      case PlayerShortcut.mute:
+        _toggleMute();
+      case PlayerShortcut.fullscreen:
+        _toggleFullscreen();
+      case PlayerShortcut.exitFullscreenOrPanel:
+        if (_panel != _PlayerPanel.none) {
+          _closePanel();
+        } else if (_fullscreen) {
+          _toggleFullscreen();
+        } else {
+          return KeyEventResult.ignored;
+        }
+      case PlayerShortcut.nextEpisode:
+        final next = _nextEpisode;
+        if (next == null) return KeyEventResult.ignored;
+        _chooseEpisode(next);
+      case PlayerShortcut.episodesPanel:
+        if (widget.episodes.isEmpty) return KeyEventResult.ignored;
+        _togglePanel(_PlayerPanel.episodes);
+      case PlayerShortcut.sourcesPanel:
+        if (widget.sourcesPanelBuilder == null) {
+          return KeyEventResult.ignored;
+        }
+        _togglePanel(_PlayerPanel.sources);
+      case PlayerShortcut.audioPanel:
+        _togglePanel(_PlayerPanel.audio);
+      case PlayerShortcut.subtitlesPanel:
+        _togglePanel(_PlayerPanel.subtitles);
+      case PlayerShortcut.seekStart:
+        _guard(() => _player.seek(Duration.zero));
+        _poke();
+      case PlayerShortcut.seekEnd:
+        if (_duration > Duration.zero) {
+          _guard(() => _player.seek(_duration));
+        }
+        _poke();
+    }
+    return KeyEventResult.handled;
   }
 
   @override
@@ -670,76 +989,123 @@ class _PlayerPageState extends State<PlayerPage> {
     return Scaffold(
       // Fundo escuro fixo: não segue o tema claro/escuro.
       backgroundColor: Colors.black,
-      body: MouseRegion(
-        onHover: (_) => _poke(),
-        child: GestureDetector(
-          onTap: () {
-            if (_panel != _PlayerPanel.none) {
-              setState(() => _panel = _PlayerPanel.none);
-              _poke();
-              return;
-            }
-            setState(() => _controlsVisible = !_controlsVisible);
-            if (_controlsVisible) _scheduleHide();
-          },
-          onDoubleTap: () => _guard(_player.playOrPause),
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              RepaintBoundary(
-                child: Video(
-                  controller: _controller,
-                  controls: NoVideoControls,
-                ),
-              ),
-              if (_buffering && _error == null)
-                Center(child: CircularProgressIndicator(color: accent)),
-              if (_error != null) _errorBox(),
-              AnimatedOpacity(
-                opacity: _controlsVisible ? 1 : 0,
-                duration: const Duration(milliseconds: 250),
-                child: IgnorePointer(
-                  ignoring: !_controlsVisible,
-                  child: Column(
-                    children: [
-                      _topBar(accent),
-                      const Spacer(),
-                      if (_panel != _PlayerPanel.none) _panelBox(accent),
-                      _bottomBar(accent),
-                    ],
+      body: Focus(
+        focusNode: _playerFocusNode,
+        autofocus: true,
+        onKeyEvent: _onPlayerKey,
+        child: MouseRegion(
+          onHover: (_) => _poke(),
+          child: GestureDetector(
+            onTap: () {
+              if (_panel != _PlayerPanel.none) {
+                setState(() => _panel = _PlayerPanel.none);
+                _poke();
+                return;
+              }
+              setState(() => _controlsVisible = !_controlsVisible);
+              if (_controlsVisible) _scheduleHide();
+            },
+            // Dois cliques do mouse = tela cheia; toque duplo
+            // nos lados avança/volta 10s, no centro pausa.
+            onDoubleTapDown: _onDoubleTapDown,
+            onDoubleTap: () {},
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                RepaintBoundary(
+                  child: Video(
+                    controller: _controller,
+                    controls: NoVideoControls,
                   ),
                 ),
-              ),
-              if (appSettings.playbackDiagnostic && _diagnostic != null)
-                Positioned(
-                  left: 12,
-                  top: 64,
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: Colors.black54,
-                      borderRadius: BorderRadius.circular(
-                        appSettings.geoRadius(6),
-                      ),
+                if (_buffering && _error == null)
+                  Center(child: CircularProgressIndicator(color: accent)),
+                if (_error != null) _errorBox(),
+                AnimatedOpacity(
+                  opacity: _controlsVisible ? 1 : 0,
+                  duration: const Duration(milliseconds: 250),
+                  child: IgnorePointer(
+                    ignoring: !_controlsVisible,
+                    child: Column(
+                      children: [
+                        _topBar(accent),
+                        const Spacer(),
+                        if (_panel != _PlayerPanel.none) _panelBox(accent),
+                        _bottomBar(accent),
+                      ],
                     ),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 4,
+                  ),
+                ),
+                if (appSettings.playbackDiagnostic && _diagnostic != null)
+                  Positioned(
+                    left: 12,
+                    top: 64,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: Colors.black54,
+                        borderRadius: BorderRadius.circular(
+                          appSettings.geoRadius(6),
+                        ),
                       ),
-                      child: Text(
-                        _diagnostic!,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 11,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
+                        ),
+                        child: Text(
+                          _diagnostic!,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 11,
+                          ),
                         ),
                       ),
                     ),
                   ),
-                ),
-              if (appSettings.skipMode == SkipMode.button &&
-                  _activeSegment != null)
-                _skipButton(),
-            ],
+                if (appSettings.skipMode == SkipMode.button &&
+                    _activeSegment != null)
+                  _skipButton(),
+                // Aviso rápido do gesto/atalho (±10s, mudo...).
+                if (_feedback != null)
+                  Center(
+                    child: IgnorePointer(
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: Colors.black54,
+                          borderRadius: BorderRadius.circular(
+                            appSettings.geoRadius(16),
+                          ),
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 20,
+                            vertical: 14,
+                          ),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                _feedback!.$1,
+                                color: Colors.white,
+                                size: 40,
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                _feedback!.$2,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
           ),
         ),
       ),
@@ -923,7 +1289,20 @@ class _PlayerPageState extends State<PlayerPage> {
                   () => _player.seek(_position + const Duration(seconds: 10)),
                 );
               }),
+              if (_nextEpisode != null)
+                _smallButton(
+                  Icons.skip_next,
+                  'Próximo episódio',
+                  () => _chooseEpisode(_nextEpisode!),
+                ),
               const Spacer(),
+              if (widget.episodes.isNotEmpty)
+                _smallButton(
+                  Icons.video_library_outlined,
+                  'Episódios',
+                  () => _togglePanel(_PlayerPanel.episodes),
+                  active: _panel == _PlayerPanel.episodes,
+                ),
               if (widget.sourcesPanelBuilder != null)
                 _smallButton(
                   Icons.list_alt,
@@ -968,6 +1347,12 @@ class _PlayerPageState extends State<PlayerPage> {
                     onChanged: (v) => _guard(() => _player.setVolume(v)),
                   ),
                 ),
+              ),
+              _smallButton(
+                _fullscreen ? Icons.fullscreen_exit : Icons.fullscreen,
+                _fullscreen ? 'Sair da tela cheia' : 'Tela cheia',
+                _toggleFullscreen,
+                active: _fullscreen,
               ),
             ],
           ),
@@ -1101,7 +1486,8 @@ class _PlayerPageState extends State<PlayerPage> {
   Widget _panelBox(Color accent) {
     final size = MediaQuery.sizeOf(context);
     final isSources = _panel == _PlayerPanel.sources;
-    final width = (isSources ? 440.0 : 380.0).clamp(0.0, size.width - 16);
+    final width = (isSources || _panel == _PlayerPanel.episodes ? 440.0 : 380.0)
+        .clamp(0.0, size.width - 16);
     final maxHeight = size.height * 0.62;
     final Widget content = switch (_panel) {
       _PlayerPanel.sources => widget.sourcesPanelBuilder!(
@@ -1112,6 +1498,7 @@ class _PlayerPageState extends State<PlayerPage> {
       ),
       _PlayerPanel.audio => _trackPanel(audio: true, accent: accent),
       _PlayerPanel.subtitles => _trackPanel(audio: false, accent: accent),
+      _PlayerPanel.episodes => _episodesPanel(accent),
       _PlayerPanel.none => const SizedBox.shrink(),
     };
     return Align(
@@ -1145,6 +1532,124 @@ class _PlayerPageState extends State<PlayerPage> {
           ),
         ),
       ),
+    );
+  }
+
+  /// Painel de episódios subindo do canto da barra, como o de
+  /// Fontes: temporadas agrupadas, atual destacado, assistido
+  /// marcado. Tocar noutro fecha o player devolvendo o
+  /// episódio pra quem abriu tocar.
+  Widget _episodesPanel(Color accent) {
+    // Abre rolado até o episódio atual.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final ctx = _currentEpisodeKey.currentContext;
+      if (ctx != null && _panel == _PlayerPanel.episodes) {
+        Scrollable.ensureVisible(ctx, alignment: 0.3);
+      }
+    });
+    final seasons = <String, List<EpisodeItem>>{};
+    for (final ep in widget.episodes) {
+      final label = ep.isSpecial
+          ? 'Especiais'
+          : (ep.season != null && ep.season! > 0
+                ? 'Temporada ${ep.season}'
+                : 'Episódios');
+      seasons.putIfAbsent(label, () => []).add(ep);
+    }
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 8, 4),
+          child: Row(
+            children: [
+              const Expanded(
+                child: Text(
+                  'Episódios',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              IconButton(
+                icon: const Icon(Icons.close, color: Colors.white70, size: 18),
+                tooltip: 'Fechar',
+                visualDensity: VisualDensity.compact,
+                onPressed: _closePanel,
+              ),
+            ],
+          ),
+        ),
+        Flexible(
+          child: ListView(
+            shrinkWrap: true,
+            padding: const EdgeInsets.only(bottom: 12),
+            children: [
+              for (final entry in seasons.entries) ...[
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+                  child: Text(
+                    entry.key,
+                    style: const TextStyle(
+                      color: Colors.white54,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                for (final ep in entry.value) _episodeTile(ep, accent),
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _episodeTile(EpisodeItem ep, Color accent) {
+    final current = ep.key == widget.episode?.key;
+    final watched = widget.watchedEpisodes.contains(ep.key);
+    return ListTile(
+      key: current ? _currentEpisodeKey : null,
+      dense: true,
+      selected: current,
+      selectedTileColor: accent.withValues(alpha: 0.16),
+      leading: SizedBox(
+        width: 36,
+        child: Text(
+          '${ep.number}',
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            color: current ? accent : Colors.white70,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+      ),
+      title: Text(
+        ep.title?.isNotEmpty == true ? ep.title! : 'Episódio ${ep.number}',
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(
+          color: ep.aired ? Colors.white : Colors.white38,
+          fontSize: 13,
+          fontWeight: current ? FontWeight.w700 : FontWeight.w400,
+        ),
+      ),
+      subtitle: current
+          ? Text('tocando agora', style: TextStyle(color: accent, fontSize: 11))
+          : (ep.runtime != null
+                ? Text(
+                    '${ep.runtime} min',
+                    style: const TextStyle(color: Colors.white38, fontSize: 11),
+                  )
+                : null),
+      trailing: watched
+          ? Icon(Icons.check_circle, color: accent, size: 18)
+          : null,
+      onTap: ep.aired ? () => _chooseEpisode(ep) : null,
     );
   }
 

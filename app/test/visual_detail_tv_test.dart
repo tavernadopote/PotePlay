@@ -37,6 +37,18 @@ const _item = MediaItem(
       'Uma descrição bem visível da série, para conferir que os '
       'episódios vêm logo abaixo dela e acima do elenco.',
   runtime: 45,
+  status: 'airing',
+  country: 'JP',
+  originalLanguage: 'ja',
+  enTitle: 'Test Series',
+  rank: 42,
+  droprate: '3,2%',
+  ratings: {
+    'simkl': RatingInfo(rating: 8.5, votes: 12345),
+    'imdb': RatingInfo(rating: 8.9, votes: 98765),
+    'mal': RatingInfo(rating: 8.7, votes: 54321),
+  },
+  usersStats: {'watching': 3210, 'completed': 8765, 'total': 15000},
 );
 
 final _episodes = [

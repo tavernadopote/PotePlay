@@ -1,5 +1,7 @@
 #include "my_application.h"
 
+#include <cstring>
+
 #include <flutter_linux/flutter_linux.h>
 
 #include "flutter/generated_plugin_registrant.h"
@@ -35,7 +37,7 @@ static void my_application_activate(GApplication* application) {
 
   // Versão no título pra identificar a build ao abrir.
   // Manter em sincronia com lib/app_version.dart (appVersion).
-  gtk_window_set_title(window, "PotePlay 0.0.38");
+  gtk_window_set_title(window, "PotePlay 0.0.39");
 
   g_autoptr(FlDartProject) project = fl_dart_project_new();
   fl_dart_project_set_dart_entrypoint_arguments(
@@ -57,6 +59,40 @@ static void my_application_activate(GApplication* application) {
   gtk_widget_realize(GTK_WIDGET(view));
 
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));
+
+  // Canal poteplay/window: tela cheia da janela pro player
+  // (dois cliques / botão / tecla F). Sem plugin externo.
+  FlEngine* engine = fl_view_get_engine(view);
+  g_autoptr(FlStandardMethodCodec) codec = fl_standard_method_codec_new();
+  FlMethodChannel* window_channel = fl_method_channel_new(
+      fl_engine_get_binary_messenger(engine), "poteplay/window",
+      FL_METHOD_CODEC(codec));
+  fl_method_channel_set_method_call_handler(
+      window_channel,
+      [](FlMethodChannel* channel, FlMethodCall* method_call,
+         gpointer user_data) {
+        GtkWindow* win = GTK_WINDOW(user_data);
+        if (strcmp(fl_method_call_get_name(method_call),
+                   "setFullscreen") == 0) {
+          FlValue* args = fl_method_call_get_args(method_call);
+          gboolean fullscreen =
+              args != nullptr && fl_value_get_type(args) == FL_VALUE_TYPE_BOOL &&
+              fl_value_get_bool(args);
+          if (fullscreen) {
+            gtk_window_fullscreen(win);
+          } else {
+            gtk_window_unfullscreen(win);
+          }
+          g_autoptr(FlMethodResponse) response =
+              FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
+          fl_method_call_respond(method_call, response, nullptr);
+        } else {
+          g_autoptr(FlMethodResponse) response =
+              FL_METHOD_RESPONSE(fl_method_not_implemented_response_new());
+          fl_method_call_respond(method_call, response, nullptr);
+        }
+      },
+      window, nullptr);
 
   gtk_widget_grab_focus(GTK_WIDGET(view));
 }

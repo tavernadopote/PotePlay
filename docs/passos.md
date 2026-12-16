@@ -527,3 +527,99 @@ quando tudo estiver pronto, incluindo APK.**
   portão de 15 min). Progresso de reprodução já era local
   (`PlaybackProgress`); nota do usuário ainda não tem UI, então
   não há o que enfileirar dela por ora.
+
+## 0.0.39 (16/12/2026)
+
+- EGL confirmado no PC do Leandro: player embutido não trava
+  mais. Bug novo: abrir episódio empilhou ~5 players tocando ao
+  mesmo tempo (áudio simultâneo). Causa: `_play` sem trava de
+  reentrada — busca de fontes leva segundos, toque no episódio
+  sem feedback, cada clique repetido disparava outro player.
+  Correção em camadas: `_play` ignora reentrada com aviso
+  ("Já estou abrindo"), `PlayerGate` em `player.dart` garante um
+  player por vez no app inteiro (interno/externo, filme/
+  episódio/canal), folha de Fontes e menu do episódio também
+  não empilham, clique duplo numa fonte não abre dois players.
+  Teste novo `test/player_gate_test.dart`; 158/158.
+- Tela de carregamento ao clicar em episódio/Assistir (pedido
+  do Leandro ao testar a correção acima: ele clicava várias
+  vezes porque nada na tela dizia que estava carregando — o
+  "Procurando…" só aparecia no botão do topo). Agora o clique
+  pula na hora pra `PlayLoadingPage` (logo pulsando, título +
+  temporada/episódio, barra indeterminada, "Procurando a
+  melhor fonte…", botão Cancelar alcançável pelas setas, sem
+  foco inicial pra OK repetido não cancelar sem querer;
+  respeita reduzir animações). Ao achar fonte, o player
+  substitui a tela de carregamento na pilha
+  (`openPlayer(replaceCurrent: true)`) — voltar do vídeo cai
+  no Detalhe; sem fonte/só P2P, a folha de Fontes entra no
+  lugar; player externo fecha a tela antes de abrir. Voltar/
+  Cancelar desiste da abertura: a busca em andamento termina
+  em segundo plano mas o resultado é descartado, e a trava do
+  `_play` só solta quando ela acaba (re-clique nesse meio
+  só avisa "Já estou abrindo", sem outra chamada). Sem
+  extensão instalada vai direto pra Fontes, sem piscar
+  carregamento. Teste novo `test/play_loading_test.dart`
+  (fluxo com HTTP falso com portão + goldens 1920/1280/400 e
+  1280 claro, olhados).
+- Navegação TV: trocar coluna ↔ cabeçalho aplica na hora
+  (Shell e Detalhe escutam `appSettings`; antes só trocando de
+  modo e voltando). Cabeçalho persiste na página do título
+  (`TvTopNavBar` reusado no Detalhe, destinos navegam e voltam
+  pra aba; coluna lateral não persiste, só o cabeçalho foi
+  pedido). Cabeçalho estreito (<640) esconde a logo pra caber.
+- Descobrir: filtros encolhem pra barrinha (busca + resumo dos
+  filtros ativos + botão Filtros) ao rolar os resultados ou
+  focar neles; reabrem no voltar, no botão Filtros ou ao focar
+  a busca. Voltar em dois passos no modo TV (aba ativa): 1º
+  reabre os filtros focando o primeiro chip, 2º vai pra
+  navegação; já na navegação, voltar é o normal. Foco não
+  prende na barra de pesquisa: ↑/↓ saem do campo (←/→ editam).
+  Enviar a busca no TV encolhe e foca o primeiro resultado.
+- Detalhe TV 16:9: ações (Assistir/Fontes/Trailer) e sinopse
+  sobem pra coluna central ao lado do pôster, Assistir com
+  foco inicial; chips e rastreio abaixo da sinopse; episódios
+  logo depois. Painel lateral à direita (≥1100px) com notas/
+  comunidade + informações como UMA parada de foco, sem
+  repetir as seções embaixo (títulos alternativos e datas por
+  região continuam embaixo). Sem painel, notas/informações e
+  o bloco TMDB viram parada de foco própria
+  (`DetailSectionFocus`): descer rola até a seção em vez de
+  pular por cima, sem passar informação por informação.
+  Stepper de episódios adaptado pro controle: pílula única
+  focável, ←/→ ajusta o número localmente (PageUp/PageDown
+  ±5), OK salva de uma vez, ↑/↓ sai; sem campo de texto nem
+  cinco paradas. Split button em pílula mantido (aprovado).
+- Player: dois cliques do mouse = tela cheia (antes pausava);
+  botão de tela cheia na barra e tecla F; Linux pelo canal
+  nativo `poteplay/window` no runner GTK
+  (`gtk_window_fullscreen`), Android pelo modo imersivo; sair
+  do player sai da tela cheia. Gestos de celular: toque duplo
+  nos lados volta/avança 10s, no centro pausa/toca, com aviso
+  visual rápido. Atalhos de teclado: espaço/K tocar-pausar,
+  J/L ±10s, setas ±5s e volume (só fora do modo TV — na TV as
+  setas navegam nos controles), M mudo, N próximo episódio,
+  E episódios, S fontes, A áudio, C legendas, Esc fecha painel
+  ou sai da tela cheia, Home/End início/fim, teclas de mídia.
+  Botão Próximo episódio na barra e painel de Episódios
+  subindo do canto como o de Fontes (temporadas agrupadas,
+  atual destacado, assistido marcado, abre rolado até o
+  atual). Escolher episódio fecha o player devolvendo o
+  episódio (`openPlayer` retorna `EpisodeItem?`) e o Detalhe
+  toca pelo `_play` (com tela de carregamento); a folha de
+  Fontes agora devolve a fonte escolhida e quem abre o player
+  é o Detalhe, então o próximo funciona igual no caminho
+  manual. Sem lista de episódios (filme/canal), os botões não
+  aparecem.
+- `docs/levas.md` criado: o que entra em cada build + fila
+  (temporadas unificadas de anime, carrosséis Home TMDB,
+  recomendações mescladas, enriquecimento de episódios de
+  série, calendário TMDB, APK/Actions, player Android,
+  contas/nuvem, nota do usuário).
+- Testes novos `test/tv_navigation_test.dart` (coluna↔
+  cabeçalho na hora, cabeçalho no título, foco do Detalhe TV,
+  painel único, stepper, Descobrir encolhe/voltar em 2 passos
+  + goldens descobrir-encolhido 1280/400 olhados) e
+  `test/player_shortcuts_test.dart` (gestos, atalhos, próximo
+  episódio, canal de tela cheia). Goldens detalhe-tv
+  1920/1280 atualizados e olhados.

@@ -1581,8 +1581,21 @@ class _ChannelPreviewState extends State<_ChannelPreview> {
   }
 }
 
-/// Abre um canal no player do PotePlay.
+/// Abre um canal no player do PotePlay. Um player por vez
+/// (PlayerGate): toque repetido não empilha players.
 Future<void> openChannelPlayer(BuildContext context, Channel channel) async {
+  if (!PlayerGate.tryEnter()) return;
+  try {
+    await _openChannelPlayerInner(context, channel);
+  } finally {
+    PlayerGate.leave();
+  }
+}
+
+Future<void> _openChannelPlayerInner(
+  BuildContext context,
+  Channel channel,
+) async {
   final item = MediaItem(
     title: channel.name,
     endpointType: 'tv',
