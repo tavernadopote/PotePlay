@@ -451,3 +451,33 @@ quando tudo estiver pronto, incluindo APK.**
   dependency_override fixado no commit): volta o H/W rendering
   que o Flutter 3.38+ tinha quebrado (S/W rendering =
   engasgo no vídeo embutido).
+
+## 0.0.37 (16/12/2026)
+
+- Cota diária do Simkl (500 consultas/dia no free) tratada de
+  verdade: mensagem humana com o tempo até liberar (sem
+  "40550 s" cru), cooldown só bloqueia chamada autenticada
+  (episódios/detalhe públicos não ficam presos), token só
+  onde é exigido (consulta pública não gasta cota) e cache
+  agressivo (histórico/biblioteca 5 min, detalhe 24 h,
+  episódios 6 h, busca/descobrir 15 min).
+- Detalhe no modo TV: episódios logo abaixo da descrição e
+  acima do elenco (linha de temporadas + linha de episódios);
+  foco só de episódio em episódio (ícone de assistido vira
+  indicador); OK rápido assiste direto se "Assistir
+  automático" estiver ligado (novo interruptor em
+  Configurações → Player e fontes, ligado por padrão), senão
+  abre Fontes; segurar OK ou botão de opções abre o menu do
+  episódio (assistir, fontes, marcar/desmarcar, marcar
+  anteriores).
+- Navegação sem barra superior solta: Home perde
+  atualizar/busca/calendário/perfil do topo — Calendário vira
+  destino da navegação (entre Minha Lista e Canais, carrega
+  só na primeira abertura), busca mora no Descobrir, perfil
+  fica na coluna/cabeçalho e atualizar é re-clicar no Início
+  (idem Calendário). Modo TV escolhe em Aparência →
+  Navegação na TV (botões grandes com desenho, estilo
+  Geometria): coluna à esquerda ou cabeçalho no topo
+  (perfil à esquerda, destinos no meio com ícone + nome,
+  Configurações no canto); PC mantém a coluna, celular a
+  barra inferior.

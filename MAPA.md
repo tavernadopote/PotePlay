@@ -2,7 +2,7 @@
 
 Documento enxuto para qualquer IA/pessoa pegar o projeto sem reler tudo.
 Atualizar a cada mudança estrutural. Última atualização: 16/12/2026,
-versão **0.0.36** (`app/pubspec.yaml`).
+versão **0.0.37** (`app/pubspec.yaml`).
 
 ## O que é
 
@@ -220,3 +220,17 @@ Regra de fluxo (Leandro, 15/12/2026): se ele não disser que a leva acabou,
 perguntar "foi tudo pra fechar a próxima versão?" antes de gerar build.
 
 - Logo oficial (2026-12-16, feita pelo Leandro no Gemini): pote verde + play dourado em `assets/` (icon/logo/logo-mark, fundo branco removido por flood-fill); ícone Android/AppImage, sidebar e Sobre usam; README com logo.
+
+0.0.37 (16/12/2026): cota diária do Simkl (500/dia free)
+com mensagem humana, cooldown só pra chamada autenticada,
+token só onde exigido e cache agressivo (histórico 5 min,
+detalhe 24 h, episódios 6 h). Detalhe TV: episódios abaixo
+da descrição/acima do elenco, foco episódio→episódio, OK
+rápido = assistir automático (interruptor novo, ligado por
+padrão) ou Fontes, segurar OK/opções = menu do episódio.
+Navegação sem barra superior solta na Home: Calendário é
+destino (índice 3, entre Minha Lista e Canais, lazy),
+atualizar = re-clicar no Início/Calendário; modo TV escolhe
+coluna à esquerda × cabeçalho no topo em Aparência →
+Navegação na TV (`NavPlacement`, por perfil; PC coluna,
+celular barra inferior).

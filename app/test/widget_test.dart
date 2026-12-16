@@ -192,7 +192,11 @@ void main() {
     addTearDown(tester.view.reset);
     await tester.pumpWidget(const PotePlayApp());
     await tester.pump();
-    expect(find.text('PotePlay'), findsWidgets);
+    // Sem barra superior solta na Home (0.0.37): nada de
+    // atualizar/busca/calendário/perfil no topo.
+    expect(find.byTooltip('Atualizar'), findsNothing);
+    expect(find.byTooltip('Busca'), findsNothing);
+    expect(find.byTooltip('Calendário da semana'), findsNothing);
     // Catálogo padrão é anônimo; busca pede login com convite, sem erro.
     expect(
       find.text('Faça login no Simkl para ver seu histórico e favoritos'),
@@ -201,6 +205,8 @@ void main() {
     // Barra inferior só com ícones (texto comprimia com 6 destinos).
     final bar = tester.widget<NavigationBar>(find.byType(NavigationBar));
     expect(bar.labelBehavior, NavigationDestinationLabelBehavior.alwaysHide);
+    // Calendário virou destino: 6 no total.
+    expect(bar.destinations.length, 6);
   });
 
   test('episódios: parse TV/anime, especiais e still pequeno', () {

@@ -1,0 +1,208 @@
+// Navegação sem barra superior solta (Leandro, 16/12/2026):
+// Calendário vira destino entre Minha Lista e Canais, busca
+// mora no Descobrir, atualizar é re-clicar no Início. Modo TV
+// escolhe em Aparência coluna à esquerda ou cabeçalho no topo
+// (perfil à esquerda, destinos no meio com nome, Configurações
+// no canto). Prints olhados em 1920/1280/400.
+import 'dart:io';
+
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:poteplay/main.dart';
+import 'package:poteplay/settings.dart';
+
+Future<void> _loadFont() async {
+  for (final path in [
+    '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
+    '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',
+  ]) {
+    final bytes = File(path).readAsBytesSync();
+    final loader = FontLoader('Roboto')
+      ..addFont(Future.value(ByteData.view(Uint8List.fromList(bytes).buffer)));
+    await loader.load();
+  }
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUpAll(_loadFont);
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    appSettings.layout = LayoutMode.auto;
+    appSettings.navPlacement = NavPlacement.side;
+    shellTabNotifier.value = 0;
+  });
+  tearDown(() {
+    appSettings.layout = LayoutMode.auto;
+    appSettings.navPlacement = NavPlacement.side;
+    shellTabNotifier.value = 0;
+  });
+
+  Future<void> pumpShell(
+    WidgetTester tester,
+    double w,
+    double h,
+    String key,
+  ) async {
+    tester.view.physicalSize = Size(w, h);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: appSettings.theme(Brightness.dark),
+        home: RepaintBoundary(key: ValueKey(key), child: const Shell()),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump();
+  }
+
+  for (final (w, h) in [(1920.0, 800.0), (1280.0, 800.0)]) {
+    testWidgets('visual coluna ${w.toInt()}', (tester) async {
+      appSettings.layout = LayoutMode.tv;
+      await pumpShell(tester, w, h, 'shot-side');
+      // Sem barra superior solta na Home.
+      expect(find.byTooltip('Atualizar'), findsNothing);
+      expect(find.byTooltip('Busca'), findsNothing);
+      expect(find.byTooltip('Calendário da semana'), findsNothing);
+      // Calendário é destino, entre Minha Lista e Canais.
+      final lista = tester.getCenter(find.byTooltip('Minha Lista'));
+      final calendario = tester.getCenter(find.byTooltip('Calendário'));
+      final canais = tester.getCenter(find.byTooltip('Canais'));
+      expect(calendario.dy, greaterThan(lista.dy));
+      expect(canais.dy, greaterThan(calendario.dy));
+      // Configurações separada no fundo da coluna.
+      final config = tester.getCenter(find.byTooltip('Configurações'));
+      expect(config.dy, greaterThan(h - 80));
+      await expectLater(
+        find.byKey(const ValueKey('shot-side')),
+        matchesGoldenFile('goldens/nav-coluna-${w.toInt()}.png'),
+      );
+    });
+
+    testWidgets('visual cabeçalho TV ${w.toInt()}', (tester) async {
+      appSettings.layout = LayoutMode.tv;
+      appSettings.navPlacement = NavPlacement.top;
+      await pumpShell(tester, w, h, 'shot-top');
+      // Destinos no meio com nome; perfil à esquerda;
+      // Configurações no canto direito.
+      for (final label in [
+        'Início',
+        'Descobrir',
+        'Minha Lista',
+        'Calendário',
+        'Canais',
+        'Configurações',
+      ]) {
+        expect(find.text(label), findsWidgets, reason: label);
+      }
+      final perfil = tester.getCenter(
+        find.byTooltip('Perfil: ${profileStore.active.name}'),
+      );
+      final inicio = tester.getCenter(find.text('Início').first);
+      final calendario = tester.getCenter(find.text('Calendário').first);
+      final canais = tester.getCenter(find.text('Canais').first);
+      final config = tester.getCenter(find.text('Configurações').first);
+      expect(perfil.dx, lessThan(inicio.dx));
+      expect(inicio.dy, lessThan(64));
+      expect(calendario.dx, greaterThan(inicio.dx));
+      expect(canais.dx, greaterThan(calendario.dx));
+      expect(config.dx, greaterThan(w - 220));
+      // Meio de verdade: bloco de destinos centrado.
+      expect((inicio.dx + canais.dx) / 2, closeTo(w / 2, 90));
+      await expectLater(
+        find.byKey(const ValueKey('shot-top')),
+        matchesGoldenFile('goldens/nav-cabecalho-${w.toInt()}.png'),
+      );
+    });
+  }
+
+  testWidgets('visual celular 400: barra inferior com Calendário', (
+    tester,
+  ) async {
+    appSettings.layout = LayoutMode.phone;
+    appSettings.navPlacement = NavPlacement.top; // não vale no celular
+    await pumpShell(tester, 400, 800, 'shot-phone');
+    expect(find.byType(NavigationBar), findsOneWidget);
+    expect(find.byIcon(Icons.calendar_month_outlined), findsWidgets);
+    expect(find.byTooltip('Atualizar'), findsNothing);
+    expect(find.byTooltip('Busca'), findsNothing);
+    await expectLater(
+      find.byKey(const ValueKey('shot-phone')),
+      matchesGoldenFile('goldens/nav-celular-400.png'),
+    );
+  });
+
+  testWidgets('PC mantém coluna mesmo com cabeçalho escolhido', (tester) async {
+    appSettings.layout = LayoutMode.pc;
+    appSettings.navPlacement = NavPlacement.top;
+    await pumpShell(tester, 1280, 800, 'shot-pc');
+    // Coluna: destinos empilhados à esquerda, sem nomes no topo.
+    final inicio = tester.getCenter(find.byTooltip('Início'));
+    final descobrir = tester.getCenter(find.byTooltip('Descobrir'));
+    expect(inicio.dx, lessThan(64));
+    expect(descobrir.dy, greaterThan(inicio.dy));
+  });
+
+  testWidgets('re-clicar no Início atualiza; no Calendário também', (
+    tester,
+  ) async {
+    appSettings.layout = LayoutMode.tv;
+    await pumpShell(tester, 1280, 800, 'shot-retap');
+    final homeBefore = homeRefreshTick.value;
+    await tester.tap(find.byTooltip('Início'));
+    await tester.pump();
+    expect(homeRefreshTick.value, homeBefore + 1);
+    await tester.tap(find.byTooltip('Calendário'));
+    await tester.pump();
+    expect(shellTabNotifier.value, 3);
+    final calBefore = calendarRefreshTick.value;
+    await tester.tap(find.byTooltip('Calendário'));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump();
+    expect(calendarRefreshTick.value, calBefore + 1);
+  });
+
+  testWidgets('aparência: botões coluna x cabeçalho aplicam e persistem', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 1000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: appSettings.theme(Brightness.dark),
+        home: const RepaintBoundary(
+          key: ValueKey('shot-aparencia-nav'),
+          child: SettingsPage(),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.tap(find.text('Aparência').first);
+    await tester.pumpAndSettle();
+    // Rola até a seção de navegação (fica abaixo de Texto e layout).
+    await tester.scrollUntilVisible(
+      find.text('Navegação na TV'),
+      300,
+      scrollable: find.byType(Scrollable).last,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Coluna à esquerda'), findsOneWidget);
+    expect(find.text('Cabeçalho no topo'), findsOneWidget);
+    await expectLater(
+      find.byKey(const ValueKey('shot-aparencia-nav')),
+      matchesGoldenFile('goldens/aparencia-navegacao-tv.png'),
+    );
+    await tester.tap(find.text('Cabeçalho no topo'));
+    await tester.pump();
+    expect(appSettings.navPlacement, NavPlacement.top);
+    final prefs = await SharedPreferences.getInstance();
+    // _save é assíncrono; espera gravar.
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(prefs.getString('nav_placement'), 'top');
+  });
+}

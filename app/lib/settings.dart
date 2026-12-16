@@ -8,6 +8,18 @@ import 'languages.dart';
 /// Layout forçado ou automático pela largura da janela.
 enum LayoutMode { auto, pc, phone, tv }
 
+/// Onde mora a navegação principal no modo TV (Leandro, 16/12/2026):
+/// coluna estreita à esquerda ou cabeçalho no topo com os ícones
+/// no meio. PC mantém a coluna; celular, a barra inferior.
+enum NavPlacement { side, top }
+
+extension NavPlacementX on NavPlacement {
+  String get label => switch (this) {
+    NavPlacement.side => 'Coluna à esquerda',
+    NavPlacement.top => 'Cabeçalho no topo',
+  };
+}
+
 /// Qualidade de reprodução: automática (equilíbrio), alta (escala
 /// caprichada) ou leve (pra hardware fraco não travar).
 enum VideoQuality { auto, alta, leve }
@@ -154,8 +166,16 @@ class AppSettings extends ChangeNotifier {
   double uiScale = 1.0; // escala da interface
   LayoutMode layout = LayoutMode.auto;
 
+  /// Posição da navegação no modo TV (coluna ou cabeçalho).
+  NavPlacement navPlacement = NavPlacement.side;
+
   /// Busca de fontes: uma por vez (padrão) ou simultânea.
   SourceSearchMode sourceMode = SourceSearchMode.sequential;
+
+  /// Assistir automático: OK rápido num episódio (TV) busca a
+  /// fonte pelas configurações (modo/qualidade/prioridade) e
+  /// reproduz direto. Desligado, OK abre a folha de Fontes.
+  bool autoPlayEpisode = true;
 
   /// Qualidades de fonte que aparecem (cada uma liga/desliga
   /// sozinha; padrão tudo ligado — teto de resolução é só
@@ -256,7 +276,9 @@ class AppSettings extends ChangeNotifier {
     fontScale = 1.0;
     uiScale = 1.0;
     layout = LayoutMode.auto;
+    navPlacement = NavPlacement.side;
     sourceMode = SourceSearchMode.sequential;
+    autoPlayEpisode = true;
     allowedQualities = {...SourceQuality.values};
     sourcePriority = SourcePriority.quality;
     homeCatalogs = {};
@@ -309,6 +331,7 @@ class AppSettings extends ChangeNotifier {
     sourceMode = p.getString('${keyPrefix}source_mode') == 'simultaneous'
         ? SourceSearchMode.simultaneous
         : SourceSearchMode.sequential;
+    autoPlayEpisode = p.getBool('${keyPrefix}auto_play_episode') ?? true;
     // Sem chave salva = tudo ligado. Lista salva vazia é escolha da
     // pessoa (desligou tudo) e é respeitada — a folha de Fontes e
     // o Assistir automático têm saída pra esse caso.
@@ -377,6 +400,9 @@ class AppSettings extends ChangeNotifier {
       'tv' => LayoutMode.tv,
       _ => LayoutMode.auto,
     };
+    navPlacement = p.getString('${keyPrefix}nav_placement') == 'top'
+        ? NavPlacement.top
+        : NavPlacement.side;
     notifyListeners();
   }
 
@@ -436,6 +462,12 @@ class AppSettings extends ChangeNotifier {
   void setSourceMode(SourceSearchMode v) {
     sourceMode = v;
     _save('source_mode', v.name);
+    notifyListeners();
+  }
+
+  void setAutoPlayEpisode(bool v) {
+    autoPlayEpisode = v;
+    _save('auto_play_episode', v);
     notifyListeners();
   }
 
@@ -630,6 +662,12 @@ class AppSettings extends ChangeNotifier {
   void setLayout(LayoutMode v) {
     layout = v;
     _save('layout_mode', v.name);
+    notifyListeners();
+  }
+
+  void setNavPlacement(NavPlacement v) {
+    navPlacement = v;
+    _save('nav_placement', v.name);
     notifyListeners();
   }
 

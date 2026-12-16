@@ -122,6 +122,78 @@ void main() {
     expect(r.items.single.title, 'Salvo');
     expect(r.warning, contains('resultados salvos'));
   });
+
+  test('Retry-After da cota diária: formato humano, sem segundos crus',
+      () async {
+    final api = SimklApi(
+      'client',
+      auth: await _auth(),
+      delay: (_) async {},
+      client: MockClient(
+        (_) async =>
+            http.Response('quota', 429, headers: {'retry-after': '40550'}),
+      ),
+    );
+    await expectLater(
+      api.search('anime', 'x'),
+      throwsA(
+        isA<SimklRateLimitException>()
+            .having((e) => e.retryAfter, 'retryAfter',
+                const Duration(seconds: 40550))
+            .having((e) => e.toString(), 'mensagem',
+                allOf(contains('cota diária'), contains('11h16'),
+                    isNot(contains('40550')))),
+      ),
+    );
+  });
+
+  test('cooldown da cota não bloqueia episódio (público, sem token)',
+      () async {
+    String? episodeAuth;
+    final api = SimklApi(
+      'client',
+      auth: await _auth(),
+      delay: (_) async {},
+      client: MockClient((req) async {
+        if (req.url.path.contains('/episodes/')) {
+          episodeAuth = req.headers['authorization'];
+          return _json([
+            {'episode': 1, 'season': 1, 'title': 'Piloto'},
+          ]);
+        }
+        return http.Response('quota', 429,
+            headers: {'retry-after': '40550'});
+      }),
+    );
+    await expectLater(
+        api.search('anime', 'x'), throwsA(isA<SimklRateLimitException>()));
+    final eps = await api.episodes(
+      const MediaItem(title: 'Série', endpointType: 'tv', simklId: 987654),
+    );
+    expect(eps.single.title, 'Piloto');
+    expect(episodeAuth, isNull);
+  });
+
+  test('episódios vêm do cache quando o Simkl limita', () async {
+    var limited = false;
+    final api = SimklApi(
+      'client',
+      auth: await _auth(),
+      delay: (_) async {},
+      client: MockClient((req) async {
+        if (limited) return http.Response('slow', 429);
+        return _json([
+          {'episode': 2, 'season': 1, 'title': 'Segundo'},
+          {'episode': 1, 'season': 1, 'title': 'Primeiro'},
+        ]);
+      }),
+    );
+    const item = MediaItem(title: 'Série', endpointType: 'tv', simklId: 987655);
+    expect((await api.episodes(item)).first.title, 'Primeiro');
+    limited = true;
+    // Cache fresco dispensa a rede: nem chega no 429.
+    expect((await api.episodes(item)).length, 2);
+  });
 }
 
 void queueTests() {

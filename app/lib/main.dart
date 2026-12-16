@@ -109,6 +109,13 @@ final shellTabNotifier = ValueNotifier<int>(0);
 /// Pedido de foco no campo de busca.
 final searchFocusTick = ValueNotifier<int>(0);
 
+/// Re-clicar no Início já estando nele = atualizar a Home
+/// (Leandro, 16/12/2026: sem botão de atualizar solto no topo).
+final homeRefreshTick = ValueNotifier<int>(0);
+
+/// Mesmo gesto no Calendário: re-clicar recarrega a semana/mês.
+final calendarRefreshTick = ValueNotifier<int>(0);
+
 /// Abre uma página no navegador do sistema (ex.: /configure de
 /// uma extensão).
 Future<void> openExternalUrl(String url) async {
@@ -122,6 +129,12 @@ Future<void> openExternalUrl(String url) async {
 void goToSearch() {
   shellTabNotifier.value = 1;
   searchFocusTick.value++;
+}
+
+/// Calendário é destino da navegação (índice 3, entre Minha
+/// Lista e Canais), não página solta.
+void goToCalendar() {
+  shellTabNotifier.value = 3;
 }
 
 /// Transição suave padrão: desliza e esmaece.
@@ -269,6 +282,12 @@ class _ShellState extends State<Shell> {
   }
 
   void _select(int i) {
+    // Re-clicar no destino atual atualiza a página (Início e
+    // Calendário) em vez de botão de atualizar solto no topo.
+    if (i == _index) {
+      if (i == 0) homeRefreshTick.value++;
+      if (i == 3) calendarRefreshTick.value++;
+    }
     shellTabNotifier.value = i;
     setState(() => _index = i);
   }
@@ -277,6 +296,7 @@ class _ShellState extends State<Shell> {
     (Icons.home_outlined, Icons.home, 'Início'),
     (Icons.explore_outlined, Icons.explore, 'Descobrir'),
     (Icons.bookmark_border, Icons.bookmark, 'Minha Lista'),
+    (Icons.calendar_month_outlined, Icons.calendar_month, 'Calendário'),
     (Icons.live_tv_outlined, Icons.live_tv, 'Canais'),
     (Icons.settings_outlined, Icons.settings, 'Configurações'),
   ];
@@ -284,9 +304,10 @@ class _ShellState extends State<Shell> {
   @override
   Widget build(BuildContext context) {
     final pages = [
-      HomePage(onSearch: goToSearch),
+      const HomePage(),
       const DiscoverPage(embedded: true),
       const LibraryPage(),
+      const CalendarPage(embedded: true),
       ChannelsPage(
         store: channelStore,
         settings: appSettings,
@@ -329,65 +350,234 @@ class _ShellState extends State<Shell> {
         ),
       );
     }
-    // PC/TV: barra lateral estreita, só ícones.
+    // Modo TV: coluna à esquerda ou cabeçalho no topo, escolha
+    // em Aparência (os dois funcionam igual, muda a aparência).
+    // PC/automático largo mantém a coluna.
+    if (appSettings.layout == LayoutMode.tv &&
+        appSettings.navPlacement == NavPlacement.top) {
+      return Scaffold(
+        body: Column(
+          children: [
+            _topNav(context),
+            const Divider(height: 1),
+            Expanded(child: body),
+          ],
+        ),
+      );
+    }
     return Scaffold(
       body: Row(
         children: [
-          SizedBox(
-            width: 64,
-            child: Column(
-              children: [
-                const SizedBox(height: 16),
-                Image.asset('assets/logo-mark.png', width: 36),
-                const SizedBox(height: 12),
-                ListenableBuilder(
-                  listenable: profileStore,
-                  builder: (context, _) => IconButton(
-                    tooltip: 'Perfil: ${profileStore.active.name}',
-                    icon: Text(
-                      profileStore.active.emoji,
-                      style: const TextStyle(fontSize: 22),
-                    ),
-                    onPressed: () => Navigator.of(context).push(
-                      fadeSlideRoute(builder: (_) => const ProfilesPage()),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                // Atalhos principais no topo; Configurações fica
-                // separada no fundo da coluna (pedido do Leandro:
-                // colada no Canais ela se confundia com o resto).
-                for (var i = 0; i < _destinations.length - 1; i++)
-                  IconButton(
-                    tooltip: _destinations[i].$3,
-                    icon: Icon(
-                      _index == i ? _destinations[i].$2 : _destinations[i].$1,
-                    ),
-                    color: _index == i
-                        ? Theme.of(context).colorScheme.primary
-                        : null,
-                    onPressed: () => _select(i),
-                  ),
-                const Spacer(),
-                IconButton(
-                  tooltip: _destinations.last.$3,
-                  icon: Icon(
-                    _index == _destinations.length - 1
-                        ? _destinations.last.$2
-                        : _destinations.last.$1,
-                  ),
-                  color: _index == _destinations.length - 1
-                      ? Theme.of(context).colorScheme.primary
-                      : null,
-                  onPressed: () => _select(_destinations.length - 1),
-                ),
-                const SizedBox(height: 12),
-              ],
-            ),
-          ),
+          _sideNav(context),
           const VerticalDivider(width: 1),
           Expanded(child: body),
         ],
+      ),
+    );
+  }
+
+  void _openProfiles(BuildContext context) =>
+      Navigator.of(context)
+          .push(fadeSlideRoute(builder: (_) => const ProfilesPage()));
+
+  /// Coluna estreita à esquerda, só ícones; Configurações
+  /// separada no fundo (colada nos atalhos ela se confundia).
+  Widget _sideNav(BuildContext context) {
+    return SizedBox(
+      width: 64,
+      child: Column(
+        children: [
+          const SizedBox(height: 16),
+          Image.asset('assets/logo-mark.png', width: 36),
+          const SizedBox(height: 12),
+          ListenableBuilder(
+            listenable: profileStore,
+            builder: (context, _) => IconButton(
+              tooltip: 'Perfil: ${profileStore.active.name}',
+              icon: Text(
+                profileStore.active.emoji,
+                style: const TextStyle(fontSize: 22),
+              ),
+              onPressed: () => _openProfiles(context),
+            ),
+          ),
+          const SizedBox(height: 12),
+          for (var i = 0; i < _destinations.length - 1; i++)
+            IconButton(
+              tooltip: _destinations[i].$3,
+              icon: Icon(
+                _index == i ? _destinations[i].$2 : _destinations[i].$1,
+              ),
+              color: _index == i ? Theme.of(context).colorScheme.primary : null,
+              onPressed: () => _select(i),
+            ),
+          const Spacer(),
+          IconButton(
+            tooltip: _destinations.last.$3,
+            icon: Icon(
+              _index == _destinations.length - 1
+                  ? _destinations.last.$2
+                  : _destinations.last.$1,
+            ),
+            color: _index == _destinations.length - 1
+                ? Theme.of(context).colorScheme.primary
+                : null,
+            onPressed: () => _select(_destinations.length - 1),
+          ),
+          const SizedBox(height: 12),
+        ],
+      ),
+    );
+  }
+
+  /// Cabeçalho no topo: perfil à esquerda, destinos no meio
+  /// com ícone + nome, Configurações no canto direito. Janela
+  /// larga mas apertada (< 980) esconde os nomes pra não
+  /// comprimir — ícone e tooltip continuam.
+  Widget _topNav(BuildContext context) {
+    final width = MediaQuery.sizeOf(context).width;
+    final showLabels = width >= 980;
+    final last = _destinations.length - 1;
+    return SizedBox(
+      height: 64,
+      child: Padding(
+        padding: EdgeInsets.symmetric(horizontal: width >= 1200 ? 24 : 16),
+        child: Row(
+          children: [
+            Image.asset('assets/logo-mark.png', width: 34),
+            const SizedBox(width: 8),
+            ListenableBuilder(
+              listenable: profileStore,
+              builder: (context, _) => _HeaderNavButton(
+                tooltip: 'Perfil: ${profileStore.active.name}',
+                label: showLabels ? profileStore.active.name : null,
+                leading: Text(
+                  profileStore.active.emoji,
+                  style: const TextStyle(fontSize: 20),
+                ),
+                selected: false,
+                onTap: () => _openProfiles(context),
+              ),
+            ),
+            const Spacer(),
+            for (var i = 0; i < last; i++) ...[
+              if (i > 0) const SizedBox(width: 4),
+              _HeaderNavButton(
+                tooltip: _destinations[i].$3,
+                label: showLabels ? _destinations[i].$3 : null,
+                leading: Icon(
+                  _index == i ? _destinations[i].$2 : _destinations[i].$1,
+                  size: 22,
+                ),
+                selected: _index == i,
+                onTap: () => _select(i),
+              ),
+            ],
+            const Spacer(),
+            _HeaderNavButton(
+              tooltip: _destinations[last].$3,
+              label: showLabels ? _destinations[last].$3 : null,
+              leading: Icon(
+                _index == last
+                    ? _destinations[last].$2
+                    : _destinations[last].$1,
+                size: 22,
+              ),
+              selected: _index == last,
+              onTap: () => _select(last),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Botão do cabeçalho: pílula com ícone + nome, selecionado na
+/// cor de destaque e borda bem visível no foco (controle da TV).
+class _HeaderNavButton extends StatefulWidget {
+  const _HeaderNavButton({
+    required this.tooltip,
+    required this.label,
+    required this.leading,
+    required this.selected,
+    required this.onTap,
+  });
+  final String tooltip;
+  final String? label;
+  final Widget leading;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  State<_HeaderNavButton> createState() => _HeaderNavButtonState();
+}
+
+class _HeaderNavButtonState extends State<_HeaderNavButton> {
+  bool _focused = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final fg = widget.selected ? scheme.primary : scheme.onSurfaceVariant;
+    return Tooltip(
+      message: widget.tooltip,
+      child: Semantics(
+        button: true,
+        selected: widget.selected,
+        label: widget.tooltip,
+        child: Material(
+          type: MaterialType.transparency,
+          borderRadius: BorderRadius.circular(appSettings.geoRadius(24)),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(appSettings.geoRadius(24)),
+            hoverColor: scheme.primary.withValues(alpha: 0.10),
+            focusColor: scheme.primary.withValues(alpha: 0.16),
+            onFocusChange: (f) => setState(() => _focused = f),
+            onTap: widget.onTap,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 150),
+              constraints: const BoxConstraints(minHeight: 48, minWidth: 48),
+              padding: EdgeInsets.symmetric(
+                horizontal: widget.label == null ? 12 : 16,
+                vertical: 10,
+              ),
+              decoration: BoxDecoration(
+                color: widget.selected
+                    ? scheme.primary.withValues(alpha: 0.16)
+                    : Colors.transparent,
+                borderRadius: BorderRadius.circular(appSettings.geoRadius(24)),
+                border: Border.all(
+                  color: _focused ? scheme.primary : Colors.transparent,
+                  width: 2,
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IconTheme(
+                    data: IconThemeData(color: fg),
+                    child: widget.leading,
+                  ),
+                  if (widget.label != null) ...[
+                    const SizedBox(width: 8),
+                    Text(
+                      widget.label!,
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: widget.selected
+                            ? FontWeight.w700
+                            : FontWeight.w500,
+                        color: fg,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -625,12 +815,7 @@ class PosterGrid extends StatelessWidget {
 }
 
 class HomePage extends StatefulWidget {
-  const HomePage({super.key, required this.onSearch});
-  final VoidCallback onSearch;
-
-  void _openCalendar(BuildContext context) =>
-      Navigator.of(context)
-          .push(fadeSlideRoute(builder: (_) => const CalendarPage()));
+  const HomePage({super.key});
   @override
   State<HomePage> createState() => _HomePageState();
 }
@@ -651,43 +836,37 @@ class _HomePageState extends State<HomePage> {
     return (home, history);
   }
 
-  void _reload() => setState(() => _future = _load(force: true));
+  void _reload() {
+    setState(() {
+      _future = _load(force: true);
+    });
+    // Erro aparece no FutureBuilder; ignore() só evita o
+    // "unhandled" se a rede responder antes do próximo frame.
+    _future.ignore();
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    homeRefreshTick.addListener(_onRefreshTick);
+  }
+
+  @override
+  void dispose() {
+    homeRefreshTick.removeListener(_onRefreshTick);
+    super.dispose();
+  }
+
+  void _onRefreshTick() {
+    if (mounted) _reload();
+  }
 
   @override
   Widget build(BuildContext context) {
+    // Sem barra superior: atualizar é re-clicar no Início,
+    // busca mora no Descobrir, Calendário e perfil na
+    // navegação (coluna/cabeçalho/barra inferior).
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('PotePlay'),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.refresh),
-            tooltip: 'Atualizar',
-            onPressed: _reload,
-          ),
-          IconButton(
-            icon: const Icon(Icons.calendar_month_outlined),
-            tooltip: 'Calendário da semana',
-            onPressed: () => widget._openCalendar(context),
-          ),
-          IconButton(
-            icon: const Icon(Icons.search),
-            tooltip: 'Busca',
-            onPressed: widget.onSearch,
-          ),
-          ListenableBuilder(
-            listenable: profileStore,
-            builder: (context, _) => IconButton(
-              tooltip: 'Perfil: ${profileStore.active.name}',
-              icon: Text(
-                profileStore.active.emoji,
-                style: const TextStyle(fontSize: 20),
-              ),
-              onPressed: () => Navigator.of(context)
-                  .push(fadeSlideRoute(builder: (_) => const ProfilesPage())),
-            ),
-          ),
-        ],
-      ),
       body: ListenableBuilder(
         listenable: simklAuth,
         builder: (context, _) => FutureBuilder<(HomeData, List<MediaItem>)>(
@@ -794,7 +973,7 @@ class _HomePageState extends State<HomePage> {
                     'simkl:calendar' => _Carousel(
                       title: 'Calendário · Anime da semana',
                       items: calendarAnime,
-                      onTitleTap: () => widget._openCalendar(context),
+                      onTitleTap: goToCalendar,
                     ),
                     _ when row.startsWith('ext:') => _ExtensionCatalogRow(
                       rowKey: row.substring(4),
@@ -2415,16 +2594,53 @@ class _LibraryPageState extends State<LibraryPage> {
 /// Semana: 7 colunas domingo→sábado com listinha compacta por dia.
 /// Mês: grade dos dias com miniaturas; tocar no dia lista o dia.
 class CalendarPage extends StatefulWidget {
-  const CalendarPage({super.key});
+  const CalendarPage({super.key, this.embedded = false});
+
+  /// Embutida na navegação: só busca na primeira ativação
+  /// (abrir o app não gasta chamada à toa).
+  final bool embedded;
   @override
   State<CalendarPage> createState() => _CalendarPageState();
 }
 
 class _CalendarPageState extends State<CalendarPage> {
   bool _month = false;
-  Future<List<MediaItem>> _weekFuture = api.calendarCurrentWeek();
+  Future<List<MediaItem>>? _weekFuture;
   Future<List<MediaItem>>? _monthFuture; // só carrega ao abrir o mês
   DateTime? _selectedDay;
+  bool _activated = false;
+
+  @override
+  void initState() {
+    super.initState();
+    shellTabNotifier.addListener(_onTab);
+    calendarRefreshTick.addListener(_onRefreshTick);
+    if (!widget.embedded || shellTabNotifier.value == 3) {
+      _activated = true;
+      _weekFuture = api.calendarCurrentWeek();
+    }
+  }
+
+  @override
+  void dispose() {
+    shellTabNotifier.removeListener(_onTab);
+    calendarRefreshTick.removeListener(_onRefreshTick);
+    super.dispose();
+  }
+
+  void _onTab() {
+    if (widget.embedded && shellTabNotifier.value == 3 && !_activated) {
+      _activated = true;
+      setState(() {
+        _weekFuture = api.calendarCurrentWeek();
+      });
+      _weekFuture?.ignore();
+    }
+  }
+
+  void _onRefreshTick() {
+    if (mounted && _activated) _reload();
+  }
 
   static const _names = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
   static const _months = [
@@ -2442,10 +2658,14 @@ class _CalendarPageState extends State<CalendarPage> {
     'dezembro',
   ];
 
-  void _reload() => setState(() {
-    _weekFuture = api.calendarCurrentWeek();
-    if (_month) _monthFuture = api.calendarMonth();
-  });
+  void _reload() {
+    setState(() {
+      _weekFuture = api.calendarCurrentWeek();
+      if (_month) _monthFuture = api.calendarMonth();
+    });
+    _weekFuture?.ignore();
+    _monthFuture?.ignore();
+  }
 
   Map<DateTime, List<MediaItem>> _byDay(List<MediaItem> items) {
     final byDay = <DateTime, List<MediaItem>>{};
@@ -2759,11 +2979,7 @@ class _CalendarPageState extends State<CalendarPage> {
               if (_month) _monthFuture ??= api.calendarMonth();
             }),
           ),
-          IconButton(
-            icon: const Icon(Icons.refresh),
-            tooltip: 'Atualizar',
-            onPressed: _reload,
-          ),
+          const SizedBox(width: 12),
         ],
       ),
       body: FutureBuilder<List<MediaItem>>(
@@ -2862,11 +3078,12 @@ class _SettingsPageState extends State<SettingsPage> {
     _SettingsCategory(
       icon: Icons.palette_outlined,
       title: 'Aparência',
-      keywords: 'tema cor paleta material escuro claro destaque amoled preto geometria quadrado arredondado redondo fonte tamanho escala layout pc celular tv controle janela barra texto',
+      keywords: 'tema cor paleta material escuro claro destaque amoled preto geometria quadrado arredondado redondo fonte tamanho escala layout pc celular tv controle janela barra texto navegação coluna cabeçalho topo esquerda menu',
       summary: () =>
           'Material · $_themeLabel · ${appSettings.palette.name}'
           '${appSettings.amoledBlack ? ' · AMOLED' : ''}'
-          ' · ${appSettings.geometry.label}',
+          ' · ${appSettings.geometry.label}'
+          '${appSettings.navPlacement == NavPlacement.top ? ' · cabeçalho' : ''}',
       builder: _appearanceContent,
     ),
     _SettingsCategory(
@@ -3235,6 +3452,105 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
+  /// Botão grande do modelo de navegação, com desenho de como
+  /// fica: coluna à esquerda ou cabeçalho no topo.
+  Widget _navPlacementButton(BuildContext context, NavPlacement n) {
+    final scheme = Theme.of(context).colorScheme;
+    final selected = appSettings.navPlacement == n;
+    final bar = selected ? scheme.primary : scheme.onSurfaceVariant;
+    final content = scheme.surfaceContainerHighest;
+    Widget line(double w) => Container(
+      width: w,
+      height: 6,
+      decoration: BoxDecoration(
+        color: content,
+        borderRadius: BorderRadius.circular(3),
+      ),
+    );
+    final diagram = switch (n) {
+      NavPlacement.side => Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 14,
+            height: 44,
+            decoration: BoxDecoration(
+              color: bar,
+              borderRadius: BorderRadius.circular(appSettings.geoRadius(4)),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              line(52),
+              const SizedBox(height: 6),
+              line(40),
+              const SizedBox(height: 6),
+              line(46),
+            ],
+          ),
+        ],
+      ),
+      NavPlacement.top => Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 74,
+            height: 14,
+            decoration: BoxDecoration(
+              color: bar,
+              borderRadius: BorderRadius.circular(appSettings.geoRadius(4)),
+            ),
+          ),
+          const SizedBox(height: 8),
+          line(52),
+          const SizedBox(height: 6),
+          line(40),
+        ],
+      ),
+    };
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: 'Navegação na TV: ${n.label}',
+      child: InkWell(
+        onTap: () => appSettings.setNavPlacement(n),
+        borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
+        child: Container(
+          width: 176,
+          height: 120,
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: selected
+                ? scheme.primary.withValues(alpha: 0.16)
+                : scheme.surfaceContainerHighest.withValues(alpha: 0.5),
+            border: Border.all(
+              color: selected ? scheme.primary : scheme.outlineVariant,
+              width: selected ? 2 : 1,
+            ),
+            borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
+          ),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              SizedBox(height: 48, child: Center(child: diagram)),
+              const SizedBox(height: 8),
+              Text(
+                n.label,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _appearanceContent(BuildContext context) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -3361,10 +3677,34 @@ class _SettingsPageState extends State<SettingsPage> {
         ),
         const SizedBox(height: 8),
         const Text(
-          'Automático: barra lateral no PC/TV, barra inferior '
+          'Automático: navegação de PC/TV ou barra inferior '
           'no celular, conforme a largura da janela. TV: '
           'navegação só com direcionais, OK e voltar; segurar '
           'OK num episódio abre o menu de assistido.',
+        ),
+        const SizedBox(height: 20),
+        const Text(
+          'Navegação na TV',
+          style: TextStyle(fontWeight: FontWeight.w600),
+        ),
+        const SizedBox(height: 4),
+        const Text(
+          'No modo TV, onde ficam Início, Descobrir, Minha '
+          'Lista, Calendário e Canais: coluna à esquerda ou '
+          'cabeçalho no topo, com perfil à esquerda, destinos '
+          'no meio e Configurações no canto. Os dois '
+          'funcionam igual; PC mantém a coluna e celular a '
+          'barra inferior.',
+          style: TextStyle(fontSize: 12),
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final n in NavPlacement.values)
+              _navPlacementButton(context, n),
+          ],
         ),
       ],
     );
@@ -3397,7 +3737,19 @@ class _SettingsPageState extends State<SettingsPage> {
           selected: {appSettings.sourceMode},
           onSelectionChanged: (v) => appSettings.setSourceMode(v.first),
         ),
-        const SizedBox(height: 20),
+        const SizedBox(height: 8),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Assistir automático'),
+          subtitle: const Text(
+            'OK rápido num episódio (TV) busca a fonte pelas '
+            'configurações abaixo e reproduz direto. Desligado, '
+            'OK abre a folha de Fontes pra escolher.',
+          ),
+          value: appSettings.autoPlayEpisode,
+          onChanged: appSettings.setAutoPlayEpisode,
+        ),
+        const SizedBox(height: 12),
         const Text(
           'Qualidades das fontes',
           style: TextStyle(fontWeight: FontWeight.w600),
@@ -4420,9 +4772,11 @@ class _ArrowCarouselState extends State<ArrowCarousel> {
 
   @override
   Widget build(BuildContext context) {
+    // Setas de mouse só no PC: na TV elas virariam paradas de
+    // foco extras entre os cards (controle é direcional + OK).
     final wide = switch (appSettings.layout) {
-      LayoutMode.pc || LayoutMode.tv => true,
-      LayoutMode.phone => false,
+      LayoutMode.pc => true,
+      LayoutMode.tv || LayoutMode.phone => false,
       LayoutMode.auto => MediaQuery.sizeOf(context).width >= 720,
     };
     return MouseRegion(
@@ -4512,8 +4866,20 @@ class _CollapsibleChipsState extends State<_CollapsibleChips> {
 }
 
 class DetailPage extends StatefulWidget {
-  const DetailPage({super.key, required this.item});
+  const DetailPage({
+    super.key,
+    required this.item,
+    this.initialEpisodes = const [],
+    this.initialExtras,
+    this.initialWatched = const {},
+  });
   final MediaItem item;
+
+  /// Semeadura p/ testes visuais (sem rede): produção usa vazio
+  /// e carrega do Simkl/TMDB no initState.
+  final List<EpisodeItem> initialEpisodes;
+  final TmdbExtras? initialExtras;
+  final Set<String> initialWatched;
   @override
   State<DetailPage> createState() => _DetailPageState();
 }
@@ -4521,14 +4887,14 @@ class DetailPage extends StatefulWidget {
 class _DetailPageState extends State<DetailPage> {
   late MediaItem _item = widget.item;
   bool _loading = false;
-  List<EpisodeItem> _episodes = const [];
+  late List<EpisodeItem> _episodes = widget.initialEpisodes;
   bool _loadingEps = false;
   String? _epsError;
   String? _listStatus;
-  Set<String> _watched = {};
+  late Set<String> _watched = {...widget.initialWatched};
   final Set<String> _busyEps = {};
   bool _busyList = false;
-  TmdbExtras? _extras;
+  late TmdbExtras? _extras = widget.initialExtras;
   String? _season; // temporada selecionada no carrossel de episódios
   final TextEditingController _countController = TextEditingController();
   bool _busyCount = false;
@@ -4630,13 +4996,9 @@ class _DetailPageState extends State<DetailPage> {
     }
   }
 
-  /// Segurar OK (TV) ou toque longo num episódio: menu de
-  /// assistido sem precisar caçar o botãozinho de marcar.
+  /// Segurar OK/opções (TV) ou toque longo num episódio: menu
+  /// completo sem precisar caçar botãozinho de marcar.
   Future<void> _episodeMenu(EpisodeItem ep) async {
-    if (!_loggedIn) {
-      _snack('Entre com sua conta do Simkl para marcar episódios.');
-      return;
-    }
     final watched = _watched.contains(ep.key);
     final choice = await showModalBottomSheet<String>(
       context: context,
@@ -4652,13 +5014,20 @@ class _DetailPageState extends State<DetailPage> {
               ),
             ),
             ListTile(
-              leading: const Icon(Icons.done_all),
-              title: const Text(
-                'Marcar este e todos os anteriores como assistidos',
-              ),
-              onTap: () => Navigator.pop(context, 'previous'),
+              autofocus: true,
+              enabled: ep.aired,
+              leading: const Icon(Icons.play_arrow),
+              title: const Text('Assistir este episódio'),
+              onTap: () => Navigator.pop(context, 'play'),
             ),
             ListTile(
+              enabled: ep.aired,
+              leading: const Icon(Icons.list),
+              title: const Text('Fontes deste episódio'),
+              onTap: () => Navigator.pop(context, 'sources'),
+            ),
+            ListTile(
+              enabled: ep.aired,
               leading: Icon(
                 watched ? Icons.remove_done : Icons.check_circle_outline,
               ),
@@ -4669,14 +5038,32 @@ class _DetailPageState extends State<DetailPage> {
               ),
               onTap: () => Navigator.pop(context, 'toggle'),
             ),
+            ListTile(
+              enabled: ep.aired,
+              leading: const Icon(Icons.done_all),
+              title: const Text(
+                'Marcar este e todos os anteriores como assistidos',
+              ),
+              onTap: () => Navigator.pop(context, 'previous'),
+            ),
           ],
         ),
       ),
     );
-    if (choice == 'toggle') {
-      await _toggleEpisode(ep);
-    } else if (choice == 'previous') {
-      await _markUpTo(ep);
+    if (!mounted || choice == null) return;
+    switch (choice) {
+      case 'play':
+        await _play(ep);
+      case 'sources':
+        await showSourcesSheet(context, _item, ep);
+      case 'toggle':
+        await _toggleEpisode(ep);
+      case 'previous':
+        if (!_loggedIn) {
+          _snack('Entre com sua conta do Simkl para marcar episódios.');
+        } else {
+          await _markUpTo(ep);
+        }
     }
   }
 
@@ -4937,6 +5324,7 @@ class _DetailPageState extends State<DetailPage> {
           LayoutMode.auto =>
             Platform.isLinux || Platform.isWindows || Platform.isMacOS,
         };
+    final tvLayout = appSettings.layout == LayoutMode.tv;
     final mainScroll = CustomScrollView(
       slivers: [
         SliverToBoxAdapter(
@@ -4951,7 +5339,9 @@ class _DetailPageState extends State<DetailPage> {
           ),
         ),
         SliverToBoxAdapter(child: _header(context, wide)),
-        if (_isSeries && !pcEpisodes) ..._episodeSlivers(context),
+        // TV: episódios moram dentro do _header, entre a
+        // descrição e o elenco (decisão do Leandro).
+        if (_isSeries && !pcEpisodes && !tvLayout) ..._episodeSlivers(context),
         const SliverToBoxAdapter(child: SizedBox(height: 32)),
       ],
     );
@@ -5236,6 +5626,35 @@ class _DetailPageState extends State<DetailPage> {
                 ? Theme.of(context).textTheme.bodyLarge
                 : Theme.of(context).textTheme.bodyMedium,
           ),
+          // TV: temporadas + episódios logo abaixo da descrição
+          // e acima do elenco/restante — descer no controle cai
+          // neles antes de qualquer informação secundária.
+          if (appSettings.layout == LayoutMode.tv && _isSeries) ...[
+            const SizedBox(height: 24),
+            if (_loadingEps)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 24),
+                child: Center(child: CircularProgressIndicator()),
+              )
+            else if (_epsError != null)
+              Text(_epsError!, style: const TextStyle(color: Colors.redAccent))
+            else if (_episodes.isNotEmpty)
+              DetailTvEpisodes(
+                episodes: _episodes,
+                watched: _watched,
+                busy: _busyEps,
+                loggedIn: _loggedIn,
+                selectedSeason: _season,
+                onSeason: (name) => setState(() => _season = name),
+                autoPlay: appSettings.autoPlayEpisode,
+                // OK rápido: assistir automático reproduz direto
+                // (fonte pelas configurações); senão, Fontes.
+                onTapEpisode: (ep) => appSettings.autoPlayEpisode
+                    ? _play(ep)
+                    : showSourcesSheet(context, _item, ep),
+                onMenuEpisode: _episodeMenu,
+              ),
+          ],
           if (tmdbFeaturesNotifier.value.cast &&
               _extras != null &&
               _extras!.cast.isNotEmpty) ...[
@@ -6419,6 +6838,327 @@ class _DetailPageState extends State<DetailPage> {
               ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Episódios no layout TV (decisão do Leandro, 16/12/2026):
+/// linha de temporadas (carrossel) + linha de episódios da
+/// temporada, logo abaixo da descrição e acima do elenco.
+/// Foco só nos episódios — o ícone de assistido é só indicador,
+/// nunca parada de foco; segurar OK ou botão de opções abre o
+/// menu do episódio (assistir/fontes/marcar/anteriores).
+class DetailTvEpisodes extends StatelessWidget {
+  const DetailTvEpisodes({
+    super.key,
+    required this.episodes,
+    required this.watched,
+    required this.busy,
+    required this.loggedIn,
+    required this.selectedSeason,
+    required this.onSeason,
+    required this.autoPlay,
+    required this.onTapEpisode,
+    required this.onMenuEpisode,
+  });
+
+  final List<EpisodeItem> episodes;
+  final Set<String> watched;
+  final Set<String> busy;
+  final bool loggedIn;
+  final String? selectedSeason;
+  final void Function(String season) onSeason;
+
+  /// OK rápido reproduz direto (true) ou abre Fontes (false).
+  final bool autoPlay;
+  final void Function(EpisodeItem ep) onTapEpisode;
+  final void Function(EpisodeItem ep) onMenuEpisode;
+
+  @override
+  Widget build(BuildContext context) {
+    final groups = episodeSeasonGroups(episodes);
+    if (groups.isEmpty) return const SizedBox.shrink();
+    final selected = groups.containsKey(selectedSeason)
+        ? selectedSeason!
+        : groups.keys.first;
+    final eps = groups[selected]!;
+    final watchedCount = episodes.where((e) => watched.contains(e.key)).length;
+    const cardW = 280.0;
+    return Column(
+      key: const ValueKey('detail-tv-episodes'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          loggedIn
+              ? 'Episódios · $watchedCount de ${episodes.length} assistidos'
+              : 'Episódios',
+          style: Theme.of(context).textTheme.titleMedium,
+        ),
+        const SizedBox(height: 12),
+        // Linha de temporadas: sempre visível (pelo menos
+        // Temporada 1), carrossel horizontal.
+        SizedBox(
+          height: 40,
+          child: ListView.separated(
+            key: const ValueKey('detail-tv-seasons'),
+            scrollDirection: Axis.horizontal,
+            itemCount: groups.length,
+            separatorBuilder: (_, _) => const SizedBox(width: 8),
+            itemBuilder: (context, i) {
+              final name = groups.keys.elementAt(i);
+              return ChoiceChip(
+                label: Text(name),
+                selected: name == selected,
+                onSelected: (_) => onSeason(name),
+              );
+            },
+          ),
+        ),
+        const SizedBox(height: 12),
+        // Linha de episódios da temporada selecionada.
+        SizedBox(
+          height: cardW * 9 / 16 + 86,
+          child: ListView.separated(
+            key: const ValueKey('detail-tv-episode-row'),
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            itemCount: eps.length,
+            separatorBuilder: (_, _) => const SizedBox(width: 12),
+            itemBuilder: (context, i) => _card(context, eps[i], cardW),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _card(BuildContext context, EpisodeItem ep, double cardW) {
+    final isWatched = watched.contains(ep.key);
+    final isBusy = busy.contains(ep.key);
+    final primary = Theme.of(context).colorScheme.primary;
+    final date = ep.date;
+    return _TvEpisodeFocus(
+      key: ValueKey('tv-episode-${ep.key}'),
+      onTap: ep.aired ? () => onTapEpisode(ep) : null,
+      onMenu: () => onMenuEpisode(ep),
+      child: Semantics(
+        button: true,
+        label:
+            'Episódio ${ep.number}'
+            '${isWatched ? ', assistido' : ''}. '
+            '${autoPlay ? 'OK reproduz direto' : 'OK abre as fontes'}; '
+            'segurar OK abre o menu.',
+        child: InkWell(
+          // Foco é do _TvEpisodeFocus: uma parada só por episódio.
+          canRequestFocus: false,
+          borderRadius: BorderRadius.circular(appSettings.geoRadius(10)),
+          onTap: ep.aired ? () => onTapEpisode(ep) : null,
+          onLongPress: () => onMenuEpisode(ep),
+          child: SizedBox(
+            width: cardW,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Stack(
+                  children: [
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(
+                        appSettings.geoRadius(10),
+                      ),
+                      child: Container(
+                        width: cardW,
+                        height: cardW * 9 / 16,
+                        color: Theme.of(context)
+                            .colorScheme
+                            .surfaceContainerHighest,
+                        child: ep.imgUrl == null
+                            ? Center(
+                                child: Text(
+                                  '${ep.number}',
+                                  style: TextStyle(
+                                    color: primary,
+                                    fontSize: 28,
+                                  ),
+                                ),
+                              )
+                            : Image.network(
+                                ep.imgUrl!,
+                                fit: BoxFit.cover,
+                                cacheWidth: 420,
+                                errorBuilder: (_, _, _) =>
+                                    Center(child: Text('${ep.number}')),
+                              ),
+                      ),
+                    ),
+                    // Indicador de assistido: só visual, sem foco
+                    // nem toque próprio (menu cuida de marcar).
+                    Positioned(
+                      right: 8,
+                      bottom: 8,
+                      child: IgnorePointer(
+                        child: Container(
+                          padding: const EdgeInsets.all(6),
+                          decoration: const BoxDecoration(
+                            color: Colors.black54,
+                            shape: BoxShape.circle,
+                          ),
+                          child: isBusy
+                              ? const SizedBox(
+                                  width: 20,
+                                  height: 20,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : Icon(
+                                  isWatched
+                                      ? Icons.check_circle
+                                      : Icons.check_circle_outline,
+                                  size: 20,
+                                  color: isWatched ? primary : Colors.white70,
+                                ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  '${ep.number}. ${ep.title ?? 'Episódio ${ep.number}'}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: isWatched
+                        ? Theme.of(context).colorScheme.onSurface
+                              .withValues(alpha: 0.62)
+                        : null,
+                  ),
+                ),
+                Text(
+                  [
+                    if (!ep.aired) 'Ainda não saiu',
+                    if (date != null)
+                      '${date.day.toString().padLeft(2, '0')}/${date.month.toString().padLeft(2, '0')}/${date.year}',
+                    if (ep.runtime != null) '${ep.runtime} min',
+                  ].join(' · '),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: Theme.of(context).colorScheme.onSurface
+                        .withValues(alpha: 0.62),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Uma parada de foco por episódio na TV: OK curto = fontes,
+/// segurar OK ou botão de opções/menu = menu do episódio.
+/// Borda bem visível quando focado (controle à distância).
+class _TvEpisodeFocus extends StatefulWidget {
+  const _TvEpisodeFocus({
+    super.key,
+    required this.onTap,
+    required this.onMenu,
+    required this.child,
+  });
+
+  final VoidCallback? onTap;
+  final VoidCallback onMenu;
+  final Widget child;
+
+  @override
+  State<_TvEpisodeFocus> createState() => _TvEpisodeFocusState();
+}
+
+class _TvEpisodeFocusState extends State<_TvEpisodeFocus> {
+  bool _focused = false;
+  Timer? _longTimer;
+  bool _menuFired = false;
+  final _node = FocusNode(debugLabel: 'tv-episode-focus');
+
+  @override
+  void dispose() {
+    _longTimer?.cancel();
+    _node.dispose();
+    super.dispose();
+  }
+
+  static const _longPress = Duration(milliseconds: 450);
+
+  bool _isSelect(LogicalKeyboardKey key) =>
+      key == LogicalKeyboardKey.enter ||
+      key == LogicalKeyboardKey.numpadEnter ||
+      key == LogicalKeyboardKey.select ||
+      key == LogicalKeyboardKey.gameButtonA ||
+      key == LogicalKeyboardKey.space;
+
+  bool _isMenu(LogicalKeyboardKey key) =>
+      key == LogicalKeyboardKey.contextMenu ||
+      key == LogicalKeyboardKey.gameButtonStart;
+
+  KeyEventResult _onKey(FocusNode node, KeyEvent event) {
+    if (_isMenu(event.logicalKey)) {
+      if (event is KeyDownEvent) widget.onMenu();
+      return KeyEventResult.handled;
+    }
+    if (!_isSelect(event.logicalKey)) return KeyEventResult.ignored;
+    if (event is KeyDownEvent) {
+      _menuFired = false;
+      _longTimer?.cancel();
+      // Segurar OK: menu dispara ainda com o botão apertado;
+      // soltar antes disso é o OK rápido.
+      _longTimer = Timer(_longPress, () {
+        _menuFired = true;
+        widget.onMenu();
+      });
+      return KeyEventResult.handled;
+    }
+    if (event is KeyRepeatEvent) return KeyEventResult.handled;
+    if (event is KeyUpEvent) {
+      _longTimer?.cancel();
+      if (!_menuFired) widget.onTap?.call();
+      _menuFired = false;
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final primary = Theme.of(context).colorScheme.primary;
+    return Focus(
+      debugLabel: 'tv-episode-focus',
+      focusNode: _node,
+      onFocusChange: (v) => setState(() => _focused = v),
+      onKeyEvent: _onKey,
+      // Toque/clique também foca o episódio (senão o direcional
+      // seguinte partiria de outro lugar).
+      child: Listener(
+        onPointerDown: (_) => _node.requestFocus(),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 120),
+          padding: const EdgeInsets.all(4),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(appSettings.geoRadius(14)),
+            border: Border.all(
+              color: _focused ? primary : Colors.transparent,
+              width: 3,
+            ),
+            color: _focused
+                ? primary.withValues(alpha: 0.12)
+                : Colors.transparent,
+          ),
+          child: widget.child,
         ),
       ),
     );

@@ -740,16 +740,34 @@ class SimklException implements Exception {
   String toString() => message;
 }
 
+/// Espera em formato humano: "45 s", "3 min", "11h16".
+String formatRetryWait(Duration wait) {
+  if (wait.inSeconds < 60) return '${wait.inSeconds} s';
+  final totalMin = (wait.inSeconds / 60).round();
+  if (totalMin < 60) return '$totalMin min';
+  final h = totalMin ~/ 60;
+  final m = totalMin % 60;
+  return m == 0 ? '${h}h' : '${h}h${m.toString().padLeft(2, '0')}';
+}
+
 /// 429 do Simkl: limite de consultas. Mensagem amigável e, quando o
-/// servidor informa, quanto esperar (Retry-After).
+/// servidor informa, quanto esperar (Retry-After). Retry-After longo
+/// é a cota DIÁRIA (segundos até o reset à meia-noite do leste dos
+/// EUA — ex.: 40550 ≈ 11h16), não pausa de segundos.
 class SimklRateLimitException extends SimklException {
   SimklRateLimitException({this.retryAfter})
     : super(
         retryAfter == null
             ? 'O Simkl pediu uma pausa: muitas consultas seguidas. '
                   'Aguarde alguns segundos e tente de novo.'
+            : retryAfter >= const Duration(minutes: 30)
+            ? 'A cota diária de consultas do Simkl acabou por hoje. '
+                  'Ela libera em cerca de ${formatRetryWait(retryAfter)} '
+                  '(meia-noite no horário do leste dos EUA). O que '
+                  'estiver salvo no aparelho continua aparecendo.'
             : 'O Simkl pediu uma pausa: muitas consultas seguidas. '
-                  'Aguarde cerca de ${retryAfter.inSeconds} s e tente de novo.',
+                  'Aguarde cerca de ${formatRetryWait(retryAfter)} '
+                  'e tente de novo.',
       );
   final Duration? retryAfter;
 }
@@ -779,15 +797,38 @@ class SimklApi {
   // assim limitar, o cache velho (até 6 h) segura a tela.
   static final _searchCache = <String, (DateTime, List<MediaItem>)>{};
   static final _discoverCache = <String, (DateTime, DiscoverResult)>{};
-  static const _freshFor = Duration(minutes: 5);
+  static const _freshFor = Duration(minutes: 15);
   static const _staleFor = Duration(hours: 6);
 
   /// Aviso quando a busca serviu cache por causa do 429.
   static String? lastSearchWarning;
 
+  // Biblioteca/histórico/estado: as chamadas que gastam a cota
+  // diária (500/dia no free). Cache curto + invalida em escrita.
+  static final _libraryCache = <String, (DateTime, List<MediaItem>)>{};
+  static final _episodesCache = <String, (DateTime, List<EpisodeItem>)>{};
+  static final _detailCache = <String, (DateTime, MediaItem)>{};
+  static final _watchStateCache = <String, (DateTime, WatchState)>{};
+  static const _personalFreshFor = Duration(minutes: 5);
+
+  /// Quanto resta da cota diária (header do Simkl), p/ diagnóstico.
+  static int? rateLimitRemaining;
+  static int? rateLimitLimit;
+
+  static void _invalidatePersonal() {
+    _libraryCache.clear();
+    _watchStateCache.clear();
+  }
+
   static void clearCachesForTest() {
     _searchCache.clear();
     _discoverCache.clear();
+    _libraryCache.clear();
+    _episodesCache.clear();
+    _detailCache.clear();
+    _watchStateCache.clear();
+    rateLimitRemaining = null;
+    rateLimitLimit = null;
     _inflightGet.clear();
     _lastStart = null;
     _cooldownUntil = null;
@@ -813,9 +854,12 @@ class SimklApi {
   }
 
   /// Espera o cooldown do 429 e o espaçamento mínimo entre começos.
-  Future<void> _pace() async {
+  /// Cooldown (cota do usuário) só segura chamada autenticada:
+  /// endpoint público (episódios, detalhe) não gasta a cota e não
+  /// pode ficar bloqueado por ela.
+  Future<void> _pace({required bool needsAuth}) async {
     final now = _clock();
-    final cooldown = _cooldownUntil;
+    final cooldown = needsAuth ? _cooldownUntil : null;
     if (cooldown != null && cooldown.isAfter(now)) {
       final remaining = cooldown.difference(now);
       if (remaining > const Duration(seconds: 8)) {
@@ -848,7 +892,9 @@ class SimklApi {
       );
 
   Future<Map<String, String>> _headers({required bool needsAuth}) async {
-    final token = await auth?.validAccessToken(clientId);
+    // Token só onde é exigido: mandar Bearer em endpoint público
+    // faz a consulta contar na cota diária do usuário à toa.
+    final token = needsAuth ? await auth?.validAccessToken(clientId) : null;
     if (needsAuth && token == null) {
       throw SimklException(
         'No Simkl atual, buscar exige login. Entre com sua conta do '
@@ -861,24 +907,30 @@ class SimklApi {
     };
   }
 
-  /// Quanto esperar num 429: Retry-After (segundos ou data HTTP),
-  /// senão espera crescente. Null = não vale esperar (pausa longa).
-  Duration? _retryAfter(http.Response res, int attempt) {
+  /// Retry-After do Simkl: segundos até liberar (na cota diária,
+  /// até o reset — pode passar de 40000) ou data HTTP. Teto de
+  /// 24 h: acima disso é valor inválido, ignora.
+  Duration? _parseRetryAfter(http.Response res) {
     final raw = res.headers['retry-after']?.trim();
+    if (raw == null || raw.isEmpty) return null;
     Duration? wait;
-    if (raw != null && raw.isNotEmpty) {
-      final secs = int.tryParse(raw);
-      if (secs != null) {
-        wait = Duration(seconds: secs);
-      } else {
-        final when = DateTime.tryParse(raw);
-        if (when != null) wait = when.difference(_clock());
-      }
+    final secs = int.tryParse(raw);
+    if (secs != null) {
+      wait = Duration(seconds: secs);
+    } else {
+      final when = DateTime.tryParse(raw);
+      if (when != null) wait = when.difference(_clock());
     }
-    wait ??= Duration(seconds: 2 << attempt); // 2s, 4s
-    if (wait <= Duration.zero) wait = const Duration(seconds: 1);
-    // Pausa longa não se espera com a tela travada: avisa e o
-    // cache (se houver) segura a tela.
+    if (wait == null || wait <= Duration.zero) return null;
+    return wait > const Duration(hours: 24) ? null : wait;
+  }
+
+  /// Quanto esperar num 429 antes de tentar de novo na hora:
+  /// Retry-After curto, senão espera crescente. Null = pausa longa
+  /// (cota diária), não se espera com a tela travada.
+  Duration? _retryAfter(http.Response res, int attempt) {
+    final wait =
+        _parseRetryAfter(res) ?? Duration(seconds: 2 << attempt); // 2s, 4s
     return wait > const Duration(seconds: 8) ? null : wait;
   }
 
@@ -894,29 +946,33 @@ class SimklApi {
     Future<http.Response> Function(Map<String, String> headers) send, {
     required bool needsAuth,
   }) async {
-    await _pace();
+    await _pace(needsAuth: needsAuth);
     var headers = await _headers(needsAuth: needsAuth);
     var refreshed = false;
     for (var attempt = 0; ; attempt++) {
       final res = await send(headers).timeout(const Duration(seconds: 20));
+      rateLimitRemaining =
+          int.tryParse(res.headers['x-ratelimit-remaining'] ?? '') ??
+          rateLimitRemaining;
+      rateLimitLimit =
+          int.tryParse(res.headers['x-ratelimit-limit'] ?? '') ??
+          rateLimitLimit;
       if (res.statusCode == 429) {
         final wait = _retryAfter(res, attempt);
-        final raw = res.headers['retry-after']?.trim();
-        final secs = raw == null ? null : int.tryParse(raw);
-        // Cooldown global: as próximas chamadas esperam a pausa
-        // em vez de empilhar mais 429.
-        final pause = secs != null
-            ? Duration(seconds: secs)
-            : (wait ?? const Duration(seconds: 30));
-        _cooldownUntil = _clock().add(pause);
+        final pause = _parseRetryAfter(res);
+        // Cooldown: as próximas chamadas autenticadas esperam a
+        // pausa em vez de empilhar mais 429 (teto 24 h no parse).
+        if (needsAuth) {
+          _cooldownUntil = _clock().add(
+            pause ?? wait ?? const Duration(seconds: 30),
+          );
+        }
         if (wait != null && attempt < 2) {
           await _delay(wait);
           _lastStart = _clock();
           continue;
         }
-        throw SimklRateLimitException(
-          retryAfter: secs == null ? null : Duration(seconds: secs),
-        );
+        throw SimklRateLimitException(retryAfter: pause);
       }
       if (res.statusCode == 401 && auth != null && !refreshed) {
         refreshed = true;
@@ -1056,8 +1112,26 @@ class SimklApi {
   }
 
   /// Detalhe completo (sinopse, gêneros...) pelo ID do Simkl.
+  /// Isento da cota diária, mas cacheado 24 h (memória+disco):
+  /// reabrir o mesmo título não volta à rede.
   Future<MediaItem?> detail(MediaItem item) async {
     if (item.simklId == null) return null;
+    final key = 'detail|${item.endpointType}|${item.simklId}';
+    final mem = _detailCache[key];
+    if (mem != null &&
+        _clock().difference(mem.$1) < const Duration(hours: 24)) {
+      return item.mergedWith(mem.$2);
+    }
+    final disk = await diskCache.get(key);
+    if (disk != null && _clock().difference(disk.$2) < const Duration(hours: 24)) {
+      try {
+        final cached = MediaItem.fromCacheJson(
+          (jsonDecode(disk.$1) as Map).cast<String, dynamic>(),
+        );
+        _detailCache[key] = (disk.$2, cached);
+        return item.mergedWith(cached);
+      } catch (_) {}
+    }
     final path = switch (item.endpointType) {
       'tv' => '/tv/${item.simklId}',
       'anime' => '/anime/${item.simklId}',
@@ -1065,12 +1139,13 @@ class SimklApi {
     };
     final data = await _get(_uri(path));
     if (data is! Map) return null;
-    return item.mergedWith(
-      MediaItem.fromSimkl(
-        data.cast<String, dynamic>(),
-        fallbackType: item.endpointType,
-      ),
+    final full = MediaItem.fromSimkl(
+      data.cast<String, dynamic>(),
+      fallbackType: item.endpointType,
     );
+    _detailCache[key] = (_clock(), full);
+    await diskCache.put(key, jsonEncode(full.toCacheJson()), storedAt: _clock());
+    return item.mergedWith(full);
   }
 
   // --- Home: arquivos públicos data.simkl.in (sem token, mesmo no V2) ---
@@ -1439,6 +1514,11 @@ class SimklApi {
   /// dropped) de um tipo (movies|tv|anime) ou de todos ('all', 3
   /// chamadas em paralelo). Exige login. Ordena por atividade recente.
   Future<List<MediaItem>> library(String status, String type) async {
+    final key = 'library|$status|$type';
+    final hit = _libraryCache[key];
+    if (hit != null && _clock().difference(hit.$1) < _personalFreshFor) {
+      return hit.$2;
+    }
     final types = type == 'all' ? const ['movies', 'tv', 'anime'] : [type];
     final buckets = await Future.wait([
       for (final t in types)
@@ -1449,11 +1529,18 @@ class SimklApi {
         ...parseLibraryBucket(buckets[i], types[i]),
     ];
     parsed.sort((a, b) => b.$1.compareTo(a.$1));
-    return parsed.map((e) => e.$2).toList();
+    final items = parsed.map((e) => e.$2).toList();
+    _libraryCache[key] = (_clock(), items);
+    return items;
   }
 
   /// Últimos assistidos / assistindo do usuário (exige login).
+  /// 3 chamadas que gastam cota: cache de 5 min (invalida em escrita).
   Future<List<MediaItem>> history() async {
+    final hit = _libraryCache['history'];
+    if (hit != null && _clock().difference(hit.$1) < _personalFreshFor) {
+      return hit.$2;
+    }
     final buckets = await Future.wait([
       _get(_uri('/sync/all-items/tv/watching'), needsAuth: true),
       _get(_uri('/sync/all-items/anime/watching'), needsAuth: true),
@@ -1465,7 +1552,9 @@ class SimklApi {
         ...parseLibraryBucket(buckets[i], types[i]),
     ];
     parsed.sort((a, b) => b.$1.compareTo(a.$1));
-    return parsed.take(20).map((e) => e.$2).toList();
+    final items = parsed.take(20).map((e) => e.$2).toList();
+    _libraryCache['history'] = (_clock(), items);
+    return items;
   }
 
   // --- Detalhe: episódios + estado do usuário + escrita ---
@@ -1483,14 +1572,7 @@ class SimklApi {
     _ => 'movies',
   };
 
-  /// Lista de episódios (séries/anime). Pública mesmo no V2
-  /// (catálogo por ID); manda token se houver.
-  Future<List<EpisodeItem>> episodes(MediaItem item) async {
-    if (item.simklId == null || item.endpointType == 'movies') return const [];
-    final path = item.endpointType == 'anime'
-        ? '/anime/episodes/${item.simklId}'
-        : '/tv/episodes/${item.simklId}';
-    final data = await _get(_uri(path));
+  static List<EpisodeItem> _parseEpisodes(dynamic data) {
     if (data is! List) return const [];
     final eps = data
         .whereType<Map>()
@@ -1505,8 +1587,49 @@ class SimklApi {
     return eps;
   }
 
-  /// Estado na lista + episódios assistidos (exige login).
+  /// Lista de episódios (séries/anime). Pública mesmo no V2
+  /// (catálogo por ID, sem token — não gasta a cota do usuário).
+  /// Cache em disco: fresco (< 6 h) dispensa a rede; se o Simkl
+  /// limitar/cair, o salvo segura a tela em vez do erro.
+  Future<List<EpisodeItem>> episodes(MediaItem item) async {
+    if (item.simklId == null || item.endpointType == 'movies') return const [];
+    final key = 'episodes|${item.endpointType}|${item.simklId}';
+    final mem = _episodesCache[key];
+    if (mem != null && _clock().difference(mem.$1) < _staleFor) return mem.$2;
+    List<EpisodeItem>? cached = mem?.$2;
+    final disk = await diskCache.get(key);
+    if (disk != null) {
+      try {
+        cached = _parseEpisodes(jsonDecode(disk.$1));
+        _episodesCache[key] = (disk.$2, cached);
+        if (_clock().difference(disk.$2) < _staleFor) return cached;
+      } catch (_) {}
+    }
+    final path = item.endpointType == 'anime'
+        ? '/anime/episodes/${item.simklId}'
+        : '/tv/episodes/${item.simklId}';
+    try {
+      final data = await _get(_uri(path));
+      final eps = _parseEpisodes(data);
+      _episodesCache[key] = (_clock(), eps);
+      if (eps.isNotEmpty) {
+        await diskCache.put(key, jsonEncode(data), storedAt: _clock());
+      }
+      return eps;
+    } on SimklException {
+      if (cached != null && cached.isNotEmpty) return cached;
+      rethrow;
+    }
+  }
+
+  /// Estado na lista + episódios assistidos (exige login, gasta
+  /// cota): cache de 5 min por título, invalida em qualquer escrita.
   Future<WatchState> watchState(MediaItem item) async {
+    final key = '${item.endpointType}|${item.simklId}';
+    final hit = _watchStateCache[key];
+    if (hit != null && _clock().difference(hit.$1) < _personalFreshFor) {
+      return hit.$2;
+    }
     final res = await _send(
       (h) => _client.post(
         _uri('/sync/watched', {'extended': 'episodes,specials'}),
@@ -1519,7 +1642,9 @@ class SimklApi {
     );
     final data = jsonDecode(utf8.decode(res.bodyBytes));
     if (data is! List || data.isEmpty || data.first is! Map) {
-      return const WatchState();
+      const empty = WatchState();
+      _watchStateCache[key] = (_clock(), empty);
+      return empty;
     }
     final entry = (data.first as Map).cast<String, dynamic>();
     final watched = <String>{};
@@ -1530,10 +1655,12 @@ class SimklApi {
         if (e['watched'] == true) watched.add('$season:${e['number']}');
       }
     }
-    return WatchState(
+    final state = WatchState(
       list: entry['list']?.toString(),
       watchedEpisodes: watched,
     );
+    _watchStateCache[key] = (_clock(), state);
+    return state;
   }
 
   Future<void> _postSync(String path, Map<String, dynamic> body) async {
@@ -1552,6 +1679,7 @@ class SimklApi {
         throw SimklException('O Simkl não reconheceu este título.');
       }
     }
+    _invalidatePersonal();
   }
 
   /// Marca/desmarca um episódio (POST /sync/history[/remove]).
