@@ -525,7 +525,14 @@ class MediaItem {
   /// Forma de texto p/ caches e base local: metadado completo o
   /// bastante pra tela funcionar sem rede (sinopse inclusa); capa
   /// vai só como caminho/URL — imagem carrega sob demanda.
-  Map<String, dynamic> toCacheJson() => {
+  ///
+  /// [full] (cache do Detalhe) guarda também relacionados/
+  /// recomendados/similares: sem eles, a segunda visita servia
+  /// o cache fresco de 72 h sem essas seções e elas "sumiam"
+  /// da tela (bug visto pelo Leandro no modo TV, 16/12/2026).
+  /// A base local/busca usa a forma enxuta — 6000 títulos com
+  /// listas aninhadas inchariam o aparelho à toa.
+  Map<String, dynamic> toCacheJson({bool full = false}) => {
     'title': title,
     'simklId': simklId,
     'year': year,
@@ -548,40 +555,147 @@ class MediaItem {
     'episodeLabel': episodeLabel,
     'overview': overview,
     'enTitle': enTitle,
-    'altTitles': [for (final a in altTitles) a.name],
+    'altTitles': [
+      for (final a in altTitles) {'name': a.name, 'type': a.type},
+    ],
     'externalPosterUrl': externalPosterUrl,
     'externalFanartUrl': externalFanartUrl,
     'originalLanguage': originalLanguage,
+    'rank': rank,
+    'droprate': droprate,
+    'ratings': {
+      for (final e in ratings.entries)
+        e.key: {'rating': e.value.rating, 'votes': e.value.votes},
+    },
+    'usersStats': usersStats,
+    'trailers': [
+      for (final t in trailers)
+        {
+          'name': t.name,
+          'youtubeId': t.youtubeId,
+          'type': t.type,
+          'size': t.size,
+        },
+    ],
+    'firstAired': firstAired?.toIso8601String(),
+    'lastAired': lastAired?.toIso8601String(),
+    'released': released?.toIso8601String(),
+    'airsDay': airsDay,
+    'airsTime': airsTime,
+    'airsTimezone': airsTimezone,
+    'seasonNameYear': seasonNameYear,
+    'yearStartEnd': yearStartEnd,
+    'statusAdditional': statusAdditional,
+    'budget': budget,
+    'revenue': revenue,
+    'releaseDates': [
+      for (final d in releaseDates)
+        {
+          'country': d.country,
+          'date': d.date.toIso8601String(),
+          'type': d.type,
+        },
+    ],
+    'relationType': relationType,
+    'usersPercent': usersPercent,
+    'usersCount': usersCount,
+    if (full) ...{
+      'relations': [for (final m in relations) m.toCacheJson()],
+      'recommendations': [for (final m in recommendations) m.toCacheJson()],
+      'similar': [for (final m in similar) m.toCacheJson()],
+    },
   };
 
-  factory MediaItem.fromCacheJson(Map<String, dynamic> j) => MediaItem(
-    title: j['title']?.toString() ?? 'Sem título',
-    simklId: (j['simklId'] as num?)?.toInt(),
-    year: (j['year'] as num?)?.toInt(),
-    endpointType: j['endpointType']?.toString() ?? 'movies',
-    animeType: j['animeType']?.toString(),
-    posterPath: j['posterPath']?.toString(),
-    rating: (j['rating'] as num?)?.toDouble(),
-    genres: asList(j['genres']).map((e) => '$e').toList(),
-    epCount: (j['epCount'] as num?)?.toInt(),
-    status: j['status']?.toString(),
-    ids: ((j['ids'] as Map?) ?? const {}).map((k, v) => MapEntry('$k', '$v')),
-    fanartPath: j['fanartPath']?.toString(),
-    network: j['network']?.toString(),
-    studios: asList(j['studios']).map((e) => '$e').toList(),
-    director: j['director']?.toString(),
-    certification: j['certification']?.toString(),
-    runtime: asInt(j['runtime']),
-    country: j['country']?.toString(),
-    airDate: DateTime.tryParse(j['airDate']?.toString() ?? ''),
-    episodeLabel: j['episodeLabel']?.toString(),
-    overview: j['overview']?.toString(),
-    enTitle: j['enTitle']?.toString(),
-    altTitles: asList(j['altTitles']).map((e) => AltTitle(name: '$e')).toList(),
-    externalPosterUrl: j['externalPosterUrl']?.toString(),
-    externalFanartUrl: j['externalFanartUrl']?.toString(),
-    originalLanguage: j['originalLanguage']?.toString(),
-  );
+  factory MediaItem.fromCacheJson(Map<String, dynamic> j) {
+    List<MediaItem> items(String key) => [
+      for (final e in asList(j[key]).whereType<Map>())
+        MediaItem.fromCacheJson(e.cast<String, dynamic>()),
+    ];
+    DateTime? date(String key) => DateTime.tryParse(j[key]?.toString() ?? '');
+    return MediaItem(
+      title: j['title']?.toString() ?? 'Sem título',
+      simklId: (j['simklId'] as num?)?.toInt(),
+      year: (j['year'] as num?)?.toInt(),
+      endpointType: j['endpointType']?.toString() ?? 'movies',
+      animeType: j['animeType']?.toString(),
+      posterPath: j['posterPath']?.toString(),
+      rating: (j['rating'] as num?)?.toDouble(),
+      genres: asList(j['genres']).map((e) => '$e').toList(),
+      epCount: (j['epCount'] as num?)?.toInt(),
+      status: j['status']?.toString(),
+      ids: ((j['ids'] as Map?) ?? const {}).map((k, v) => MapEntry('$k', '$v')),
+      fanartPath: j['fanartPath']?.toString(),
+      network: j['network']?.toString(),
+      studios: asList(j['studios']).map((e) => '$e').toList(),
+      director: j['director']?.toString(),
+      certification: j['certification']?.toString(),
+      runtime: asInt(j['runtime']),
+      country: j['country']?.toString(),
+      airDate: date('airDate'),
+      episodeLabel: j['episodeLabel']?.toString(),
+      overview: j['overview']?.toString(),
+      enTitle: j['enTitle']?.toString(),
+      altTitles: [
+        for (final e in asList(j['altTitles']))
+          if (e is Map)
+            AltTitle(name: '${e['name'] ?? ''}', type: e['type']?.toString())
+          else
+            AltTitle(name: '$e'),
+      ],
+      externalPosterUrl: j['externalPosterUrl']?.toString(),
+      externalFanartUrl: j['externalFanartUrl']?.toString(),
+      originalLanguage: j['originalLanguage']?.toString(),
+      rank: (j['rank'] as num?)?.toInt(),
+      droprate: j['droprate']?.toString(),
+      ratings: {
+        for (final e in ((j['ratings'] as Map?) ?? const {}).entries)
+          if (e.value is Map && (e.value as Map)['rating'] is num)
+            '${e.key}': RatingInfo(
+              rating: ((e.value as Map)['rating'] as num).toDouble(),
+              votes: ((e.value as Map)['votes'] as num?)?.toInt(),
+            ),
+      },
+      usersStats: {
+        for (final e in ((j['usersStats'] as Map?) ?? const {}).entries)
+          if (e.value is num) '${e.key}': (e.value as num).toInt(),
+      },
+      trailers: [
+        for (final e in asList(j['trailers']).whereType<Map>())
+          TrailerInfo(
+            name: '${e['name'] ?? ''}',
+            youtubeId: '${e['youtubeId'] ?? ''}',
+            type: e['type']?.toString(),
+            size: (e['size'] as num?)?.toInt(),
+          ),
+      ],
+      firstAired: date('firstAired'),
+      lastAired: date('lastAired'),
+      released: date('released'),
+      airsDay: j['airsDay']?.toString(),
+      airsTime: j['airsTime']?.toString(),
+      airsTimezone: j['airsTimezone']?.toString(),
+      seasonNameYear: j['seasonNameYear']?.toString(),
+      yearStartEnd: j['yearStartEnd']?.toString(),
+      statusAdditional: j['statusAdditional']?.toString(),
+      budget: (j['budget'] as num?)?.toInt(),
+      revenue: (j['revenue'] as num?)?.toInt(),
+      releaseDates: [
+        for (final e in asList(j['releaseDates']).whereType<Map>())
+          if (DateTime.tryParse('${e['date'] ?? ''}') != null)
+            ReleaseDateInfo(
+              country: '${e['country'] ?? ''}',
+              date: DateTime.parse('${e['date']}'),
+              type: (e['type'] as num?)?.toInt(),
+            ),
+      ],
+      relations: items('relations'),
+      recommendations: items('recommendations'),
+      similar: items('similar'),
+      relationType: j['relationType']?.toString(),
+      usersPercent: j['usersPercent']?.toString(),
+      usersCount: (j['usersCount'] as num?)?.toInt(),
+    );
+  }
 }
 
 /// Um episódio de série/anime (GET /tv|anime/episodes/{id}, público).
@@ -1338,7 +1452,9 @@ class SimklApi {
   /// de qualquer idade segura a tela.
   Future<MediaItem?> detail(MediaItem item) async {
     if (item.simklId == null) return null;
-    final key = 'detail|${item.endpointType}|${item.simklId}';
+    // v2: entradas v1 não guardavam relacionados/recomendados/
+    // similares e serviam o Detalhe sem essas seções por 72 h.
+    final key = 'detail-v2|${item.endpointType}|${item.simklId}';
     final mem = _detailCache[key];
     if (mem != null &&
         _clock().difference(mem.$1) < const Duration(hours: 72)) {
@@ -1378,7 +1494,7 @@ class SimklApi {
     _detailCache[key] = (_clock(), full);
     await diskCache.put(
       key,
-      jsonEncode(full.toCacheJson()),
+      jsonEncode(full.toCacheJson(full: true)),
       storedAt: _clock(),
     );
     return item.mergedWith(full);

@@ -668,3 +668,34 @@ quando tudo estiver pronto, incluindo APK.**
   elenco) e golden novo `detalhe-tv-abaixo-1920.png`;
   goldens detalhe-tv 1920/1280 e Descobrir atualizados e
   olhados.
+
+## 0.0.41 (16/12/2026)
+
+- Descobrir: botão Filtros logo ao lado da barra de busca
+  (o aviso de base local e o resumo vêm depois dele, fora do
+  caminho). Painel de filtros com foco preso: escopo próprio
+  (`discover-filters-panel`) e handler de teclas — setas e
+  Tab andam só entre os controles do painel, sem vazar pros
+  resultados atrás; Esc/voltar fecha e devolve o foco ao
+  botão; descer além da última fileira (Formato) fecha o
+  painel automaticamente e cai no primeiro resultado.
+- Detalhe TV: relacionados/recomendados/similares tinham
+  sumido — causa achada no cache: `toCacheJson` não guardava
+  essas listas, então a segunda visita servia o cache em
+  disco fresco (72 h) sem elas e sem nova consulta. Cache do
+  Detalhe agora grava a forma completa (`full: true`, com
+  relacionados/recomendados/similares, notas, trailers,
+  datas) sob chave nova `detail-v2` (entradas antigas são
+  ignoradas); base local/busca continuam na forma enxuta.
+  Carregando ou falha do detalhe completo mostram aviso
+  "Relacionados e similares" com "Tentar de novo" em vez de
+  a seção sumir em silêncio.
+- Detalhe TV abaixo do elenco reorganizado sem remover nada:
+  relacionados/recomendados/similares primeiro na esquerda;
+  notas/comunidade/informações e extras do TMDB (onde
+  assistir, criação, coleção, palavras-chave) na coluna da
+  direita; estreito empilha na mesma ordem.
+- Testes: cache completo ida-e-volta em `detail_full_test`,
+  foco preso/ordem da barra e relacionados antes do TMDB em
+  `tv_navigation_test`; goldens descobrir 1280 atualizados e
+  olhados (Filtros ao lado da busca).

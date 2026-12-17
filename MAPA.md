@@ -2,7 +2,7 @@
 
 Documento enxuto para qualquer IA/pessoa pegar o projeto sem reler tudo.
 Atualizar a cada mudança estrutural. Última atualização: 16/12/2026,
-versão **0.0.40** (`app/pubspec.yaml`, ver fim de `docs/passos.md`).
+versão **0.0.41** (`app/pubspec.yaml`, ver fim de `docs/passos.md`).
 
 ## O que é
 
@@ -302,3 +302,20 @@ extras TMDB) na coluna da esquerda e a caixa de
 notas/comunidade/informações na coluna da direita (≥1100px,
 uma parada de foco; estreito empilha informação primeiro).
 Painel lateral do topo da 0.0.39 não existe mais.
+
+0.0.41 (16/12/2026): Descobrir com botão Filtros logo ao lado
+da busca (base local/resumo depois dele) e foco preso no
+painel de filtros (`FocusScope` próprio + `_onPanelKey`):
+setas/Tab andam só dentro do painel, Esc/voltar fecha e
+volta pro botão, descer além da última fileira fecha o
+painel e cai no primeiro resultado. Detalhe: relacionados/
+recomendados/similares tinham sumido porque o cache em disco
+do detalhe (`toCacheJson`) não guardava essas listas e a
+segunda visita servia o cache fresco de 72 h sem elas —
+cache do Detalhe agora é `full: true` (chave `detail-v2`,
+entradas antigas ignoradas; base local continua enxuta) e
+carregando/falha do detalhe completo viram aviso com
+"Tentar de novo" em vez de seção sumida. Abaixo do elenco
+no TV: relacionados primeiro à esquerda, notas/informações
+e extras do TMDB na coluna da direita; empilhado na mesma
+ordem.

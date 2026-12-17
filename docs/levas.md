@@ -8,7 +8,7 @@ com o motivo.
 
 ## Leva aberta
 
-(nenhuma — 0.0.40 fechada em 16/12/2026)
+(nenhuma — 0.0.41 fechada em 16/12/2026)
 
 ## Fila (próximas levas, sem ordem fechada)
 
@@ -42,6 +42,20 @@ com o motivo.
   fila de pendências não cobre nota).
 
 ## Fechadas
+
+### 0.0.41 (16/12/2026)
+
+- Descobrir: Filtros logo ao lado da busca (base local fora
+  do caminho); foco preso no painel de filtros — setas/Tab
+  só dentro dele, voltar/Esc fecha, descer além da última
+  fileira fecha e cai nos resultados.
+- Detalhe: relacionados/recomendados/similares restaurados
+  (cache em disco do detalhe não guardava as listas e a 2ª
+  visita servia o cache sem elas; agora forma completa +
+  chave `detail-v2`, aviso com tentar de novo quando o
+  detalhe completo falha). Abaixo do elenco no TV:
+  relacionados primeiro à esquerda, notas/informações e
+  extras do TMDB à direita, nada removido.
 
 ### 0.0.40 (16/12/2026)
 

@@ -1691,6 +1691,14 @@ class _DiscoverPageState extends State<DiscoverPage> {
     debugLabel: 'discover-filters-button',
   );
 
+  /// Escopo próprio do painel de filtros: com ele aberto, o
+  /// direcional fica preso dentro do painel (Leandro,
+  /// 16/12/2026 — antes o foco vazava pros resultados atrás
+  /// do painel). Sair é voltar, clicar em Filtros, tocar fora
+  /// ou descer além da última fileira, que fecha o painel e
+  /// cai nos resultados.
+  final _panelScopeNode = FocusScopeNode(debugLabel: 'discover-filters-panel');
+
   /// Um nó por chip de tipo/modo: abrir o painel restaura o
   /// foco no chip selecionado (padrão de TV: foco volta pra
   /// onde a pessoa estava, não pro começo da lista).
@@ -1911,6 +1919,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
     _controller.dispose();
     _focusNode.dispose();
     _filtersButtonFocusNode.dispose();
+    _panelScopeNode.dispose();
     for (final node in _typeFocusNodes.values) {
       node.dispose();
     }
@@ -1990,15 +1999,79 @@ class _DiscoverPageState extends State<DiscoverPage> {
 
   /// Fecha o painel; se o foco estava dentro dele, volta pro
   /// botão Filtros (nunca se perde, nunca empurra conteúdo).
-  void _closeFilters() {
+  /// Saindo por baixo ([refocusButton] falso), o foco vai pros
+  /// resultados em vez de voltar pro botão.
+  void _closeFilters({bool refocusButton = true}) {
     if (!_filtersOpen || !mounted) return;
-    final refocus = _panelHasFocus;
+    final refocus = refocusButton && _panelHasFocus;
     setState(() => _filtersOpen = false);
     if (refocus) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _filtersButtonFocusNode.requestFocus();
       });
     }
+  }
+
+  bool get _focusInPanel {
+    final current = FocusManager.instance.primaryFocus;
+    return current != null && _panelScopeNode.descendants.contains(current);
+  }
+
+  /// Sair do painel por baixo: fecha e cai no primeiro
+  /// resultado (sem resultado, volta pro botão Filtros).
+  void _exitFiltersDown() {
+    _closeFilters(refocusButton: false);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (_firstResultFocusNode.context != null) {
+        _firstResultFocusNode.requestFocus();
+      } else {
+        _filtersButtonFocusNode.requestFocus();
+      }
+    });
+  }
+
+  /// Direcional preso no painel de filtros: setas andam só
+  /// entre os controles dele; na borda de baixo, descer de
+  /// novo fecha o painel e desce pros resultados. Nas outras
+  /// bordas o foco fica (sair é voltar ou descer). Tab também
+  /// circula dentro do painel; Esc fecha.
+  KeyEventResult _onPanelKey(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    if (!_filtersOpen || !_focusInPanel) return KeyEventResult.ignored;
+    if (event.logicalKey == LogicalKeyboardKey.escape) {
+      _closeFilters();
+      return KeyEventResult.handled;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.tab) {
+      if (HardwareKeyboard.instance.isShiftPressed) {
+        _panelScopeNode.previousFocus();
+      } else {
+        _panelScopeNode.nextFocus();
+      }
+      return KeyEventResult.handled;
+    }
+    final direction = switch (event.logicalKey) {
+      LogicalKeyboardKey.arrowDown => TraversalDirection.down,
+      LogicalKeyboardKey.arrowUp => TraversalDirection.up,
+      LogicalKeyboardKey.arrowLeft => TraversalDirection.left,
+      LogicalKeyboardKey.arrowRight => TraversalDirection.right,
+      _ => null,
+    };
+    if (direction == null) return KeyEventResult.ignored;
+    final before = FocusManager.instance.primaryFocus;
+    final moved = _panelScopeNode.focusInDirection(direction);
+    if (moved && _focusInPanel) return KeyEventResult.handled;
+    // Não andou dentro do painel (ou andou pra fora dele):
+    // embaixo é a saída; nas outras bordas, fica preso.
+    if (direction == TraversalDirection.down) {
+      _exitFiltersDown();
+    } else if (moved && before != null) {
+      before.requestFocus();
+    }
+    return KeyEventResult.handled;
   }
 
   /// Setas pra cima/baixo saem do campo de busca (esquerda/
@@ -2605,143 +2678,147 @@ class _DiscoverPageState extends State<DiscoverPage> {
       crossAxisAlignment: WrapCrossAlignment.center,
       children: children,
     );
-    return Focus(
-      canRequestFocus: false,
-      onFocusChange: (hasFocus) => _panelHasFocus = hasFocus,
-      child: Material(
-        elevation: 8,
-        color: Theme.of(context).colorScheme.surfaceContainerHigh,
-        borderRadius: BorderRadius.circular(appSettings.geoRadius(24)),
-        clipBehavior: Clip.antiAlias,
-        child: ConstrainedBox(
-          constraints: BoxConstraints(
-            maxHeight: MediaQuery.sizeOf(context).height * 0.7,
-          ),
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                _panelLabel(context, 'Tipo'),
-                wrap([
-                  _choice('Todos', mode == 'titles' && _searchAll, () {
-                    if (mode != 'titles') {
-                      _selectMode('titles', runSearch: false);
-                    }
-                    _selectType('all');
-                  }, focusNode: _typeFocusNodes['all']),
-                  for (final t in const [
-                    ('movie', 'Filmes'),
-                    ('tv', 'Séries'),
-                    ('anime', 'Anime'),
-                  ])
-                    _choice(
-                      t.$2,
-                      mode == 'titles' && !_searchAll && _f.type == t.$1,
-                      () {
-                        if (mode != 'titles') {
-                          _selectMode('titles', runSearch: false);
-                        }
-                        _selectType(t.$1);
-                      },
-                      focusNode: _typeFocusNodes[t.$1],
-                    ),
-                  if (_tmdbSearch)
-                    for (final m in _modes.skip(1))
-                      _choice(
-                        m.$2,
-                        mode == m.$1,
-                        () => _selectMode(m.$1),
-                        focusNode: _typeFocusNodes[m.$1],
-                      ),
-                ]),
-                if (mode == 'titles') ...[
-                  const Divider(height: 28),
-                  _panelLabel(context, 'Refinar'),
+    return FocusScope(
+      node: _panelScopeNode,
+      child: Focus(
+        canRequestFocus: false,
+        onFocusChange: (hasFocus) => _panelHasFocus = hasFocus,
+        onKeyEvent: _onPanelKey,
+        child: Material(
+          elevation: 8,
+          color: Theme.of(context).colorScheme.surfaceContainerHigh,
+          borderRadius: BorderRadius.circular(appSettings.geoRadius(24)),
+          clipBehavior: Clip.antiAlias,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(context).height * 0.7,
+            ),
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _panelLabel(context, 'Tipo'),
                   wrap([
-                    if (!_searchAll)
-                      _dropdown<String>(
-                        value: _genreOptions.any((g) => g.$1 == _f.genre)
-                            ? _f.genre
-                            : 'all',
-                        options: _genreOptions,
-                        onChanged: (v) => _apply(_f.copyWith(genre: v)),
+                    _choice('Todos', mode == 'titles' && _searchAll, () {
+                      if (mode != 'titles') {
+                        _selectMode('titles', runSearch: false);
+                      }
+                      _selectType('all');
+                    }, focusNode: _typeFocusNodes['all']),
+                    for (final t in const [
+                      ('movie', 'Filmes'),
+                      ('tv', 'Séries'),
+                      ('anime', 'Anime'),
+                    ])
+                      _choice(
+                        t.$2,
+                        mode == 'titles' && !_searchAll && _f.type == t.$1,
+                        () {
+                          if (mode != 'titles') {
+                            _selectMode('titles', runSearch: false);
+                          }
+                          _selectType(t.$1);
+                        },
+                        focusNode: _typeFocusNodes[t.$1],
                       ),
-                    _dropdown<int>(
-                      value: _f.year ?? 0,
-                      options: years,
-                      onChanged: (v) => _apply(
-                        v == 0
-                            ? _f.copyWith(clearYear: true)
-                            : _f.copyWith(year: v),
-                      ),
-                    ),
-                    if (!_searchAll && !_searching && _f.type != 'anime')
-                      _dropdown<String>(
-                        value: _f.country,
-                        options: _countries,
-                        onChanged: (v) => _apply(_f.copyWith(country: v)),
-                      ),
-                    _dropdown<double>(
-                      value: _f.minRating ?? 0,
-                      options: const [
-                        (0.0, 'Qualquer nota'),
-                        (6.0, 'Nota 6+'),
-                        (7.0, 'Nota 7+'),
-                        (8.0, 'Nota 8+'),
-                        (9.0, 'Nota 9+'),
-                      ],
-                      onChanged: (v) => _apply(
-                        v == 0
-                            ? _f.copyWith(clearRating: true)
-                            : _f.copyWith(minRating: v),
-                      ),
-                    ),
-                    if (!_searching)
-                      _dropdown<String>(
-                        value: _f.sort,
-                        options: _sorts,
-                        onChanged: (v) => _apply(_f.copyWith(sort: v)),
-                      ),
-                  ]),
-                  if (!_searchAll &&
-                      !_searching &&
-                      (_f.type == 'anime' || _f.type == 'tv')) ...[
-                    const Divider(height: 28),
-                    _panelLabel(context, 'Formato'),
-                    wrap([
-                      for (final t
-                          in (_f.type == 'anime'
-                              ? const [
-                                  ('all', 'Todos os formatos'),
-                                  ('tv', 'TV'),
-                                  ('movies', 'Filme'),
-                                  ('ovas', 'OVA'),
-                                  ('onas', 'ONA'),
-                                  ('specials', 'Especial'),
-                                  ('music', 'Música'),
-                                ]
-                              : const [
-                                  ('all', 'Todos os formatos'),
-                                  ('series', 'Série'),
-                                  ('mini-series', 'Minissérie'),
-                                  ('specials', 'Especial'),
-                                ]))
+                    if (_tmdbSearch)
+                      for (final m in _modes.skip(1))
                         _choice(
-                          t.$2,
-                          (_f.type == 'anime' ? _f.animeType : _f.tvType) ==
-                              t.$1,
-                          () => _apply(
-                            _f.type == 'anime'
-                                ? _f.copyWith(animeType: t.$1)
-                                : _f.copyWith(tvType: t.$1),
-                          ),
+                          m.$2,
+                          mode == m.$1,
+                          () => _selectMode(m.$1),
+                          focusNode: _typeFocusNodes[m.$1],
+                        ),
+                  ]),
+                  if (mode == 'titles') ...[
+                    const Divider(height: 28),
+                    _panelLabel(context, 'Refinar'),
+                    wrap([
+                      if (!_searchAll)
+                        _dropdown<String>(
+                          value: _genreOptions.any((g) => g.$1 == _f.genre)
+                              ? _f.genre
+                              : 'all',
+                          options: _genreOptions,
+                          onChanged: (v) => _apply(_f.copyWith(genre: v)),
+                        ),
+                      _dropdown<int>(
+                        value: _f.year ?? 0,
+                        options: years,
+                        onChanged: (v) => _apply(
+                          v == 0
+                              ? _f.copyWith(clearYear: true)
+                              : _f.copyWith(year: v),
+                        ),
+                      ),
+                      if (!_searchAll && !_searching && _f.type != 'anime')
+                        _dropdown<String>(
+                          value: _f.country,
+                          options: _countries,
+                          onChanged: (v) => _apply(_f.copyWith(country: v)),
+                        ),
+                      _dropdown<double>(
+                        value: _f.minRating ?? 0,
+                        options: const [
+                          (0.0, 'Qualquer nota'),
+                          (6.0, 'Nota 6+'),
+                          (7.0, 'Nota 7+'),
+                          (8.0, 'Nota 8+'),
+                          (9.0, 'Nota 9+'),
+                        ],
+                        onChanged: (v) => _apply(
+                          v == 0
+                              ? _f.copyWith(clearRating: true)
+                              : _f.copyWith(minRating: v),
+                        ),
+                      ),
+                      if (!_searching)
+                        _dropdown<String>(
+                          value: _f.sort,
+                          options: _sorts,
+                          onChanged: (v) => _apply(_f.copyWith(sort: v)),
                         ),
                     ]),
+                    if (!_searchAll &&
+                        !_searching &&
+                        (_f.type == 'anime' || _f.type == 'tv')) ...[
+                      const Divider(height: 28),
+                      _panelLabel(context, 'Formato'),
+                      wrap([
+                        for (final t
+                            in (_f.type == 'anime'
+                                ? const [
+                                    ('all', 'Todos os formatos'),
+                                    ('tv', 'TV'),
+                                    ('movies', 'Filme'),
+                                    ('ovas', 'OVA'),
+                                    ('onas', 'ONA'),
+                                    ('specials', 'Especial'),
+                                    ('music', 'Música'),
+                                  ]
+                                : const [
+                                    ('all', 'Todos os formatos'),
+                                    ('series', 'Série'),
+                                    ('mini-series', 'Minissérie'),
+                                    ('specials', 'Especial'),
+                                  ]))
+                          _choice(
+                            t.$2,
+                            (_f.type == 'anime' ? _f.animeType : _f.tvType) ==
+                                t.$1,
+                            () => _apply(
+                              _f.type == 'anime'
+                                  ? _f.copyWith(animeType: t.$1)
+                                  : _f.copyWith(tvType: t.$1),
+                            ),
+                          ),
+                      ]),
+                    ],
                   ],
                 ],
-              ],
+              ),
             ),
           ),
         ),
@@ -2775,7 +2852,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
           },
           // Sem AppBar/título próprio: o cabeçalho do app já
           // identifica a aba. Barra fixa de uma linha (busca +
-          // resumo/contagem + aviso discreto + Filtros) no
+          // Filtros logo ao lado da busca + resumo/aviso) no
           // lugar da antiga linha "Descobrir"; os filtros
           // abrem num painel flutuante sobre os resultados,
           // sem empurrar o conteúdo e sem abrir/fechar sozinho
@@ -2832,6 +2909,24 @@ class _DiscoverPageState extends State<DiscoverPage> {
                           ),
                         ),
                       ),
+                      const SizedBox(width: 8),
+                      Badge(
+                        isLabelVisible: _activeFilterCount > 0,
+                        label: Text('$_activeFilterCount'),
+                        child: _filtersOpen
+                            ? FilledButton.tonalIcon(
+                                focusNode: _filtersButtonFocusNode,
+                                onPressed: _toggleFilters,
+                                icon: const Icon(Icons.expand_less, size: 18),
+                                label: const Text('Filtros'),
+                              )
+                            : OutlinedButton.icon(
+                                focusNode: _filtersButtonFocusNode,
+                                onPressed: _toggleFilters,
+                                icon: const Icon(Icons.tune, size: 18),
+                                label: const Text('Filtros'),
+                              ),
+                      ),
                       _statusButton(context, wide: wide),
                       if (wide)
                         Flexible(
@@ -2863,24 +2958,6 @@ class _DiscoverPageState extends State<DiscoverPage> {
                             DiscoverFilters(type: _f.type, sort: _f.sort),
                           ),
                         ),
-                      const SizedBox(width: 8),
-                      Badge(
-                        isLabelVisible: _activeFilterCount > 0,
-                        label: Text('$_activeFilterCount'),
-                        child: _filtersOpen
-                            ? FilledButton.tonalIcon(
-                                focusNode: _filtersButtonFocusNode,
-                                onPressed: _toggleFilters,
-                                icon: const Icon(Icons.expand_less, size: 18),
-                                label: const Text('Filtros'),
-                              )
-                            : OutlinedButton.icon(
-                                focusNode: _filtersButtonFocusNode,
-                                onPressed: _toggleFilters,
-                                icon: const Icon(Icons.tune, size: 18),
-                                label: const Text('Filtros'),
-                              ),
-                      ),
                     ],
                   ),
                 ),
@@ -5672,6 +5749,11 @@ class DetailPage extends StatefulWidget {
 class _DetailPageState extends State<DetailPage> {
   late MediaItem _item = widget.item;
   bool _loading = false;
+
+  /// Detalhe completo do Simkl não veio (cota/rede): relacionados/
+  /// recomendados/similares moram nele — sem este aviso a seção
+  /// sumia em silêncio e parecia removida (Leandro, 16/12/2026).
+  bool _detailFailed = false;
   late List<EpisodeItem> _episodes = widget.initialEpisodes;
   bool _loadingEps = false;
   String? _epsError;
@@ -5733,15 +5815,7 @@ class _DetailPageState extends State<DetailPage> {
         setState(() => _item = _item.mergedWith(resolved));
       }
     }
-    if (_item.simklId != null) {
-      setState(() => _loading = true);
-      try {
-        final full = await a.detail(_item);
-        if (full != null) unawaited(localBase.remember([full]));
-        if (mounted && full != null) setState(() => _item = full);
-      } catch (_) {}
-      if (mounted) setState(() => _loading = false);
-    }
+    if (_item.simklId != null) await _loadDetail();
     // Sinopse localizada + elenco via TMDB (chave do usuário; sem
     // chave ou sem id tmdb, fica a sinopse em inglês do Simkl).
     final tmdbKey = tmdbKeyNotifier.value.trim();
@@ -5780,6 +5854,30 @@ class _DetailPageState extends State<DetailPage> {
         }
       } catch (_) {}
     }
+  }
+
+  /// Detalhe completo (notas, relacionados, recomendados,
+  /// similares...). Falha marca [_detailFailed] pra seção
+  /// avisar e oferecer tentar de novo, em vez de sumir.
+  Future<void> _loadDetail() async {
+    if (_item.simklId == null) return;
+    setState(() {
+      _loading = true;
+      _detailFailed = false;
+    });
+    try {
+      final full = await api.detail(_item);
+      if (full != null) unawaited(localBase.remember([full]));
+      if (mounted) {
+        setState(() {
+          if (full != null) _item = full;
+          _detailFailed = full == null;
+        });
+      }
+    } catch (_) {
+      if (mounted) setState(() => _detailFailed = true);
+    }
+    if (mounted) setState(() => _loading = false);
   }
 
   void _snack(String msg) {
@@ -7281,32 +7379,35 @@ class _DetailPageState extends State<DetailPage> {
   }
 
   /// Abaixo do elenco no modo TV (Leandro, 16/12/2026):
-  /// relacionados/recomendados/similares (e trailers/extras)
-  /// na coluna da esquerda; notas/comunidade/informações na
-  /// coluna da direita. Estreito ou sem um dos lados, empilha
-  /// sem deixar buraco.
+  /// relacionados/recomendados/similares primeiro, na coluna
+  /// da esquerda; notas/comunidade/informações e os extras do
+  /// TMDB (onde assistir, criação, palavras-chave) na coluna
+  /// da direita. Empilhado segue a mesma ordem — o importante
+  /// (relacionados) nunca fica atrás da informação nem some:
+  /// carregando/falha do detalhe viram aviso com tentar de novo.
   Widget _tvBelowCast(BuildContext context) {
-    final left = <Widget>[
-      ..._simklSections(context, relatedOnly: true),
-      ..._tmdbBottomSection(context),
-    ];
+    final related = _simklSections(context, relatedOnly: true);
+    final tmdb = _tmdbBottomSection(context);
+    final infoWidgets = _simklSections(
+      context,
+      infoOnly: true,
+      suppressPanelData: true,
+    );
     final right = <Widget>[
       if (_hasTvPanelData) _tvInfoPanel(context),
-      // Títulos alternativos/datas alinhados ao texto da caixa.
-      Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: _simklSections(
-            context,
-            infoOnly: true,
-            suppressPanelData: true,
+      if (infoWidgets.isNotEmpty)
+        // Títulos alternativos/datas alinhados ao texto da caixa.
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: infoWidgets,
           ),
         ),
-      ),
+      ...tmdb,
     ];
-    if (left.isEmpty && right.isEmpty) return const SizedBox.shrink();
-    if (_tvInfoColumns && left.isNotEmpty && right.isNotEmpty) {
+    if (related.isEmpty && right.isEmpty) return const SizedBox.shrink();
+    if (_tvInfoColumns && related.isNotEmpty && right.isNotEmpty) {
       final width = MediaQuery.sizeOf(context).width;
       return Row(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -7314,7 +7415,7 @@ class _DetailPageState extends State<DetailPage> {
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
-              children: left,
+              children: related,
             ),
           ),
           const SizedBox(width: 24),
@@ -7328,11 +7429,9 @@ class _DetailPageState extends State<DetailPage> {
         ],
       );
     }
-    // Empilhado: informação primeiro (logo abaixo do elenco),
-    // depois relacionados — nada some do caminho do foco.
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
-      children: [...right, ...left],
+      children: [...related, ...right],
     );
   }
 
@@ -7609,6 +7708,51 @@ class _DetailPageState extends State<DetailPage> {
           ),
         ),
       );
+    }
+
+    // Relacionados ainda não vieram: carregando ou falha do
+    // detalhe completo avisa em vez de a seção sumir em
+    // silêncio (parecia removida no modo TV).
+    if (!infoOnly &&
+        item.relations.isEmpty &&
+        item.recommendations.isEmpty &&
+        item.similar.isEmpty &&
+        (_loading || _detailFailed)) {
+      out.add(_sectionTitle(context, 'Relacionados e similares'));
+      if (_loading) {
+        out.add(
+          const Row(
+            children: [
+              SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+              SizedBox(width: 12),
+              Text('Carregando do Simkl…'),
+            ],
+          ),
+        );
+      } else {
+        out.add(
+          Wrap(
+            spacing: 12,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              const Text(
+                'Não deu para carregar agora (Simkl indisponível '
+                'ou cota do dia).',
+              ),
+              FilledButton.tonalIcon(
+                onPressed: _loadDetail,
+                icon: const Icon(Icons.refresh, size: 18),
+                label: const Text('Tentar de novo'),
+              ),
+            ],
+          ),
+        );
+      }
     }
 
     // Relacionados / recomendados / similares.

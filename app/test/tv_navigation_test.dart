@@ -331,6 +331,7 @@ void main() {
       });
       return found;
     }
+
     expect(minus, findsOneWidget);
     expect(plus, findsOneWidget);
 
@@ -525,4 +526,146 @@ void main() {
       );
     });
   }
+  testWidgets('Descobrir TV: Filtros ao lado da busca e foco preso no painel', (
+    tester,
+  ) async {
+    appSettings.navPlacement = NavPlacement.top;
+    await pumpDiscover(tester, 1280, 720);
+
+    // Filtros logo ao lado da barra de busca (antes vinha
+    // depois do botão de base local/resumo).
+    final search = tester.getRect(find.byType(TextField));
+    final filters = tester.getRect(find.text('Filtros'));
+    expect(filters.left - search.right, lessThan(80));
+
+    // Abre o painel: foco no chip selecionado (Anime).
+    await tester.tap(find.text('Filtros'));
+    await tester.pump();
+    expect(find.text('Filmes'), findsOneWidget);
+    expect(
+      FocusManager.instance.primaryFocus?.debugLabel,
+      'discover-filter-anime',
+    );
+
+    // ↑ na fileira do topo não vaza pro cabeçalho/busca:
+    // continua preso no painel.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.pump();
+    expect(find.text('Filmes'), findsOneWidget);
+    expect(
+      FocusManager.instance.primaryFocus?.debugLabel,
+      startsWith('discover-filter-'),
+    );
+
+    // ←/→ andam entre os chips do painel, sem cair nos
+    // resultados atrás dele.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.pump();
+    expect(find.text('Filmes'), findsOneWidget);
+    expect(
+      FocusManager.instance.primaryFocus?.debugLabel,
+      startsWith('discover-filter-'),
+    );
+
+    // ↓ desce pelas fileiras do painel (Refinar/Formato) sem
+    // fechar; descer além da última fecha e cai no resultado.
+    var closed = false;
+    for (var i = 0; i < 8 && !closed; i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump(const Duration(milliseconds: 80));
+      closed = find.text('Filmes').evaluate().isEmpty;
+      if (!closed) {
+        // Ainda aberto: foco continua dentro do painel
+        // (chip de tipo ou controle de Refinar/Formato),
+        // nunca num pôster atrás.
+        final ctx = FocusManager.instance.primaryFocus?.context;
+        var inPanel = false;
+        ctx?.visitAncestorElements((e) {
+          if (e.widget is FocusScope) inPanel = true;
+          return !inPanel;
+        });
+        expect(inPanel, isTrue, reason: 'foco vazou do painel no ↓ $i');
+      }
+    }
+    expect(closed, isTrue, reason: 'descer além da última fileira fecha');
+    // Caiu nos resultados (primeiro pôster), não no botão.
+    expect(
+      FocusManager.instance.primaryFocus?.debugLabel,
+      isNot('discover-filters-button'),
+    );
+    final focusCtx = FocusManager.instance.primaryFocus?.context;
+    var inGrid = false;
+    focusCtx?.visitAncestorElements((e) {
+      if (e.widget is PosterGrid) inGrid = true;
+      return !inGrid;
+    });
+    expect(inGrid, isTrue, reason: 'sair por baixo cai nos resultados');
+  });
+
+  testWidgets('Detalhe TV: relacionados antes do TMDB, sem sumir', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1366, 768);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: appSettings.theme(Brightness.dark),
+        home: DetailPage(
+          item: _item,
+          initialEpisodes: _episodes,
+          initialExtras: const TmdbExtras(
+            cast: [CastMember(name: 'Atriz Um', character: 'Heroína')],
+            keywords: ['magia'],
+            creators: ['Criador Um'],
+            tagline: 'Uma frase.',
+          ),
+          initialWatched: const {'1:1'},
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+
+    // Descer do topo: episódios → emissora/gênero → elenco →
+    // relacionados (antes de Mais do TMDB/informações).
+    final seen = <String>[];
+    for (var i = 0; i < 12; i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump(const Duration(milliseconds: 200));
+      final ctx = FocusManager.instance.primaryFocus?.context;
+      final texts = <String>[];
+      void visit(Element e) {
+        if (e.widget is Text) texts.add((e.widget as Text).data ?? '');
+        e.visitChildren(visit);
+      }
+
+      ctx?.visitChildElements(visit);
+      seen.add(texts.join(' '));
+      if (texts.any((t) => t.contains('Continuação de Teste'))) break;
+    }
+    expect(
+      seen.any((t) => t.contains('Continuação de Teste')),
+      isTrue,
+      reason: 'relacionados alcançáveis descendo: $seen',
+    );
+    expect(
+      seen.any((t) => t.contains('Mais do TMDB')),
+      isFalse,
+      reason: 'TMDB não pode vir antes dos relacionados: $seen',
+    );
+
+    // Seções existem e relacionados ficam acima do TMDB.
+    await tester.scrollUntilVisible(
+      find.text('Relacionados'),
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pump();
+    expect(find.text('Relacionados'), findsOneWidget);
+    expect(find.text('Similares'), findsOneWidget);
+    final related = tester.getRect(find.text('Relacionados'));
+    final panel = tester.getRect(find.text('Notas e comunidade'));
+    expect(panel.left, greaterThan(related.right));
+  });
 }
