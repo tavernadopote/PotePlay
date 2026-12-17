@@ -985,3 +985,50 @@ Home com catálogo real), AppImage com smoke OK.
   Limite de conexões é local do aparelho; alerta de episódio
   é banner no app, sem notificação do sistema; import
   Xtream/Stalker chega vazio até reautenticar.
+
+## 0.0.48 (17/12/2026)
+
+Leva fechada a pedido do Leandro após teste da 0.0.47 (pular
+abertura perfeito, próximo episódio rápido, QR e exportar config
+ok). 398/398 testes, analyze limpo, build limpa, Home validada
+rodando (HOME limpo/Xvfb, `home-validacao-0048.png`), AppImage
+`PotePlay-0.0.48-x86_64.AppImage` com smoke OK. Sem push.
+
+- **IPTV/Pluto tela preta**: sessão compartilhada da lista
+  (JWT com IP de outra cidade) invalidava no meio; canal Pluto
+  abre com sessão do próprio aparelho (`boot.pluto.tv/v4/start`,
+  cache 3 h, reconexão pede sessão nova), watchdog live 60 s,
+  sem troca automática de faixa/slang no live. Confirmação final
+  é o canal tocando no PC dele.
+- **Biblioteca híbrida local+Simkl**: local funciona sem login
+  (status/episódios em SharedPreferences, nunca no cache
+  evictável — era o bug "Quero assistir volta pra Não
+  adicionado"), Minha Lista única (união sem duplicar), ao
+  conectar pareia automático pela fila, Simkl fora usa local e
+  sincroniza ao voltar (Simkl = backup); Contas mostra total/
+  não pareados + Sincronizar agora. Selo redondo na capa quando
+  já está na biblioteca.
+- **Continuar de onde parou**: posição exata local (config
+  ativar/desativar já existia em Fontes/Reprodução); Simkl
+  guarda porcentagem via `/scrobble/pause` (pausar/fechar, uma
+  chamada por ação, trava 20 s) e `GET /sync/playback` é a
+  reserva quando não há posição local (retenção grátis 7 dias).
+- **Trailer**: tenta clientes alternativos do YouTube
+  (androidVr/androidSdkless) quando o padrão é barrado, headers
+  de navegador na fonte, erro real na tela.
+- **Episódio anterior** no player, ao lado do Próximo.
+- **Canais de extensões**: catálogos live/TV/esporte do
+  protocolo Stremio mesclados na área de Canais (grupo =
+  modalidade nos esportes), stream resolvido ao abrir; item
+  ao vivo de extensão toca direto, sem Detalhe vazio.
+- **Home inteligente**: catálogos de extensão entram
+  automaticamente deduplicados por dicionário de sinônimos
+  (em alta/trending/populares, novas/lançamentos = conceito já
+  coberto pelo Simkl, prioridade ao padrão); duplicada fica
+  desativada mas ativável/trocável em Tela inicial; esporte
+  ao vivo com prioridade no topo (config), modalidades
+  agrupadas; ordenação adaptativa por uso do perfil
+  (relevância em degraus, sobe aos poucos).
+- **Capas padronizadas**: pôster sempre 2:3 com recorte
+  uniforme e textos de altura fixa (carrosséis desalinhados).
+

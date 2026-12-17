@@ -338,6 +338,17 @@ class AppSettings extends ChangeNotifier {
   /// Chaves: simkl:history/anime/movies/tv/calendar ou
   /// ext:ID.
   List<String> homeRows = [...defaultHomeRows];
+
+  /// Home inteligente: catálogos de extensão entram sozinhos
+  /// (deduplicados por sinônimo contra as fileiras padrão).
+  bool homeAutoExtensionRows = true;
+
+  /// Fileira de esporte/ao vivo no topo da Home.
+  bool homeSportsFirst = true;
+
+  /// Uso por fileira/categoria neste perfil (ordenação
+  /// adaptativa: categoria muito aberta sobe aos poucos).
+  Map<String, int> homeRowUsage = {};
   static const defaultHomeRows = [
     'simkl:history',
     'simkl:anime',
@@ -436,6 +447,8 @@ class AppSettings extends ChangeNotifier {
     sourcePriority = SourcePriority.quality;
     homeCatalogs = {};
     homeRows = [...defaultHomeRows];
+    homeAutoExtensionRows = true;
+    homeSportsFirst = true;
     hwdec = true;
     decoder = DecoderMode.gpuSafe;
     cacheSecs = 120;
@@ -502,6 +515,19 @@ class AppSettings extends ChangeNotifier {
     homeRows =
         p.getStringList('${keyPrefix}home_rows') ??
         [...defaultHomeRows, for (final k in homeCatalogs) 'ext:$k'];
+    homeAutoExtensionRows = p.getBool('${keyPrefix}home_auto_ext') ?? true;
+    homeSportsFirst = p.getBool('${keyPrefix}home_sports_first') ?? true;
+    try {
+      final rawUsage = p.getString('${keyPrefix}home_row_usage');
+      homeRowUsage = rawUsage == null
+          ? {}
+          : {
+              for (final e in (jsonDecode(rawUsage) as Map).entries)
+                '${e.key}': (e.value as num?)?.toInt() ?? 0,
+            };
+    } catch (_) {
+      homeRowUsage = {};
+    }
     hwdec = p.getBool('${keyPrefix}hwdec') ?? true;
     decoder = switch (p.getString('${keyPrefix}decoder')) {
       'gpuAuto' => DecoderMode.gpuAuto,
@@ -671,6 +697,51 @@ class AppSettings extends ChangeNotifier {
     final p = await SharedPreferences.getInstance();
     await p.setStringList('${prefix}home_rows', rows);
     await p.setStringList('${prefix}home_catalogs', catalogs);
+    notifyListeners();
+  }
+
+  void setHomeAutoExtensionRows(bool v) {
+    homeAutoExtensionRows = v;
+    _save('home_auto_ext', v);
+    notifyListeners();
+  }
+
+  /// Registra abertura de item/categoria da fileira (perfil).
+  void recordHomeRowUse(String row) {
+    homeRowUsage[row] = (homeRowUsage[row] ?? 0) + 1;
+    final prefix = keyPrefix;
+    final saved = jsonEncode(homeRowUsage);
+    SharedPreferences.getInstance().then(
+      (p) => p.setString('${prefix}home_row_usage', saved),
+    );
+  }
+
+  /// Relevância em degraus (sobe aos poucos, sem embaralhar a
+  /// Home a cada toque): 0, 1, 2, 3, 4.
+  int homeRowRelevance(String row) {
+    final n = homeRowUsage[row] ?? 0;
+    return n >= 20
+        ? 4
+        : n >= 10
+        ? 3
+        : n >= 5
+        ? 2
+        : n >= 2
+        ? 1
+        : 0;
+  }
+
+  /// Troca a fileira padrão do Simkl pela da extensão (mesmo
+  /// conceito): a duplicada vira a oficial deste perfil.
+  void swapHomeRow(String removeKey, String addKey) {
+    homeRows.remove(removeKey);
+    if (!homeRows.contains(addKey)) homeRows.add(addKey);
+    _saveHomeRows();
+  }
+
+  void setHomeSportsFirst(bool v) {
+    homeSportsFirst = v;
+    _save('home_sports_first', v);
     notifyListeners();
   }
 

@@ -2,7 +2,7 @@
 
 Documento enxuto para qualquer IA/pessoa pegar o projeto sem reler tudo.
 Atualizar a cada mudança estrutural. Última atualização: 17/12/2026,
-versão **0.0.47** (`app/pubspec.yaml`, ver fim de `docs/passos.md`).
+versão **0.0.48** (`app/pubspec.yaml`, ver fim de `docs/passos.md`).
 
 ## O que é
 
@@ -421,3 +421,13 @@ extensões, download offline só celular + arquivos locais
 plugins JS, torrent embutido, debrid nativo, preview de trailer
 ao focar, cast/iOS. Confirmação final é o teste do Leandro
 (canal Pluto, catch-up, download, QR, legenda de extensão).
+
+0.0.48 (17/12/2026): Pluto com sessão do próprio aparelho;
+biblioteca híbrida local+Simkl (sem login, união, pareamento
+automático, selo na capa, bug Quero assistir); posição Simkl
+por porcentagem (scrobble/playback) como reserva da local exata;
+trailer com clientes alternativos; episódio anterior; canais de
+extensões live/TV/esporte mesclados em Canais (toque direto, sem
+Detalhe vazio); Home inteligente (auto + sinônimos + duplicada
+ativável/trocável + esporte no topo agrupado por modalidade +
+ordenação adaptativa por uso); capas 2:3 uniformes. 398/398.

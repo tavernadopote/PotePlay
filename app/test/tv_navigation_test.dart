@@ -475,12 +475,17 @@ void main() {
     await tester.pump();
     expect(buttonFocused(plus), isTrue, reason: 'depois cai no botão +');
 
-    // OK no + aplica na hora (sem login, avisa e não muda).
+    // OK no + aplica na hora (sem login, vai pra biblioteca
+    // local e pareia ao conectar — 17/12/2026).
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pump();
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 800)),
+    );
+    await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
-    expect(find.textContaining('Entre com sua conta'), findsWidgets);
-    expect(find.text('2 de 16'), findsOneWidget);
+    expect(find.textContaining('Progresso salvo'), findsWidgets, reason: 'snack');
+    expect(find.text('3 de 16'), findsOneWidget);
 
     // ↓ sai do stepper (não prende).
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);

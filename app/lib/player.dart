@@ -565,6 +565,21 @@ EpisodeItem? nextEpisodeAfter(
   return null;
 }
 
+/// Episódio anterior lançado (botão ao lado do Próximo —
+/// Leandro, 17/12/2026). Null no primeiro ou sem lista.
+EpisodeItem? previousEpisodeBefore(
+  List<EpisodeItem> episodes,
+  EpisodeItem? current,
+) {
+  if (current == null || episodes.isEmpty) return null;
+  final i = episodes.indexWhere((e) => e.key == current.key);
+  if (i <= 0) return null;
+  for (var j = i - 1; j >= 0; j--) {
+    if (episodes[j].aired) return episodes[j];
+  }
+  return null;
+}
+
 class PlayerPage extends StatefulWidget {
   const PlayerPage({
     super.key,
@@ -587,6 +602,9 @@ class PlayerPage extends StatefulWidget {
     this.initialDownmixStereo,
     this.onDownmixChanged,
     this.subtitlesSearch,
+    this.liveUrlRefresher,
+    this.onPlaybackPosition,
+    this.simklResumePercent,
   });
 
   final MediaItem item;
@@ -601,6 +619,15 @@ class PlayerPage extends StatefulWidget {
 
   /// Chamado uma vez ao passar de ~90% (marcar assistido no Simkl).
   final Future<void> Function()? onWatched;
+
+  /// Posição ao pausar/fechar (backup no Simkl via scrobble —
+  /// uma chamada por ação, nunca por timer).
+  final Future<void> Function(Duration position, Duration duration)?
+  onPlaybackPosition;
+
+  /// Porcentagem salva no Simkl (outro aparelho): reserva quando
+  /// não há posição local exata neste aparelho.
+  final Future<double?>? simklResumePercent;
 
   /// Monta o painel de Fontes que sobe compacto do canto da
   /// barra do player (extensão do fundo da barra, não folha no
@@ -665,6 +692,11 @@ class PlayerPage extends StatefulWidget {
   /// trailer). Quem sabe os IDs/extensões é o main:
   /// `subtitlesSearch: () => addonStore.fetchSubtitles(item, episode)`.
   final Future<SubtitlesResult> Function()? subtitlesSearch;
+
+  /// Live: URL fresca pra reconectar (ex.: sessão Pluto nova
+  /// quando a anterior foi invalidada — reconectar na mesma
+  /// URL é 401 pra sempre). Null/sem retorno = reabre a mesma.
+  final Future<String?> Function()? liveUrlRefresher;
 
   @override
   State<PlayerPage> createState() => _PlayerPageState();
@@ -1092,6 +1124,12 @@ class _PlayerPageState extends State<PlayerPage> {
   /// primário, secundário, senão a primeira. Uma vez por tipo
   /// de faixa — depois quem manda é a escolha manual do usuário.
   void _applyPreferredTracks(Tracks tracks) {
+    // Live: NÃO trocar faixa automaticamente. Áudio demuxado
+    // (Pluto: cada variante tem seu áudio) + setAudioTrack
+    // cedo recarrega o demuxer e a sessão compartilhada cai
+    // (401/fatal medido na VM); alang no tuning já escolhe o
+    // idioma certo sem recarregar. Painel manual continua.
+    if (widget.item.isLive) return;
     final remembered = widget.trackPreference;
     if (!_audioPreferredApplied && tracks.audio.isNotEmpty) {
       _audioPreferredApplied = true;
@@ -1247,18 +1285,22 @@ class _PlayerPageState extends State<PlayerPage> {
         _opened = false;
       });
     }
-    // Watchdog: se em 25s nada tocou, erro amigável em vez de
-    // spinner eterno (live da Pluto e cia. que travam na abertura).
-    // Só a geração dele pode disparar.
+    // Watchdog: se nada tocou, erro amigável em vez de spinner
+    // eterno. Live ganha mais tempo: HLS com áudio demuxado
+    // (Pluto) leva 10-20s até o primeiro frame mesmo saudável
+    // (medido na VM com a lista real) — matar aos 25s e
+    // reconectar na mesma sessão só piorava. Só a geração
+    // dele pode disparar.
+    final watchdogSecs = widget.item.isLive ? 60 : 25;
     _watchdog?.cancel();
-    _watchdog = Timer(const Duration(seconds: 25), () {
+    _watchdog = Timer(Duration(seconds: watchdogSecs), () {
       if (gen != _openGeneration || !mounted) return;
       if (!_opened && _error == null) {
-        _saveEngineLogDiagnostic('Timeout de abertura (25s)');
+        _saveEngineLogDiagnostic('Timeout de abertura (${watchdogSecs}s)');
         setState(
           () => _error =
               'A fonte demorou demais pra começar.\n'
-              'timeout de abertura (25s)',
+              'timeout de abertura (${watchdogSecs}s)',
         );
         unawaited(_player.stop().catchError((_) {}));
       }
@@ -1299,11 +1341,29 @@ class _PlayerPageState extends State<PlayerPage> {
       if (stale()) return;
       await _addExternalSubtitles(gen);
       if (stale()) return;
-      final resume =
+      var resume =
           resumeAt ??
           (widget.item.isLive || widget.ephemeral || !appSettings.resumePlayback
               ? null
               : await PlaybackProgress.load(widget.item, widget.episode));
+      if (stale()) return;
+      // Sem posição local: porcentagem do Simkl (outro aparelho)
+      // × duração deste arquivo. Local exata sempre vence.
+      if (resume == null &&
+          widget.simklResumePercent != null &&
+          !widget.item.isLive &&
+          !widget.ephemeral &&
+          appSettings.resumePlayback) {
+        final percent = await widget.simklResumePercent!
+            .timeout(const Duration(seconds: 5), onTimeout: () => null)
+            .catchError((_) => null);
+        final total = _player.state.duration;
+        if (percent != null && total > Duration.zero) {
+          resume = Duration(
+            milliseconds: (total.inMilliseconds * percent / 100).round(),
+          );
+        }
+      }
       if (stale()) return;
       if (resume != null) await _player.seek(resume);
       if (stale()) return;
@@ -1481,7 +1541,10 @@ class _PlayerPageState extends State<PlayerPage> {
       'sub-back-color': appSettings.subBackground ? '#B0000000' : '#00000000',
       'sub-border-size': appSettings.subBackground ? '0' : '2',
       'alang': appSettings.audioLang,
-      'slang': appSettings.subLang,
+      // Live sem slang: legenda VTT demuxada (Pluto) o lavf
+      // não suporta e tentar carregá-la só atrasa/atrapalha
+      // a abertura; legenda manual no painel continua.
+      'slang': live ? '' : appSettings.subLang,
       'audio-delay': _audioDelay.toStringAsFixed(2),
       'sub-delay': _subDelay.toStringAsFixed(2),
       // Velocidade e downmix sobrevivem à troca de fonte/retry
@@ -1524,7 +1587,20 @@ class _PlayerPageState extends State<PlayerPage> {
         try {
           await _player.stop().timeout(const Duration(seconds: 5));
         } catch (_) {}
-        if (mounted) await _open();
+        // Sessão live invalidada não volta na mesma URL:
+        // pede URL fresca (sessão nova) antes de reabrir.
+        final refresher = widget.liveUrlRefresher;
+        if (refresher != null) {
+          try {
+            final fresh = await refresher().timeout(
+              const Duration(seconds: 15),
+            );
+            if (fresh != null && fresh.isNotEmpty) {
+              _source = _source.withUrl(fresh);
+            }
+          } catch (_) {}
+        }
+        if (mounted && gen == _openGeneration) await _open();
       }),
     );
   }
@@ -1610,7 +1686,7 @@ class _PlayerPageState extends State<PlayerPage> {
     }
   }
 
-  Future<void> _save() async {
+  Future<void> _save({bool report = false}) async {
     if (widget.ephemeral) return;
     // Não abriu (lento/falhou) ou posição curta: salvar aqui
     // apagava o progresso bom com ~0. PlaybackProgress.save
@@ -1622,6 +1698,11 @@ class _PlayerPageState extends State<PlayerPage> {
       _position,
       _duration,
     );
+    if (report && !widget.item.isLive) {
+      unawaited(
+        widget.onPlaybackPosition?.call(_position, _duration) ?? Future.value(),
+      );
+    }
   }
 
   void _scheduleHide() {
@@ -1673,7 +1754,7 @@ class _PlayerPageState extends State<PlayerPage> {
     _feedbackTimer?.cancel();
     _playerFocusNode.dispose();
     _diagTimer?.cancel();
-    if (!widget.item.isLive) _save();
+    if (!widget.item.isLive) _save(report: true);
     _hideTimer?.cancel();
     _clockTimer?.cancel();
     _saveTimer?.cancel();
@@ -1705,6 +1786,9 @@ class _PlayerPageState extends State<PlayerPage> {
 
   EpisodeItem? get _nextEpisode =>
       nextEpisodeAfter(widget.episodes, widget.episode);
+
+  EpisodeItem? get _previousEpisode =>
+      previousEpisodeBefore(widget.episodes, widget.episode);
 
   void _showFeedback(IconData icon, String label) {
     _feedbackTimer?.cancel();
@@ -2184,7 +2268,10 @@ class _PlayerPageState extends State<PlayerPage> {
               _smallButton(
                 _playing ? Icons.pause : Icons.play_arrow,
                 _playing ? 'Pausar' : 'Tocar',
-                () => _guard(_player.playOrPause),
+                () {
+                  if (_playing) _save(report: true);
+                  _guard(_player.playOrPause);
+                },
               ),
               if (!widget.item.isLive)
                 _smallButton(Icons.replay_10, 'Voltar 10s', () {
@@ -2201,6 +2288,12 @@ class _PlayerPageState extends State<PlayerPage> {
                     () => _player.seek(_position + const Duration(seconds: 10)),
                   );
                 }),
+              if (_previousEpisode != null)
+                _smallButton(
+                  Icons.skip_previous,
+                  'Episódio anterior',
+                  () => _chooseEpisode(_previousEpisode!),
+                ),
               if (_nextEpisode != null)
                 _smallButton(
                   Icons.skip_next,

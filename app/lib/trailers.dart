@@ -25,12 +25,44 @@ int? pickTrailerHeight(List<int> heights) {
   return within.isNotEmpty ? within.last : valid.first;
 }
 
+/// Último erro de resolução (pra tela mostrar o motivo real em
+/// vez de "não consegui" genérico).
+String? lastTrailerError;
+
+const _trailerHeaders = {
+  'User-Agent':
+      'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 '
+      '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+  'Referer': 'https://www.youtube.com/',
+};
+
 Future<StreamSource?> resolveTrailerSource(TrailerInfo trailer) async {
   final yt = YoutubeExplode();
   try {
-    final manifest = await yt.videos.streamsClient
-        .getManifest(trailer.youtubeId)
-        .timeout(const Duration(seconds: 20));
+    // O YouTube barra alguns clientes/IPs ("confirme que não é
+    // robô"): tenta o padrão e clientes alternativos que
+    // costumam passar (androidVr/androidSdkless) antes de desistir.
+    StreamManifest? manifest;
+    Object? lastError;
+    for (final clients in <List<YoutubeApiClient>?>[
+      null,
+      [YoutubeApiClient.androidVr],
+      [YoutubeApiClient.androidSdkless],
+    ]) {
+      try {
+        manifest = await yt.videos.streamsClient
+            .getManifest(trailer.youtubeId, ytClients: clients)
+            .timeout(const Duration(seconds: 20));
+        if (manifest.streams.isNotEmpty) break;
+      } catch (e) {
+        lastError = e;
+      }
+    }
+    if (manifest == null) {
+      lastTrailerError = '$lastError';
+      return null;
+    }
+    lastTrailerError = null;
     final chosenHeight = pickTrailerHeight([
       for (final s in manifest.videoOnly) s.videoResolution.height,
     ]);
@@ -57,6 +89,7 @@ Future<StreamSource?> resolveTrailerSource(TrailerInfo trailer) async {
         title: '${trailer.name} · ${video.qualityLabel}',
         url: video.url.toString(),
         audioUrl: audios.last.url.toString(),
+        httpHeaders: _trailerHeaders,
       );
     }
     final muxedHeight = pickTrailerHeight([
@@ -75,6 +108,7 @@ Future<StreamSource?> resolveTrailerSource(TrailerInfo trailer) async {
         name: trailer.name,
         title: '${trailer.name} · ${best.qualityLabel}',
         url: best.url.toString(),
+        httpHeaders: _trailerHeaders,
       );
     }
     return null;

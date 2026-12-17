@@ -577,6 +577,30 @@ class StreamSource {
   /// vêm em streams distintos; o libmpv junta via audio-file).
   final String? audioUrl;
 
+  /// Mesma fonte com outra URL (reconexão live com sessão
+  /// nova, sem perder headers/nome).
+  StreamSource withUrl(String newUrl) => StreamSource(
+    addonId: addonId,
+    addonName: addonName,
+    addonLogo: addonLogo,
+    name: name,
+    title: title,
+    description: description,
+    filename: filename,
+    url: newUrl,
+    infoHash: infoHash,
+    fileIdx: fileIdx,
+    seeders: seeders,
+    sizeLabel: sizeLabel,
+    videoSizeBytes: videoSizeBytes,
+    notWebReady: notWebReady,
+    bingeGroup: bingeGroup,
+    trackerSources: trackerSources,
+    externalSubtitles: externalSubtitles,
+    httpHeaders: httpHeaders,
+    audioUrl: audioUrl,
+  );
+
   bool get isP2p => infoHash != null && infoHash!.isNotEmpty;
   bool get playable => (url != null && url!.isNotEmpty) || isP2p;
 
@@ -1504,6 +1528,29 @@ class AddonStore extends ChangeNotifier {
 
   List<InstalledAddon> get enabled => addons.where((a) => a.enabled).toList();
 
+  /// Canais dos catálogos live/TV das extensões ligadas:
+  /// (extensão, catálogo, item). Erro numa extensão não derruba
+  /// as outras; teto por catálogo pra TV fraca.
+  Future<List<({InstalledAddon addon, AddonCatalog catalog, MediaItem item})>>
+  liveCatalogItems() async {
+    final out =
+        <({InstalledAddon addon, AddonCatalog catalog, MediaItem item})>[];
+    for (final addon in enabled) {
+      for (final catalog in addon.manifest.catalogs.where(isLiveCatalog)) {
+        try {
+          final metas = await client.catalog(addon, catalog.type, catalog.id);
+          for (final meta in metas.take(300)) {
+            final item = mediaItemFromMeta(meta, sports: true);
+            if (item.sourceId != null && item.sourceId!.isNotEmpty) {
+              out.add((addon: addon, catalog: catalog, item: item));
+            }
+          }
+        } catch (_) {}
+      }
+    }
+    return out;
+  }
+
   Future<void> load() async {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString('addons_v1');
@@ -1885,6 +1932,134 @@ class AddonStore extends ChangeNotifier {
     }
     return AddonCatalogSearchResult(groups: groups, errors: errors);
   }
+}
+
+/// Dicionário de sinônimos de catálogo (Home inteligente,
+/// 17/12/2026): "em alta", "trending", "populares", "top",
+/// "novas séries", "lançamentos"... são o MESMO conceito que as
+/// fileiras padrão do Simkl já mostram — catálogo de extensão
+/// repetido é descartado, prioridade ao padrão do app.
+String? catalogConcept(AddonCatalog c) {
+  final text = '${c.type} ${c.id} ${c.name ?? ''}'.toLowerCase();
+  final type = c.type.toLowerCase();
+  final kind = switch (type) {
+    'movie' || 'movies' => 'movies',
+    'anime' => 'anime',
+    'series' || 'tv' || 'show' || 'shows' => 'tv',
+    _ =>
+      text.contains('anime')
+          ? 'anime'
+          : (text.contains('filme') || text.contains('movie'))
+          ? 'movies'
+          : (text.contains('serie') ||
+                text.contains('série') ||
+                text.contains('show'))
+          ? 'tv'
+          : null,
+  };
+  bool has(List<String> words) => words.any(text.contains);
+  if (has(['calendar', 'calendario', 'calendário', 'semana', 'schedule'])) {
+    return 'calendar';
+  }
+  if (has([
+    'continue',
+    'continuar',
+    'history',
+    'historico',
+    'histórico',
+    'assistindo',
+    'watching',
+  ])) {
+    return 'history';
+  }
+  if (kind == null) return null;
+  if (has([
+    'trending',
+    'em alta',
+    'popular',
+    'top',
+    'destaque',
+    'featured',
+    'hot',
+    'bombando',
+    'mais assistid',
+    'most watched',
+    'best',
+    'melhores',
+  ])) {
+    return 'trending:$kind';
+  }
+  if (has([
+    'new',
+    'nov',
+    'lançamento',
+    'lancamento',
+    'release',
+    'recent',
+    'recente',
+    'estreia',
+    'latest',
+    'fresh',
+  ])) {
+    return 'new:$kind';
+  }
+  return null;
+}
+
+/// Conceitos que as fileiras padrão do Simkl já cobrem.
+const simklRowConcepts = {
+  'simkl:history': 'history',
+  'simkl:anime': 'trending:anime',
+  'simkl:movies': 'trending:movies',
+  'simkl:tv': 'trending:tv',
+  'simkl:calendar': 'calendar',
+};
+
+/// Modalidade esportiva pelo texto (catálogo/canal): agrupa
+/// as demais modalidades depois do ao vivo prioritário.
+String? sportsModality(String text) {
+  final t = text.toLowerCase();
+  const map = {
+    'Futebol': [
+      'futebol',
+      'football',
+      'soccer',
+      'brasileirao',
+      'brasileirão',
+      'libertadores',
+      'champions',
+    ],
+    'Basquete': ['basquete', 'basketball', 'nba'],
+    'Vôlei': ['volei', 'vôlei', 'volleyball'],
+    'Tênis': ['tenis', 'tênis', 'tennis'],
+    'Lutas': ['ufc', 'mma', 'boxe', 'boxing', 'luta'],
+    'Corrida': ['formula', 'fórmula', 'motogp', 'corrida', 'racing', 'nascar'],
+    'Futebol americano': ['nfl'],
+    'Beisebol': ['beisebol', 'baseball', 'mlb'],
+  };
+  for (final entry in map.entries) {
+    if (entry.value.any(t.contains)) return entry.key;
+  }
+  return null;
+}
+
+/// Catálogo é de canais ao vivo/TV (protocolo Stremio: tipo
+/// tv/channel/live ou id/nome de canal)? Alimenta a área de
+/// Canais mesclado com as listas próprias (17/12/2026).
+bool isLiveCatalog(AddonCatalog c) {
+  final type = c.type.toLowerCase();
+  if (const {
+    'tv',
+    'channel',
+    'channels',
+    'live',
+    'livetv',
+    'iptv',
+  }.contains(type)) {
+    return true;
+  }
+  final t = '${c.id} ${c.name ?? ''}'.toLowerCase();
+  return RegExp(r'channel|canal|canais|live.?tv|iptv|ao.?vivo').hasMatch(t);
 }
 
 /// Catálogo é de esporte/ao vivo? Pelo tipo, id ou nome.

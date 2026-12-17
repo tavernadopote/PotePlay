@@ -717,6 +717,15 @@ class MediaItem {
           usersCount: usersCount,
         );
 
+  /// Cópia com outro status pessoal (biblioteca local por cima
+  /// da cópia do Simkl na união).
+  MediaItem withStatus(String? newStatus) => newStatus == status
+      ? this
+      : MediaItem.fromCacheJson({
+          ...toCacheJson(full: true),
+          'status': newStatus,
+        });
+
   /// Forma de texto p/ caches e base local: metadado completo o
   /// bastante pra tela funcionar sem rede (sinopse inclusa); capa
   /// vai só como caminho/URL — imagem carrega sob demanda.
@@ -1257,6 +1266,57 @@ class _PersonalLibrary {
   String get _all => snapshot?['all']?.toString() ?? '';
 }
 
+/// Entrada da biblioteca LOCAL do perfil (funciona sem login no
+/// Simkl — Leandro, 17/12/2026): status + episódios assistidos
+/// guardados no aparelho, em SharedPreferences (nunca no cache em
+/// disco, que pode estar desligado ou ser despejado — era assim
+/// que "Quero assistir" voltava pra "Não adicionado"). Ao conectar
+/// o Simkl, pareia automático: o que falta lá sobe pela fila e o
+/// Simkl vira backup/cópia. [pairedScope] é a conta com a qual já
+/// pareou; diferente da conta atual = não pareado.
+class LocalLibraryEntry {
+  LocalLibraryEntry({
+    required this.item,
+    this.status,
+    Set<String>? watched,
+    required this.updatedAt,
+    this.pairedScope,
+  }) : watched = watched ?? {};
+  MediaItem item;
+  String? status;
+  Set<String> watched;
+  DateTime updatedAt;
+  String? pairedScope;
+
+  String get key => '${item.endpointType}|${item.simklId}';
+
+  Map<String, dynamic> toJson() => {
+    'item': item.toCacheJson(),
+    'status': status,
+    'watched': watched.toList(),
+    'updatedAt': updatedAt.millisecondsSinceEpoch,
+    'pairedScope': pairedScope,
+  };
+
+  static LocalLibraryEntry? fromJson(dynamic raw) {
+    if (raw is! Map) return null;
+    final j = raw.cast<String, dynamic>();
+    final itemRaw = j['item'];
+    if (itemRaw is! Map) return null;
+    final item = MediaItem.fromCacheJson(itemRaw.cast<String, dynamic>());
+    if (item.simklId == null) return null;
+    return LocalLibraryEntry(
+      item: item,
+      status: j['status']?.toString(),
+      watched: asList(j['watched']).map((e) => '$e').toSet(),
+      updatedAt: DateTime.fromMillisecondsSinceEpoch(
+        (j['updatedAt'] as num?)?.toInt() ?? 0,
+      ),
+      pairedScope: j['pairedScope']?.toString(),
+    );
+  }
+}
+
 /// Cliente da API do Simkl (AUTH V2): busca/descobrir exigem login
 /// (Bearer); detalhe por ID é público, sem token (não gasta cota).
 class SimklApi {
@@ -1320,6 +1380,15 @@ class SimklApi {
   /// Envio em andamento por escopo: escopos diferentes não se
   /// bloqueiam; mesmo escopo divide o mesmo envio.
   static final _pendingFlushes = <String, Future<int>>{};
+
+  // Biblioteca local por perfil (prefixo) + chaves da união
+  // local+Simkl pro selo redondo na capa (PosterCard escuta).
+  static final _localLibraries = <String, Map<String, LocalLibraryEntry>>{};
+  static final _localLoads = <String, Future<Map<String, LocalLibraryEntry>>>{};
+  static final libraryKeysNotifier = ValueNotifier<Set<String>>(const {});
+
+  static String libraryKeyOf(MediaItem item) =>
+      '${item.endpointType}|${item.simklId}';
   static const _activitiesGateFor = Duration(minutes: 15);
 
   static final _episodesCache = <String, (DateTime, List<EpisodeItem>)>{};
@@ -1469,6 +1538,12 @@ class SimklApi {
     _pendingQueues.clear();
     _pendingLoads.clear();
     _pendingFlushes.clear();
+    _localLibraries.clear();
+    _localLoads.clear();
+    libraryKeysNotifier.value = const {};
+    _playbackCache = null;
+    _playbackCacheAt = null;
+    _lastScrobbleAt.clear();
     pendingNotifier.value = const [];
     _episodesCache.clear();
     _detailCache.clear();
@@ -2484,10 +2559,18 @@ class SimklApi {
     final mem = _libraries[_scope];
     if (mem != null) return mem;
     final lib = _PersonalLibrary();
-    final disk = await diskCache.get('personal|v1|$_scope');
-    if (disk != null) {
+    // Dados pessoais em SharedPreferences: o cache em disco pode
+    // estar desligado (0%) ou despejar a cópia — biblioteca não
+    // é cache. Fallback lê o formato antigo do cache uma vez.
+    String? raw;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      raw = prefs.getString('personal_library|$_scope');
+    } catch (_) {}
+    raw ??= (await diskCache.get('personal|v1|$_scope'))?.$1;
+    if (raw != null) {
       try {
-        final j = (jsonDecode(disk.$1) as Map).cast<String, dynamic>();
+        final j = (jsonDecode(raw) as Map).cast<String, dynamic>();
         lib.snapshot = (j['snapshot'] as Map?)?.cast<String, dynamic>();
         final checked = j['checkedAt'] as num?;
         lib.checkedAt = checked == null
@@ -2512,18 +2595,273 @@ class SimklApi {
 
   Future<void> _saveLibrary(_PersonalLibrary lib) async {
     lib.entries.sort((a, b) => b.$1.compareTo(a.$1));
-    await diskCache.put(
-      'personal|v1|$_scope',
-      jsonEncode({
-        'snapshot': lib.snapshot,
-        'checkedAt': lib.checkedAt?.millisecondsSinceEpoch,
-        'entries': [
-          for (final e in lib.entries)
-            {'when': e.$1.millisecondsSinceEpoch, 'item': e.$2.toCacheJson()},
-        ],
-      }),
-      storedAt: _clock(),
+    _publishLibraryKeys(simklEntries: lib.entries);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        'personal_library|$_scope',
+        jsonEncode({
+          'snapshot': lib.snapshot,
+          'checkedAt': lib.checkedAt?.millisecondsSinceEpoch,
+          'entries': [
+            for (final e in lib.entries)
+              {'when': e.$1.millisecondsSinceEpoch, 'item': e.$2.toCacheJson()},
+          ],
+        }),
+      );
+    } catch (_) {}
+  }
+
+  // --- Biblioteca local híbrida (local + Simkl, lista única) ---
+
+  String get _profilePrefix => auth?.keyPrefix ?? '';
+  bool get _loggedIn => auth?.isLoggedIn ?? false;
+
+  Future<Map<String, LocalLibraryEntry>> _loadLocal() {
+    final prefix = _profilePrefix;
+    final loaded = _localLibraries[prefix];
+    if (loaded != null) return Future.value(loaded);
+    return _localLoads[prefix] ??= () async {
+      var map = <String, LocalLibraryEntry>{};
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        final raw = prefs.getString('${prefix}local_library_v1');
+        if (raw != null) {
+          for (final e in asList(jsonDecode(raw))) {
+            final entry = LocalLibraryEntry.fromJson(e);
+            if (entry != null) map[entry.key] = entry;
+          }
+        }
+      } catch (_) {}
+      _localLibraries[prefix] = map;
+      _localLoads.remove(prefix);
+      _publishLibraryKeys();
+      return map;
+    }();
+  }
+
+  Future<void> _saveLocal() async {
+    final prefix = _profilePrefix;
+    final map = _localLibraries[prefix] ?? const {};
+    _publishLibraryKeys();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        '${prefix}local_library_v1',
+        jsonEncode([for (final e in map.values) e.toJson()]),
+      );
+    } catch (_) {}
+  }
+
+  /// Chaves da união (local do perfil ativo + cópia Simkl da
+  /// conta ativa) pro selo na capa. Sem simklId não entra.
+  void _publishLibraryKeys({List<(DateTime, MediaItem)>? simklEntries}) {
+    final keys = <String>{
+      for (final e
+          in (_localLibraries[_profilePrefix] ??
+                  const <String, LocalLibraryEntry>{})
+              .values)
+        if (e.status != null || e.watched.isNotEmpty) e.key,
+      for (final e in simklEntries ?? _libraries[_scope]?.entries ?? const [])
+        if (e.$2.simklId != null) libraryKeyOf(e.$2),
+    };
+    libraryKeysNotifier.value = keys;
+  }
+
+  /// Carrega a biblioteca local (selo na capa/minha lista sem
+  /// login chamam na abertura).
+  Future<void> loadLocalLibrary() async {
+    await _loadLocal();
+    if (_loggedIn) await _loadLibrary();
+    _publishLibraryKeys();
+  }
+
+  /// (total local, não pareados com a conta atual).
+  Future<(int, int)> localLibraryStats() async {
+    final local = await _loadLocal();
+    final unpaired = _loggedIn
+        ? local.values.where((e) => e.pairedScope != _scope).length
+        : local.length;
+    return (local.length, unpaired);
+  }
+
+  /// Registra a edição na biblioteca local (sempre, com ou sem
+  /// login). É a fonte que a tela relê — nunca some por cache.
+  Future<void> _recordLocal(
+    MediaItem item, {
+    String? status,
+    bool remove = false,
+    Set<String>? watchedAdd,
+    Set<String>? watchedRemove,
+    bool clearWatched = false,
+  }) async {
+    if (item.simklId == null) return;
+    final local = await _loadLocal();
+    final key = libraryKeyOf(item);
+    if (remove) {
+      local.remove(key);
+      await _saveLocal();
+      return;
+    }
+    final entry = local.putIfAbsent(
+      key,
+      () => LocalLibraryEntry(item: item, updatedAt: _clock()),
     );
+    entry.item = item;
+    if (status != null) entry.status = status;
+    if (clearWatched) entry.watched = {};
+    if (watchedAdd != null) entry.watched.addAll(watchedAdd);
+    if (watchedRemove != null) entry.watched.removeAll(watchedRemove);
+    // Episódio marcado sem status: está assistindo.
+    entry.status ??= entry.watched.isNotEmpty ? 'watching' : null;
+    entry.updatedAt = _clock();
+    if (!_loggedIn) entry.pairedScope = null;
+    await _saveLocal();
+  }
+
+  /// União local+Simkl sem duplicar: Simkl entra primeiro, local
+  /// por cima quando é mais novo ou ainda não pareou (edição
+  /// offline/sem login vale até subir).
+  Future<List<(DateTime, MediaItem)>> _unionEntries() async {
+    final local = await _loadLocal();
+    final merged = <String, (DateTime, MediaItem)>{};
+    if (_loggedIn) {
+      try {
+        final lib = await _ensureLibrary();
+        for (final e in lib.entries) {
+          if (e.$2.simklId != null) merged[libraryKeyOf(e.$2)] = e;
+        }
+      } catch (_) {
+        // Simkl fora do ar: a lista local segura a tela.
+      }
+    }
+    for (final e in local.values) {
+      final existing = merged[e.key];
+      final localWins =
+          existing == null ||
+          e.pairedScope != _scope ||
+          e.updatedAt.isAfter(existing.$1);
+      if (localWins && e.status != null) {
+        merged[e.key] = (e.updatedAt, e.item.withStatus(e.status));
+      }
+    }
+    final out = merged.values.toList()..sort((a, b) => b.$1.compareTo(a.$1));
+    _publishLibraryKeys();
+    return out;
+  }
+
+  /// Pareamento automático ao conectar/sincronizar: o que está
+  /// só no local (ou com status diferente do Simkl) sobe pela
+  /// fila; o que já está igual lá só marca pareado. Devolve
+  /// quantos continuam não pareados.
+  Future<int> pairLocalWithSimkl() async {
+    if (!_loggedIn) return (await localLibraryStats()).$2;
+    final local = await _loadLocal();
+    if (local.isEmpty) return 0;
+    _PersonalLibrary lib;
+    try {
+      lib = await _ensureLibrary();
+    } catch (_) {
+      return local.values.where((e) => e.pairedScope != _scope).length;
+    }
+    final remote = <String, MediaItem>{
+      for (final e in lib.entries)
+        if (e.$2.simklId != null) libraryKeyOf(e.$2): e.$2,
+    };
+    var queued = false;
+    final alreadyPending = {
+      for (final c in await _loadPending(_scope)) c.dedupeKey,
+    };
+    for (final e in local.values) {
+      if (e.pairedScope == _scope) continue;
+      // Já está na fila (edição offline): não duplica o envio.
+      if (alreadyPending.contains('${_titleKey(e.item)}|status')) {
+        continue;
+      }
+      final there = remote[e.key];
+      if (there != null && there.status == e.status) {
+        e.pairedScope = _scope;
+        continue;
+      }
+      if (e.status != null) {
+        await _enqueuePending(
+          PendingSyncChange(
+            dedupeKey: '${_titleKey(e.item)}|status',
+            path: '/sync/add-to-list',
+            body: {
+              _syncKey(e.item): [
+                {'ids': _idsPayload(e.item), 'to': e.status},
+              ],
+            },
+            title: e.item.title,
+            description:
+                'Parear biblioteca local: '
+                '${_statusLabel(e.status!)}',
+            createdAt: _clock(),
+          ),
+        );
+        queued = true;
+      }
+      if (e.watched.isNotEmpty && e.item.endpointType != 'movies') {
+        final eps = [
+          for (final k in e.watched)
+            if (k.split(':').length == 2)
+              (
+                int.tryParse(k.split(':')[0]) ?? 1,
+                int.tryParse(k.split(':')[1]) ?? 0,
+              ),
+        ].where((t) => t.$2 > 0).toList();
+        if (eps.isNotEmpty) {
+          final entry = <String, dynamic>{'ids': _idsPayload(e.item)};
+          if (e.item.endpointType == 'anime') {
+            entry['episodes'] = [
+              for (final t in eps) {'number': t.$2},
+            ];
+          } else {
+            final bySeason = <int, List<int>>{};
+            for (final t in eps) {
+              bySeason.putIfAbsent(t.$1, () => []).add(t.$2);
+            }
+            entry['seasons'] = [
+              for (final s in bySeason.entries)
+                {
+                  'number': s.key,
+                  'episodes': [
+                    for (final n in s.value) {'number': n},
+                  ],
+                },
+            ];
+          }
+          await _enqueuePending(
+            PendingSyncChange(
+              dedupeKey: '${_titleKey(e.item)}|episodes|add',
+              path: '/sync/history',
+              body: {
+                _syncKey(e.item): [entry],
+              },
+              title: e.item.title,
+              description: 'Parear episódios assistidos (local)',
+              createdAt: _clock(),
+            ),
+          );
+          queued = true;
+        }
+      }
+    }
+    if (queued) await flushPending();
+    // Pareado = subiu (fila vazia pra ele) ou já estava igual.
+    final pendingKeys = {
+      for (final c in await _loadPending(_scope))
+        c.dedupeKey.split('|').take(2).join('|'),
+    };
+    for (final e in local.values) {
+      if (e.pairedScope == _scope) continue;
+      if (!pendingKeys.contains(_titleKey(e.item))) {
+        e.pairedScope = _scope;
+      }
+    }
+    await _saveLocal();
+    return local.values.where((e) => e.pairedScope != _scope).length;
   }
 
   /// Parse da resposta inteira do all-items ({shows,movies,anime}).
@@ -2720,9 +3058,14 @@ class SimklApi {
     String type, {
     bool force = false,
   }) async {
-    final lib = await _ensureLibrary(force: force);
+    if (_loggedIn && force) {
+      try {
+        await _ensureLibrary(force: true);
+      } catch (_) {}
+    }
+    final entries = await _unionEntries();
     return [
-      for (final e in lib.entries)
+      for (final e in entries)
         if (e.$2.status == status &&
             (type == 'all' || e.$2.endpointType == type))
           e.$2,
@@ -2731,9 +3074,14 @@ class SimklApi {
 
   /// Últimos assistidos / assistindo (Home): da cópia local.
   Future<List<MediaItem>> history({bool force = false}) async {
-    final lib = await _ensureLibrary(force: force);
+    if (_loggedIn && force) {
+      try {
+        await _ensureLibrary(force: true);
+      } catch (_) {}
+    }
+    final entries = await _unionEntries();
     return [
-      for (final e in lib.entries)
+      for (final e in entries)
         if ((e.$2.endpointType != 'movies' && e.$2.status == 'watching') ||
             (e.$2.endpointType == 'movies' && e.$2.status == 'completed'))
           e.$2,
@@ -2864,14 +3212,16 @@ class SimklApi {
     DateTime? at,
   }) async {
     _watchStateCache[key] = (at ?? _clock(), state);
-    await diskCache.put(
-      key,
-      jsonEncode({
-        'list': state.list,
-        'watched': state.watchedEpisodes.toList(),
-      }),
-      storedAt: at ?? _clock(),
-    );
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        'watch_state|$key|${(at ?? _clock()).millisecondsSinceEpoch}',
+        jsonEncode({
+          'list': state.list,
+          'watched': state.watchedEpisodes.toList(),
+        }),
+      );
+    } catch (_) {}
   }
 
   /// Estado na lista + episódios assistidos (exige login, gasta
@@ -2879,6 +3229,18 @@ class SimklApi {
   /// hora nas escritas próprias. Filme nem chama: o status sai da
   /// cópia local da biblioteca quando ela já existe.
   Future<WatchState> watchState(MediaItem item) async {
+    // Biblioteca local manda: é o que o usuário marcou aqui
+    // (com ou sem login) e nunca depende de cache/cota.
+    if (item.simklId != null) {
+      final local = await _loadLocal();
+      final entry = local[libraryKeyOf(item)];
+      if (entry != null && (entry.status != null || entry.watched.isNotEmpty)) {
+        return WatchState(
+          list: entry.status,
+          watchedEpisodes: {...entry.watched},
+        );
+      }
+    }
     final key = _watchKey(item);
     final hit = _watchStateCache[key];
     if (hit != null && _clock().difference(hit.$1) < _watchStateFreshFor) {
@@ -2910,6 +3272,12 @@ class SimklApi {
             .firstOrNull;
         final state = WatchState(list: entry?.$2.status);
         await _saveWatchState(key, state);
+        if (state.list != null) {
+          await _recordLocal(item, status: state.list);
+          final local = await _loadLocal();
+          local[libraryKeyOf(item)]?.pairedScope = _scope;
+          await _saveLocal();
+        }
         return state;
       }
     }
@@ -2945,6 +3313,12 @@ class SimklApi {
         watchedEpisodes: watched,
       );
       await _saveWatchState(key, state);
+      if (state.list != null || watched.isNotEmpty) {
+        await _recordLocal(item, status: state.list, watchedAdd: watched);
+        final local = await _loadLocal();
+        local[libraryKeyOf(item)]?.pairedScope = _scope;
+        await _saveLocal();
+      }
       return state;
     } catch (_) {
       if (stale != null) return stale;
@@ -2962,6 +3336,14 @@ class SimklApi {
     Set<String>? watchedRemove,
     bool clearWatched = false,
   }) async {
+    await _recordLocal(
+      item,
+      status: status,
+      remove: remove,
+      watchedAdd: watchedAdd,
+      watchedRemove: watchedRemove,
+      clearWatched: clearWatched,
+    );
     await _applyLocalWrite(item, status: status, remove: remove);
     final key = _watchKey(item);
     final current = _watchStateCache[key]?.$2;
@@ -3130,6 +3512,7 @@ class SimklApi {
   Future<int> forceSync() async {
     final sent = await flushPending();
     await _ensureLibrary(force: true, flushFirst: false);
+    await pairLocalWithSimkl();
     return sent;
   }
 
@@ -3144,6 +3527,8 @@ class SimklApi {
     required String title,
     required String description,
   }) async {
+    // Sem login: só biblioteca local; pareia ao conectar.
+    if (!_loggedIn) return;
     try {
       await _postSync(path, body);
     } on SimklException catch (e) {
@@ -3353,6 +3738,108 @@ class SimklApi {
       description: 'Remover da lista e do histórico',
     );
     await _afterWrite(item, remove: true, clearWatched: true);
+  }
+
+  // --- Posição de reprodução no Simkl (backup entre aparelhos) ---
+  // O Simkl guarda PORCENTAGEM (0-100, até 2 casas), não segundos:
+  // /scrobble/pause salva, GET /sync/playback devolve. Retenção
+  // grátis: 7 dias. A posição exata em segundos é a local
+  // (PlaybackProgress); esta é o backup quando não há local.
+  // Uma chamada por ação do usuário (pausar/fechar), nunca timer;
+  // trava de 20 s do servidor respeitada aqui também.
+  static List<dynamic>? _playbackCache;
+  static DateTime? _playbackCacheAt;
+  static final _lastScrobbleAt = <String, DateTime>{};
+
+  Map<String, dynamic> _scrobbleBody(
+    MediaItem item,
+    EpisodeItem? episode,
+    double progress,
+  ) {
+    final block = {
+      'title': item.title,
+      if (item.year != null) 'year': item.year,
+      'ids': _idsPayload(item),
+    };
+    return {
+      if (item.endpointType == 'movies')
+        'movie': block
+      else if (item.endpointType == 'anime')
+        'anime': block
+      else
+        'show': block,
+      if (episode != null)
+        'episode': {
+          if (item.endpointType != 'anime') 'season': episode.season ?? 1,
+          'number': episode.number,
+        },
+      'progress': double.parse(progress.toStringAsFixed(2)),
+    };
+  }
+
+  /// Salva a posição no Simkl (pausar/fechar o player). Best
+  /// effort: erro/cota não interrompe nada, a local já guardou.
+  Future<void> savePlaybackPosition(
+    MediaItem item,
+    EpisodeItem? episode,
+    Duration position,
+    Duration duration,
+  ) async {
+    if (!_loggedIn || item.simklId == null || item.isLive) return;
+    if (duration <= Duration.zero || position < const Duration(seconds: 30)) {
+      return;
+    }
+    final percent = position.inMilliseconds / duration.inMilliseconds * 100;
+    if (percent >= 95) return; // fim: assistido cuida, sem playback
+    final key = '${libraryKeyOf(item)}|${episode?.key ?? 'filme'}';
+    final last = _lastScrobbleAt[key];
+    if (last != null && _clock().difference(last).inSeconds < 20) return;
+    _lastScrobbleAt[key] = _clock();
+    try {
+      await _postSync('/scrobble/pause', _scrobbleBody(item, episode, percent));
+      _playbackCache = null; // próxima leitura vê a posição nova
+    } catch (_) {}
+  }
+
+  /// Porcentagem salva no Simkl pra este título/episódio (null =
+  /// nenhuma). Lista inteira cacheada 15 min: abrir vários
+  /// títulos não repaga a chamada.
+  Future<double?> playbackPercent(MediaItem item, EpisodeItem? episode) async {
+    if (!_loggedIn || item.simklId == null) return null;
+    if (_playbackCache == null ||
+        _playbackCacheAt == null ||
+        _clock().difference(_playbackCacheAt!) > const Duration(minutes: 15)) {
+      try {
+        final data = await _get(_uri('/sync/playback'), needsAuth: true);
+        _playbackCache = data is List ? data : const [];
+        _playbackCacheAt = _clock();
+      } catch (_) {
+        return null;
+      }
+    }
+    for (final raw in _playbackCache!.whereType<Map>()) {
+      final entry = raw.cast<String, dynamic>();
+      final block = asMap(entry['movie'] ?? entry['show'] ?? entry['anime']);
+      final ids = asMap(block['ids']);
+      final id = asInt(ids['simkl'] ?? ids['simkl_id'] ?? block['simkl_id']);
+      if (id != item.simklId) continue;
+      if (episode != null) {
+        final ep = asMap(entry['episode']);
+        final number = asInt(ep['number'] ?? ep['episode']);
+        final season = asInt(ep['season']);
+        if (number != episode.number) continue;
+        if (item.endpointType != 'anime' &&
+            season != null &&
+            season != (episode.season ?? 1)) {
+          continue;
+        }
+      }
+      final progress = entry['progress'];
+      if (progress is num && progress > 0 && progress < 95) {
+        return progress.toDouble();
+      }
+    }
+    return null;
   }
 
   /// Descobrir completo: navegação filtrada e paginada

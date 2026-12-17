@@ -247,7 +247,7 @@ final profileStore = ProfileStore();
 final addonStore = AddonStore();
 
 /// Listas de canais do usuário (M3U, sem lista embutida).
-final channelStore = ChannelStore();
+final channelStore = ChannelStore()..addonStore = addonStore;
 
 /// Última fonte por título/episódio (próximo episódio na mesma
 /// fonte/bingeGroup e reusar o link do mesmo episódio).
@@ -415,6 +415,7 @@ Future<void> switchProfile(String id) async {
   await profileStore.setActive(id);
   await appSettings.loadForProfile(id);
   await simklAuth.loadForProfile(id);
+  unawaited(api.loadLocalLibrary());
 }
 
 Future<void> main() async {
@@ -449,6 +450,7 @@ Future<void> main() async {
   await simklAuth.loadForProfile(profileStore.activeId);
   await addonStore.load();
   await channelStore.load();
+  unawaited(api.loadLocalLibrary());
   runApp(const PotePlayApp());
 }
 
@@ -1005,9 +1007,17 @@ Future<void> loginSimkl(BuildContext context) async {
 }
 
 class PosterCard extends StatefulWidget {
-  const PosterCard({super.key, required this.item, this.focusNode});
+  const PosterCard({
+    super.key,
+    required this.item,
+    this.focusNode,
+    this.onOpen,
+  });
   final MediaItem item;
   final FocusNode? focusNode;
+
+  /// Abertura a partir de uma fileira (uso adaptativo).
+  final VoidCallback? onOpen;
   @override
   State<PosterCard> createState() => _PosterCardState();
 }
@@ -1039,9 +1049,17 @@ class _PosterCardState extends State<PosterCard> {
           hoverColor: primary.withValues(alpha: 0.12),
           focusColor: primary.withValues(alpha: 0.22),
           onFocusChange: (f) => setState(() => _focused = f),
-          onTap: () =>
+          onTap: () {
+            widget.onOpen?.call();
+            // Canal/esporte ao vivo de extensão: direto pro
+            // player, sem Detalhe vazio.
+            if (item.isLive && item.simklId == null && item.sourceId != null) {
+              openLiveExtensionItem(context, item);
+            } else {
               Navigator.of(context)
-                  .push(fadeSlideRoute(builder: (_) => DetailPage(item: item))),
+                  .push(fadeSlideRoute(builder: (_) => DetailPage(item: item)));
+            }
+          },
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 150),
             decoration: BoxDecoration(
@@ -1055,45 +1073,93 @@ class _PosterCardState extends State<PosterCard> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Expanded(
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(
-                      appSettings.geoRadius(10),
-                    ),
-                    child: Container(
-                      width: double.infinity,
-                      color: Theme.of(context)
-                          .colorScheme
-                          .surfaceContainerHighest,
-                      child: url == null
-                          ? Center(
-                              child: Text(
-                                shownTitle
-                                    .replaceFirst('Exemplo: ', '')
-                                    .characters
-                                    .first,
-                                style: TextStyle(
-                                  fontSize: 40,
-                                  color: Theme.of(context).colorScheme.primary,
-                                ),
-                              ),
-                            )
-                          : LocalPoster(
-                              url: url,
-                              width: double.infinity,
-                              height: double.infinity,
-                              cacheWidth: 342,
-                              expand: true,
-                            ),
-                    ),
+                // Capa SEMPRE 2:3 com recorte uniforme: título
+                // de 1 ou 2 linhas não muda mais a altura da
+                // capa (carrosséis desalinhados, 17/12/2026).
+                AspectRatio(
+                  aspectRatio: 2 / 3,
+                  child: Stack(
+                    children: [
+                      Positioned.fill(
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(
+                            appSettings.geoRadius(10),
+                          ),
+                          child: Container(
+                            width: double.infinity,
+                            color: Theme.of(context)
+                                .colorScheme
+                                .surfaceContainerHighest,
+                            child: url == null
+                                ? Center(
+                                    child: Text(
+                                      shownTitle
+                                          .replaceFirst('Exemplo: ', '')
+                                          .characters
+                                          .first,
+                                      style: TextStyle(
+                                        fontSize: 40,
+                                        color: Theme.of(context)
+                                            .colorScheme
+                                            .primary,
+                                      ),
+                                    ),
+                                  )
+                                : LocalPoster(
+                                    url: url,
+                                    width: double.infinity,
+                                    height: double.infinity,
+                                    cacheWidth: 342,
+                                    expand: true,
+                                  ),
+                          ),
+                        ),
+                      ),
+                      // Selo redondo: já está na biblioteca
+                      // (local ou Simkl — união).
+                      if (item.simklId != null)
+                        Positioned(
+                          top: 6,
+                          right: 6,
+                          child: ValueListenableBuilder<Set<String>>(
+                            valueListenable: SimklApi.libraryKeysNotifier,
+                            builder: (context, keys, _) =>
+                                keys.contains(SimklApi.libraryKeyOf(item))
+                                ? Container(
+                                    key: const ValueKey('poster-library-badge'),
+                                    width: 26,
+                                    height: 26,
+                                    decoration: BoxDecoration(
+                                      color: primary,
+                                      shape: BoxShape.circle,
+                                      border: Border.all(
+                                        color: Colors.black54,
+                                        width: 1,
+                                      ),
+                                    ),
+                                    child: Icon(
+                                      Icons.bookmark,
+                                      size: 15,
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .onPrimary,
+                                    ),
+                                  )
+                                : const SizedBox.shrink(),
+                          ),
+                        ),
+                    ],
                   ),
                 ),
                 const SizedBox(height: 6),
-                Text(
-                  shownTitle,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.bodyMedium,
+                SizedBox(
+                  height: 40,
+                  child: Text(
+                    shownTitle,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.bodyMedium,
+                  ),
                 ),
                 Text(
                   [
@@ -1315,7 +1381,7 @@ class _HomePageState extends State<HomePage> {
               // Simkl fora do ar não esconde o resto: catálogos
               // de extensão e histórico continuam aparecendo,
               // com aviso e tentar de novo no topo.
-              final extRows = appSettings.homeRows
+              final extRows = effectiveHomeRows()
                   .where((r) => r.startsWith('ext:'))
                   .toList();
               final history = data?.$2 ?? const <MediaItem>[];
@@ -1354,6 +1420,7 @@ class _HomePageState extends State<HomePage> {
                   if (history.isNotEmpty)
                     _Carousel(
                       title: 'Continuar / últimos assistidos',
+                      rowKey: 'simkl:history',
                       items: history,
                     ),
                   for (final row in extRows)
@@ -1410,7 +1477,7 @@ class _HomePageState extends State<HomePage> {
                   ),
                 // Carrosséis na ordem do gerenciador da tela inicial
                 // (Configurações → Tela inicial), por perfil.
-                for (final row in appSettings.homeRows)
+                for (final row in effectiveHomeRows())
                   switch (row) {
                     'simkl:history' when history.isNotEmpty => _Carousel(
                       title: 'Continuar / últimos assistidos',
@@ -1418,18 +1485,22 @@ class _HomePageState extends State<HomePage> {
                     ),
                     'simkl:anime' => _Carousel(
                       title: 'Em alta · Anime',
+                      rowKey: 'simkl:anime',
                       items: trendingAnime,
                     ),
                     'simkl:movies' => _Carousel(
                       title: 'Em alta · Filmes',
+                      rowKey: 'simkl:movies',
                       items: trendingMovies,
                     ),
                     'simkl:tv' => _Carousel(
                       title: 'Em alta · Séries',
+                      rowKey: 'simkl:tv',
                       items: trendingTv,
                     ),
                     'simkl:calendar' => _Carousel(
                       title: 'Calendário · Anime da semana',
+                      rowKey: 'simkl:calendar',
                       items: calendarAnime,
                       onTitleTap: goToCalendar,
                     ),
@@ -1445,6 +1516,92 @@ class _HomePageState extends State<HomePage> {
       ),
     );
   }
+}
+
+/// Fileiras efetivas da Home: as escolhidas pelo usuário +
+/// catálogos de extensão automáticos deduplicados por sinônimo
+/// (conceito já coberto por fileira padrão do Simkl ou por
+/// outra extensão anterior é descartado). Esporte primeiro se
+/// o usuário priorizou.
+List<String> effectiveHomeRows() {
+  final rows = [...appSettings.homeRows];
+  if (appSettings.homeAutoExtensionRows) {
+    final covered = <String>{
+      for (final r in rows)
+        if (simklRowConcepts[r] != null) simklRowConcepts[r]!,
+    };
+    // Conceitos das extensões já escolhidas manualmente também
+    // cobrem (manual vence automático).
+    for (final addon in addonStore.enabled) {
+      for (final catalog in addon.manifest.catalogs) {
+        final key =
+            'ext:${AppSettings.catalogKey(addon.manifest.id, catalog.type, catalog.id)}';
+        if (rows.contains(key)) {
+          final concept = catalogConcept(catalog);
+          if (concept != null) covered.add(concept);
+        }
+      }
+    }
+    for (final addon in addonStore.enabled) {
+      for (final catalog in addon.manifest.catalogs) {
+        if (catalogIsAddonStore(catalog)) continue;
+        final key =
+            'ext:${AppSettings.catalogKey(addon.manifest.id, catalog.type, catalog.id)}';
+        if (rows.contains(key)) continue;
+        final concept = catalogConcept(catalog);
+        if (concept != null && covered.contains(concept)) continue;
+        if (concept != null) covered.add(concept);
+        rows.add(key);
+      }
+    }
+  }
+  // Ordenação adaptativa por uso (perfil): relevância em
+  // degraus sobe a fileira aos poucos; histórico fica onde
+  // está e a ordem manual desempata (sort estável por índice).
+  final indexed = rows.indexed.toList();
+  indexed.sort((a, b) {
+    if (a.$2 == 'simkl:history' || b.$2 == 'simkl:history') {
+      return a.$1.compareTo(b.$1);
+    }
+    final byRelevance = appSettings
+        .homeRowRelevance(b.$2)
+        .compareTo(appSettings.homeRowRelevance(a.$2));
+    return byRelevance != 0 ? byRelevance : a.$1.compareTo(b.$1);
+  });
+  rows
+    ..clear()
+    ..addAll(indexed.map((e) => e.$2));
+  if (appSettings.homeSportsFirst) {
+    bool isSportsRow(String row) {
+      if (!row.startsWith('ext:')) return false;
+      final parts = row.substring(4).split('|');
+      if (parts.length != 3) return false;
+      for (final addon in addonStore.enabled) {
+        if (addon.manifest.id != parts[0]) continue;
+        for (final catalog in addon.manifest.catalogs) {
+          if (catalog.type == parts[1] && catalog.id == parts[2]) {
+            return isSportsCatalog(catalog) || isLiveCatalog(catalog);
+          }
+        }
+      }
+      return false;
+    }
+
+    final sports = rows.where(isSportsRow).toList();
+    if (sports.isNotEmpty) {
+      // Ao vivo primeiro; demais modalidades agrupadas por
+      // modalidade (futebol junto, basquete junto...).
+      String modalityOf(String row) {
+        final parts = row.substring(4).split('|');
+        return sportsModality(parts.join(' ')) ?? 'Esportes';
+      }
+
+      sports.sort((a, b) => modalityOf(a).compareTo(modalityOf(b)));
+      rows.removeWhere(isSportsRow);
+      rows.insertAll(0, sports);
+    }
+  }
+  return rows;
 }
 
 class _HomeMessage extends StatelessWidget {
@@ -1683,10 +1840,16 @@ class CarouselEndStop extends StatelessWidget {
 }
 
 class _Carousel extends StatefulWidget {
-  const _Carousel({required this.title, required this.items, this.onTitleTap});
+  const _Carousel({
+    required this.title,
+    required this.items,
+    this.onTitleTap,
+    this.rowKey,
+  });
   final String title;
   final List<MediaItem> items;
   final VoidCallback? onTitleTap;
+  final String? rowKey;
   @override
   State<_Carousel> createState() => _CarouselState();
 }
@@ -1746,7 +1909,7 @@ class _CarouselState extends State<_Carousel> {
           child: Stack(
             children: [
               SizedBox(
-                height: cardW / 0.62,
+                height: cardW * 1.5 + 72,
                 child: ListView.builder(
                   controller: _controller,
                   scrollDirection: Axis.horizontal,
@@ -1759,7 +1922,14 @@ class _CarouselState extends State<_Carousel> {
                       width: cardW,
                       child: Padding(
                         padding: const EdgeInsets.only(right: 12),
-                        child: PosterCard(item: widget.items[i]),
+                        child: PosterCard(
+                          item: widget.items[i],
+                          onOpen: widget.rowKey == null
+                              ? null
+                              : () => appSettings.recordHomeRowUse(
+                                  widget.rowKey!,
+                                ),
+                        ),
                       ),
                     ),
                   ),
@@ -4254,7 +4424,8 @@ class _LibraryPageState extends State<LibraryPage> {
     super.initState();
     simklAuth.addListener(_onAuth);
     shellTabNotifier.addListener(_onTab);
-    if (_wasLoggedIn) _load();
+    _load();
+    unawaited(api.loadLocalLibrary());
   }
 
   @override
@@ -4265,10 +4436,7 @@ class _LibraryPageState extends State<LibraryPage> {
   }
 
   void _onTab() {
-    if (mounted &&
-        shellTabNotifier.value == 2 &&
-        simklAuth.isLoggedIn &&
-        _lastItems != null) {
+    if (mounted && shellTabNotifier.value == 2 && _lastItems != null) {
       _load();
     }
   }
@@ -4279,8 +4447,9 @@ class _LibraryPageState extends State<LibraryPage> {
     if (logged != _wasLoggedIn) {
       _wasLoggedIn = logged;
       setState(() {
-        _future = logged ? _libraryFuture() : null;
+        _future = _libraryFuture();
       });
+      if (logged) unawaited(api.pairLocalWithSimkl());
     }
   }
 
@@ -4291,8 +4460,11 @@ class _LibraryPageState extends State<LibraryPage> {
     return items;
   }
 
-  void _load({bool force = false}) =>
-      setState(() => _future = _libraryFuture(force: force));
+  void _load({bool force = false}) {
+    setState(() {
+      _future = _libraryFuture(force: force);
+    });
+  }
 
   Widget _chips(
     List<(String, String)> options,
@@ -4313,7 +4485,7 @@ class _LibraryPageState extends State<LibraryPage> {
                 visualDensity: VisualDensity.compact,
                 onSelected: (_) {
                   onPick(o.$1);
-                  if (simklAuth.isLoggedIn) _load();
+                  _load();
                 },
               ),
             ),
@@ -5446,6 +5618,7 @@ class _SettingsPageState extends State<SettingsPage> {
   Widget _simklSyncStatus(BuildContext context) {
     // Carrega a fila persistida (o notifier atualiza a tela).
     api.pendingChanges();
+    unawaited(api.loadLocalLibrary());
     return ValueListenableBuilder<List<PendingSyncChange>>(
       valueListenable: SimklApi.pendingNotifier,
       builder: (context, pending, _) {
@@ -5461,6 +5634,27 @@ class _SettingsPageState extends State<SettingsPage> {
                           'neste aparelho, aguardando subir pro Simkl. '
                           'Elas já valem aqui e sobem sozinhas quando '
                           'o Simkl voltar.',
+              ),
+              FutureBuilder<(int, int)>(
+                future: api.localLibraryStats(),
+                builder: (context, snap) {
+                  final stats = snap.data;
+                  if (stats == null || stats.$1 == 0) {
+                    return const SizedBox.shrink();
+                  }
+                  return Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Text(
+                      stats.$2 == 0
+                          ? 'Biblioteca local: ${stats.$1} título(s), '
+                                'todos pareados com o Simkl (backup).'
+                          : 'Biblioteca local: ${stats.$1} título(s), '
+                                '${stats.$2} ainda não pareado(s) com '
+                                'o Simkl.',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  );
+                },
               ),
               for (final change in pending.take(5))
                 Padding(
@@ -5502,7 +5696,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   }
                 },
                 icon: const Icon(Icons.sync),
-                label: const Text('Forçar sincronização'),
+                label: const Text('Sincronizar agora'),
               ),
             ],
           ),
@@ -6413,14 +6607,60 @@ class _SettingsPageState extends State<SettingsPage> {
     return row;
   }
 
+  /// (chave ext, rótulo, fileira padrão equivalente) dos
+  /// catálogos deduplicados por sinônimo.
+  List<(String, String, String)> _duplicateExtensionRows() {
+    final out = <(String, String, String)>[];
+    for (final addon in addonStore.enabled) {
+      for (final catalog in addon.manifest.catalogs) {
+        if (catalogIsAddonStore(catalog)) continue;
+        final concept = catalogConcept(catalog);
+        if (concept == null) continue;
+        final simklRow = simklRowConcepts.entries
+            .where((e) => e.value == concept)
+            .map((e) => e.key)
+            .firstOrNull;
+        if (simklRow == null || !appSettings.homeRows.contains(simklRow)) {
+          continue;
+        }
+        out.add((
+          'ext:${AppSettings.catalogKey(addon.manifest.id, catalog.type, catalog.id)}',
+          '${addon.manifest.name} · ${catalog.name ?? catalog.id}',
+          simklRow,
+        ));
+      }
+    }
+    return out;
+  }
+
   Widget _homeContent(BuildContext context) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const Text(
           'Carrosséis da tela inicial deste perfil, na ordem em '
-          'que aparecem. Os do Simkl já vêm; catálogo de extensão '
-          'só entra se você adicionar.',
+          'que aparecem. Os do Simkl já vêm; catálogos de '
+          'extensão entram sozinhos sem repetir o que o Simkl já '
+          'mostra (em alta, novas séries e afins).',
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Catálogos de extensão automáticos'),
+          subtitle: const Text(
+            'Entram sozinhos, deduplicados por sinônimo — '
+            'prioridade às fileiras padrão do app.',
+          ),
+          value: appSettings.homeAutoExtensionRows,
+          onChanged: appSettings.setHomeAutoExtensionRows,
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Esporte/ao vivo primeiro'),
+          subtitle: const Text(
+            'Fileira de esporte das extensões no topo da tela inicial.',
+          ),
+          value: appSettings.homeSportsFirst,
+          onChanged: appSettings.setHomeSportsFirst,
         ),
         const SizedBox(height: 12),
         for (var i = 0; i < appSettings.homeRows.length; i++)
@@ -6450,6 +6690,33 @@ class _SettingsPageState extends State<SettingsPage> {
                   tooltip: 'Remover da tela inicial',
                   onPressed: () =>
                       appSettings.removeHomeRow(appSettings.homeRows[i]),
+                ),
+              ],
+            ),
+          ),
+        // Duplicadas por sinônimo: desativadas por padrão, mas
+        // ativáveis (junto) ou trocáveis pela padrão do Simkl.
+        for (final dup in _duplicateExtensionRows())
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.copy_all_outlined),
+            title: Text(dup.$2),
+            subtitle: const Text(
+              'Parece repetir uma fileira padrão — desativada.',
+            ),
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IconButton(
+                  icon: const Icon(Icons.swap_horiz, size: 18),
+                  tooltip: 'Trocar pela fileira padrão',
+                  onPressed: () => appSettings.swapHomeRow(dup.$3, dup.$1),
+                ),
+                Switch(
+                  value: appSettings.homeRows.contains(dup.$1),
+                  onChanged: (v) => v
+                      ? appSettings.addHomeRow(dup.$1)
+                      : appSettings.removeHomeRow(dup.$1),
                 ),
               ],
             ),
@@ -7186,7 +7453,7 @@ class _DetailPageState extends State<DetailPage> {
       }
       if (mounted) setState(() => _loadingEps = false);
     }
-    if (_loggedIn && _item.simklId != null) {
+    if (_item.simklId != null) {
       try {
         final state = await a.watchState(_item);
         if (mounted) {
@@ -7233,10 +7500,7 @@ class _DetailPageState extends State<DetailPage> {
   }
 
   Future<void> _toggleEpisode(EpisodeItem ep) async {
-    if (!_loggedIn) {
-      _snack('Entre com sua conta do Simkl para marcar episódios.');
-      return;
-    }
+    // Sem login marca na biblioteca local; pareia ao conectar.
     final target = !_watched.contains(ep.key);
     setState(() => _busyEps.add(ep.key));
     try {
@@ -7326,11 +7590,7 @@ class _DetailPageState extends State<DetailPage> {
       case 'toggle':
         await _toggleEpisode(ep);
       case 'previous':
-        if (!_loggedIn) {
-          _snack('Entre com sua conta do Simkl para marcar episódios.');
-        } else {
-          await _markUpTo(ep);
-        }
+        await _markUpTo(ep);
     }
   }
 
@@ -7360,10 +7620,7 @@ class _DetailPageState extends State<DetailPage> {
   }
 
   Future<void> _setStatus(String status, String label) async {
-    if (!_loggedIn) {
-      _snack('Entre com sua conta do Simkl para usar suas listas.');
-      return;
-    }
+    // Sem login vai pra biblioteca local; pareia ao conectar.
     setState(() => _busyList = true);
     try {
       if (!_isSeries && status == 'completed') {
@@ -7372,7 +7629,11 @@ class _DetailPageState extends State<DetailPage> {
         await api.setListStatus(_item, status);
       }
       if (mounted) setState(() => _listStatus = status);
-      _snack('Marcado como $label no Simkl.');
+      _snack(
+        _loggedIn
+            ? 'Marcado como $label.'
+            : 'Marcado como $label na biblioteca local.',
+      );
     } catch (e) {
       _snack(e.toString());
     } finally {
@@ -7389,10 +7650,7 @@ class _DetailPageState extends State<DetailPage> {
   /// Caixa editável "quantos episódios já assisti": marca os
   /// primeiros N e desmarca o resto, sincronizando no Simkl.
   Future<bool> _applyWatchedCount(int target) async {
-    if (!_loggedIn) {
-      _snack('Entre com sua conta do Simkl para registrar progresso.');
-      return false;
-    }
+    // Sem login registra na biblioteca local.
     final regular = _regularEpisodes;
     if (regular.isEmpty) return false;
     final n = target.clamp(0, regular.length);
@@ -7543,7 +7801,9 @@ class _DetailPageState extends State<DetailPage> {
       if (source == null) {
         _snack(
           'Não consegui pegar o stream deste trailer agora — '
-          'o YouTube pode ter barrado; tenta de novo daqui a pouco.',
+          'o YouTube barrou a resolução'
+          '${lastTrailerError == null ? '' : ' (${lastTrailerError!.split('\n').first})'}'
+          '. Tenta de novo daqui a pouco.',
         );
         return;
       }
@@ -8260,10 +8520,7 @@ class _DetailPageState extends State<DetailPage> {
   ];
 
   Future<void> _removeFromLibrary() async {
-    if (!_loggedIn) {
-      _snack('Entre com sua conta do Simkl para usar suas listas.');
-      return;
-    }
+    // Sem login remove da biblioteca local.
     final confirm = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -12247,7 +12504,7 @@ Future<EpisodeItem?> _openPlayerInner(
     );
     if (choice == 'progresso') {
       await PlaybackProgress.save(item, episode, estimated, Duration.zero);
-    } else if (choice == 'assistido' && simklAuth.isLoggedIn) {
+    } else if (choice == 'assistido') {
       try {
         if (episode != null) {
           await api.setEpisodeWatched(item, episode, true);
@@ -12313,8 +12570,14 @@ Future<EpisodeItem?> _openPlayerInner(
         onChosen: onChosen,
         onClose: onClose,
       ),
+      onPlaybackPosition: (position, duration) async {
+        if (!appSettings.resumePlayback) return;
+        await api.savePlaybackPosition(item, episode, position, duration);
+      },
+      simklResumePercent: item.isLive || !appSettings.resumePlayback
+          ? null
+          : api.playbackPercent(item, episode),
       onWatched: () async {
-        if (!simklAuth.isLoggedIn) return;
         try {
           if (episode != null) {
             await api.setEpisodeWatched(item, episode, true);
@@ -12333,6 +12596,38 @@ Future<EpisodeItem?> _openPlayerInner(
   } else {
     return navigator.push(route);
   }
+}
+
+/// Item ao vivo de extensão (canal/esporte): toca DIRETO, sem
+/// página de Detalhe vazia de filme/série (Leandro, 17/12/2026).
+/// Busca as fontes nas extensões ligadas pelo tipo/id do item e
+/// abre a primeira HTTP; sem fonte, avisa sem fingir.
+Future<void> openLiveExtensionItem(BuildContext context, MediaItem item) async {
+  final type = item.sourceType ?? 'tv';
+  final id = item.sourceId ?? '';
+  StreamSource? chosen;
+  for (final addon in addonStore.enabled) {
+    try {
+      final sources = await addonStore.client.streams(addon, type, id);
+      for (final s in sources) {
+        if (s.url != null && s.url!.isNotEmpty) {
+          chosen = s;
+          break;
+        }
+      }
+    } catch (_) {}
+    if (chosen != null) break;
+  }
+  if (!context.mounted) return;
+  if (chosen == null) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('A extensão não entregou fonte pra este canal agora.'),
+      ),
+    );
+    return;
+  }
+  await openPlayer(context, item, chosen, null);
 }
 
 /// Todos os dados que a extensão entregou sobre a fonte (botão de
@@ -12867,17 +13162,30 @@ class _ExtensionCatalogRowState extends State<_ExtensionCatalogRow> {
         final row = snap.data;
         if (row == null) return const SizedBox.shrink();
         return row.sports
-            ? _SportsCarousel(title: row.title, items: row.items)
-            : _Carousel(title: row.title, items: row.items);
+            ? _SportsCarousel(
+                title: row.title,
+                items: row.items,
+                rowKey: 'ext:${widget.rowKey}',
+              )
+            : _Carousel(
+                title: row.title,
+                items: row.items,
+                rowKey: 'ext:${widget.rowKey}',
+              );
       },
     );
   }
 }
 
 class _SportsCarousel extends StatelessWidget {
-  const _SportsCarousel({required this.title, required this.items});
+  const _SportsCarousel({
+    required this.title,
+    required this.items,
+    this.rowKey,
+  });
   final String title;
   final List<MediaItem> items;
+  final String? rowKey;
 
   @override
   Widget build(BuildContext context) {
@@ -12901,7 +13209,7 @@ class _SportsCarousel extends StatelessWidget {
             itemBuilder: (context, i) => CarouselEndStop(
               isFirst: i == 0,
               isLast: i == items.length - 1,
-              child: _SportsCard(item: items[i]),
+              child: _SportsCard(item: items[i], rowKey: rowKey),
             ),
           ),
         ),
@@ -12914,8 +13222,9 @@ class _SportsCarousel extends StatelessWidget {
 /// dos times (quando a extensão entrega), escudos nas pontas,
 /// placar no centro e selo AO VIVO. Sem dados, capa e título só.
 class _SportsCard extends StatelessWidget {
-  const _SportsCard({required this.item});
+  const _SportsCard({required this.item, this.rowKey});
   final MediaItem item;
+  final String? rowKey;
 
   @override
   Widget build(BuildContext context) {
@@ -12924,9 +13233,10 @@ class _SportsCard extends StatelessWidget {
       width: 260,
       child: InkWell(
         borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
-        onTap: () =>
-            Navigator.of(context)
-                .push(fadeSlideRoute(builder: (_) => DetailPage(item: item))),
+        onTap: () {
+          if (rowKey != null) appSettings.recordHomeRowUse(rowKey!);
+          openLiveExtensionItem(context, item);
+        },
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [

@@ -17,7 +17,7 @@ BIN="$WORK/squashfs-root/usr/bin"
 FAIL=0
 for target in "$BIN/poteplay" "$BIN/lib/libmpv.so.2" "$BIN/lib/libavcodec.so.60"; do
   [ -e "$target" ] || continue
-  MISSING="$(LD_LIBRARY_PATH="$BIN/lib" ldd "$target" 2>/dev/null | grep 'not found' || true)"
+  MISSING="$(LD_LIBRARY_PATH="$BIN/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ldd "$target" 2>/dev/null | grep 'not found' || true)"
   if [ -n "$MISSING" ]; then
     echo "SMOKE FALHOU: libs faltando em $(basename "$target"):"
     echo "$MISSING"

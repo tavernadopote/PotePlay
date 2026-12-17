@@ -33,6 +33,10 @@ class Channel {
     this.catchupSource,
     this.catchupDays,
     this.catchupType,
+    this.addonId,
+    this.sourceType,
+    this.sourceId,
+    this.isSports = false,
   });
   final String name;
   final String url;
@@ -65,6 +69,18 @@ class Channel {
   final int? catchupDays;
   final String? catchupType;
 
+  /// Canal de extensão (catálogo live/TV Stremio): a URL só
+  /// existe na hora de abrir, resolvida via stream/{type}/{id}
+  /// da extensão. Null = canal de lista própria.
+  final String? addonId;
+  final String? sourceType;
+  final String? sourceId;
+  bool get isExtension => addonId != null;
+
+  /// Veio de catálogo de esportes da extensão: cai na
+  /// categoria Esportes mesmo sem palavra-chave no nome.
+  final bool isSports;
+
   Channel withUrl(String newUrl) => Channel(
     name: name,
     url: newUrl,
@@ -79,6 +95,10 @@ class Channel {
     catchupSource: catchupSource,
     catchupDays: catchupDays,
     catchupType: catchupType,
+    addonId: addonId,
+    sourceType: sourceType,
+    sourceId: sourceId,
+    isSports: isSports,
   );
 
   Channel withPlaylistId(String id) => Channel(
@@ -95,6 +115,10 @@ class Channel {
     catchupSource: catchupSource,
     catchupDays: catchupDays,
     catchupType: catchupType,
+    addonId: addonId,
+    sourceType: sourceType,
+    sourceId: sourceId,
+    isSports: isSports,
   );
 
   /// Identidade estável do canal: a URL NÃO serve — listas
@@ -106,7 +130,9 @@ class Channel {
     final pathId = RegExp(r'/channel/([^/]+)/').firstMatch(url)?.group(1);
     // Uma identidade só, por prioridade: compor tudo quebra o
     // casamento quando a lista muda grupo/nome entre gerações.
-    final id = (streamId != null && streamId!.isNotEmpty)
+    final id = isExtension
+        ? 'ext:$addonId|$sourceType|$sourceId'
+        : (streamId != null && streamId!.isNotEmpty)
         ? 'stream:$streamId'
         : (cmd != null && cmd!.isNotEmpty)
         ? 'cmd:$cmd'
@@ -158,6 +184,7 @@ class Channel {
 /// da lista, reconhecidos pelo grupo ou pelo nome — a lista do
 /// usuário nem sempre tem uma pasta "Esportes" arrumada.
 bool channelLooksSports(Channel c) {
+  if (c.isSports) return true;
   String norm(String v) {
     const accents = {
       'á': 'a',
@@ -367,6 +394,41 @@ bool channelTokenExpired(String url, {DateTime? now}) {
   return expiry.isBefore(
     (now ?? DateTime.now()).add(const Duration(minutes: 2)),
   );
+}
+
+/// ID do canal numa URL de stitcher da Pluto TV
+/// (`.../stitch/hls/channel/<id>/master.m3u8?...`), ou null se
+/// não for Pluto. Listas geradas (GitHub e afins) embutem UMA
+/// sessão compartilhada pra todos os canais, gerada com IP de
+/// outra cidade (o JWT carrega `clientIP`): tocar de outro IP/
+/// aparelho invalida a sessão no meio (401 na recarga da
+/// playlist, tela preta com spinner) — foi o canal do Leandro
+/// que nunca abria, enquanto o EPG (arquivo estático) vinha.
+String? plutoChannelId(String url) {
+  final uri = Uri.tryParse(url);
+  if (uri == null || !uri.host.endsWith('pluto.tv')) return null;
+  final seg = uri.pathSegments;
+  final i = seg.indexOf('channel');
+  if (i < 0 || i + 1 >= seg.length || seg[i + 1].isEmpty) return null;
+  if (!uri.path.endsWith('master.m3u8')) return null;
+  return seg[i + 1];
+}
+
+/// URL de reprodução Pluto com a sessão DO PRÓPRIO aparelho
+/// (stitcherParams + token vindos do boot.pluto.tv, como o
+/// player web oficial faz): IP/região reais do usuário, sessão
+/// só dele. Nada de lista embutida — só reescreve a URL do
+/// canal que o usuário já adicionou.
+String buildPlutoStreamUrl(
+  String channelId,
+  String stitcherParams,
+  String sessionToken,
+) {
+  return 'https://ipv4.pluto.tv/api/tn/video/playout/v2/stitch/hls/'
+      'channel/$channelId/master.m3u8?$stitcherParams&jwt=$sessionToken'
+      '&quality=720p&deviceMake=chrome&deviceType=web&deviceModel=web'
+      '&deviceVersion=133.0.0&architecture=x86_64&buildVersion=1.0.0'
+      '&includeExtendedEvents=true&masterJWTPassthrough=true';
 }
 
 int _firstCommaOutsideQuotes(String line) {
@@ -1007,7 +1069,68 @@ class ChannelStore extends ChangeNotifier {
   String epgUrl = '';
   Epg? epg;
 
-  List<Channel> get allChannels => [for (final p in playlists) ...p.channels];
+  /// Extensões instaladas (ligado pelo main): canais de
+  /// catálogo live/TV mesclam com as listas próprias.
+  AddonStore? addonStore;
+  List<Channel> extensionChannels = const [];
+  DateTime? _extensionChannelsAt;
+  Future<void>? _extensionChannelsLoad;
+
+  /// Todos os canais: listas próprias + extensões, sem duplicar
+  /// (mesma chave estável fica a primeira).
+  List<Channel> get allChannels {
+    final seen = <String>{};
+    return [
+      for (final ch in [
+        for (final p in playlists) ...p.channels,
+        ...extensionChannels,
+      ])
+        if (seen.add(ch.key)) ch,
+    ];
+  }
+
+  /// Busca os canais das extensões (cache 15 min; erro mantém
+  /// os que já tinha). Chamado ao abrir a área de Canais.
+  Future<void> loadExtensionChannels({bool force = false}) {
+    final store = addonStore;
+    if (store == null) return Future.value();
+    if (!force &&
+        _extensionChannelsAt != null &&
+        DateTime.now().difference(_extensionChannelsAt!) <
+            const Duration(minutes: 15)) {
+      return Future.value();
+    }
+    return _extensionChannelsLoad ??= () async {
+      try {
+        final items = await store.liveCatalogItems();
+        extensionChannels = [
+          for (final e in items)
+            Channel(
+              name: e.item.title,
+              url: '',
+              logo: e.item.externalPosterUrl,
+              group: isSportsCatalog(e.catalog)
+                  ? (sportsModality(
+                          '${e.catalog.id} ${e.catalog.name ?? ''} ${e.item.title}',
+                        ) ??
+                        e.catalog.name ??
+                        'Esportes')
+                  : (e.catalog.name ?? e.addon.manifest.name),
+              playlistId: 'ext:${e.addon.manifest.id}',
+              addonId: e.addon.manifest.id,
+              sourceType: e.item.sourceType ?? e.catalog.type,
+              sourceId: e.item.sourceId,
+              isSports: isSportsCatalog(e.catalog),
+            ),
+        ];
+        _extensionChannelsAt = DateTime.now();
+        notifyListeners();
+      } catch (_) {
+      } finally {
+        _extensionChannelsLoad = null;
+      }
+    }();
+  }
 
   // ----- Canais recentes -----
   /// Teto de recentes guardados (chave estável, mais novo
@@ -1699,7 +1822,109 @@ class ChannelStore extends ChangeNotifier {
   /// ~24 h — sem isso é 401 mesmo com a lista atualizada na
   /// abertura). Rebusca falhou: devolve a salva e o player
   /// mostra o erro de verdade.
+  // Sessão Pluto do próprio aparelho (cache em memória):
+  // token + stitcherParams do boot.pluto.tv, validade curta.
+  String? _plutoToken;
+  String? _plutoStitcher;
+  DateTime? _plutoSessionAt;
+  String? _plutoClientId;
+
+  Future<({String token, String stitcher})?> _plutoSession({
+    bool force = false,
+  }) async {
+    final at = _plutoSessionAt;
+    if (!force &&
+        _plutoToken != null &&
+        _plutoStitcher != null &&
+        at != null &&
+        DateTime.now().difference(at) < const Duration(hours: 3)) {
+      return (token: _plutoToken!, stitcher: _plutoStitcher!);
+    }
+    // clientID novo a cada sessão forçada: sessão invalidada
+    // não volta com o mesmo aparelho fingindo ser o mesmo.
+    if (force || _plutoClientId == null) {
+      final now = DateTime.now().microsecondsSinceEpoch;
+      _plutoClientId =
+          '${now.toRadixString(16).padLeft(8, '0')}-'
+          '${(now >> 16).toRadixString(16).padLeft(4, '0')}-'
+          '11f1-8000-6045bd35f6ec';
+    }
+    try {
+      final uri = Uri.https('boot.pluto.tv', '/v4/start', {
+        'appName': 'web',
+        'appVersion': '8.1.0',
+        'deviceVersion': '133.0.0',
+        'deviceModel': 'web',
+        'deviceMake': 'chrome',
+        'deviceType': 'web',
+        'clientID': _plutoClientId!,
+        'clientModelNumber': '1.0.0',
+        'serverSideAds': 'false',
+        'architecture': 'x86_64',
+        'buildVersion': '1.0.0',
+        'drmCapabilities': 'widevine:L3',
+      });
+      final res = await _client
+          .get(
+            uri,
+            headers: const {
+              'User-Agent':
+                  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
+                  'AppleWebKit/537.36 (KHTML, like Gecko) '
+                  'Chrome/133.0.0.0 Safari/537.36',
+              'Origin': 'https://pluto.tv',
+              'Referer': 'https://pluto.tv/',
+            },
+          )
+          .timeout(const Duration(seconds: 15));
+      if (res.statusCode != 200) return null;
+      final j = jsonDecode(res.body) as Map;
+      final token = '${j['sessionToken'] ?? ''}';
+      final stitcher = '${j['stitcherParams'] ?? ''}';
+      if (token.isEmpty || stitcher.isEmpty) return null;
+      _plutoToken = token;
+      _plutoStitcher = stitcher;
+      _plutoSessionAt = DateTime.now();
+      return (token: token, stitcher: stitcher);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// URL Pluto com sessão própria; null se não for Pluto ou a
+  /// sessão não veio (quem chama cai pra URL da lista).
+  Future<String?> plutoOwnSessionUrl(String url, {bool force = false}) async {
+    final id = plutoChannelId(url);
+    if (id == null) return null;
+    final s = await _plutoSession(force: force);
+    if (s == null) return null;
+    return buildPlutoStreamUrl(id, s.stitcher, s.token);
+  }
+
   Future<String> resolveUrl(Channel channel) async {
+    // Canal de extensão: stream/{type}/{id} na hora de abrir,
+    // primeira fonte HTTP tocável.
+    if (channel.isExtension && addonStore != null) {
+      final addon = addonStore!.enabled
+          .where((a) => a.manifest.id == channel.addonId)
+          .firstOrNull;
+      if (addon != null) {
+        final sources = await addonStore!.client.streams(
+          addon,
+          channel.sourceType ?? 'tv',
+          channel.sourceId ?? '',
+        );
+        for (final s in sources) {
+          if (s.url != null && s.url!.isNotEmpty) return s.url!;
+        }
+      }
+      return channel.url;
+    }
+    // Pluto: sessão do próprio aparelho vence a compartilhada
+    // da lista (IP de outra cidade no JWT = sessão invalidada
+    // no meio, tela preta). Sem sessão, segue o caminho normal.
+    final own = await plutoOwnSessionUrl(channel.url);
+    if (own != null) return own;
     final p = _playlistOf(channel);
     if (p != null &&
         p.kind == 'm3u' &&
@@ -1948,6 +2173,12 @@ class _ChannelsPageState extends State<ChannelsPage> {
   final _searchController = TextEditingController();
 
   @override
+  void initState() {
+    super.initState();
+    widget.store.loadExtensionChannels();
+  }
+
+  @override
   void dispose() {
     _searchController.dispose();
     super.dispose();
@@ -2003,11 +2234,13 @@ class _ChannelsPageState extends State<ChannelsPage> {
         listenable: Listenable.merge([widget.store, widget.settings]),
         builder: (context, _) {
           final store = widget.store;
-          if (store.playlists.isEmpty) {
+          if (store.playlists.isEmpty && store.extensionChannels.isEmpty) {
             return _empty(
               'Nenhuma lista ainda.\n'
               'O PotePlay não traz lista embutida: adicione a sua '
-              'M3U/M3U8, Xtream Codes ou Stalker/MAG. '
+              'M3U/M3U8, Xtream Codes ou Stalker/MAG — ou instale '
+              'uma extensão com catálogo de canais ao vivo, que '
+              'eles aparecem aqui mesclados. '
               'Credenciais ficam só neste aparelho.',
               FilledButton.icon(
                 onPressed: _addPlaylist,
@@ -2845,7 +3078,8 @@ class _ChannelsPageState extends State<ChannelsPage> {
             title: title,
             playerBuilder:
                 widget.embeddedPlayerBuilder ??
-                (context, ch) => _livePlayer(ch, embedded: true),
+                (context, ch) =>
+                    _livePlayer(ch, embedded: true, store: widget.store),
             onEditNumber: (ch) => _editNumber(
               ch,
               widget.store.allChannels.indexWhere((c) => c.key == ch.key),
@@ -3200,7 +3434,11 @@ class _ChannelsPageState extends State<ChannelsPage> {
 /// Abre um canal no player do PotePlay. Um player por vez
 /// (PlayerGate): toque repetido não empilha players.
 /// Player ao vivo (interno) de um canal, cheio ou embutido.
-Widget _livePlayer(Channel channel, {bool embedded = false}) {
+Widget _livePlayer(
+  Channel channel, {
+  bool embedded = false,
+  ChannelStore? store,
+}) {
   return PlayerPage(
     item: MediaItem(
       title: channel.name,
@@ -3218,6 +3456,11 @@ Widget _livePlayer(Channel channel, {bool embedded = false}) {
       httpHeaders: playbackHeaders(channel.httpHeaders, isLive: true),
     ),
     embedded: embedded,
+    // Reconexão live pede sessão Pluto nova (a invalidada
+    // não volta na mesma URL).
+    liveUrlRefresher: store == null
+        ? null
+        : () => store.plutoOwnSessionUrl(channel.url, force: true),
   );
 }
 
@@ -3552,7 +3795,7 @@ Future<void> openChannelPlayer(
     return;
   }
   try {
-    await _openChannelPlayerInner(context, channel);
+    await _openChannelPlayerInner(context, channel, store: store);
   } finally {
     session?.release();
     PlayerGate.leave();
@@ -3561,8 +3804,9 @@ Future<void> openChannelPlayer(
 
 Future<void> _openChannelPlayerInner(
   BuildContext context,
-  Channel channel,
-) async {
+  Channel channel, {
+  ChannelStore? store,
+}) async {
   final source = StreamSource(
     addonId: 'canais',
     addonName: channel.group ?? 'Canais',
@@ -3584,8 +3828,9 @@ Future<void> _openChannelPlayerInner(
     return;
   }
   if (!context.mounted) return;
-  await Navigator.of(context)
-      .push(MaterialPageRoute<void>(builder: (_) => _livePlayer(channel)));
+  await Navigator.of(context).push(
+    MaterialPageRoute<void>(builder: (_) => _livePlayer(channel, store: store)),
+  );
 }
 
 /// TV aberta como ponte: o Android não deixa app de terceiro usar o
