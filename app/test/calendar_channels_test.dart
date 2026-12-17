@@ -149,7 +149,9 @@ void main() {
     expect(tester.getCenter(find.text('Semana')), semanaBefore);
   });
 
-  testWidgets('canais: categorias | canais | grade, sem tocar', (tester) async {
+  testWidgets('canais: categorias | linha canal+EPG, Esportes agrega', (
+    tester,
+  ) async {
     tester.view.physicalSize = const Size(1280, 720);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -169,6 +171,11 @@ void main() {
             name: 'Canal Filme',
             url: 'https://exemplo/filme.m3u8',
             group: 'Filmes',
+          ),
+          Channel(
+            name: 'Premiere 1',
+            url: 'https://exemplo/futebol.m3u8',
+            group: 'Futebol',
           ),
         ],
       ),
@@ -199,21 +206,30 @@ void main() {
     await tester.pump();
     expect(find.text('Categorias'), findsOneWidget);
     expect(find.text('Anime & Geek'), findsWidgets);
-    expect(find.text('Grade de horários'), findsOneWidget);
-    // Proporção TV/PC: categorias 1/4, canais 1/4, EPG 1/2 —
-    // divisórias a 320 e 640 numa tela de 1280.
+    // Sem coluna separada de grade: EPG é continuação da linha.
+    expect(find.text('Grade de horários'), findsNothing);
+    expect(find.text('Assistir'), findsNothing);
+    // Categorias 1/4 (divisória a 320 em 1280); botão do canal
+    // outro 1/4 e o EPG dele no restante da mesma linha.
     final dividers = find.byType(VerticalDivider);
-    expect(dividers, findsNWidgets(2));
-    expect(tester.getTopLeft(dividers.at(0)).dx, closeTo(320, 2));
-    expect(tester.getTopLeft(dividers.at(1)).dx, closeTo(640, 2));
-    expect(find.text('Programa Agora'), findsWidgets);
+    expect(dividers, findsOneWidget);
+    expect(tester.getTopLeft(dividers.first).dx, closeTo(320, 2));
+    final channelRect = tester.getRect(find.text('Canal Anime'));
+    final epgRect = tester.getRect(find.text('Programa Agora'));
+    expect(epgRect.left, greaterThan(640));
+    expect((epgRect.center.dy - channelRect.center.dy).abs(), lessThan(40));
     expect(find.text('Programa Depois'), findsOneWidget);
-    // Toque no canal só seleciona: nada toca na lista.
-    await tester.tap(find.text('Canal Filme'));
+    // Esportes: agregador automático além de Todos/Favoritos.
+    expect(find.text('Esportes'), findsOneWidget);
+    await tester.tap(find.text('Esportes'));
     await tester.pump();
-    expect(opened, isNull);
-    // Assistir abre.
-    await tester.tap(find.text('Assistir'));
+    expect(find.text('Premiere 1'), findsOneWidget);
+    expect(find.text('Canal Anime'), findsNothing);
+    await tester.tap(find.text('Todos'));
+    await tester.pump();
+    expect(find.text('Canal Anime'), findsOneWidget);
+    // Botão do canal abre o player.
+    await tester.tap(find.text('Canal Filme'));
     await tester.pump();
     expect(opened?.name, 'Canal Filme');
   });

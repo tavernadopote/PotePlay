@@ -118,6 +118,8 @@ class MediaItem {
     this.rank,
     this.droprate,
     this.enTitle,
+    this.localizedTitle,
+    this.localizedTitleLanguage,
     this.altTitles = const [],
     this.trailers = const [],
     this.firstAired,
@@ -198,6 +200,15 @@ class MediaItem {
   final int? rank;
   final String? droprate;
   final String? enTitle;
+
+  /// Título de exibição no idioma configurado (ex.: pt-BR),
+  /// vindo do TMDB. Separado de [title] (nome do Simkl/original)
+  /// e dos alternativos: buscar por "Nine to Six" acha a obra,
+  /// mas o card mostra "Das Nove às Seis" se o idioma é pt.
+  /// [localizedTitleLanguage] guarda em que idioma ele está —
+  /// trocou a configuração, o título velho não é exibido.
+  final String? localizedTitle;
+  final String? localizedTitleLanguage;
   final List<AltTitle> altTitles;
   final List<TrailerInfo> trailers;
   final DateTime? firstAired;
@@ -445,10 +456,117 @@ class MediaItem {
     rank: rank,
     droprate: droprate,
     enTitle: enTitle,
+    localizedTitle: localizedTitle,
+    localizedTitleLanguage: localizedTitleLanguage,
+    altTitles: altTitles,
     relationType: relationType ?? this.relationType,
     usersPercent: usersPercent ?? this.usersPercent,
     usersCount: usersCount ?? this.usersCount,
   );
+
+  static List<AltTitle> _unionAltTitles(MediaItem a, MediaItem b) {
+    final seen = <String>{};
+    final out = <AltTitle>[];
+    void add(String? name, [String? type]) {
+      final n = name?.trim() ?? '';
+      if (n.isEmpty || n == 'Sem título') return;
+      if (seen.add(n.toLowerCase())) out.add(AltTitle(name: n, type: type));
+    }
+
+    for (final t in a.altTitles) {
+      add(t.name, t.type);
+    }
+    for (final t in b.altTitles) {
+      add(t.name, t.type);
+    }
+    add(a.title);
+    add(b.title);
+    add(a.enTitle, 'en');
+    add(b.enTitle, 'en');
+    add(a.localizedTitle);
+    add(b.localizedTitle);
+    return out;
+  }
+
+  /// Cópia com o título localizado (idioma configurado),
+  /// preservando o nome atual como alternativo pesquisável.
+  MediaItem withLocalizedTitle(String localized, String language) {
+    final name = localized.trim();
+    if (name.isEmpty) return this;
+    final alts = [...altTitles];
+    void keep(String? n, [String? type]) {
+      final v = n?.trim() ?? '';
+      if (v.isEmpty || v.toLowerCase() == name.toLowerCase()) return;
+      if (!alts.any((a) => a.name.toLowerCase() == v.toLowerCase())) {
+        alts.add(AltTitle(name: v, type: type));
+      }
+    }
+
+    keep(title);
+    keep(enTitle, 'en');
+    return MediaItem(
+      title: title,
+      simklId: simklId,
+      year: year,
+      endpointType: endpointType,
+      animeType: animeType,
+      posterPath: posterPath,
+      rating: rating,
+      overview: overview,
+      genres: genres,
+      epCount: epCount,
+      status: status,
+      isSample: isSample,
+      ids: ids,
+      airDate: airDate,
+      episodeLabel: episodeLabel,
+      fanartPath: fanartPath,
+      network: network,
+      studios: studios,
+      director: director,
+      certification: certification,
+      externalPosterUrl: externalPosterUrl,
+      externalFanartUrl: externalFanartUrl,
+      sourceType: sourceType,
+      sourceId: sourceId,
+      isLive: isLive,
+      liveScore: liveScore,
+      homeCrest: homeCrest,
+      awayCrest: awayCrest,
+      homeColor: homeColor,
+      awayColor: awayColor,
+      ratings: ratings,
+      runtime: runtime,
+      country: country,
+      originalLanguage: originalLanguage,
+      rank: rank,
+      droprate: droprate,
+      enTitle: enTitle,
+      localizedTitle: name,
+      localizedTitleLanguage: language,
+      altTitles: alts,
+      trailers: trailers,
+      firstAired: firstAired,
+      lastAired: lastAired,
+      released: released,
+      airsDay: airsDay,
+      airsTime: airsTime,
+      airsTimezone: airsTimezone,
+      seasonNameYear: seasonNameYear,
+      yearStartEnd: yearStartEnd,
+      statusAdditional: statusAdditional,
+      budget: budget,
+      revenue: revenue,
+      releaseDates: releaseDates,
+      usersStats: usersStats,
+      recommendations: recommendations,
+      relations: relations,
+      similar: similar,
+      relationType: relationType,
+      usersPercent: usersPercent,
+      usersCount: usersCount,
+    );
+  }
 
   MediaItem mergedWith(MediaItem other) => MediaItem(
     title: other.title,
@@ -495,7 +613,13 @@ class MediaItem {
     rank: other.rank ?? rank,
     droprate: other.droprate ?? droprate,
     enTitle: other.enTitle ?? enTitle,
-    altTitles: other.altTitles.isNotEmpty ? other.altTitles : altTitles,
+    localizedTitle: other.localizedTitle ?? localizedTitle,
+    localizedTitleLanguage:
+        other.localizedTitleLanguage ?? localizedTitleLanguage,
+    // União de nomes: título principal dos dois lados e
+    // alternativos sobrevivem ao merge — é o que mantém a
+    // busca local achando a obra pelo nome em outro idioma.
+    altTitles: _unionAltTitles(this, other),
     trailers: other.trailers.isNotEmpty ? other.trailers : trailers,
     firstAired: other.firstAired ?? firstAired,
     lastAired: other.lastAired ?? lastAired,
@@ -555,6 +679,8 @@ class MediaItem {
     'episodeLabel': episodeLabel,
     'overview': overview,
     'enTitle': enTitle,
+    'localizedTitle': localizedTitle,
+    'localizedTitleLanguage': localizedTitleLanguage,
     'altTitles': [
       for (final a in altTitles) {'name': a.name, 'type': a.type},
     ],
@@ -635,6 +761,8 @@ class MediaItem {
       episodeLabel: j['episodeLabel']?.toString(),
       overview: j['overview']?.toString(),
       enTitle: j['enTitle']?.toString(),
+      localizedTitle: j['localizedTitle']?.toString(),
+      localizedTitleLanguage: j['localizedTitleLanguage']?.toString(),
       altTitles: [
         for (final e in asList(j['altTitles']))
           if (e is Map)

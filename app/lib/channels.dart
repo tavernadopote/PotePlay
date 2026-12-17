@@ -95,6 +95,81 @@ class Channel {
   );
 }
 
+/// Esportes é categoria agregadora automática (além de Todos/
+/// Favoritos): junta canais de esporte espalhados pelas pastas
+/// da lista, reconhecidos pelo grupo ou pelo nome — a lista do
+/// usuário nem sempre tem uma pasta "Esportes" arrumada.
+bool channelLooksSports(Channel c) {
+  String norm(String v) {
+    const accents = {
+      'á': 'a',
+      'à': 'a',
+      'â': 'a',
+      'ã': 'a',
+      'é': 'e',
+      'ê': 'e',
+      'í': 'i',
+      'ó': 'o',
+      'ô': 'o',
+      'õ': 'o',
+      'ú': 'u',
+      'ç': 'c',
+    };
+    final buf = StringBuffer(' ');
+    for (final ch in v.toLowerCase().split('')) {
+      final x = accents[ch] ?? ch;
+      buf.write(RegExp(r'[a-z0-9]').hasMatch(x) ? x : ' ');
+    }
+    return '${buf.toString().replaceAll(RegExp(r'\s+'), ' ')} ';
+  }
+
+  final text = norm('${c.group ?? ''} ${c.name}');
+  const words = [
+    'esporte',
+    'esportes',
+    'sport',
+    'sports',
+    'futebol',
+    'football',
+    'soccer',
+    'basquete',
+    'basketball',
+    'volei',
+    'volleyball',
+    'tenis',
+    'tennis',
+    'golfe',
+    'golf',
+    'corrida',
+    'racing',
+    'motorsport',
+    'formula 1',
+    'motogp',
+    'moto gp',
+    'ufc',
+    'mma',
+    'boxe',
+    'boxing',
+    'luta',
+    'olimp',
+    'olympic',
+    'espn',
+    'sportv',
+    'premiere',
+    'dazn',
+    'bein',
+    'nba',
+    'nfl',
+    'mlb',
+    'nhl',
+    'f1',
+    'champions',
+    'libertadores',
+    'brasileirao',
+  ];
+  return words.any((w) => text.contains(' $w ') || text.contains(' $w'));
+}
+
 class ChannelPlaylist {
   const ChannelPlaylist({
     required this.id,
@@ -946,6 +1021,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
   String _query = '';
   String? _group;
   bool _onlyFavorites = false;
+  bool _onlySports = false;
   Channel? _selected;
 
   @override
@@ -999,14 +1075,13 @@ class _ChannelsPageState extends State<ChannelsPage> {
             for (var i = 0; i < all.length; i++)
               if ((_group == null || all[i].group == _group) &&
                   (!_onlyFavorites || store.favorites.contains(all[i].key)) &&
+                  (!_onlySports || channelLooksSports(all[i])) &&
                   (_query.isEmpty ||
                       all[i].name.toLowerCase().contains(_query.toLowerCase())))
                 (index: i, channel: all[i]),
           ];
           // Tela inteira em colunas: categorias | canais | grade.
           // Sem reprodução na lista: vídeo só no player.
-          final selected =
-              _selected ?? (filtered.isEmpty ? null : filtered.first.channel);
           return LayoutBuilder(
             builder: (context, constraints) {
               final wide = constraints.maxWidth >= 1000;
@@ -1032,7 +1107,6 @@ class _ChannelsPageState extends State<ChannelsPage> {
                             itemBuilder: (context, i) => _tile(
                               filtered[i].channel,
                               filtered[i].index,
-                              selectOnly: wide,
                               mobile: !medium,
                             ),
                           ),
@@ -1040,27 +1114,27 @@ class _ChannelsPageState extends State<ChannelsPage> {
                 ],
               );
               if (!medium) return _mobileHome(groups, all, filtered);
-              // Organização da referência (TV/PC): categorias 1/4,
-              // canais 1/4, EPG 1/2 — a grade de horários é quem
-              // precisa de largura. Médio (sem EPG): 1/3 + 2/3.
+              // Organização da referência (TV/PC): categorias 1/4
+              // e, no restante, cada linha é o botão do canal
+              // (1/4 da tela) com o EPG dele como continuação da
+              // própria linha — não é coluna separada de grade.
+              // Médio: categorias 1/3 + canais 2/3, sem EPG largo.
+              if (wide) {
+                return Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Expanded(flex: 1, child: _categoryColumn(groups, all)),
+                    const VerticalDivider(width: 1),
+                    Expanded(flex: 3, child: _channelRows(filtered)),
+                  ],
+                );
+              }
               return Row(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Expanded(flex: 1, child: _categoryColumn(groups, all)),
                   const VerticalDivider(width: 1),
-                  Expanded(flex: wide ? 1 : 2, child: channelsCol),
-                  if (wide) ...[
-                    const VerticalDivider(width: 1),
-                    Expanded(
-                      flex: 2,
-                      child: _scheduleColumn(
-                        selected,
-                        selected == null
-                            ? 0
-                            : all.indexWhere((c) => c.key == selected.key),
-                      ),
-                    ),
-                  ],
+                  Expanded(flex: 2, child: channelsCol),
                 ],
               );
             },
@@ -1150,6 +1224,16 @@ class _ChannelsPageState extends State<ChannelsPage> {
                           if (widget.store.favorites.contains(c.key)) c,
                       ]),
                     ),
+                    if (all.any(channelLooksSports))
+                      row(
+                        'Esportes',
+                        all.where(channelLooksSports).length,
+                        Icons.sports_soccer_outlined,
+                        () => openCategory('Esportes', [
+                          for (final c in all)
+                            if (channelLooksSports(c)) c,
+                        ]),
+                      ),
                     if (groups.isNotEmpty) const Divider(height: 16),
                     for (final g in groups)
                       row(
@@ -1205,12 +1289,19 @@ class _ChannelsPageState extends State<ChannelsPage> {
             style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
           ),
         ),
-        row('Todos', all.length, _group == null && !_onlyFavorites, () {
-          setState(() {
-            _group = null;
-            _onlyFavorites = false;
-          });
-        }, icon: Icons.live_tv_outlined),
+        row(
+          'Todos',
+          all.length,
+          _group == null && !_onlyFavorites && !_onlySports,
+          () {
+            setState(() {
+              _group = null;
+              _onlyFavorites = false;
+              _onlySports = false;
+            });
+          },
+          icon: Icons.live_tv_outlined,
+        ),
         row(
           'Favoritos',
           widget.store.favorites.length,
@@ -1218,6 +1309,14 @@ class _ChannelsPageState extends State<ChannelsPage> {
           () => setState(() => _onlyFavorites = !_onlyFavorites),
           icon: Icons.star_border,
         ),
+        if (all.any(channelLooksSports))
+          row(
+            'Esportes',
+            all.where(channelLooksSports).length,
+            _onlySports,
+            () => setState(() => _onlySports = !_onlySports),
+            icon: Icons.sports_soccer_outlined,
+          ),
         const Divider(height: 16),
         for (final g in groups)
           row(g, counts[g] ?? 0, _group == g, () {
@@ -1227,155 +1326,92 @@ class _ChannelsPageState extends State<ChannelsPage> {
     );
   }
 
-  /// Metade direita da tela (TV/PC): grade de horários do canal
-  /// selecionado como linha do tempo larga — régua de horas,
-  /// blocos proporcionais à duração e linha do agora — com o
-  /// restante da grade em lista abaixo. Nada toca aqui.
-  Widget _scheduleColumn(Channel? channel, int index) {
-    if (channel == null) {
-      return _empty('Selecione um canal pra ver a grade.', null);
-    }
-    final store = widget.store;
-    final programmes = store.epg?.programmesFor(channel) ?? const [];
-    final short = store.shortEpg[channel.key];
+  /// TV/PC largo: busca + régua de horas e, abaixo, uma linha
+  /// por canal — botão do canal (1/4 da tela) e o EPG dele no
+  /// restante da linha, como na referência. Tocar/OK no canal
+  /// abre o player; o EPG é só leitura (sem parada de foco).
+  Widget _channelRows(List<({int index, Channel channel})> filtered) {
     final now = DateTime.now();
-    String hhmm(DateTime d) =>
-        '${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
-    final scheme = Theme.of(context).colorScheme;
-    // Janela da linha do tempo: da hora cheia atual a +4 h.
     final windowStart = DateTime(now.year, now.month, now.day, now.hour);
     final windowEnd = windowStart.add(const Duration(hours: 4));
-    final inWindow = [
-      for (final p in programmes)
-        if (p.start.isBefore(windowEnd)) p,
-    ];
-    final later = [
-      for (final p in programmes)
-        if (!p.start.isBefore(windowEnd)) p,
-    ];
+    String hhmm(DateTime d) =>
+        '${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 12, 10),
-          child: Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      'Grade de horários',
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      channel.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: scheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              FilledButton.icon(
-                onPressed: () => _open(channel),
-                icon: const Icon(Icons.play_arrow, size: 18),
-                label: const Text('Assistir'),
-              ),
-              PopupMenuButton<String>(
-                icon: const Icon(Icons.more_vert, size: 19),
-                tooltip: 'Opções do canal',
-                onSelected: (v) {
-                  if (v == 'number') _editNumber(channel, index);
-                },
-                itemBuilder: (_) => const [
-                  PopupMenuItem(
-                    value: 'number',
-                    child: Text('Editar número do canal'),
-                  ),
-                ],
-              ),
-            ],
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+          child: TextField(
+            decoration: const InputDecoration(
+              labelText: 'Buscar canal',
+              prefixIcon: Icon(Icons.search, size: 18),
+              isDense: true,
+            ),
+            onChanged: (v) => setState(() => _query = v),
           ),
         ),
-        const Divider(height: 1),
-        if (programmes.isEmpty)
-          Expanded(
-            child: ListView(
-              padding: const EdgeInsets.all(16),
-              children: [
-                if (short?.now != null)
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: const Icon(Icons.play_circle_outline),
-                    title: Text(short!.now!),
-                    subtitle: const Text('Agora'),
-                  ),
-                if (short?.next != null)
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: const Icon(Icons.schedule_outlined),
-                    title: Text(short!.next!),
-                    subtitle: const Text('A seguir'),
-                  ),
-                if (short?.now == null && short?.next == null)
-                  const Text(
-                    'Sem grade pra este canal. Adicione um EPG '
-                    'XMLTV em Listas e EPG pra ver os horários.',
-                  ),
-              ],
+        // Régua alinhada com as faixas de EPG das linhas:
+        // mesmo flex do botão do canal à esquerda.
+        Row(
+          children: [
+            const Expanded(flex: 1, child: SizedBox.shrink()),
+            Expanded(
+              flex: 2,
+              child: _epgRuler(windowStart, windowEnd, now, hhmm),
             ),
-          )
-        else ...[
-          _epgTimeline(inWindow, windowStart, windowEnd, now, hhmm),
-          const Divider(height: 1),
-          Expanded(
-            child: later.isEmpty
-                ? const SizedBox.shrink()
-                : ListView.builder(
-                    padding: const EdgeInsets.symmetric(vertical: 8),
-                    itemCount: later.length,
-                    itemBuilder: (context, i) {
-                      final p = later[i];
-                      return ListTile(
-                        dense: true,
-                        leading: SizedBox(
-                          width: 104,
-                          child: Text(
-                            '${hhmm(p.start)}–${hhmm(p.stop)}',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: scheme.onSurfaceVariant,
+          ],
+        ),
+        const Divider(height: 1),
+        Expanded(
+          child: filtered.isEmpty
+              ? _empty('Nenhum canal com esse filtro.', null)
+              : ListView.separated(
+                  itemCount: filtered.length,
+                  separatorBuilder: (_, _) => const Divider(height: 1),
+                  itemBuilder: (context, i) {
+                    final channel = filtered[i].channel;
+                    final selected = _selected?.key == channel.key;
+                    return Material(
+                      color: selected
+                          ? Theme.of(context).colorScheme.primaryContainer
+                                .withValues(alpha: 0.35)
+                          : Colors.transparent,
+                      child: SizedBox(
+                        height: 78,
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Expanded(
+                              flex: 1,
+                              child: _tile(
+                                channel,
+                                filtered[i].index,
+                                inRow: true,
+                              ),
                             ),
-                          ),
+                            Expanded(
+                              flex: 2,
+                              child: _epgStrip(
+                                channel,
+                                windowStart,
+                                windowEnd,
+                                now,
+                                hhmm,
+                              ),
+                            ),
+                          ],
                         ),
-                        title: Text(
-                          p.title.isEmpty ? 'Sem título' : p.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 13),
-                        ),
-                      );
-                    },
-                  ),
-          ),
-        ],
+                      ),
+                    );
+                  },
+                ),
+        ),
       ],
     );
   }
 
-  /// Linha do tempo do EPG: régua de horas no topo, blocos com
-  /// largura proporcional à duração e a linha do agora cruzando
-  /// tudo (organização da referência, Material 3 nosso).
-  Widget _epgTimeline(
-    List<EpgProgramme> programmes,
+  /// Régua de horas compartilhada pelas linhas (marca de hora
+  /// cheia, meia hora discreta, linha do agora com o horário).
+  Widget _epgRuler(
     DateTime windowStart,
     DateTime windowEnd,
     DateTime now,
@@ -1383,9 +1419,8 @@ class _ChannelsPageState extends State<ChannelsPage> {
   ) {
     final scheme = Theme.of(context).colorScheme;
     const rulerHeight = 26.0;
-    const blockHeight = 88.0;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
+      padding: const EdgeInsets.fromLTRB(8, 4, 8, 0),
       child: LayoutBuilder(
         builder: (context, constraints) {
           final width = constraints.maxWidth;
@@ -1395,17 +1430,16 @@ class _ChannelsPageState extends State<ChannelsPage> {
                   .clamp(0, width);
           final nowX = x(now);
           return SizedBox(
-            height: rulerHeight + blockHeight,
+            height: rulerHeight,
             child: Stack(
               children: [
-                // Régua: marca de hora cheia + meia hora discreta.
                 for (var h = 0; h <= 4; h++) ...[
                   Positioned(
                     left: (x(windowStart.add(Duration(hours: h))) - 20).clamp(
                       0,
                       width - 40,
                     ),
-                    top: 0,
+                    top: 8,
                     width: 40,
                     child: Text(
                       hhmm(windowStart.add(Duration(hours: h))),
@@ -1432,25 +1466,6 @@ class _ChannelsPageState extends State<ChannelsPage> {
                       ),
                     ),
                 ],
-                // Blocos proporcionais à duração.
-                for (final p in programmes)
-                  Positioned(
-                    left: x(p.start) + 1,
-                    top: rulerHeight,
-                    width: (x(p.stop) - x(p.start) - 2).clamp(
-                      28,
-                      width - x(p.start),
-                    ),
-                    height: blockHeight,
-                    child: _epgBlock(p, now, hhmm),
-                  ),
-                // Linha do agora cruzando régua e blocos.
-                Positioned(
-                  left: nowX - 1,
-                  top: 14,
-                  bottom: 0,
-                  child: Container(width: 2, color: scheme.primary),
-                ),
                 Positioned(
                   left: (nowX - 26).clamp(0, width - 52),
                   top: 0,
@@ -1479,6 +1494,77 @@ class _ChannelsPageState extends State<ChannelsPage> {
                 ),
               ],
             ),
+          );
+        },
+      ),
+    );
+  }
+
+  /// Faixa de EPG de um canal na própria linha: blocos
+  /// proporcionais à duração na janela da régua, linha do
+  /// agora cruzando. Sem grade, agora/a seguir curto ou o
+  /// aviso discreto — nunca uma coluna separada.
+  Widget _epgStrip(
+    Channel channel,
+    DateTime windowStart,
+    DateTime windowEnd,
+    DateTime now,
+    String Function(DateTime) hhmm,
+  ) {
+    final scheme = Theme.of(context).colorScheme;
+    final programmes = [
+      for (final p in widget.store.epg?.programmesFor(channel) ?? const [])
+        if (p.start.isBefore(windowEnd) && p.stop.isAfter(windowStart)) p,
+    ];
+    if (programmes.isEmpty) {
+      final short = widget.store.shortEpg[channel.key];
+      final text = [
+        if (short?.now != null) 'Agora · ${short!.now}',
+        if (short?.next != null) 'A seguir · ${short!.next}',
+      ].join('   ');
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+        child: Align(
+          alignment: Alignment.centerLeft,
+          child: Text(
+            text.isEmpty ? 'Sem grade pra este canal' : text,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+          ),
+        ),
+      );
+    }
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final width = constraints.maxWidth;
+          final height = constraints.maxHeight;
+          final totalMinutes = windowEnd.difference(windowStart).inMinutes;
+          double x(DateTime t) =>
+              (t.difference(windowStart).inMinutes / totalMinutes * width)
+                  .clamp(0, width);
+          return Stack(
+            children: [
+              for (final p in programmes)
+                Positioned(
+                  left: x(p.start) + 1,
+                  top: 0,
+                  width: (x(p.stop) - x(p.start) - 2).clamp(
+                    28,
+                    width - x(p.start),
+                  ),
+                  height: height,
+                  child: _epgBlock(p, now, hhmm),
+                ),
+              Positioned(
+                left: x(now) - 1,
+                top: 0,
+                bottom: 0,
+                child: Container(width: 2, color: scheme.primary),
+              ),
+            ],
           );
         },
       ),
@@ -1570,7 +1656,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
   Widget _tile(
     Channel channel,
     int index, {
-    bool selectOnly = false,
+    bool inRow = false,
     bool mobile = false,
     List<Channel> mobileChannels = const [],
     String mobileTitle = 'Canais',
@@ -1620,25 +1706,29 @@ class _ChannelsPageState extends State<ChannelsPage> {
         ],
       ),
       title: Text(channel.name, maxLines: 1, overflow: TextOverflow.ellipsis),
-      subtitle: Text(
-        [
-          if (epg?.now != null)
-            'Agora ${hhmm(epg!.now!.start)} · ${epg.now!.title}',
-          if (epg?.next != null)
-            'A seguir ${hhmm(epg!.next!.start)} · ${epg.next!.title}',
-          if (epg?.now == null && short?.now != null) 'Agora · ${short!.now}',
-          if (epg?.now == null && short?.next != null)
-            'A seguir · ${short!.next}',
-          if (epg?.now == null && short?.now == null && channel.group != null)
-            channel.group!,
-        ].join('\n'),
-        maxLines: 2,
-        overflow: TextOverflow.ellipsis,
-        style: const TextStyle(fontSize: 11),
-      ),
-      // Coluna de canais é 1/4 da tela: no largo só a estrela
-      // (Assistir e opções moram na grade ao lado); no compacto
-      // o menu continua aqui.
+      subtitle: inRow
+          ? null
+          : Text(
+              [
+                if (epg?.now != null)
+                  'Agora ${hhmm(epg!.now!.start)} · ${epg.now!.title}',
+                if (epg?.next != null)
+                  'A seguir ${hhmm(epg!.next!.start)} · ${epg.next!.title}',
+                if (epg?.now == null && short?.now != null)
+                  'Agora · ${short!.now}',
+                if (epg?.now == null && short?.next != null)
+                  'A seguir · ${short!.next}',
+                if (epg?.now == null &&
+                    short?.now == null &&
+                    channel.group != null)
+                  channel.group!,
+              ].join('\n'),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 11),
+            ),
+      // Botão do canal é 1/4 da tela: estrela + opções
+      // compactas; tocar/OK abre o player.
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -1651,28 +1741,27 @@ class _ChannelsPageState extends State<ChannelsPage> {
             tooltip: favorite ? 'Desfavoritar' : 'Favoritar',
             onPressed: () => store.toggleFavorite(channel),
           ),
-          if (!selectOnly)
-            PopupMenuButton<String>(
-              icon: const Icon(Icons.more_vert, size: 19),
-              onSelected: (v) {
-                if (v == 'number') _editNumber(channel, index);
-              },
-              itemBuilder: (_) => const [
-                PopupMenuItem(
-                  value: 'number',
-                  child: Text('Editar número do canal'),
-                ),
-              ],
-            ),
+          PopupMenuButton<String>(
+            icon: const Icon(Icons.more_vert, size: 19),
+            onSelected: (v) {
+              if (v == 'number') _editNumber(channel, index);
+            },
+            itemBuilder: (_) => const [
+              PopupMenuItem(
+                value: 'number',
+                child: Text('Editar número do canal'),
+              ),
+            ],
+          ),
         ],
       ),
       onTap: () {
         setState(() => _selected = channel);
         widget.store.loadShortEpg(channel);
-        // Largo: toque só seleciona (grade à direita); Assistir
-        // ou segurar abre. Celular: página de assistir (player
+        // Largo: o botão do canal abre o player (o EPG ao lado
+        // é só leitura). Celular: página de assistir (player
         // no topo, EPG embaixo). Médio: player cheio.
-        if (!selectOnly) {
+        {
           if (mobile) {
             _watchMobile(
               channel,

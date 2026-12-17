@@ -16,7 +16,14 @@ class LocalBase {
   static final LocalBase instance = LocalBase._();
 
   static const _key = 'local-base-v1';
-  static const _maxEntries = 6000;
+  static const _manifestKey = 'local-base-v2';
+  static const _chunkSize = 400;
+
+  /// 12 mil títulos de texto compacto ≈ poucos MB — cabe no
+  /// limite padrão (50 MB) junto das capas otimizadas, e em
+  /// pedaços: limite menor guarda os pedaços mais recentes
+  /// em vez de perder a base inteira de uma vez.
+  static const _maxEntries = 12000;
 
   final _entries = <String, (DateTime, MediaItem)>{};
   bool _loaded = false;
@@ -74,28 +81,59 @@ class LocalBase {
   Future<void> ensureLoaded() {
     if (_loaded) return Future.value();
     return _loading ??= () async {
-      final disk = await diskCache.get(_key);
-      if (disk != null) {
-        try {
-          final j = (jsonDecode(disk.$1) as Map).cast<String, dynamic>();
-          final pre = j['preloadedAt'] as num?;
-          _preloadedAt = pre == null
-              ? null
-              : DateTime.fromMillisecondsSinceEpoch(pre.toInt());
-          for (final e in asList(j['entries']).whereType<Map>()) {
-            final item = MediaItem.fromCacheJson(
-              (e['item'] as Map).cast<String, dynamic>(),
-            );
-            final seen = (e['seen'] as num?)?.toInt() ?? 0;
-            _entries[_entryKey(item)] = (
-              DateTime.fromMillisecondsSinceEpoch(seen),
-              item,
-            );
-          }
-        } catch (_) {}
+      void ingest(Map<String, dynamic> j) {
+        final pre = j['preloadedAt'] as num?;
+        if (pre != null) {
+          _preloadedAt = DateTime.fromMillisecondsSinceEpoch(pre.toInt());
+        }
+        for (final e in asList(j['entries']).whereType<Map>()) {
+          final item = MediaItem.fromCacheJson(
+            (e['item'] as Map).cast<String, dynamic>(),
+          );
+          final seen = (e['seen'] as num?)?.toInt() ?? 0;
+          _entries[_entryKey(item)] = (
+            DateTime.fromMillisecondsSinceEpoch(seen),
+            item,
+          );
+        }
       }
+
+      try {
+        final manifest = await diskCache.get(_manifestKey);
+        if (manifest != null) {
+          final j = (jsonDecode(manifest.$1) as Map).cast<String, dynamic>();
+          final pre = j['preloadedAt'] as num?;
+          if (pre != null) {
+            _preloadedAt = DateTime.fromMillisecondsSinceEpoch(pre.toInt());
+          }
+          for (final key in asList(j['chunks']).map((e) => '$e')) {
+            final chunk = await diskCache.get(key);
+            if (chunk == null) continue; // pedaço expulso: resto fica
+            try {
+              ingest((jsonDecode(chunk.$1) as Map).cast<String, dynamic>());
+            } catch (_) {}
+          }
+        } else {
+          final disk = await diskCache.get(_key);
+          if (disk != null) {
+            ingest((jsonDecode(disk.$1) as Map).cast<String, dynamic>());
+          }
+        }
+      } catch (_) {}
       _loaded = true;
     }();
+  }
+
+  /// JSON compacto: sem nulo/vazio (o formato completo tinha
+  /// ~40 campos por título, metade vazia). Texto completo do
+  /// que existe: títulos, sinopse, gêneros, ids, datas.
+  static Map<String, dynamic> _compact(MediaItem item) {
+    final j = item.toCacheJson();
+    j.removeWhere(
+      (_, v) =>
+          v == null || (v is List && v.isEmpty) || (v is Map && v.isEmpty),
+    );
+    return j;
   }
 
   void _scheduleSave() {
@@ -108,16 +146,38 @@ class LocalBase {
       _entries
         ..clear()
         ..addEntries(kept.map((e) => MapEntry(_entryKey(e.$2), e)));
+      // Pedaços do mais recente pro mais antigo, prioridade
+      // alta: capa não expulsa texto; limite apertado perde
+      // só os pedaços velhos, nunca a base inteira.
+      final chunkKeys = <String>[];
+      for (var i = 0; i < kept.length; i += _chunkSize) {
+        final slice = kept.sublist(
+          i,
+          i + _chunkSize > kept.length ? kept.length : i + _chunkSize,
+        );
+        final key = 'local-base-chunk-${i ~/ _chunkSize}';
+        chunkKeys.add(key);
+        await diskCache.put(
+          key,
+          jsonEncode({
+            'entries': [
+              for (final e in slice)
+                {'seen': e.$1.millisecondsSinceEpoch, 'item': _compact(e.$2)},
+            ],
+          }),
+          storedAt: DateTime.now(),
+          priority: 1,
+        );
+      }
       await diskCache.put(
-        _key,
+        _manifestKey,
         jsonEncode({
           'preloadedAt': _preloadedAt?.millisecondsSinceEpoch,
-          'entries': [
-            for (final e in kept)
-              {'seen': e.$1.millisecondsSinceEpoch, 'item': e.$2.toCacheJson()},
-          ],
+          'chunks': chunkKeys,
+          'count': kept.length,
         }),
         storedAt: DateTime.now(),
+        priority: 1,
       );
     });
   }
@@ -176,6 +236,7 @@ class LocalBase {
       final names = [
         norm(item.title),
         if (item.enTitle != null) norm(item.enTitle!),
+        if (item.localizedTitle != null) norm(item.localizedTitle!),
         for (final a in item.altTitles) norm(a.name),
       ];
       var score = 0;

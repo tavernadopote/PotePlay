@@ -8,7 +8,7 @@ com o motivo.
 
 ## Leva aberta
 
-(nenhuma — 0.0.43 fechada em 16/12/2026.)
+(nenhuma — próxima leva a definir com o Leandro)
 
 ## Fila (próximas levas, sem ordem fechada)
 
@@ -40,6 +40,23 @@ com o motivo.
   fila de pendências não cobre nota).
 
 ## Fechadas
+
+### 0.0.44 (16/12/2026)
+
+- Paginação do Descobrir não apaga o carregado + base local
+  offline reforçada (texto em pedaços prioritários, 12 mil
+  títulos, capas otimizadas w342 dentro do limite do cache).
+- Carrosséis param nas pontas (`CarouselEndStop`): Home,
+  relacionados/recomendados/similares, elenco, episódios,
+  temporadas, esportes e trailers sem vazar foco ao segurar
+  ←/→ no primeiro/último item.
+- Busca exibe no idioma configurado: título alternativo acha,
+  card mostra o localizado (TMDB, cacheado); nome buscado
+  fica como alternativo pesquisável na base local.
+- Canais: EPG como continuação da linha do canal (botão 1/4
+  + EPG no restante, régua compartilhada), sem coluna
+  separada; Esportes como agregador automático além de
+  Todos/Favoritos (TV/PC e celular).
 
 ### 0.0.43 (16/12/2026)
 

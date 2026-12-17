@@ -159,6 +159,7 @@ class TmdbApi {
   static void _noteStatus(int statusCode) {
     lastStatus.value = (statusCode == 200, DateTime.now());
   }
+
   final String apiKey;
   final http.Client _client;
 
@@ -205,6 +206,42 @@ class TmdbApi {
     if (res.statusCode != 200) return null;
     final data = jsonDecode(utf8.decode(res.bodyBytes));
     return data is Map ? data.cast<String, dynamic>() : null;
+  }
+
+  /// Título de exibição no idioma pedido, consulta leve (sem
+  /// append de créditos): é o que faz a busca pelo nome em
+  /// outro idioma ("Nine to Six") mostrar o card no idioma
+  /// configurado ("Das Nove às Seis"). Cache em memória por
+  /// idioma+tipo+id — paginar a busca não repete chamada.
+  static final _localizedTitleCache = <String, String?>{};
+
+  static void clearLocalizedTitleCacheForTest() => _localizedTitleCache.clear();
+
+  Future<String?> localizedTitle(
+    String endpointType,
+    String tmdbId, {
+    String language = 'pt-BR',
+  }) async {
+    final kinds = endpointType == 'movies' ? ['movie'] : ['tv', 'movie'];
+    for (final kind in kinds) {
+      final key = '$language|$kind|$tmdbId';
+      if (_localizedTitleCache.containsKey(key)) {
+        final hit = _localizedTitleCache[key];
+        if (hit != null) return hit;
+        continue;
+      }
+      String? title;
+      try {
+        final data = await _getJson('$kind/$tmdbId', language: language);
+        title = (data?['title'] ?? data?['name'])?.toString().trim();
+        if (title != null && title.isEmpty) title = null;
+      } catch (_) {
+        title = null; // sem rede: quem chama mantém o nome atual
+      }
+      _localizedTitleCache[key] = title;
+      if (title != null) return title;
+    }
+    return null;
   }
 
   Future<Map<String, dynamic>?> _getJson(

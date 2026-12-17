@@ -804,3 +804,35 @@ quando tudo estiver pronto, incluindo APK.**
   via `audio-file`; reserva muxado 360p) e toca **dentro do
   app** (PlayerPage `ephemeral`: sem progresso/retomar/marcar;
   PlayerGate respeitado). Sem stream: aviso honesto.
+
+## 0.0.44 (16/12/2026)
+
+- Paginação do Descobrir/busca não apaga o carregado: gatilho
+  uma vez por tamanho de lista, repetir "mais" carregando é
+  ignorado, falha paginando mantém a grade (botão vira nova
+  tentativa), página anexada deduplica, cards com chave estável.
+- Base local offline reforçada: texto completo compacto em
+  pedaços de 400 com prioridade (capa nunca expulsa texto),
+  teto 12 mil títulos, pré-carga TMDB 10 páginas/tipo/dia;
+  capas da grade otimizadas (TMDB w342, Simkl wsrv w=342 q=75)
+  dentro do limite do cache.
+- Carrosséis param nas pontas (`CarouselEndStop`): segurar
+  ←/→ no primeiro/último item não vaza o foco pra fora da
+  lista — Home, relacionados/recomendados/similares, elenco,
+  episódios, temporadas, esportes e trailers (episódios TV já
+  tinham; recomendados vazavam pros títulos alternativos).
+- Busca exibe no idioma configurado: título alternativo acha
+  a obra ("Nine to Six"), card mostra o localizado
+  ("Das Nove às Seis" em pt-BR). `MediaItem.localizedTitle` +
+  idioma guardados e cacheados; resultado Simkl/base local
+  ganha o título localizado do TMDB (consulta leve cacheada,
+  lotes de 8), nome buscado fica como alternativo pesquisável
+  na base local; recurso desligado ou idioma trocado não
+  exibe título velho.
+- Canais TV/PC como a referência de verdade: categorias 1/4
+  e cada linha é botão do canal (1/4 da tela) + EPG dele no
+  restante da linha (régua de horas compartilhada, blocos
+  proporcionais, linha do agora) — sem coluna separada de
+  grade; tocar/OK no canal abre o player. Categorias ganham
+  **Esportes** como agregador automático (grupo/nome) além de
+  Todos/Favoritos, também no celular.

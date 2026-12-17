@@ -2,7 +2,7 @@
 
 Documento enxuto para qualquer IA/pessoa pegar o projeto sem reler tudo.
 Atualizar a cada mudança estrutural. Última atualização: 16/12/2026,
-versão **0.0.43** (`app/pubspec.yaml`, ver fim de `docs/passos.md`).
+versão **0.0.44** (`app/pubspec.yaml`, ver fim de `docs/passos.md`).
 
 ## O que é
 
@@ -62,7 +62,7 @@ mais leve, sem blur).
 | `app_version.dart` | 14 | Constante única da versão (`appVersion`), título da janela e User-Agent. Subir versão = aqui + `pubspec.yaml` + título em `linux/runner/my_application.cc`. |
 | `languages.dart` | — | Lista de idiomas dos seletores primário/secundário. |
 | `external_player.dart` | — | Player externo opcional (MPV/VLC do sistema, player do aparelho via intent Android): detecção, args com URL/headers/posição. Interno é o padrão; externo abre em janela própria. |
-| `local_base.dart` | — | Base local de texto (até 6000 títulos, capas só caminho/URL): tudo que o app viu + pré-carga TMDB 1×/24 h; busca/Descobrir respondem dela sem cota/rede. |
+| `local_base.dart` | — | Base local de texto (até 12 mil títulos compactos em pedaços prioritários no cache; capas otimizadas w342 no mesmo cache limitado): tudo que o app viu + pré-carga TMDB 10 págs/tipo 1×/24 h; busca/Descobrir respondem dela sem cota/rede. |
 | `tmdb.dart` | — | Extras que o Simkl não tem: sinopse/título pt-BR, elenco/filmografia, onde assistir BR, busca ampliada (pessoa/empresa/coleção/palavra-chave/emissora), com a chave TMDB do usuário (opcional) e toggles por recurso. |
 
 Fora de `lib/`: `app/android/` e `app/linux/` (plataformas Flutter),
@@ -350,3 +350,19 @@ sem linha própria — botão abre popup estilo Fontes com
 carrossel e toca dentro do app (stream YouTube resolvido em
 `lib/trailers.dart`, vídeo até 720p + áudio via `audio-file`
 do libmpv, PlayerPage `ephemeral`).
+
+0.0.44 (16/12/2026): paginação do Descobrir/busca sem apagar
+o carregado (gatilho único por tamanho, falha mantém a grade)
+e base local offline reforçada (texto em pedaços prioritários
+de 400, teto 12 mil, capas w342 no limite do cache).
+`CarouselEndStop` em todos os carrosséis (Home, relacionados/
+recomendados/similares, elenco, episódios, temporadas,
+esportes, trailers): segurar ←/→ na ponta não vaza o foco.
+Busca exibe no idioma configurado (`localizedTitle` +
+`localizedTitleLanguage` no `MediaItem`, `displayTitleOf`,
+enriquecimento leve/cacheado do TMDB pros resultados Simkl/
+base local; alternativo continua pesquisável). Canais TV/PC:
+categorias 1/4, linha = botão do canal 1/4 + EPG dele no
+restante (régua compartilhada), sem coluna de grade; Esportes
+agregador automático (`channelLooksSports`) além de Todos/
+Favoritos, também no celular.

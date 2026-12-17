@@ -334,6 +334,88 @@ void main() {
     expect(episodeFocused('1:2'), isTrue);
   });
 
+  testWidgets('Detalhe TV: recomendados/similares/elenco param nas pontas', (
+    tester,
+  ) async {
+    // Segurar → no último recomendado vazava pros títulos
+    // alternativos (coluna da direita); idem similares/elenco.
+    final item = MediaItem(
+      title: 'Série Carrossel',
+      year: 2026,
+      endpointType: 'tv',
+      overview: 'Descrição.',
+      recommendations: [
+        for (var i = 1; i <= 3; i++)
+          MediaItem(title: 'Recomendada $i', endpointType: 'tv'),
+      ],
+      similar: [
+        for (var i = 1; i <= 3; i++)
+          MediaItem(title: 'Similar $i', endpointType: 'tv'),
+      ],
+      altTitles: const [AltTitle(name: 'Titulo Alternativo', type: 'en')],
+    );
+    tester.view.physicalSize = const Size(1920, 1080);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: appSettings.theme(Brightness.dark),
+        home: DetailPage(
+          item: item,
+          initialEpisodes: _episodes,
+          initialExtras: _extras,
+          initialWatched: const {},
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+
+    Future<void> holdRightAt(String label) async {
+      await tester.scrollUntilVisible(
+        find.text(label),
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pump();
+      Focus.of(tester.element(find.text(label))).requestFocus();
+      await tester.pump();
+      expect(_hasFocus(tester, find.text(label)), isTrue, reason: label);
+      for (var i = 0; i < 4; i++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pump(const Duration(milliseconds: 80));
+      }
+      expect(
+        _hasFocus(tester, find.text(label)),
+        isTrue,
+        reason: 'segurar → parou no último: $label',
+      );
+    }
+
+    await holdRightAt('Recomendada 3');
+    await holdRightAt('Similar 3');
+    await holdRightAt('Ator Dois');
+
+    // Primeiro da lista: segurar ← também para.
+    await tester.scrollUntilVisible(
+      find.text('Recomendada 1'),
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pump();
+    Focus.of(tester.element(find.text('Recomendada 1'))).requestFocus();
+    await tester.pump();
+    for (var i = 0; i < 4; i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await tester.pump(const Duration(milliseconds: 80));
+    }
+    expect(_hasFocus(tester, find.text('Recomendada 1')), isTrue);
+    // No meio, → continua andando.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(_hasFocus(tester, find.text('Recomendada 2')), isTrue);
+  });
+
   testWidgets('Detalhe TV estreito: notas visíveis, sem parada', (
     tester,
   ) async {

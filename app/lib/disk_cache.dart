@@ -50,10 +50,14 @@ int diskCacheLimit({
 }
 
 class _Entry {
-  _Entry(this.size, this.storedAt, this.accessedAt);
+  _Entry(this.size, this.storedAt, this.accessedAt, [this.priority = 0]);
   int size;
   DateTime storedAt;
   DateTime accessedAt;
+
+  /// 1 = texto da base local: sai por último no LRU (capa
+  /// nunca expulsa o texto que mantém a busca offline).
+  int priority;
 }
 
 /// Cache em armazenamento (não RAM): um arquivo JSON por entrada,
@@ -155,6 +159,7 @@ class DiskCache {
               'size': e.value.size,
               'storedAt': e.value.storedAt.toIso8601String(),
               'accessedAt': e.value.accessedAt.toIso8601String(),
+              if (e.value.priority != 0) 'priority': e.value.priority,
             },
         }),
         flush: true,
@@ -195,7 +200,12 @@ class DiskCache {
     int incoming = 0,
   }) async {
     final byOldest = index.entries.toList()
-      ..sort((a, b) => a.value.accessedAt.compareTo(b.value.accessedAt));
+      ..sort((a, b) {
+        final byPriority = a.value.priority.compareTo(b.value.priority);
+        return byPriority != 0
+            ? byPriority
+            : a.value.accessedAt.compareTo(b.value.accessedAt);
+      });
     var total = _total(index);
     for (final e in byOldest) {
       if (total + incoming <= limit) break;
@@ -248,33 +258,37 @@ class DiskCache {
   Future<void> putBytes(String key, List<int> bytes) =>
       put(key, base64Encode(bytes));
 
-  Future<void> put(String key, String value, {DateTime? storedAt}) =>
-      _serial(() async {
-        try {
-          final dir = await _ensureDir();
-          if (dir == null) return;
-          final limit = await _limit(dir);
-          if (limit <= 0) return;
-          final bytes = utf8.encode(value);
-          if (bytes.length > limit) return; // entrada maior que o teto
-          final index = await _ensureIndex(dir);
-          if (index == null) return;
-          final old = index.remove(key);
-          await _evict(
-            dir,
-            index,
-            limit,
-            keepKey: key,
-            incoming: bytes.length - (old?.size ?? 0),
-          );
-          final tmp = File('${dir.path}/${_fileName(key)}.tmp');
-          await tmp.writeAsBytes(bytes, flush: true);
-          await tmp.rename('${dir.path}/${_fileName(key)}');
-          final now = storedAt ?? DateTime.now();
-          index[key] = _Entry(bytes.length, now, DateTime.now());
-          await _saveIndex(dir);
-        } catch (_) {}
-      });
+  Future<void> put(
+    String key,
+    String value, {
+    DateTime? storedAt,
+    int priority = 0,
+  }) => _serial(() async {
+    try {
+      final dir = await _ensureDir();
+      if (dir == null) return;
+      final limit = await _limit(dir);
+      if (limit <= 0) return;
+      final bytes = utf8.encode(value);
+      if (bytes.length > limit) return; // entrada maior que o teto
+      final index = await _ensureIndex(dir);
+      if (index == null) return;
+      final old = index.remove(key);
+      await _evict(
+        dir,
+        index,
+        limit,
+        keepKey: key,
+        incoming: bytes.length - (old?.size ?? 0),
+      );
+      final tmp = File('${dir.path}/${_fileName(key)}.tmp');
+      await tmp.writeAsBytes(bytes, flush: true);
+      await tmp.rename('${dir.path}/${_fileName(key)}');
+      final now = storedAt ?? DateTime.now();
+      index[key] = _Entry(bytes.length, now, DateTime.now(), priority);
+      await _saveIndex(dir);
+    } catch (_) {}
+  });
 
   /// Aplica o limite atual (ex.: depois de mudar a configuração).
   Future<void> trim() => _serial(() async {

@@ -113,7 +113,85 @@ MediaItem mediaItemOfTmdbTitle(TmdbTitle t) => MediaItem(
   country: t.country,
   originalLanguage: t.originalLanguage,
   enTitle: t.originalTitle == t.title ? null : t.originalTitle,
+  // A consulta já foi no idioma configurado: este é o título
+  // de exibição; o original fica como alternativo pesquisável.
+  localizedTitle: t.title,
+  localizedTitleLanguage: tmdbLanguage,
+  altTitles: [
+    if (t.originalTitle != null &&
+        t.originalTitle!.trim().isNotEmpty &&
+        t.originalTitle!.trim().toLowerCase() != t.title.toLowerCase())
+      AltTitle(name: t.originalTitle!.trim()),
+  ],
 );
+
+/// Título que a tela mostra: o localizado no idioma
+/// configurado, quando existe e o recurso está ligado.
+/// Buscar pelo nome em outro idioma acha a obra (alternativo),
+/// mas a exibição é sempre no idioma escolhido. Sem título
+/// localizado (sem chave TMDB, recurso desligado ou obra que
+/// o TMDB não tem), vale o nome do Simkl — em inglês
+/// configurado, o en_title quando existe.
+String displayTitleOf(MediaItem item) {
+  if (!tmdbFeaturesNotifier.value.localizedTitles) return item.title;
+  final localized = item.localizedTitle?.trim();
+  if (localized != null &&
+      localized.isNotEmpty &&
+      item.localizedTitleLanguage == tmdbLanguage) {
+    return localized;
+  }
+  if (overviewLangNotifier.value == 'en') {
+    final en = item.enTitle?.trim();
+    if (en != null && en.isNotEmpty) return en;
+  }
+  return item.title;
+}
+
+/// Completa o título localizado dos resultados de busca que
+/// vieram do Simkl/base local (os do TMDB já vêm no idioma).
+/// Consulta leve e cacheada no TMDB, em lotes pequenos pra
+/// não martelar a rede da TV; falha mantém o nome atual.
+/// Sem chave ou com o recurso desligado, não faz nada —
+/// título do Simkl é a escolha de quem desligou.
+Future<List<MediaItem>> enrichLocalizedTitles(
+  List<MediaItem> items, {
+  TmdbApi? apiOverride,
+}) async {
+  if (!tmdbAvailable || !tmdbFeaturesNotifier.value.localizedTitles) {
+    return items;
+  }
+  final language = tmdbLanguage;
+  final api = apiOverride ?? TmdbApi(tmdbKeyNotifier.value.trim());
+  final out = [...items];
+  final pending = <int>[
+    for (var i = 0; i < out.length; i++)
+      if (out[i].tmdbId != null &&
+          !(out[i].localizedTitleLanguage == language &&
+              (out[i].localizedTitle?.trim().isNotEmpty ?? false)))
+        i,
+  ];
+  const batch = 8;
+  for (var start = 0; start < pending.length; start += batch) {
+    final slice = pending.sublist(
+      start,
+      start + batch > pending.length ? pending.length : start + batch,
+    );
+    await Future.wait([
+      for (final i in slice)
+        () async {
+          final title = await api.localizedTitle(
+            out[i].endpointType,
+            out[i].tmdbId!,
+            language: language,
+          );
+          if (title != null) {
+            out[i] = out[i].withLocalizedTitle(title, language);
+          }
+        }(),
+    ]);
+  }
+  return out;
+}
 
 bool _preloadStarted = false;
 
@@ -137,7 +215,7 @@ Future<void> preloadLocalBase() async {
     if (key.isEmpty || !tmdbFeaturesNotifier.value.search) return;
     final tmdb = TmdbApi(key);
     for (final kind in const ['movie', 'tv']) {
-      for (var page = 1; page <= 3; page++) {
+      for (var page = 1; page <= 10; page++) {
         final r = await tmdb.discoverPopular(
           kind,
           page: page,
@@ -811,12 +889,13 @@ class _PosterCardState extends State<PosterCard> {
   @override
   Widget build(BuildContext context) {
     final item = widget.item;
+    final shownTitle = displayTitleOf(item);
     final url = item.posterUrl;
     final primary = Theme.of(context).colorScheme.primary;
     return Semantics(
       button: true,
       label:
-          '${item.title}, ${item.typeLabel}'
+          '$shownTitle, ${item.typeLabel}'
           '${item.year != null ? ', ${item.year}' : ''}',
       // Material próprio com recorte: sem ele o hover/foco do
       // InkWell pinta no Material ancestral e vaza pra fora
@@ -860,7 +939,7 @@ class _PosterCardState extends State<PosterCard> {
                       child: url == null
                           ? Center(
                               child: Text(
-                                item.title
+                                shownTitle
                                     .replaceFirst('Exemplo: ', '')
                                     .characters
                                     .first,
@@ -870,20 +949,19 @@ class _PosterCardState extends State<PosterCard> {
                                 ),
                               ),
                             )
-                          : Image.network(
-                              url,
-                              fit: BoxFit.cover,
-                              cacheWidth: 240,
-                              errorBuilder: (_, _, _) => const Center(
-                                child: Icon(Icons.image_not_supported_outlined),
-                              ),
+                          : LocalPoster(
+                              url: url,
+                              width: double.infinity,
+                              height: double.infinity,
+                              cacheWidth: 342,
+                              expand: true,
                             ),
                     ),
                   ),
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  item.title,
+                  shownTitle,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: Theme.of(context).textTheme.bodyMedium,
@@ -916,7 +994,7 @@ class _PosterCardState extends State<PosterCard> {
   }
 }
 
-class PosterGrid extends StatelessWidget {
+class PosterGrid extends StatefulWidget {
   const PosterGrid({
     super.key,
     required this.items,
@@ -927,25 +1005,38 @@ class PosterGrid extends StatelessWidget {
   final List<MediaItem> items;
   final Widget? footer;
 
-  /// Rolou perto do fim: carrega a próxima página sozinho
-  /// (antes só o botão do rodapé paginava e a grade parecia
-  /// parar em ~5 linhas).
+  /// Rolou perto do fim: carrega a próxima página sozinho.
+  /// Dispara UMA vez por tamanho de lista: a rolagem manda
+  /// dezenas de notificações e cada repetição, durante o
+  /// carregamento, era interpretada como "recarregar do
+  /// início" — a grade apagava o que tinha carregado e
+  /// voltava pra primeira página (bug de 16/12/2026).
   final VoidCallback? onNearEnd;
 
   /// Foco do primeiro card (buscar no modo TV cai nele).
   final FocusNode? firstFocusNode;
 
   @override
+  State<PosterGrid> createState() => _PosterGridState();
+}
+
+class _PosterGridState extends State<PosterGrid> {
+  int _nearEndFiredFor = -1;
+
+  @override
   Widget build(BuildContext context) {
+    final items = widget.items;
     return LayoutBuilder(
       builder: (context, c) {
         final cols = (c.maxWidth / 150).floor().clamp(2, 8);
         return NotificationListener<ScrollNotification>(
           onNotification: (n) {
-            if (onNearEnd != null &&
+            if (widget.onNearEnd != null &&
                 n.metrics.axis == Axis.vertical &&
-                n.metrics.extentAfter < 800) {
-              onNearEnd!();
+                n.metrics.extentAfter < 800 &&
+                _nearEndFiredFor != items.length) {
+              _nearEndFiredFor = items.length;
+              widget.onNearEnd!();
             }
             return false;
           },
@@ -957,13 +1048,19 @@ class PosterGrid extends StatelessWidget {
               crossAxisSpacing: 12,
               childAspectRatio: 0.52,
             ),
-            itemCount: items.length + (footer == null ? 0 : 1),
+            itemCount: items.length + (widget.footer == null ? 0 : 1),
             itemBuilder: (context, i) => i < items.length
                 ? PosterCard(
+                    // Chave estável: anexar página não recria os
+                    // cards (capa/foco) que já estavam na tela.
+                    key: ValueKey(
+                      'poster|${items[i].endpointType}|'
+                      '${items[i].simklId ?? items[i].tmdbId ?? items[i].title}',
+                    ),
                     item: items[i],
-                    focusNode: i == 0 ? firstFocusNode : null,
+                    focusNode: i == 0 ? widget.firstFocusNode : null,
                   )
-                : footer!,
+                : widget.footer!,
           ),
         );
       },
@@ -1364,6 +1461,35 @@ class HomeBanner extends StatelessWidget {
   }
 }
 
+/// Ponta de carrossel: segurar ←/→ no primeiro/último item
+/// para ali, sem vazar o foco pra fora da lista (elenco,
+/// títulos alternativos, próxima seção). Vale pra todo
+/// carrossel — episódios já tinham, recomendados/similares/
+/// elenco/Home vazavam (Leandro, 16/12/2026). Descer/subir
+/// continua sendo ↓/↑; Tab não é afetado.
+class CarouselEndStop extends StatelessWidget {
+  const CarouselEndStop({
+    super.key,
+    required this.isFirst,
+    required this.isLast,
+    required this.child,
+  });
+  final bool isFirst;
+  final bool isLast;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!isFirst && !isLast) return child;
+    return Focus(
+      canRequestFocus: false,
+      onKeyEvent: (node, event) =>
+          _stopAtCarouselEnd(event, isFirst: isFirst, isLast: isLast),
+      child: child,
+    );
+  }
+}
+
 class _Carousel extends StatefulWidget {
   const _Carousel({required this.title, required this.items, this.onTitleTap});
   final String title;
@@ -1433,11 +1559,15 @@ class _CarouselState extends State<_Carousel> {
                   scrollDirection: Axis.horizontal,
                   padding: const EdgeInsets.symmetric(horizontal: 12),
                   itemCount: widget.items.length,
-                  itemBuilder: (context, i) => SizedBox(
-                    width: cardW,
-                    child: Padding(
-                      padding: const EdgeInsets.only(right: 12),
-                      child: PosterCard(item: widget.items[i]),
+                  itemBuilder: (context, i) => CarouselEndStop(
+                    isFirst: i == 0,
+                    isLast: i == widget.items.length - 1,
+                    child: SizedBox(
+                      width: cardW,
+                      child: Padding(
+                        padding: const EdgeInsets.only(right: 12),
+                        child: PosterCard(item: widget.items[i]),
+                      ),
                     ),
                   ),
                 ),
@@ -1785,8 +1915,18 @@ class _DiscoverPageState extends State<DiscoverPage> {
   bool _activated = false;
   bool _started = false;
   bool _loading = false;
+
+  /// Recarga do início pedida durante um carregamento (filtro
+  /// mudou). Repetir "carregar mais" durante o carregamento
+  /// NÃO entra aqui: era isso que apagava as páginas já
+  /// carregadas e voltava pra primeira.
   bool _pendingDiscover = false;
   bool _pendingSearch = false;
+
+  /// Página que falhou no "mais": não tenta de novo sozinho
+  /// (rolagem perto do fim viraria loop); o botão tenta.
+  int? _discoverMoreFailedPage;
+  int? _searchMoreFailedPage;
   String? _error;
   String? _warning;
 
@@ -2584,9 +2724,10 @@ class _DiscoverPageState extends State<DiscoverPage> {
   Future<void> _loadDiscover({bool more = false}) async {
     if (!simklAuth.isLoggedIn && !_tmdbSearch) return;
     if (_loading) {
-      _pendingDiscover = true;
+      if (!more) _pendingDiscover = true;
       return;
     }
+    if (more && _discoverMoreFailedPage == _page + 1) return;
     final filters = _f;
     final all = _searchAll;
     setState(() {
@@ -2607,17 +2748,29 @@ class _DiscoverPageState extends State<DiscoverPage> {
         return;
       }
       setState(() {
-        _items = more ? [..._items, ...r.items] : r.items;
+        _items = more ? _appendUnique(_items, r.items) : r.items;
+        _discoverMoreFailedPage = null;
         _page = page;
         _total = r.total;
         _discoverHasMore = r.hasMore;
         _warning = r.warning;
       });
     } catch (e) {
+      if (more) {
+        // Falha paginando não apaga nada: mantém a grade, avisa
+        // e o botão "Carregar mais" vira a nova tentativa.
+        if (mounted && filters == _f && all == _searchAll && !_searching) {
+          setState(() {
+            _discoverMoreFailedPage = _page + 1;
+            _warning =
+                'Não deu para carregar mais agora. '
+                'Toque em Carregar mais para tentar de novo.';
+          });
+        }
+        return;
+      }
       // Sem rede/cota em tudo: aí sim a base local responde.
-      final local = more
-          ? const <MediaItem>[]
-          : await _localDiscover(filters, all);
+      final local = await _localDiscover(filters, all);
       if (!mounted) return;
       if (filters != _f || all != _searchAll || _searching) {
         _pendingDiscover = true;
@@ -2648,6 +2801,20 @@ class _DiscoverPageState extends State<DiscoverPage> {
         }
       }
     }
+  }
+
+  static List<MediaItem> _appendUnique(
+    List<MediaItem> current,
+    List<MediaItem> next,
+  ) {
+    String keyOf(MediaItem e) =>
+        '${e.endpointType}|${e.simklId ?? e.tmdbId ?? '${e.title.toLowerCase()}|${e.year}'}';
+    final seen = {for (final e in current) keyOf(e)};
+    return [
+      ...current,
+      for (final e in next)
+        if (seen.add(keyOf(e))) e,
+    ];
   }
 
   Future<List<MediaItem>> _localDiscover(
@@ -2729,13 +2896,17 @@ class _DiscoverPageState extends State<DiscoverPage> {
     if (_loading) {
       // Aplicar filtro no meio de uma busca não pode se perder
       // (era um dos jeitos do catálogo "não atualizar").
+      // Repetir "mais" durante o carregamento é ignorado.
       if (!more) _pendingSearch = true;
       return;
     }
+    if (more && _searchMoreFailedPage == _searchPage + 1) return;
     final scope = (_effectiveMode, _searchType);
     if (_effectiveMode == 'titles' && !simklAuth.isLoggedIn && !_tmdbSearch) {
       // Sem login e sem TMDB: tenta a base local antes do convite.
-      final local = await localBase.search(q, _searchType);
+      final local = await enrichLocalizedTitles(
+        await localBase.search(q, _searchType),
+      );
       if (!mounted) return;
       if (local.isNotEmpty) {
         setState(() {
@@ -2777,7 +2948,6 @@ class _DiscoverPageState extends State<DiscoverPage> {
             if (r.titles.isNotEmpty) {
               results = r.titles.map(mediaItemOfTmdbTitle).toList();
               hasMore = page < r.totalPages;
-              unawaited(localBase.remember(results));
               if (!more) {
                 final seen = {for (final e in results) e.tmdbId};
                 final local = await localBase.search(q, _searchType);
@@ -2797,7 +2967,6 @@ class _DiscoverPageState extends State<DiscoverPage> {
             results = await api.search(_searchType, q, page: page);
             hasMore = results.length >= 50 && page < 20;
             warning = SimklApi.lastSearchWarning;
-            unawaited(localBase.remember(results));
           } catch (e) {
             final local = more
                 ? const <MediaItem>[]
@@ -2809,13 +2978,23 @@ class _DiscoverPageState extends State<DiscoverPage> {
                 'respondeu agora (cota ou rede).';
           }
         }
+        // Exibição no idioma configurado mesmo quando a busca
+        // achou pelo nome em outro idioma (alternativo): o
+        // que veio do Simkl/base local ganha o título
+        // localizado do TMDB; o nome buscado fica como
+        // alternativo na base local.
+        results = await enrichLocalizedTitles(results);
+        unawaited(localBase.remember(results));
         if (!mounted) return;
         if (scope != (_effectiveMode, _searchType) || q != _activeQuery) {
           _pendingSearch = true;
           return;
         }
         setState(() {
-          _searchItems = more ? [..._searchItems, ...results!] : results!;
+          _searchItems = more
+              ? _appendUnique(_searchItems, results!)
+              : results!;
+          _searchMoreFailedPage = null;
           _refs = const [];
           if (more) _searchPage++;
           _searchHasMore = hasMore;
@@ -2842,14 +3021,25 @@ class _DiscoverPageState extends State<DiscoverPage> {
         });
       }
     } catch (e) {
-      if (mounted) setState(() => _error = e.toString());
+      if (mounted) {
+        setState(() {
+          if (more && (_searchItems.isNotEmpty || _refs.isNotEmpty)) {
+            _searchMoreFailedPage = _searchPage + 1;
+            _warning =
+                'Não deu para carregar mais agora. '
+                'Toque em Carregar mais para tentar de novo.';
+          } else {
+            _error = e.toString();
+          }
+        });
+      }
     } finally {
       if (mounted) {
         setState(() => _loading = false);
         if (_pendingSearch && _searching) {
           _pendingSearch = false;
           _search();
-        } else if (_pendingDiscover && !_searching && !_searchAll) {
+        } else if (_pendingDiscover && !_searching) {
           _pendingDiscover = false;
           _loadDiscover();
         }
@@ -3599,7 +3789,12 @@ class _DiscoverPageState extends State<DiscoverPage> {
               child: Padding(
                 padding: const EdgeInsets.all(16),
                 child: FilledButton.tonal(
-                  onPressed: _loading ? null : () => _search(more: true),
+                  onPressed: _loading
+                      ? null
+                      : () {
+                          _searchMoreFailedPage = null;
+                          _search(more: true);
+                        },
                   child: const Text('Carregar mais'),
                 ),
               ),
@@ -3647,7 +3842,12 @@ class _DiscoverPageState extends State<DiscoverPage> {
         footer: _searchHasMore
             ? Center(
                 child: FilledButton.tonal(
-                  onPressed: _loading ? null : () => _search(more: true),
+                  onPressed: _loading
+                      ? null
+                      : () {
+                          _searchMoreFailedPage = null;
+                          _search(more: true);
+                        },
                   child: const Text('Carregar mais'),
                 ),
               )
@@ -3673,7 +3873,12 @@ class _DiscoverPageState extends State<DiscoverPage> {
       footer: _discoverHasMore
           ? Center(
               child: FilledButton.tonal(
-                onPressed: _loading ? null : () => _loadDiscover(more: true),
+                onPressed: _loading
+                    ? null
+                    : () {
+                        _discoverMoreFailedPage = null;
+                        _loadDiscover(more: true);
+                      },
                 child: Text(_loading ? 'Carregando…' : 'Carregar mais'),
               ),
             )
@@ -3867,12 +4072,45 @@ class LocalPoster extends StatefulWidget {
     required this.width,
     required this.height,
     this.cacheWidth = 90,
+    this.expand = false,
   });
   final String? url;
   final double width;
   final double height;
   final int cacheWidth;
+
+  /// Preenche o pai (card da grade) em vez de tamanho fixo.
+  final bool expand;
+
+  /// Memória da sessão com teto (TV de 1 GB): ~120 capas
+  /// otimizadas; o resto vive no cache em disco.
   static final _memory = <String, Uint8List>{};
+  static const _memoryMax = 120;
+
+  static void _rememberMemory(String url, Uint8List bytes) {
+    _memory.remove(url);
+    _memory[url] = bytes;
+    while (_memory.length > _memoryMax) {
+      _memory.remove(_memory.keys.first);
+    }
+  }
+
+  /// Capa otimizada: nunca baixar original gigante. TMDB
+  /// w342 (nítido em TV/celular no card, ~20-50 KB), Simkl
+  /// via wsrv w=342 q=75, fanart w=960. URL de extensão sem
+  /// tamanho conhecido fica como veio (não dá pra adivinhar).
+  static String optimizedUrl(String url) {
+    var u = url.replaceFirst(
+      RegExp(r'image\.tmdb\.org/t/p/(w\d+|original)/'),
+      'image.tmdb.org/t/p/w342/',
+    );
+    if (u.contains('wsrv.nl')) {
+      u = u.replaceFirstMapped(RegExp(r'([?&])w=\d+'), (m) => '${m[1]}w=342');
+      u = u.replaceFirstMapped(RegExp(r'([?&])q=\d+'), (m) => '${m[1]}q=75');
+    }
+    return u;
+  }
+
   @override
   State<LocalPoster> createState() => _LocalPosterState();
 }
@@ -3898,7 +4136,8 @@ class _LocalPosterState extends State<LocalPoster> {
   }
 
   Future<void> _load() async {
-    final url = widget.url;
+    final raw = widget.url;
+    final url = raw == null ? null : LocalPoster.optimizedUrl(raw);
     if (url == null || url.isEmpty) {
       if (mounted) setState(() => _failed = true);
       return;
@@ -3911,7 +4150,7 @@ class _LocalPosterState extends State<LocalPoster> {
     final disk = await diskCache.getBytes('poster|$url');
     if (disk != null && disk.isNotEmpty) {
       final bytes = Uint8List.fromList(disk);
-      LocalPoster._memory[url] = bytes;
+      LocalPoster._rememberMemory(url, bytes);
       if (mounted) setState(() => _bytes = bytes);
       return;
     }
@@ -3922,7 +4161,7 @@ class _LocalPosterState extends State<LocalPoster> {
       if (res.statusCode != 200 || res.bodyBytes.isEmpty) {
         throw Exception('${res.statusCode}');
       }
-      LocalPoster._memory[url] = res.bodyBytes;
+      LocalPoster._rememberMemory(url, res.bodyBytes);
       unawaited(diskCache.putBytes('poster|$url', res.bodyBytes));
       if (mounted) setState(() => _bytes = res.bodyBytes);
     } catch (_) {
@@ -3936,8 +4175,8 @@ class _LocalPosterState extends State<LocalPoster> {
       color: Theme.of(context).colorScheme.surfaceContainerHighest,
     );
     return SizedBox(
-      width: widget.width,
-      height: widget.height,
+      width: widget.expand ? double.infinity : widget.width,
+      height: widget.expand ? double.infinity : widget.height,
       child: _failed
           ? placeholder
           : _bytes != null
@@ -6766,7 +7005,7 @@ class _DetailPageState extends State<DetailPage> {
       (tmdbFeaturesNotifier.value.localizedTitles
           ? _extras?.localizedTitle
           : null) ??
-      _item.title;
+      displayTitleOf(_item);
 
   bool _busyPlay = false;
 
@@ -8401,63 +8640,66 @@ class _DetailPageState extends State<DetailPage> {
         separatorBuilder: (_, _) => const SizedBox(width: 12),
         itemBuilder: (context, i) {
           final m = items[i];
-          return InkWell(
-            borderRadius: BorderRadius.circular(appSettings.geoRadius(10)),
-            onTap: () =>
-                Navigator.of(context)
-                    .push(fadeSlideRoute(builder: (_) => DetailPage(item: m))),
-            child: SizedBox(
-              width: 120,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(
-                      appSettings.geoRadius(10),
-                    ),
-                    child: Container(
-                      width: 120,
-                      height: 180,
-                      color: Theme.of(context)
-                          .colorScheme
-                          .surfaceContainerHighest,
-                      child: m.posterUrl == null
-                          ? const Center(
-                              child: Icon(Icons.movie_outlined, size: 36),
-                            )
-                          : Image.network(
-                              m.posterUrl!,
-                              fit: BoxFit.cover,
-                              cacheWidth: 240,
-                              errorBuilder: (_, _, _) => const Center(
+          return CarouselEndStop(
+            isFirst: i == 0,
+            isLast: i == items.length - 1,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(appSettings.geoRadius(10)),
+              onTap: () => Navigator.of(context)
+                  .push(fadeSlideRoute(builder: (_) => DetailPage(item: m))),
+              child: SizedBox(
+                width: 120,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(
+                        appSettings.geoRadius(10),
+                      ),
+                      child: Container(
+                        width: 120,
+                        height: 180,
+                        color: Theme.of(context)
+                            .colorScheme
+                            .surfaceContainerHighest,
+                        child: m.posterUrl == null
+                            ? const Center(
                                 child: Icon(Icons.movie_outlined, size: 36),
+                              )
+                            : Image.network(
+                                m.posterUrl!,
+                                fit: BoxFit.cover,
+                                cacheWidth: 240,
+                                errorBuilder: (_, _, _) => const Center(
+                                  child: Icon(Icons.movie_outlined, size: 36),
+                                ),
                               ),
-                            ),
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    m.title,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
+                    const SizedBox(height: 6),
+                    Text(
+                      displayTitleOf(m),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
-                  ),
-                  Text(
-                    [
-                      if (m.year != null) '${m.year}',
-                      if (m.relationType != null)
-                        _relationLabel(m.relationType),
-                      if (m.usersPercent != null)
-                        '${m.usersPercent} recomendam',
-                    ].join(' · '),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                ],
+                    Text(
+                      [
+                        if (m.year != null) '${m.year}',
+                        if (m.relationType != null)
+                          _relationLabel(m.relationType),
+                        if (m.usersPercent != null)
+                          '${m.usersPercent} recomendam',
+                      ].join(' · '),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ],
+                ),
               ),
             ),
           );
@@ -8610,63 +8852,70 @@ class _DetailPageState extends State<DetailPage> {
             separatorBuilder: (_, _) => const SizedBox(width: 12),
             itemBuilder: (context, i) {
               final c = _extras!.cast[i];
-              return InkWell(
-                onTap: () => Navigator.of(
-                  context,
-                ).push(fadeSlideRoute(builder: (_) => PersonPage(member: c))),
-                borderRadius: BorderRadius.circular(appSettings.geoRadius(8)),
-                child: SizedBox(
-                  width: MediaQuery.sizeOf(context).width >= 1200 ? 112 : 84,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(
-                          appSettings.geoRadius(8),
-                        ),
-                        child: Container(
-                          width: MediaQuery.sizeOf(context).width >= 1200
-                              ? 112
-                              : 84,
-                          height: MediaQuery.sizeOf(context).width >= 1200
-                              ? 112
-                              : 84,
-                          color: Theme.of(context)
-                              .colorScheme
-                              .surfaceContainerHighest,
-                          child: c.photoUrl == null
-                              ? const Center(
-                                  child: Icon(Icons.person_outline, size: 36),
-                                )
-                              : Image.network(
-                                  c.photoUrl!,
-                                  fit: BoxFit.cover,
-                                  cacheWidth: 185,
-                                  errorBuilder: (_, _, _) => const Center(
+              return CarouselEndStop(
+                isFirst: i == 0,
+                isLast: i == _extras!.cast.length - 1,
+                child: InkWell(
+                  onTap: () => Navigator.of(
+                    context,
+                  ).push(fadeSlideRoute(builder: (_) => PersonPage(member: c))),
+                  borderRadius: BorderRadius.circular(appSettings.geoRadius(8)),
+                  child: SizedBox(
+                    width: MediaQuery.sizeOf(context).width >= 1200 ? 112 : 84,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(
+                            appSettings.geoRadius(8),
+                          ),
+                          child: Container(
+                            width: MediaQuery.sizeOf(context).width >= 1200
+                                ? 112
+                                : 84,
+                            height: MediaQuery.sizeOf(context).width >= 1200
+                                ? 112
+                                : 84,
+                            color: Theme.of(context)
+                                .colorScheme
+                                .surfaceContainerHighest,
+                            child: c.photoUrl == null
+                                ? const Center(
                                     child: Icon(Icons.person_outline, size: 36),
+                                  )
+                                : Image.network(
+                                    c.photoUrl!,
+                                    fit: BoxFit.cover,
+                                    cacheWidth: 185,
+                                    errorBuilder: (_, _, _) => const Center(
+                                      child: Icon(
+                                        Icons.person_outline,
+                                        size: 36,
+                                      ),
+                                    ),
                                   ),
-                                ),
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        c.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 12),
-                      ),
-                      if (c.character != null)
-                        Text(
-                          c.character!,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 11,
-                            color: Theme.of(context).colorScheme.onSurface
-                                .withValues(alpha: 0.62),
                           ),
                         ),
-                    ],
+                        const SizedBox(height: 6),
+                        Text(
+                          c.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                        if (c.character != null)
+                          Text(
+                            c.character!,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: Theme.of(context).colorScheme.onSurface
+                                  .withValues(alpha: 0.62),
+                            ),
+                          ),
+                      ],
+                    ),
                   ),
                 ),
               );
@@ -8747,14 +8996,18 @@ class _DetailPageState extends State<DetailPage> {
               scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.symmetric(horizontal: 16),
               children: [
-                for (final name in groups.keys)
+                for (final (i, name) in groups.keys.indexed)
                   Padding(
                     padding: const EdgeInsets.only(right: 8),
-                    child: ChoiceChip(
-                      label: Text(name, style: const TextStyle(fontSize: 12)),
-                      visualDensity: VisualDensity.compact,
-                      selected: name == selected,
-                      onSelected: (_) => setState(() => _season = name),
+                    child: CarouselEndStop(
+                      isFirst: i == 0,
+                      isLast: i == groups.length - 1,
+                      child: ChoiceChip(
+                        label: Text(name, style: const TextStyle(fontSize: 12)),
+                        visualDensity: VisualDensity.compact,
+                        selected: name == selected,
+                        onSelected: (_) => setState(() => _season = name),
+                      ),
                     ),
                   ),
               ],
@@ -8770,7 +9023,11 @@ class _DetailPageState extends State<DetailPage> {
             padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
             itemCount: eps.length,
             separatorBuilder: (_, _) => const SizedBox(width: 12),
-            itemBuilder: (context, i) => _episodeCard(context, eps[i], cardW),
+            itemBuilder: (context, i) => CarouselEndStop(
+              isFirst: i == 0,
+              isLast: i == eps.length - 1,
+              child: _episodeCard(context, eps[i], cardW),
+            ),
           ),
         ),
       ),
@@ -10658,63 +10915,68 @@ class TrailersPanel extends StatelessWidget {
               separatorBuilder: (_, _) => const SizedBox(width: 12),
               itemBuilder: (context, i) {
                 final t = item.trailers[i];
-                return InkWell(
-                  borderRadius: BorderRadius.circular(
-                    appSettings.geoRadius(10),
-                  ),
-                  autofocus: i == 0 && appSettings.layout == LayoutMode.tv,
-                  onTap: () => Navigator.of(context).pop(t),
-                  child: SizedBox(
-                    width: 220,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(
-                            appSettings.geoRadius(10),
-                          ),
-                          child: Stack(
-                            alignment: Alignment.center,
-                            children: [
-                              Image.network(
-                                t.thumbUrl,
-                                width: 220,
-                                height: 110,
-                                fit: BoxFit.cover,
-                                cacheWidth: 360,
-                                errorBuilder: (_, _, _) => Container(
+                return CarouselEndStop(
+                  isFirst: i == 0,
+                  isLast: i == item.trailers.length - 1,
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(
+                      appSettings.geoRadius(10),
+                    ),
+                    autofocus: i == 0 && appSettings.layout == LayoutMode.tv,
+                    onTap: () => Navigator.of(context).pop(t),
+                    child: SizedBox(
+                      width: 220,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(
+                              appSettings.geoRadius(10),
+                            ),
+                            child: Stack(
+                              alignment: Alignment.center,
+                              children: [
+                                Image.network(
+                                  t.thumbUrl,
                                   width: 220,
                                   height: 110,
-                                  color:
-                                      theme.colorScheme.surfaceContainerHighest,
+                                  fit: BoxFit.cover,
+                                  cacheWidth: 360,
+                                  errorBuilder: (_, _, _) => Container(
+                                    width: 220,
+                                    height: 110,
+                                    color: theme
+                                        .colorScheme
+                                        .surfaceContainerHighest,
+                                  ),
                                 ),
-                              ),
-                              const Icon(
-                                Icons.play_circle_fill,
-                                size: 44,
-                                color: Colors.white,
-                              ),
-                            ],
+                                const Icon(
+                                  Icons.play_circle_fill,
+                                  size: 44,
+                                  color: Colors.white,
+                                ),
+                              ],
+                            ),
                           ),
-                        ),
-                        const SizedBox(height: 6),
-                        Text(
-                          t.name,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
+                          const SizedBox(height: 6),
+                          Text(
+                            t.name,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
-                        ),
-                        Text(
-                          [
-                            if (t.type != null) t.type!,
-                            if (t.size != null) '${t.size}p',
-                          ].join(' · '),
-                          style: theme.textTheme.bodySmall,
-                        ),
-                      ],
+                          Text(
+                            [
+                              if (t.type != null) t.type!,
+                              if (t.size != null) '${t.size}p',
+                            ].join(' · '),
+                            style: theme.textTheme.bodySmall,
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 );
@@ -11957,7 +12219,11 @@ class _SportsCarousel extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 12),
             itemCount: items.length,
             separatorBuilder: (_, _) => const SizedBox(width: 12),
-            itemBuilder: (context, i) => _SportsCard(item: items[i]),
+            itemBuilder: (context, i) => CarouselEndStop(
+              isFirst: i == 0,
+              isLast: i == items.length - 1,
+              child: _SportsCard(item: items[i]),
+            ),
           ),
         ),
       ],

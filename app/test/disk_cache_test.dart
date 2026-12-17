@@ -128,6 +128,16 @@ void main() {
       ]);
     });
 
+    test('prioridade: capa não expulsa texto da base local', () async {
+      final chunk = 'x' * (40 * 1024);
+      await cache.put('local-base-chunk-0', chunk, priority: 1);
+      await cache.put('poster|a', chunk);
+      await cache.put('poster|b', chunk); // estoura: sai capa, não texto
+      expect(await cache.get('local-base-chunk-0'), isNotNull);
+      final usage = await cache.usage();
+      expect(usage.$1, lessThanOrEqualTo(usage.$2));
+    });
+
     test('limpar esvazia', () async {
       await cache.put('a', '1');
       await cache.clear();

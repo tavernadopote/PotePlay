@@ -8,7 +8,15 @@ import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:poteplay/auth.dart';
 import 'package:poteplay/local_base.dart';
-import 'package:poteplay/main.dart' show mediaItemOfTmdbTitle;
+import 'package:poteplay/main.dart'
+    show
+        TmdbFeatures,
+        displayTitleOf,
+        enrichLocalizedTitles,
+        mediaItemOfTmdbTitle,
+        overviewLangNotifier,
+        tmdbFeaturesNotifier,
+        tmdbKeyNotifier;
 import 'package:poteplay/simkl.dart';
 import 'package:poteplay/tmdb.dart';
 
@@ -340,5 +348,61 @@ void main() {
     expect(items.map((e) => e.simklId), [11]);
     expect(paths.where((p) => p.contains('simkl_ids_only')), hasLength(1));
     expect(paths.where((p) => p.contains('date_from')), hasLength(1));
+  });
+
+  test('busca por título alternativo exibe no idioma configurado', () async {
+    // Dorama achado pelo nome em inglês; card mostra pt-BR.
+    final simklItem = MediaItem(
+      title: 'Nine to Six',
+      simklId: 77,
+      endpointType: 'tv',
+      year: 2026,
+      ids: const {'tmdb': '1234'},
+      altTitles: const [AltTitle(name: 'Nine to Six', type: 'en')],
+    );
+    TmdbApi.clearLocalizedTitleCacheForTest();
+    var calls = 0;
+    final api = TmdbApi(
+      'chave',
+      client: MockClient((req) async {
+        calls++;
+        expect(req.url.path, '/3/tv/1234');
+        expect(req.url.queryParameters['language'], 'pt-BR');
+        return _json({'id': 1234, 'name': 'Das Nove às Seis'});
+      }),
+    );
+    final oldKey = tmdbKeyNotifier.value;
+    final oldLang = overviewLangNotifier.value;
+    final oldFeatures = tmdbFeaturesNotifier.value;
+    tmdbKeyNotifier.value = 'chave';
+    overviewLangNotifier.value = 'pt';
+    tmdbFeaturesNotifier.value = const TmdbFeatures();
+    try {
+      final enriched = await enrichLocalizedTitles([
+        simklItem,
+      ], apiOverride: api);
+      expect(displayTitleOf(enriched.single), 'Das Nove às Seis');
+      // Nome buscado continua pesquisável na base local.
+      await localBase.remember(enriched);
+      final byAlt = await localBase.search('nine to six', 'tv');
+      expect(byAlt.single.simklId, 77);
+      expect(displayTitleOf(byAlt.single), 'Das Nove às Seis');
+      final byLocalized = await localBase.search('das nove as seis', 'tv');
+      expect(byLocalized.single.simklId, 77);
+      // Cache: enriquecer de novo não repete a chamada.
+      await enrichLocalizedTitles([simklItem], apiOverride: api);
+      expect(calls, 1);
+      // Recurso desligado: vale o título do Simkl (escolha dele).
+      tmdbFeaturesNotifier.value = const TmdbFeatures(localizedTitles: false);
+      expect(displayTitleOf(enriched.single), 'Nine to Six');
+      // Idioma trocado: título pt velho não é exibido.
+      tmdbFeaturesNotifier.value = const TmdbFeatures();
+      overviewLangNotifier.value = 'en';
+      expect(displayTitleOf(enriched.single), 'Nine to Six');
+    } finally {
+      tmdbKeyNotifier.value = oldKey;
+      overviewLangNotifier.value = oldLang;
+      tmdbFeaturesNotifier.value = oldFeatures;
+    }
   });
 }
