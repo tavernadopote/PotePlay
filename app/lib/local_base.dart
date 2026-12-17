@@ -205,24 +205,136 @@ class LocalBase {
     _ => item.endpointType == type,
   };
 
+  static bool _genreMatches(MediaItem item, String genre) {
+    if (genre == 'all') return true;
+    const aliases = {
+      'science fiction': {'science fiction', 'sci fi'},
+      'sci fi': {'sci fi', 'science fiction'},
+      'korean drama': {'korean drama', 'drama'},
+    };
+    final wanted = aliases[norm(genre)] ?? {norm(genre)};
+    return item.genres.any((g) => wanted.contains(norm(g)));
+  }
+
+  /// País do item em ISO alpha-2 minúsculo. O campo `country`
+  /// chega como código ('JP'/'jp') ou nome ('Japan'); sem ele,
+  /// o idioma original só entra quando aponta pra um país sem
+  /// ambiguidade (ja→jp, ko→kr...) — en/es/pt ficam de fora,
+  /// porque idioma não é país. Sem país conhecido, o item NÃO
+  /// passa no filtro: mostrar tudo era o bug (Séries + Japão
+  /// com a cota do Simkl estourada devolvia o catálogo inteiro).
+  static String? _countryOf(MediaItem item) {
+    const names = {
+      'brazil': 'br',
+      'united states': 'us',
+      'usa': 'us',
+      'united kingdom': 'gb',
+      'japan': 'jp',
+      'south korea': 'kr',
+      'korea': 'kr',
+      'china': 'cn',
+      'taiwan': 'tw',
+      'hong kong': 'hk',
+      'thailand': 'th',
+      'india': 'in',
+      'france': 'fr',
+      'germany': 'de',
+      'spain': 'es',
+      'italy': 'it',
+      'mexico': 'mx',
+      'argentina': 'ar',
+      'portugal': 'pt',
+      'canada': 'ca',
+      'australia': 'au',
+    };
+    final raw = item.country?.trim().toLowerCase();
+    if (raw != null && raw.isNotEmpty) return names[raw] ?? raw;
+    const byLanguage = {
+      'ja': 'jp',
+      'ko': 'kr',
+      'th': 'th',
+      'hi': 'in',
+      'it': 'it',
+      'de': 'de',
+      'fr': 'fr',
+    };
+    return byLanguage[item.originalLanguage?.trim().toLowerCase()];
+  }
+
+  static bool _formatMatches(MediaItem item, DiscoverFilters f) {
+    String singular(String s) => norm(s).replaceAll(RegExp(r's$'), '');
+    if (f.type == 'anime' && f.animeType != 'all') {
+      final raw = item.animeType;
+      if (raw == null || raw.isEmpty) return false;
+      return singular(raw) == singular(f.animeType);
+    }
+    if (f.type == 'tv' && f.tvType != 'all') {
+      final raw = item.animeType;
+      if (raw != null && raw.isNotEmpty) {
+        return norm(raw) == norm(f.tvType);
+      }
+      // Formato desconhecido: só passa se o gênero denuncia
+      // (minissérie vem como gênero no Simkl/TMDB).
+      return item.genres.any((g) => norm(g) == norm(f.tvType));
+    }
+    return true;
+  }
+
   /// Navegação local p/ Descobrir sem rede/cota: filtra a base
-  /// pelos mesmos critérios básicos e ordena por nota/ano.
+  /// pelos mesmos critérios do painel (tipo, gênero, ano, país,
+  /// formato, nota) e ordena o melhor que os dados locais
+  /// permitem. País/formato fora daqui era o bug do filtro
+  /// "Séries + Japão" mostrando tudo com a cota estourada.
   Future<List<MediaItem>> browse(DiscoverFilters f) async {
     await ensureLoaded();
-    final items = [
-      for (final (_, item) in _entries.values)
-        if (_typeMatches(item, f.type == 'movie' ? 'movie' : f.type) &&
-            (f.year == null || item.year == f.year) &&
-            (f.minRating == null || (item.rating ?? 0) >= f.minRating!) &&
-            (f.genre == 'all' ||
-                item.genres.any((g) => norm(g) == norm(f.genre))))
-          item,
-    ];
-    items.sort((a, b) {
-      if (f.sort == 'release-date') {
-        return (b.year ?? 0).compareTo(a.year ?? 0);
+    final seen = <MediaItem, DateTime>{};
+    final items = <MediaItem>[];
+    for (final (at, item) in _entries.values) {
+      if (!_typeMatches(item, f.type == 'movie' ? 'movie' : f.type)) {
+        continue;
       }
-      return (b.rating ?? 0).compareTo(a.rating ?? 0);
+      if (!f.yearMatches(item.year)) continue;
+      if (f.minRating != null && (item.rating ?? 0) < f.minRating!) {
+        continue;
+      }
+      if (!_genreMatches(item, f.genre)) continue;
+      if (f.type != 'anime' &&
+          f.country != 'all' &&
+          _countryOf(item) != f.country) {
+        continue;
+      }
+      if (!_formatMatches(item, f)) continue;
+      if (f.network != 'all' && norm(item.network ?? '') != norm(f.network)) {
+        continue;
+      }
+      seen[item] = at;
+      items.add(item);
+    }
+    int byRating(MediaItem a, MediaItem b) =>
+        (b.rating ?? 0).compareTo(a.rating ?? 0);
+    items.sort((a, b) {
+      switch (f.sort) {
+        case 'release-date':
+          final byYear = (b.year ?? 0).compareTo(a.year ?? 0);
+          return byYear != 0 ? byYear : byRating(a, b);
+        case 'rank':
+          // Rank menor = mais popular; sem rank vai pro fim.
+          final ra = a.rank ?? 1 << 30;
+          final rb = b.rank ?? 1 << 30;
+          final byRank = ra.compareTo(rb);
+          return byRank != 0 ? byRank : byRating(a, b);
+        case 'popular-this-week':
+        case 'popular-this-month':
+          // Sem dado de popularidade local: visto por último
+          // primeiro (o que a Home/pré-carga trouxe agora),
+          // nota desempata.
+          final bySeen = (seen[b] ?? DateTime(0)).compareTo(
+            seen[a] ?? DateTime(0),
+          );
+          return bySeen != 0 ? bySeen : byRating(a, b);
+        default: // popular-all-time, voted, watched
+          return byRating(a, b);
+      }
     });
     return items.take(60).toList();
   }

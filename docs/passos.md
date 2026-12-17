@@ -699,3 +699,60 @@ quando tudo estiver pronto, incluindo APK.**
   foco preso/ordem da barra e relacionados antes do TMDB em
   `tv_navigation_test`; goldens descobrir 1280 atualizados e
   olhados (Filtros ao lado da busca).
+
+## 0.0.42 (16/12/2026)
+
+- Descobrir — botão Aplicar + causa do filtro que não
+  atualizava: o painel virou rascunho (`_draft`); mexer em
+  tipo/gênero/ano/país/emissora/nota/ordenação/formato não
+  consulta nem muda grade/resumo, só **Aplicar filtros**
+  (rodapé fixo, sempre visível inclusive no compacto)
+  confirma tudo numa consulta só; fechar sem aplicar
+  (voltar/Esc, tocar fora, Filtros de novo, descer além da
+  última fileira) descarta. Causa do "Séries + Japão
+  mostrando tudo": caminho da API estava certo; com a cota
+  diária estourada a queda pra base local (`LocalBase.browse`)
+  ignorava país e formato e devolvia qualquer série. Base
+  local agora filtra tudo (país por código/nome, idioma só
+  infere país inequívoco ja→jp etc., formato singular/plural,
+  emissora, década); TMDB parseia `origin_country`. Auditoria
+  híbrida Simkl×TMDB: gêneros completos, países expandidos,
+  emissora/plataforma só com slug documentado (série:
+  Netflix/HBO/Prime/Apple; anime: TV Tokyo/Crunchyroll/
+  Netflix — slug chutado o Simkl trata como `all` em
+  silêncio), década (`2010s`), anos até atual+1, Nota 5+,
+  busca com texto filtra país/formato localmente. Idioma
+  original NÃO virou filtro: item fino do endpoint não traz
+  idioma confiável e filtro decorativo é proibido. Resposta
+  velha não pinta a grade; aplicar durante busca enfileira.
+- Calendário pessoal (`SimklApi.personalCalendar`): só
+  assistindo/quero assistir/em pausa da biblioteca local,
+  anime+série+filme, semana (arquivo rolante CDN) e mês
+  (arquivo do mês), 0 cota e só baixa o arquivo dos tipos
+  seguidos; capa da biblioteca primeiro. Semana com colunas
+  dos dias roláveis na altura inteira; capas via
+  `LocalPoster` (memória → disco → rede uma vez, LRU do
+  `diskCache.getBytes/putBytes`), trocar de aba não rebaixa.
+- Crash do canal Pluto (app fechava): token público da VM
+  deu 401, reprodução exata do stream não foi possível aqui;
+  blindagem pelo caminho do código — prévia de canal
+  removida de vez (segundo libmpv/textura vivo sob o player
+  cheio, mesma sessão JWT), perfil live enxuto no mpv
+  (cache ≤30s, demuxer 32MiB/8MiB, readahead 10s, teto HLS
+  4Mbps/1,5 no Leve, hwdec só codecs seguros), sem seek/
+  capítulos no live, `setSize` da textura coalescido (600ms)
+  com dimensões pares (troca de resolução do anúncio),
+  erro/`completed`/travamento >20s reconecta até 3× com
+  espera e depois erro amigável, dispose para antes e nunca
+  propaga. Só o teste no PC do Leandro confirma o Pluto.
+- Canais 3 colunas (≥1000px): categorias com contagem |
+  canais | grade de horários do selecionado (EPG completo
+  via `Epg.programmesFor`, agora/a seguir curto, botão
+  Assistir); toque só seleciona, nada toca na lista;
+  680–1000 categorias+canais; compacto chips + toque abre.
+- Testes: rascunho/Aplicar/descartar e goldens painel
+  1920/1280/400 olhados (rodapé fixo no 400), base local
+  país/formato/emissora/década, caminho Simkl com
+  país+emissora+década, calendário pessoal 3 tipos +
+  semana, canais 3 colunas sem tocar, bytes de capa no
+  cache. `calendar_channels_test` novo.

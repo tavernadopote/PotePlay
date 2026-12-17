@@ -352,6 +352,12 @@ class _PlayerPageState extends State<PlayerPage> {
   Timer? _hideTimer;
   Timer? _saveTimer;
   Timer? _watchdog;
+  Timer? _stallTimer;
+  Timer? _textureTimer;
+  int _liveRetries = 0;
+  Duration _lastPosition = Duration.zero;
+  DateTime _lastAdvance = DateTime.now();
+  bool _reopening = false;
   bool _opened = false;
   bool _seeking = false;
   double _seekValue = 0;
@@ -389,12 +395,23 @@ class _PlayerPageState extends State<PlayerPage> {
     if (byHeight < factor) factor = byHeight;
     if (factor > 1) factor = 1;
     if (appSettings.videoQuality == VideoQuality.leve) factor *= 0.75;
-    final w = (dw * factor).round().clamp(2, dw);
-    final h = (dh * factor).round().clamp(2, dh);
+    var w = (dw * factor).round().clamp(2, dw);
+    var h = (dh * factor).round().clamp(2, dh);
+    // Dimensões pares: textura ímpar já derrubou driver.
+    w -= w % 2;
+    h -= h % 2;
+    if (w < 2 || h < 2) return;
     if (w == _textureWidth && h == _textureHeight) return;
     _textureWidth = w;
     _textureHeight = h;
-    unawaited(_controller.setSize(width: w, height: h).catchError((_) {}));
+    // Coalesce: live (Pluto) troca resolução na entrada/saída do
+    // anúncio; redimensionar a textura EGL em rajada pode
+    // derrubar o processo inteiro. Espera a poeira baixar.
+    _textureTimer?.cancel();
+    _textureTimer = Timer(const Duration(milliseconds: 600), () {
+      if (!mounted) return;
+      unawaited(_controller.setSize(width: w, height: h).catchError((_) {}));
+    });
   }
 
   String get _title {
@@ -430,9 +447,15 @@ class _PlayerPageState extends State<PlayerPage> {
     // Diagnóstico a cada 2s: overlay opcional + último resumo
     // salvo pro Sobre (hwdec de verdade? fps? frames caindo?).
     _diagTimer = Timer.periodic(
-      const Duration(seconds: 2),
+      Duration(seconds: widget.item.isLive ? 5 : 2),
       (_) => _collectDiagnostic(),
     );
+    if (widget.item.isLive) {
+      _stallTimer = Timer.periodic(
+        const Duration(seconds: 5),
+        (_) => _checkLiveStall(),
+      );
+    }
     if (!widget.item.isLive) {
       _saveTimer = Timer.periodic(const Duration(seconds: 5), (_) => _save());
     }
@@ -450,6 +473,11 @@ class _PlayerPageState extends State<PlayerPage> {
       _player.stream.position.listen((v) {
         if (!mounted) return;
         _position = v;
+        if (v > _lastPosition) {
+          _lastPosition = v;
+          _lastAdvance = DateTime.now();
+          if (_opened) _liveRetries = 0;
+        }
         // setState no máximo 4x/s: posição chega em rajada e
         // reconstruir o HUD inteiro a cada evento rouba frame
         // do vídeo embutido. O campo fica sempre atual.
@@ -489,10 +517,20 @@ class _PlayerPageState extends State<PlayerPage> {
         if (mounted) setState(() => _selected = v);
       }),
       _player.stream.error.listen((e) {
-        // Erro de stream nunca derruba o app: vira tela amigável
-        // com tentar de novo.
-        if (mounted && !_opened) {
+        // Erro de stream nunca derruba o app: live tenta
+        // reconectar; senão vira tela amigável com tentar de novo.
+        if (!mounted) return;
+        if (widget.item.isLive && _opened && _error == null) {
+          _reconnectLive();
+        } else if (!_opened) {
           setState(() => _error = _friendlyError(e));
+        }
+      }, onError: (_) {}),
+      _player.stream.completed.listen((done) {
+        // Live "terminar" = stream caiu (Pluto troca de anúncio/
+        // sessão): reconecta em vez de fechar/congelar.
+        if (done && mounted && widget.item.isLive && _opened) {
+          _reconnectLive();
         }
       }, onError: (_) {}),
     ]);
@@ -601,7 +639,8 @@ class _PlayerPageState extends State<PlayerPage> {
       await _player.play().timeout(const Duration(seconds: 10));
       _opened = true;
       _watchdog?.cancel();
-      _detectSegments();
+      _lastAdvance = DateTime.now();
+      if (!widget.item.isLive) _detectSegments();
     } catch (e) {
       _watchdog?.cancel();
       if (mounted) setState(() => _error = _friendlyError(e));
@@ -617,6 +656,7 @@ class _PlayerPageState extends State<PlayerPage> {
     if (platform is! NativePlayer) return;
     final leve = appSettings.videoQuality == VideoQuality.leve;
     final alta = appSettings.videoQuality == VideoQuality.alta;
+    final live = widget.item.isLive;
     // Auditoria 0.0.20 contra os padrões do mpv puro: o que não
     // ajuda, saiu. framedrop no decoder (era decoder+vo) e
     // skiploopfilter fora do Leve engasgavam; filtros de escala
@@ -632,7 +672,11 @@ class _PlayerPageState extends State<PlayerPage> {
       'hwdec': appSettings.hwdecValue,
       // Todos os codecs no hwdec (o padrão 'safe' deixa HEVC
       // 10-bit e afins caírem na CPU sem avisar).
-      if (appSettings.decoder != DecoderMode.cpu) 'hwdec-codecs': 'all',
+      // Live: só codecs seguros no hwdec — troca de anúncio/
+      // descontinuidade do Pluto com hwdec agressivo é suspeito
+      // de crash nativo. VOD mantém todos.
+      if (appSettings.decoder != DecoderMode.cpu && !live)
+        'hwdec-codecs': 'all',
       // Decode por CPU usando todos os núcleos (0 = automático,
       // igual ao padrão; explícito pra garantir).
       'vd-lavc-threads': '0',
@@ -641,11 +685,26 @@ class _PlayerPageState extends State<PlayerPage> {
       'framedrop': leve ? 'decoder+vo' : 'vo',
       'video-sync': appSettings.videoSync,
       'cache': 'yes',
-      'cache-secs': '${appSettings.cacheSecs}',
-      'demuxer-max-bytes': leve
+      // Live com cache de VOD (120s/150MiB) faz o mpv tentar
+      // segurar a grade inteira atrás da borda ao vivo: memória
+      // e descontinuidade. Live fica enxuto e perto da borda.
+      'cache-secs': live
+          ? '${appSettings.cacheSecs.clamp(10, 30)}'
+          : '${appSettings.cacheSecs}',
+      'demuxer-max-bytes': live
+          ? '32MiB'
+          : leve
           ? '75MiB'
           : '${(appSettings.cacheSecs * 1.25).round()}MiB',
-      'demuxer-max-back-bytes': '50MiB',
+      'demuxer-max-back-bytes': live ? '8MiB' : '50MiB',
+      if (live) ...{
+        'demuxer-readahead-secs': '10',
+        'network-timeout': '15',
+        'cache-pause': 'no',
+        // Teto de variante HLS: 1080p+ em live só pesa na APU/TV;
+        // Alta libera.
+        if (!alta) 'hls-bitrate': leve ? '1500000' : '4000000',
+      },
       // Alta: filtros caprichados. Leve: baratos + dumb-mode.
       // Automática: nada — padrão do mpv puro.
       if (alta) ...{
@@ -687,6 +746,42 @@ class _PlayerPageState extends State<PlayerPage> {
       } catch (_) {
         // Propriedade não suportada nesta build: segue o jogo.
       }
+    }
+  }
+
+  /// Live caiu/travou: reconecta até 3 vezes com espera
+  /// crescente; depois erro amigável. Nunca fecha o app.
+  void _reconnectLive() {
+    if (!mounted || _reopening || _error != null) return;
+    if (_liveRetries >= 3) {
+      setState(
+        () => _error =
+            'O canal caiu e não voltou depois de tentar de novo.\n'
+            'live desconectou',
+      );
+      unawaited(_player.stop().catchError((_) {}));
+      return;
+    }
+    _liveRetries++;
+    _reopening = true;
+    final wait = Duration(seconds: _liveRetries * 2);
+    unawaited(
+      Future<void>.delayed(wait).then((_) async {
+        _reopening = false;
+        if (!mounted || _error != null) return;
+        try {
+          await _player.stop().timeout(const Duration(seconds: 5));
+        } catch (_) {}
+        if (mounted) await _open();
+      }),
+    );
+  }
+
+  void _checkLiveStall() {
+    if (!mounted || !_opened || _error != null || !_playing) return;
+    if (DateTime.now().difference(_lastAdvance) > const Duration(seconds: 20)) {
+      _lastAdvance = DateTime.now();
+      _reconnectLive();
     }
   }
 
@@ -798,14 +893,23 @@ class _PlayerPageState extends State<PlayerPage> {
     _feedbackTimer?.cancel();
     _playerFocusNode.dispose();
     _diagTimer?.cancel();
-    _save();
+    if (!widget.item.isLive) _save();
     _hideTimer?.cancel();
     _saveTimer?.cancel();
     _watchdog?.cancel();
+    _stallTimer?.cancel();
+    _textureTimer?.cancel();
     for (final s in _subs) {
       s.cancel();
     }
-    _player.dispose();
+    // Para antes de descartar, sem deixar exceção escapar.
+    unawaited(
+      _player.stop().catchError((_) {}).whenComplete(() {
+        try {
+          _player.dispose();
+        } catch (_) {}
+      }),
+    );
     super.dispose();
   }
 
@@ -835,6 +939,7 @@ class _PlayerPageState extends State<PlayerPage> {
   }
 
   void _seekBy(int seconds) {
+    if (widget.item.isLive) return; // live não busca: só reconecta
     var target = _position + Duration(seconds: seconds);
     if (target < Duration.zero) target = Duration.zero;
     if (_duration > Duration.zero && target > _duration) {
@@ -972,10 +1077,12 @@ class _PlayerPageState extends State<PlayerPage> {
       case PlayerShortcut.subtitlesPanel:
         _togglePanel(_PlayerPanel.subtitles);
       case PlayerShortcut.seekStart:
-        _guard(() => _player.seek(Duration.zero));
+        if (!widget.item.isLive) {
+          _guard(() => _player.seek(Duration.zero));
+        }
         _poke();
       case PlayerShortcut.seekEnd:
-        if (_duration > Duration.zero) {
+        if (!widget.item.isLive && _duration > Duration.zero) {
           _guard(() => _player.seek(_duration));
         }
         _poke();
@@ -1276,19 +1383,21 @@ class _PlayerPageState extends State<PlayerPage> {
                 _playing ? 'Pausar' : 'Tocar',
                 () => _guard(_player.playOrPause),
               ),
-              _smallButton(Icons.replay_10, 'Voltar 10s', () {
-                final target = _position - const Duration(seconds: 10);
-                _guard(
-                  () => _player.seek(
-                    target < Duration.zero ? Duration.zero : target,
-                  ),
-                );
-              }),
-              _smallButton(Icons.forward_10, 'Avançar 10s', () {
-                _guard(
-                  () => _player.seek(_position + const Duration(seconds: 10)),
-                );
-              }),
+              if (!widget.item.isLive)
+                _smallButton(Icons.replay_10, 'Voltar 10s', () {
+                  final target = _position - const Duration(seconds: 10);
+                  _guard(
+                    () => _player.seek(
+                      target < Duration.zero ? Duration.zero : target,
+                    ),
+                  );
+                }),
+              if (!widget.item.isLive)
+                _smallButton(Icons.forward_10, 'Avançar 10s', () {
+                  _guard(
+                    () => _player.seek(_position + const Duration(seconds: 10)),
+                  );
+                }),
               if (_nextEpisode != null)
                 _smallButton(
                   Icons.skip_next,

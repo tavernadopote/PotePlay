@@ -494,7 +494,7 @@ void main() {
     },
   );
 
-  for (final (w, h) in [(1280.0, 720.0), (400.0, 800.0)]) {
+  for (final (w, h) in [(1920.0, 1080.0), (1280.0, 720.0), (400.0, 800.0)]) {
     testWidgets('visual Descobrir barra fixa ${w.toInt()}', (tester) async {
       appSettings.navPlacement = NavPlacement.top;
       await pumpDiscover(tester, w, h, goldenKey: 'shot-discover-$w');
@@ -600,6 +600,40 @@ void main() {
       return !inGrid;
     });
     expect(inGrid, isTrue, reason: 'sair por baixo cai nos resultados');
+  });
+
+  testWidgets('Descobrir: filtro só vale ao aplicar; fechar descarta', (
+    tester,
+  ) async {
+    appSettings.navPlacement = NavPlacement.top;
+    await pumpDiscover(tester, 1280, 720);
+    expect(find.textContaining('Anime · Populares'), findsOneWidget);
+
+    // Mexer no painel é rascunho: resumo/grade não mudam.
+    await tester.tap(find.text('Filtros'));
+    await tester.pump();
+    await tester.tap(find.text('Séries'));
+    await tester.pump();
+    expect(find.textContaining('Alterações pendentes'), findsOneWidget);
+    expect(find.textContaining('Anime · Populares'), findsOneWidget);
+    expect(find.textContaining('Séries · Populares'), findsNothing);
+
+    // Fechar sem aplicar descarta.
+    await tester.tap(find.text('Filtros'));
+    await tester.pump();
+    expect(find.text('Filmes'), findsNothing);
+    expect(find.textContaining('Anime · Populares'), findsOneWidget);
+
+    // Aplicar confirma de uma vez e fecha o painel.
+    await tester.tap(find.text('Filtros'));
+    await tester.pump();
+    await tester.tap(find.text('Séries'));
+    await tester.pump();
+    await tester.tap(find.text('Aplicar filtros'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(find.text('Filmes'), findsNothing);
+    expect(find.textContaining('Séries · Populares'), findsOneWidget);
   });
 
   testWidgets('Detalhe TV: relacionados antes do TMDB, sem sumir', (

@@ -555,6 +555,7 @@ class TmdbTitle {
     this.rating,
     this.genres = const [],
     this.originalLanguage,
+    this.country,
     this.popularity,
   });
   final int tmdbId;
@@ -568,6 +569,11 @@ class TmdbTitle {
   final double? rating;
   final List<String> genres;
   final String? originalLanguage;
+
+  /// País de origem (ISO alpha-2 minúsculo): `origin_country`
+  /// nas séries do TMDB. Alimenta o filtro de país da base
+  /// local quando o Simkl está sem cota/rede.
+  final String? country;
   final double? popularity;
 
   String? get posterUrl =>
@@ -634,6 +640,12 @@ class TmdbTitle {
             _genreNames[g is num ? g.toInt() : -1]!,
       ],
       originalLanguage: j['original_language']?.toString(),
+      country: switch (j['origin_country']) {
+        final List list when list.isNotEmpty =>
+          list.first.toString().toLowerCase(),
+        final String s when s.isNotEmpty => s.toLowerCase(),
+        _ => null,
+      },
       popularity: j['popularity'] is num
           ? (j['popularity'] as num).toDouble()
           : null,

@@ -30,6 +30,11 @@ MediaItem _item(
   List<String> genres = const [],
   double? rating,
   Map<String, String> ids = const {},
+  String? country,
+  String? originalLanguage,
+  String? animeType,
+  String? network,
+  int? rank,
 }) => MediaItem(
   title: title,
   simklId: simklId,
@@ -38,6 +43,11 @@ MediaItem _item(
   genres: genres,
   rating: rating,
   ids: ids,
+  country: country,
+  originalLanguage: originalLanguage,
+  animeType: animeType,
+  network: network,
+  rank: rank,
 );
 
 void main() {
@@ -81,6 +91,85 @@ void main() {
     expect(browse.map((e) => e.title), ['Ação em Lisboa']);
   });
 
+  test(
+    'base local: browse respeita país, formato, emissora e década',
+    () async {
+      await localBase.remember([
+        _item(
+          'Série JP',
+          simklId: 11,
+          endpointType: 'tv',
+          year: 2021,
+          country: 'JP',
+          network: 'Netflix',
+        ),
+        _item(
+          'Série Japão nome',
+          simklId: 12,
+          endpointType: 'tv',
+          year: 2015,
+          country: 'Japan',
+        ),
+        _item(
+          'Série idioma ja',
+          simklId: 13,
+          endpointType: 'tv',
+          year: 2019,
+          originalLanguage: 'ja',
+        ),
+        _item(
+          'Série US',
+          simklId: 14,
+          endpointType: 'tv',
+          year: 2021,
+          country: 'US',
+          network: 'HBO',
+        ),
+        _item('Série sem país', simklId: 15, endpointType: 'tv', year: 2021),
+        _item(
+          'Anime OVA',
+          simklId: 16,
+          endpointType: 'anime',
+          year: 2020,
+          animeType: 'ova',
+        ),
+        _item(
+          'Anime TV',
+          simklId: 17,
+          endpointType: 'anime',
+          year: 2020,
+          animeType: 'tv',
+        ),
+      ]);
+      // O bug do Leandro: Séries + Japão com a cota estourada
+      // devolvia tudo. País conhecido casa; desconhecido não passa.
+      final jp = await localBase.browse(
+        const DiscoverFilters(type: 'tv', country: 'jp', sort: 'release-date'),
+      );
+      expect(jp.map((e) => e.title), [
+        'Série JP',
+        'Série idioma ja',
+        'Série Japão nome',
+      ]);
+      final netflix = await localBase.browse(
+        const DiscoverFilters(type: 'tv', network: 'netflix'),
+      );
+      expect(netflix.map((e) => e.title), ['Série JP']);
+      final decade = await localBase.browse(
+        const DiscoverFilters(type: 'tv', year: 2010, yearIsDecade: true),
+      );
+      expect(
+        decade.map((e) => e.title),
+        containsAll(['Série Japão nome', 'Série idioma ja']),
+      );
+      expect(decade.map((e) => e.title), isNot(contains('Série JP')));
+      final ova = await localBase.browse(
+        const DiscoverFilters(type: 'anime', animeType: 'ovas'),
+      );
+      expect(ova.map((e) => e.title), ['Anime OVA']);
+    },
+  );
+
   test('base local: merge enriquece sem duplicar', () async {
     await localBase.remember([
       _item('Filme', simklId: 7, ids: {'tmdb': '70'}),
@@ -117,7 +206,8 @@ void main() {
               'backdrop_path': '/b.jpg',
               'vote_average': 7.5,
               'overview': 'Texto',
-              'original_language': 'en',
+              'original_language': 'ja',
+              'origin_country': ['JP'],
             },
           ],
         });
@@ -130,6 +220,7 @@ void main() {
     expect(item.simklId, isNull);
     expect(item.year, 2023);
     expect(item.genres, ['Action', 'Science Fiction']);
+    expect(item.country, 'jp');
     expect(item.externalPosterUrl, contains('/p.jpg'));
   });
 
@@ -163,10 +254,7 @@ void main() {
 
   Map<String, dynamic> activities(String all, {String? removed}) => {
     'all': all,
-    'movies': {
-      'completed': all,
-      'removed_from_list': ?removed,
-    },
+    'movies': {'completed': all, 'removed_from_list': ?removed},
     'tv_shows': {},
     'anime': {},
   };

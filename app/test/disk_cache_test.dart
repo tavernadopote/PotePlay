@@ -112,6 +112,22 @@ void main() {
       expect(await cache.get('gigante'), isNull);
     });
 
+    test('bytes de capa persistem entre instâncias', () async {
+      await cache.putBytes('poster|https://x/capa.webp', [1, 2, 3, 250]);
+      final outra = DiskCache(
+        directory: () async => dir,
+        freeBytes: (_) async => 1024 * 1024,
+        config: () => const DiskCacheConfig(percent: 10, capMb: 50),
+        reserveBytes: 0,
+      );
+      expect(await outra.getBytes('poster|https://x/capa.webp'), [
+        1,
+        2,
+        3,
+        250,
+      ]);
+    });
+
     test('limpar esvazia', () async {
       await cache.put('a', '1');
       await cache.clear();

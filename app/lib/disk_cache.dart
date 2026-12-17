@@ -234,6 +234,20 @@ class DiskCache {
     }
   });
 
+  /// Bytes (capas) no mesmo cache/LRU, em base64.
+  Future<List<int>?> getBytes(String key) async {
+    final hit = await get(key);
+    if (hit == null) return null;
+    try {
+      return base64Decode(hit.$1);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> putBytes(String key, List<int> bytes) =>
+      put(key, base64Encode(bytes));
+
   Future<void> put(String key, String value, {DateTime? storedAt}) =>
       _serial(() async {
         try {

@@ -296,6 +296,20 @@ void main() {
       const DiscoverFilters(type: 'movie', genre: 'action', country: 'br').path,
       '/movies/genres/action/movies/br/all/popular-this-month',
     );
+    expect(
+      const DiscoverFilters(
+        type: 'tv',
+        country: 'jp',
+        network: 'netflix',
+        year: 2010,
+        yearIsDecade: true,
+      ).path,
+      '/tv/genres/all/all/jp/netflix/2010s/popular-this-month',
+    );
+    expect(
+      const DiscoverFilters(type: 'anime', network: 'tv-tokyo').path,
+      '/anime/genres/all/all/tv-tokyo/all/popular-this-month',
+    );
     SharedPreferences.setMockInitialValues({
       'simkl_access_token': 'simkl_at_teste',
       'simkl_refresh_token': 'simkl_rt_teste',

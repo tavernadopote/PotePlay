@@ -786,8 +786,10 @@ class DiscoverFilters {
   const DiscoverFilters({
     this.type = 'anime', // movie | tv | anime
     this.genre = 'all',
-    this.year, // null = qualquer
+    this.year, // null = qualquer; com yearIsDecade, início da década
+    this.yearIsDecade = false,
     this.country = 'all', // filme/série; anime não tem país na API
+    this.network = 'all', // série/anime: slug da emissora/plataforma
     this.animeType = 'all', // all|tv|movies|ovas|onas|specials|music
     this.tvType = 'all', // all|series|mini-series|specials
     this.sort = 'popular-this-month',
@@ -796,16 +798,47 @@ class DiscoverFilters {
   final String type;
   final String genre;
   final int? year;
+  final bool yearIsDecade;
   final String country;
+  final String network;
   final String animeType;
   final String tvType;
   final String sort;
   final double? minRating;
 
+  @override
+  bool operator ==(Object other) =>
+      other is DiscoverFilters &&
+      other.type == type &&
+      other.genre == genre &&
+      other.year == year &&
+      other.yearIsDecade == yearIsDecade &&
+      other.country == country &&
+      other.network == network &&
+      other.animeType == animeType &&
+      other.tvType == tvType &&
+      other.sort == sort &&
+      other.minRating == minRating;
+
+  @override
+  int get hashCode => Object.hash(
+    type,
+    genre,
+    year,
+    yearIsDecade,
+    country,
+    network,
+    animeType,
+    tvType,
+    sort,
+    minRating,
+  );
+
   bool get isDefault =>
       genre == 'all' &&
       year == null &&
       country == 'all' &&
+      network == 'all' &&
       animeType == 'all' &&
       tvType == 'all' &&
       sort == 'popular-this-month' &&
@@ -815,8 +848,10 @@ class DiscoverFilters {
     String? type,
     String? genre,
     int? year,
+    bool? yearIsDecade,
     bool clearYear = false,
     String? country,
+    String? network,
     String? animeType,
     String? tvType,
     String? sort,
@@ -826,21 +861,32 @@ class DiscoverFilters {
     type: type ?? this.type,
     genre: genre ?? this.genre,
     year: clearYear ? null : (year ?? this.year),
+    yearIsDecade: clearYear ? false : (yearIsDecade ?? this.yearIsDecade),
     country: country ?? this.country,
+    network: network ?? this.network,
     animeType: animeType ?? this.animeType,
     tvType: tvType ?? this.tvType,
     sort: sort ?? this.sort,
     minRating: clearRating ? null : (minRating ?? this.minRating),
   );
 
+  /// O ano do título casa com o filtro (ano exato ou década)?
+  bool yearMatches(int? itemYear) {
+    if (year == null) return true;
+    if (itemYear == null) return false;
+    return yearIsDecade
+        ? itemYear >= year! && itemYear <= year! + 9
+        : itemYear == year;
+  }
+
   /// Caminho do endpoint de navegação (segmentos obrigatórios, `all`
   /// é o coringa). Ex.: anime 2026 por data =
   /// /anime/genres/all/all/all/2026/release-date
   String get path {
-    final y = year?.toString() ?? 'all';
+    final y = year == null ? 'all' : (yearIsDecade ? '${year}s' : '$year');
     return switch (type) {
-      'tv' => '/tv/genres/$genre/$tvType/$country/all/$y/$sort',
-      'anime' => '/anime/genres/$genre/$animeType/all/$y/$sort',
+      'tv' => '/tv/genres/$genre/$tvType/$country/$network/$y/$sort',
+      'anime' => '/anime/genres/$genre/$animeType/$network/$y/$sort',
       _ => '/movies/genres/$genre/movies/$country/$y/$sort',
     };
   }
@@ -1700,6 +1746,126 @@ class SimklApi {
     return parseCalendarMonth(data, DateTime.now());
   }
 
+  /// Calendário pessoal: SÓ o que a pessoa acompanha
+  /// (assistindo/quero assistir/em pausa na biblioteca local),
+  /// anime + série + filme. Arquivos CDN públicos cruzados com
+  /// a cópia local — 0 cota; só baixa o arquivo dos tipos que a
+  /// pessoa segue. Semana = arquivo rolante; mês = arquivo do
+  /// mês. Capas vêm do item da biblioteca (cache local).
+  Future<List<MediaItem>> personalCalendar({
+    bool month = false,
+    bool force = false,
+  }) async {
+    final lib = await _ensureLibrary(force: force);
+    const followedStatuses = {'watching', 'plantowatch', 'hold'};
+    final followed = <String, Set<int>>{};
+    final libraryItems = <String, MediaItem>{};
+    for (final e in lib.entries) {
+      final item = e.$2;
+      if (!followedStatuses.contains(item.status) || item.simklId == null) {
+        continue;
+      }
+      followed.putIfAbsent(item.endpointType, () => {}).add(item.simklId!);
+      libraryItems['${item.endpointType}|${item.simklId}'] = item;
+    }
+    if (followed.isEmpty) return const [];
+    final now = DateTime.now();
+    final DateTime start;
+    final Duration window;
+    if (month) {
+      start = DateTime(now.year, now.month, 1);
+      window = DateTime(now.year, now.month + 1, 1).difference(start);
+    } else {
+      final today = DateTime(now.year, now.month, now.day);
+      start = today.subtract(Duration(days: today.weekday % 7));
+      window = const Duration(days: 7);
+    }
+    const files = {
+      'anime': 'anime.json',
+      'tv': 'tv.json',
+      'movies': 'movie_release.json',
+    };
+    final dataByType = <String, dynamic>{};
+    await Future.wait([
+      for (final type in followed.keys)
+        if (files.containsKey(type))
+          () async {
+            final path = month
+                ? '/calendar/v2/${now.year}/${now.month}/${files[type]}'
+                : '/calendar/v2/${files[type]}';
+            try {
+              dataByType[type] = await _getCdn(path, force: force);
+            } catch (_) {
+              // Um arquivo fora não derruba os outros tipos.
+            }
+          }(),
+    ]);
+    return parsePersonalCalendar(
+      dataByType,
+      followed,
+      start,
+      window,
+      libraryItems: libraryItems,
+    );
+  }
+
+  /// Parse testável do calendário pessoal.
+  static List<MediaItem> parsePersonalCalendar(
+    Map<String, dynamic> dataByType,
+    Map<String, Set<int>> followed,
+    DateTime start,
+    Duration window, {
+    Map<String, MediaItem> libraryItems = const {},
+  }) {
+    final out = <MediaItem>[];
+    final seen = <String>{};
+    for (final e in dataByType.entries) {
+      final ids = followed[e.key] ?? const <int>{};
+      if (ids.isEmpty) continue;
+      for (final item in _parseCalendar(
+        e.value,
+        e.key,
+        start,
+        dedupe: false,
+        limit: 3000,
+        window: window,
+        onlyIds: ids,
+      )) {
+        final key =
+            '${item.simklId}|${item.airDate?.toIso8601String()}|'
+            '${item.episodeLabel}';
+        if (!seen.add(key)) continue;
+        final lib = libraryItems['${e.key}|${item.simklId}'];
+        out.add(
+          lib == null
+              ? item
+              : MediaItem(
+                  title: item.title,
+                  simklId: item.simklId,
+                  year: item.year ?? lib.year,
+                  endpointType: item.endpointType,
+                  animeType: item.animeType ?? lib.animeType,
+                  // Capa da biblioteca local primeiro.
+                  posterPath: lib.posterPath ?? item.posterPath,
+                  externalPosterUrl: lib.externalPosterUrl,
+                  fanartPath: item.fanartPath ?? lib.fanartPath,
+                  rating: item.rating ?? lib.rating,
+                  genres: item.genres.isEmpty ? lib.genres : item.genres,
+                  epCount: item.epCount ?? lib.epCount,
+                  status: lib.status,
+                  ids: item.ids.isEmpty ? lib.ids : item.ids,
+                  network: item.network ?? lib.network,
+                  studios: item.studios,
+                  airDate: item.airDate,
+                  episodeLabel: item.episodeLabel,
+                ),
+        );
+      }
+    }
+    out.sort((a, b) => (a.airDate ?? start).compareTo(b.airDate ?? start));
+    return out;
+  }
+
   static List<MediaItem> parseCalendarMonth(dynamic data, DateTime now) {
     final start = DateTime(now.year, now.month, 1);
     final end = DateTime(now.year, now.month + 1, 1);
@@ -1734,6 +1900,7 @@ class SimklApi {
     bool dedupe = true,
     int limit = 20,
     Duration window = const Duration(days: 7),
+    Set<int>? onlyIds,
   }) {
     if (data is! Map) return const [];
     final meta = data['metadata'] is Map ? data['metadata'] as Map : const {};
@@ -1753,6 +1920,7 @@ class SimklApi {
       // então episódios de mais cedo hoje também entram.
       if (date.isBefore(now)) continue;
       final id = '${e['simkl_id']}';
+      if (onlyIds != null && !onlyIds.contains(int.tryParse(id))) continue;
       if (dedupe && !seen.add(id)) continue;
       final m = meta[id];
       if (m is! Map) continue;
@@ -1789,7 +1957,7 @@ class SimklApi {
           studios: base.studios,
           airDate: date,
           episodeLabel: epNum == null
-              ? null
+              ? (type == 'movies' ? 'Estreia' : null)
               : (season == null ? 'Ep. $epNum' : 'T$season E$epNum'),
         ),
       );

@@ -4,6 +4,7 @@ import 'dart:io' show Platform, Process;
 
 import 'package:flutter/gestures.dart' show kBackMouseButton;
 import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -102,6 +103,7 @@ MediaItem mediaItemOfTmdbTitle(TmdbTitle t) => MediaItem(
   ids: {'tmdb': '${t.tmdbId}'},
   externalPosterUrl: t.posterUrl,
   externalFanartUrl: t.backdropUrl,
+  country: t.country,
   originalLanguage: t.originalLanguage,
   enTitle: t.originalTitle == t.title ? null : t.originalTitle,
 );
@@ -1726,6 +1728,25 @@ class _DiscoverPageState extends State<DiscoverPage> {
   bool _filtersOpen = false;
   bool _panelHasFocus = false;
 
+  /// Rascunho do painel (Leandro, 16/12/2026): mexer nos
+  /// filtros NÃO aplica nada — nem consulta, nem grade — até
+  /// apertar "Aplicar filtros". Fechar sem aplicar (voltar,
+  /// tocar fora, botão Filtros, descer pros resultados)
+  /// descarta o rascunho. Antes cada toque disparava uma
+  /// consulta na fila serializada do Simkl e a grade demorava
+  /// a acompanhar (com a cota estourada, parecia que o filtro
+  /// nem tinha sido aplicado).
+  DiscoverFilters? _draft;
+  bool _draftSearchAll = false;
+  String _draftMode = 'titles';
+  DiscoverFilters get _panelFilters => _draft ?? _f;
+  String get _panelMode => _tmdbSearch ? _draftMode : 'titles';
+  bool get _draftDirty =>
+      _draft != null &&
+      (_draft != _f ||
+          _draftSearchAll != _searchAll ||
+          _panelMode != _effectiveMode);
+
   late String _mode = widget.initialMode;
 
   /// Busca em todos os tipos (chip Todos). Vindo de um clique do
@@ -1739,9 +1760,9 @@ class _DiscoverPageState extends State<DiscoverPage> {
   bool _started = false;
   bool _loading = false;
   bool _pendingDiscover = false;
+  bool _pendingSearch = false;
   String? _error;
   String? _warning;
-  Timer? _debounce;
 
   // Descobrir (sem texto).
   late List<MediaItem> _items = widget.initialItems;
@@ -1774,14 +1795,17 @@ class _DiscoverPageState extends State<DiscoverPage> {
       ('crime', 'Crime'),
       ('documentary', 'Documentário'),
       ('drama', 'Drama'),
+      ('erotica', 'Erótico'),
       ('family', 'Família'),
       ('fantasy', 'Fantasia'),
       ('history', 'História'),
       ('horror', 'Terror'),
+      ('music', 'Música'),
       ('mystery', 'Mistério'),
       ('romance', 'Romance'),
       ('science-fiction', 'Ficção científica'),
       ('thriller', 'Suspense'),
+      ('tv-movie', 'Filme de TV'),
       ('war', 'Guerra'),
       ('western', 'Faroeste'),
     ],
@@ -1790,22 +1814,38 @@ class _DiscoverPageState extends State<DiscoverPage> {
       ('action', 'Ação'),
       ('adventure', 'Aventura'),
       ('animation', 'Animação'),
+      ('awards-show', 'Premiação'),
       ('children', 'Infantil'),
       ('comedy', 'Comédia'),
       ('crime', 'Crime'),
       ('documentary', 'Documentário'),
       ('drama', 'Drama'),
+      ('erotica', 'Erótico'),
       ('family', 'Família'),
       ('fantasy', 'Fantasia'),
+      ('food', 'Culinária'),
+      ('game-show', 'Game show'),
+      ('history', 'História'),
+      ('home-and-garden', 'Casa e jardim'),
       ('horror', 'Terror'),
+      ('indie', 'Indie'),
       ('korean-drama', 'Dorama coreano'),
       ('mini-series', 'Minissérie'),
+      ('musical', 'Musical'),
       ('mystery', 'Mistério'),
+      ('news', 'Notícias'),
+      ('podcast', 'Podcast'),
       ('reality', 'Reality'),
       ('romance', 'Romance'),
       ('science-fiction', 'Ficção científica'),
       ('soap', 'Novela'),
-      ('thriller', 'Suspense'),
+      ('special-interest', 'Interesse especial'),
+      ('sport', 'Esporte'),
+      ('suspense', 'Suspense'),
+      ('talk-show', 'Talk show'),
+      ('thriller', 'Thriller'),
+      ('travel', 'Viagem'),
+      ('video-game-play', 'Gameplay'),
       ('war', 'Guerra'),
       ('western', 'Faroeste'),
     ],
@@ -1815,32 +1855,48 @@ class _DiscoverPageState extends State<DiscoverPage> {
       ('adventure', 'Aventura'),
       ('comedy', 'Comédia'),
       ('drama', 'Drama'),
+      ('ecchi', 'Ecchi'),
+      ('educational', 'Educativo'),
       ('fantasy', 'Fantasia'),
+      ('gag-humor', 'Humor gag'),
+      ('gore', 'Gore'),
+      ('harem', 'Harém'),
+      ('historical', 'Histórico'),
       ('horror', 'Terror'),
+      ('idol', 'Idol'),
       ('isekai', 'Isekai'),
       ('josei', 'Josei'),
+      ('kids', 'Infantil'),
       ('magic', 'Magia'),
       ('martial-arts', 'Artes marciais'),
       ('mecha', 'Mecha'),
       ('military', 'Militar'),
       ('music', 'Música'),
       ('mystery', 'Mistério'),
+      ('mythology', 'Mitologia'),
       ('parody', 'Paródia'),
       ('psychological', 'Psicológico'),
+      ('racing', 'Corrida'),
+      ('reincarnation', 'Reencarnação'),
       ('romance', 'Romance'),
       ('samurai', 'Samurai'),
       ('school', 'Escolar'),
       ('sci-fi', 'Sci-fi'),
       ('seinen', 'Seinen'),
       ('shoujo', 'Shoujo'),
+      ('shoujo-ai', 'Shoujo-ai'),
       ('shounen', 'Shounen'),
+      ('shounen-ai', 'Shounen-ai'),
       ('slice-of-life', 'Slice of life'),
       ('space', 'Espaço'),
       ('sports', 'Esporte'),
+      ('strategy-game', 'Jogo de estratégia'),
       ('super-power', 'Superpoder'),
       ('supernatural', 'Sobrenatural'),
       ('thriller', 'Suspense'),
       ('vampire', 'Vampiro'),
+      ('yaoi', 'Yaoi'),
+      ('yuri', 'Yuri'),
     ],
   };
 
@@ -1848,9 +1904,9 @@ class _DiscoverPageState extends State<DiscoverPage> {
     ('all', 'Qualquer país'),
     ('br', 'Brasil'),
     ('us', 'EUA'),
-    ('gb', 'Reino Unido'),
     ('jp', 'Japão'),
     ('kr', 'Coreia do Sul'),
+    ('gb', 'Reino Unido'),
     ('cn', 'China'),
     ('tw', 'Taiwan'),
     ('hk', 'Hong Kong'),
@@ -1865,7 +1921,63 @@ class _DiscoverPageState extends State<DiscoverPage> {
     ('pt', 'Portugal'),
     ('ca', 'Canadá'),
     ('au', 'Austrália'),
+    ('za', 'África do Sul'),
+    ('at', 'Áustria'),
+    ('be', 'Bélgica'),
+    ('bo', 'Bolívia'),
+    ('cl', 'Chile'),
+    ('co', 'Colômbia'),
+    ('cu', 'Cuba'),
+    ('dk', 'Dinamarca'),
+    ('eg', 'Egito'),
+    ('ec', 'Equador'),
+    ('ph', 'Filipinas'),
+    ('fi', 'Finlândia'),
+    ('gr', 'Grécia'),
+    ('nl', 'Holanda'),
+    ('hu', 'Hungria'),
+    ('id', 'Indonésia'),
+    ('ie', 'Irlanda'),
+    ('il', 'Israel'),
+    ('my', 'Malásia'),
+    ('ng', 'Nigéria'),
+    ('no', 'Noruega'),
+    ('nz', 'Nova Zelândia'),
+    ('py', 'Paraguai'),
+    ('pe', 'Peru'),
+    ('pl', 'Polônia'),
+    ('cz', 'República Tcheca'),
+    ('ro', 'Romênia'),
+    ('ru', 'Rússia'),
+    ('sg', 'Singapura'),
+    ('se', 'Suécia'),
+    ('ch', 'Suíça'),
+    ('tr', 'Turquia'),
+    ('ua', 'Ucrânia'),
+    ('uy', 'Uruguai'),
+    ('ve', 'Venezuela'),
+    ('vn', 'Vietnã'),
   ];
+
+  /// Emissora/plataforma (segmento network do Simkl; no TMDB é
+  /// o mesmo conceito, with_networks). Só slugs documentados
+  /// pela API — slug desconhecido o Simkl trata como 'all' em
+  /// silêncio, então nada de chutar slug.
+  static const _networks = <String, List<(String, String)>>{
+    'tv': [
+      ('all', 'Qualquer emissora'),
+      ('netflix', 'Netflix'),
+      ('hbo', 'HBO'),
+      ('prime-video', 'Prime Video'),
+      ('apple-tv', 'Apple TV+'),
+    ],
+    'anime': [
+      ('all', 'Qualquer emissora'),
+      ('tv-tokyo', 'TV Tokyo'),
+      ('crunchyroll', 'Crunchyroll'),
+      ('netflix', 'Netflix'),
+    ],
+  };
 
   static const _sorts = [
     ('popular-this-month', 'Populares do mês'),
@@ -1915,7 +2027,6 @@ class _DiscoverPageState extends State<DiscoverPage> {
     for (final node in shellNavFocusNodes) {
       node.removeListener(_onNavFocus);
     }
-    _debounce?.cancel();
     _controller.dispose();
     _focusNode.dispose();
     _filtersButtonFocusNode.dispose();
@@ -1984,7 +2095,13 @@ class _DiscoverPageState extends State<DiscoverPage> {
     if (_filtersOpen) {
       _closeFilters();
     } else {
-      setState(() => _filtersOpen = true);
+      // Abrir semeia o rascunho com o que está aplicado.
+      setState(() {
+        _draft = _f;
+        _draftSearchAll = _searchAll;
+        _draftMode = _mode;
+        _filtersOpen = true;
+      });
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
         final selected = _effectiveMode != 'titles'
@@ -2004,7 +2121,11 @@ class _DiscoverPageState extends State<DiscoverPage> {
   void _closeFilters({bool refocusButton = true}) {
     if (!_filtersOpen || !mounted) return;
     final refocus = refocusButton && _panelHasFocus;
-    setState(() => _filtersOpen = false);
+    // Fechar sem aplicar descarta o rascunho.
+    setState(() {
+      _filtersOpen = false;
+      _draft = null;
+    });
     if (refocus) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _filtersButtonFocusNode.requestFocus();
@@ -2030,6 +2151,79 @@ class _DiscoverPageState extends State<DiscoverPage> {
       }
     });
   }
+
+  /// "Aplicar filtros": o rascunho vira o filtro de verdade,
+  /// o painel fecha e UMA consulta só sai (ou nenhuma, se só
+  /// filtro local de busca mudou). É o botão que o Leandro
+  /// pediu pra grade não ficar correndo atrás de cada toque.
+  void _confirmFilters() {
+    final draft = _panelFilters;
+    final draftAll = _draftSearchAll;
+    final draftMode = _panelMode;
+    final changed = _draftDirty;
+    final scopeChanged =
+        draft.type != _f.type ||
+        draftAll != _searchAll ||
+        draftMode != _effectiveMode;
+    setState(() {
+      _f = draft;
+      _searchAll = draftAll;
+      _mode = draftMode;
+      _draft = null;
+      _filtersOpen = false;
+      if (scopeChanged) {
+        _searchItems = const [];
+        _refs = const [];
+        _searchHasMore = false;
+        _error = null;
+        _warning = null;
+      }
+    });
+    if (changed) {
+      if (_searching) {
+        // Gênero/ano/país/nota/formato filtram localmente na
+        // hora; só troca de escopo (tipo/modo/Todos) busca.
+        if (scopeChanged) _search();
+      } else if (draftMode != 'titles') {
+        // Modo TMDB sem texto: só o convite de busca.
+      } else if (!draftAll) {
+        _loadDiscover();
+      }
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (_firstResultFocusNode.context != null) {
+        _firstResultFocusNode.requestFocus();
+      } else {
+        _filtersButtonFocusNode.requestFocus();
+      }
+    });
+  }
+
+  /// Mexer no painel só muda o rascunho.
+  void _updateDraft(DiscoverFilters f) => setState(() => _draft = f);
+
+  void _draftSelectType(String t) {
+    setState(() {
+      _draftMode = 'titles';
+      if (t == 'all') {
+        _draftSearchAll = true;
+      } else {
+        _draftSearchAll = false;
+        // Trocar o tipo zera o refinamento (vocabulário muda),
+        // mantendo a ordenação — como era antes do rascunho.
+        _draft = DiscoverFilters(type: t, sort: _panelFilters.sort);
+      }
+    });
+  }
+
+  void _draftSelectMode(String m) => setState(() => _draftMode = m);
+
+  void _clearDraft() => setState(() {
+    _draft = DiscoverFilters(type: _panelFilters.type);
+    _draftSearchAll = false;
+    _draftMode = 'titles';
+  });
 
   /// Direcional preso no painel de filtros: setas andam só
   /// entre os controles dele; na borda de baixo, descer de
@@ -2112,13 +2306,17 @@ class _DiscoverPageState extends State<DiscoverPage> {
         if (g.$1 == _f.genre) parts.add(g.$2);
       }
     }
-    if (_f.year != null) parts.add('${_f.year}');
-    if (!_searchAll &&
-        !_searching &&
-        _f.type != 'anime' &&
-        _f.country != 'all') {
+    if (_f.year != null) {
+      parts.add(_f.yearIsDecade ? 'Anos ${_f.year}' : '${_f.year}');
+    }
+    if (!_searchAll && _f.type != 'anime' && _f.country != 'all') {
       for (final c in _countries) {
         if (c.$1 == _f.country) parts.add(c.$2);
+      }
+    }
+    if (!_searchAll && !_searching && _f.network != 'all') {
+      for (final n in _networks[_f.type] ?? const <(String, String)>[]) {
+        if (n.$1 == _f.network) parts.add(n.$2);
       }
     }
     if (_f.minRating != null) {
@@ -2164,6 +2362,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
       _pendingDiscover = true;
       return;
     }
+    final filters = _f;
     setState(() {
       _loading = true;
       _error = null;
@@ -2171,9 +2370,15 @@ class _DiscoverPageState extends State<DiscoverPage> {
       _started = true;
     });
     try {
-      final r = await api.discover(_f, page: more ? _page + 1 : 1);
+      final r = await api.discover(filters, page: more ? _page + 1 : 1);
       unawaited(localBase.remember(r.items));
       if (!mounted) return;
+      // Filtro mudou no meio da consulta: a resposta velha não
+      // pinta a grade; o finally dispara a consulta nova.
+      if (filters != _f || _searching || _searchAll) {
+        _pendingDiscover = true;
+        return;
+      }
       setState(() {
         _items = more ? [..._items, ...r.items] : r.items;
         _page = r.page;
@@ -2183,8 +2388,14 @@ class _DiscoverPageState extends State<DiscoverPage> {
       });
     } catch (e) {
       // Cota acabou/rede caiu: Descobrir responde da base local.
-      final local = more ? const <MediaItem>[] : await localBase.browse(_f);
+      final local = more
+          ? const <MediaItem>[]
+          : await localBase.browse(filters);
       if (!mounted) return;
+      if (filters != _f || _searching || _searchAll) {
+        _pendingDiscover = true;
+        return;
+      }
       if (local.isNotEmpty) {
         setState(() {
           _items = local;
@@ -2201,7 +2412,10 @@ class _DiscoverPageState extends State<DiscoverPage> {
     } finally {
       if (mounted) {
         setState(() => _loading = false);
-        if (_pendingDiscover && !_searching && !_searchAll) {
+        if (_pendingSearch && _searching) {
+          _pendingSearch = false;
+          _search();
+        } else if (_pendingDiscover && !_searching && !_searchAll) {
           _pendingDiscover = false;
           _loadDiscover();
         }
@@ -2212,31 +2426,11 @@ class _DiscoverPageState extends State<DiscoverPage> {
   bool get _discoverHasMore =>
       _pageCount != null ? _page < _pageCount! : _items.length >= 60;
 
-  /// Troca de filtro: com busca ativa filtra localmente (sem gastar
-  /// consulta); sem busca, espera 350 ms de quietude antes de pedir
-  /// ao Simkl (trocar vários filtros seguidos = uma consulta só).
-  void _apply(DiscoverFilters f) {
-    setState(() => _f = f);
-    if (_searching || _searchAll) return;
-    _debounce?.cancel();
-    _debounce = Timer(const Duration(milliseconds: 350), () {
-      if (mounted && !_searching && !_searchAll) _loadDiscover();
-    });
-  }
-
-  void _selectType(String t) {
-    if (t == 'all') {
-      setState(() => _searchAll = true);
-      if (_searching) _search();
-      return;
-    }
-    setState(() {
-      _searchAll = false;
-      _f = DiscoverFilters(type: t, sort: _f.sort);
-    });
-    if (_searching) {
-      _search();
-    } else {
+  /// Limpar filtros da barra do topo: vale na hora (fora do
+  /// painel não há rascunho) e zera tudo, inclusive ordenação.
+  void _clearAppliedFilters() {
+    setState(() => _f = DiscoverFilters(type: _f.type));
+    if (!_searching && !_searchAll && _effectiveMode == 'titles') {
       _loadDiscover();
     }
   }
@@ -2287,7 +2481,14 @@ class _DiscoverPageState extends State<DiscoverPage> {
 
   Future<void> _search({bool more = false}) async {
     final q = _activeQuery;
-    if (q.isEmpty || _loading) return;
+    if (q.isEmpty) return;
+    if (_loading) {
+      // Aplicar filtro no meio de uma busca não pode se perder
+      // (era um dos jeitos do catálogo "não atualizar").
+      if (!more) _pendingSearch = true;
+      return;
+    }
+    final scope = (_effectiveMode, _searchType);
     if (_effectiveMode == 'titles' && !simklAuth.isLoggedIn && !_tmdbSearch) {
       // Sem login e sem TMDB: tenta a base local antes do convite.
       final local = await localBase.search(q, _searchType);
@@ -2365,6 +2566,10 @@ class _DiscoverPageState extends State<DiscoverPage> {
           }
         }
         if (!mounted) return;
+        if (scope != (_effectiveMode, _searchType) || q != _activeQuery) {
+          _pendingSearch = true;
+          return;
+        }
         setState(() {
           _searchItems = more ? [..._searchItems, ...results!] : results!;
           _refs = const [];
@@ -2380,6 +2585,10 @@ class _DiscoverPageState extends State<DiscoverPage> {
           language: tmdbLanguage,
         );
         if (!mounted) return;
+        if (scope != (_effectiveMode, _searchType) || q != _activeQuery) {
+          _pendingSearch = true;
+          return;
+        }
         setState(() {
           _refs = more ? [..._refs, ...r.refs] : r.refs;
           _searchItems = const [];
@@ -2391,23 +2600,16 @@ class _DiscoverPageState extends State<DiscoverPage> {
     } catch (e) {
       if (mounted) setState(() => _error = e.toString());
     } finally {
-      if (mounted) setState(() => _loading = false);
-    }
-  }
-
-  void _selectMode(String m, {bool runSearch = true}) {
-    setState(() {
-      _mode = m;
-      _searchItems = const [];
-      _refs = const [];
-      _searchHasMore = false;
-      _error = null;
-      _warning = null;
-    });
-    if (_searching) {
-      if (runSearch) _search();
-    } else if (m == 'titles' && !_searchAll && _items.isEmpty) {
-      _loadDiscover();
+      if (mounted) {
+        setState(() => _loading = false);
+        if (_pendingSearch && _searching) {
+          _pendingSearch = false;
+          _search();
+        } else if (_pendingDiscover && !_searching && !_searchAll) {
+          _pendingDiscover = false;
+          _loadDiscover();
+        }
+      }
     }
   }
 
@@ -2494,15 +2696,14 @@ class _DiscoverPageState extends State<DiscoverPage> {
   }
 
   List<MediaItem> get _filteredSearchItems => _searchItems.where((item) {
-    if (_f.year != null && item.year != _f.year) return false;
+    if (!_f.yearMatches(item.year)) return false;
     if (_f.minRating != null && (item.rating ?? 0) < _f.minRating!) {
       return false;
     }
-    // Na busca só filtros que funcionam nos dois serviços
-    // (TMDB + Simkl): gênero comum, ano e nota. País e formato
-    // são vocabulário do Simkl — ficam no Descobrir (navegação),
-    // fora da busca híbrida.
-    if (_searching) return _genreMatches(item);
+    // Busca híbrida: gênero comum, ano/década, nota, país
+    // (TMDB entrega origin_country, Simkl entrega country) e
+    // formato de anime (território Simkl) filtram localmente
+    // sobre o resultado, sem gastar consulta.
     return _genreMatches(item) && _formatMatches(item) && _countryMatches(item);
   }).toList();
 
@@ -2510,9 +2711,11 @@ class _DiscoverPageState extends State<DiscoverPage> {
   /// TV no TMDB não tem aventura/fantasia/terror/romance/
   /// suspense separados (nem dorama/minissérie, que são do
   /// Simkl); anime é território Simkl, mantém tudo.
-  List<(String, String)> get _genreOptions {
-    final all = _genres[_f.type]!;
-    if (!_searching || _f.type != 'tv') return all;
+  List<(String, String)> get _genreOptions => _genreOptionsFor(_f);
+
+  List<(String, String)> _genreOptionsFor(DiscoverFilters f) {
+    final all = _genres[f.type]!;
+    if (!_searching || f.type != 'tv') return all;
     const simklOnly = {
       'adventure',
       'fantasy',
@@ -2583,6 +2786,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
     _f.genre != 'all',
     _f.year != null,
     _f.country != 'all',
+    _f.network != 'all',
     _f.animeType != 'all',
     _f.tvType != 'all',
     _f.sort != 'popular-this-month',
@@ -2670,8 +2874,12 @@ class _DiscoverPageState extends State<DiscoverPage> {
   Widget _filtersPanel(
     BuildContext context,
     String mode,
-    List<(int, String)> years,
-  ) {
+    List<(int, String)> years, {
+    required double maxHeight,
+  }) {
+    final f = _panelFilters;
+    final searchAll = _draftSearchAll;
+    final genreOptions = _genreOptionsFor(f);
     Widget wrap(List<Widget> children) => Wrap(
       spacing: 8,
       runSpacing: 8,
@@ -2690,135 +2898,198 @@ class _DiscoverPageState extends State<DiscoverPage> {
           borderRadius: BorderRadius.circular(appSettings.geoRadius(24)),
           clipBehavior: Clip.antiAlias,
           child: ConstrainedBox(
-            constraints: BoxConstraints(
-              maxHeight: MediaQuery.sizeOf(context).height * 0.7,
-            ),
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  _panelLabel(context, 'Tipo'),
-                  wrap([
-                    _choice('Todos', mode == 'titles' && _searchAll, () {
-                      if (mode != 'titles') {
-                        _selectMode('titles', runSearch: false);
-                      }
-                      _selectType('all');
-                    }, focusNode: _typeFocusNodes['all']),
-                    for (final t in const [
-                      ('movie', 'Filmes'),
-                      ('tv', 'Séries'),
-                      ('anime', 'Anime'),
-                    ])
-                      _choice(
-                        t.$2,
-                        mode == 'titles' && !_searchAll && _f.type == t.$1,
-                        () {
-                          if (mode != 'titles') {
-                            _selectMode('titles', runSearch: false);
-                          }
-                          _selectType(t.$1);
-                        },
-                        focusNode: _typeFocusNodes[t.$1],
-                      ),
-                    if (_tmdbSearch)
-                      for (final m in _modes.skip(1))
-                        _choice(
-                          m.$2,
-                          mode == m.$1,
-                          () => _selectMode(m.$1),
-                          focusNode: _typeFocusNodes[m.$1],
-                        ),
-                  ]),
-                  if (mode == 'titles') ...[
-                    const Divider(height: 28),
-                    _panelLabel(context, 'Refinar'),
-                    wrap([
-                      if (!_searchAll)
-                        _dropdown<String>(
-                          value: _genreOptions.any((g) => g.$1 == _f.genre)
-                              ? _f.genre
-                              : 'all',
-                          options: _genreOptions,
-                          onChanged: (v) => _apply(_f.copyWith(genre: v)),
-                        ),
-                      _dropdown<int>(
-                        value: _f.year ?? 0,
-                        options: years,
-                        onChanged: (v) => _apply(
-                          v == 0
-                              ? _f.copyWith(clearYear: true)
-                              : _f.copyWith(year: v),
-                        ),
-                      ),
-                      if (!_searchAll && !_searching && _f.type != 'anime')
-                        _dropdown<String>(
-                          value: _f.country,
-                          options: _countries,
-                          onChanged: (v) => _apply(_f.copyWith(country: v)),
-                        ),
-                      _dropdown<double>(
-                        value: _f.minRating ?? 0,
-                        options: const [
-                          (0.0, 'Qualquer nota'),
-                          (6.0, 'Nota 6+'),
-                          (7.0, 'Nota 7+'),
-                          (8.0, 'Nota 8+'),
-                          (9.0, 'Nota 9+'),
-                        ],
-                        onChanged: (v) => _apply(
-                          v == 0
-                              ? _f.copyWith(clearRating: true)
-                              : _f.copyWith(minRating: v),
-                        ),
-                      ),
-                      if (!_searching)
-                        _dropdown<String>(
-                          value: _f.sort,
-                          options: _sorts,
-                          onChanged: (v) => _apply(_f.copyWith(sort: v)),
-                        ),
-                    ]),
-                    if (!_searchAll &&
-                        !_searching &&
-                        (_f.type == 'anime' || _f.type == 'tv')) ...[
-                      const Divider(height: 28),
-                      _panelLabel(context, 'Formato'),
-                      wrap([
-                        for (final t
-                            in (_f.type == 'anime'
-                                ? const [
-                                    ('all', 'Todos os formatos'),
-                                    ('tv', 'TV'),
-                                    ('movies', 'Filme'),
-                                    ('ovas', 'OVA'),
-                                    ('onas', 'ONA'),
-                                    ('specials', 'Especial'),
-                                    ('music', 'Música'),
-                                  ]
-                                : const [
-                                    ('all', 'Todos os formatos'),
-                                    ('series', 'Série'),
-                                    ('mini-series', 'Minissérie'),
-                                    ('specials', 'Especial'),
-                                  ]))
+            constraints: BoxConstraints(maxHeight: maxHeight),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Flexible(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        _panelLabel(context, 'Tipo'),
+                        wrap([
                           _choice(
-                            t.$2,
-                            (_f.type == 'anime' ? _f.animeType : _f.tvType) ==
-                                t.$1,
-                            () => _apply(
-                              _f.type == 'anime'
-                                  ? _f.copyWith(animeType: t.$1)
-                                  : _f.copyWith(tvType: t.$1),
-                            ),
+                            'Todos',
+                            mode == 'titles' && searchAll,
+                            () => _draftSelectType('all'),
+                            focusNode: _typeFocusNodes['all'],
                           ),
-                      ]),
+                          for (final t in const [
+                            ('movie', 'Filmes'),
+                            ('tv', 'Séries'),
+                            ('anime', 'Anime'),
+                          ])
+                            _choice(
+                              t.$2,
+                              mode == 'titles' && !searchAll && f.type == t.$1,
+                              () => _draftSelectType(t.$1),
+                              focusNode: _typeFocusNodes[t.$1],
+                            ),
+                          if (_tmdbSearch)
+                            for (final m in _modes.skip(1))
+                              _choice(
+                                m.$2,
+                                mode == m.$1,
+                                () => _draftSelectMode(m.$1),
+                                focusNode: _typeFocusNodes[m.$1],
+                              ),
+                        ]),
+                        if (mode == 'titles') ...[
+                          const Divider(height: 28),
+                          _panelLabel(context, 'Refinar'),
+                          wrap([
+                            if (!searchAll)
+                              _dropdown<String>(
+                                value: genreOptions.any((g) => g.$1 == f.genre)
+                                    ? f.genre
+                                    : 'all',
+                                options: genreOptions,
+                                onChanged: (v) =>
+                                    _updateDraft(f.copyWith(genre: v)),
+                              ),
+                            _dropdown<int>(
+                              // Década vem codificada negativa (-2010).
+                              value: f.year == null
+                                  ? 0
+                                  : (f.yearIsDecade ? -f.year! : f.year!),
+                              options: years,
+                              onChanged: (v) => _updateDraft(
+                                v == 0
+                                    ? f.copyWith(clearYear: true)
+                                    : f.copyWith(
+                                        year: v.abs(),
+                                        yearIsDecade: v < 0,
+                                      ),
+                              ),
+                            ),
+                            if (!searchAll && f.type != 'anime')
+                              _dropdown<String>(
+                                value: f.country,
+                                options: _countries,
+                                onChanged: (v) =>
+                                    _updateDraft(f.copyWith(country: v)),
+                              ),
+                            if (!searchAll &&
+                                !_searching &&
+                                _networks.containsKey(f.type))
+                              _dropdown<String>(
+                                value: f.network,
+                                options: _networks[f.type]!,
+                                onChanged: (v) =>
+                                    _updateDraft(f.copyWith(network: v)),
+                              ),
+                            _dropdown<double>(
+                              value: f.minRating ?? 0,
+                              options: const [
+                                (0.0, 'Qualquer nota'),
+                                (5.0, 'Nota 5+'),
+                                (6.0, 'Nota 6+'),
+                                (7.0, 'Nota 7+'),
+                                (8.0, 'Nota 8+'),
+                                (9.0, 'Nota 9+'),
+                              ],
+                              onChanged: (v) => _updateDraft(
+                                v == 0
+                                    ? f.copyWith(clearRating: true)
+                                    : f.copyWith(minRating: v),
+                              ),
+                            ),
+                            if (!_searching)
+                              _dropdown<String>(
+                                value: f.sort,
+                                options: _sorts,
+                                onChanged: (v) =>
+                                    _updateDraft(f.copyWith(sort: v)),
+                              ),
+                          ]),
+                          if (!searchAll &&
+                              (!_searching || f.type == 'anime') &&
+                              (f.type == 'anime' || f.type == 'tv')) ...[
+                            const Divider(height: 28),
+                            _panelLabel(context, 'Formato'),
+                            wrap([
+                              for (final t
+                                  in (f.type == 'anime'
+                                      ? const [
+                                          ('all', 'Todos os formatos'),
+                                          ('tv', 'TV'),
+                                          ('movies', 'Filme'),
+                                          ('ovas', 'OVA'),
+                                          ('onas', 'ONA'),
+                                          ('specials', 'Especial'),
+                                          ('music', 'Música'),
+                                        ]
+                                      : const [
+                                          ('all', 'Todos os formatos'),
+                                          ('series', 'Série'),
+                                          ('mini-series', 'Minissérie'),
+                                          ('specials', 'Especial'),
+                                        ]))
+                                _choice(
+                                  t.$2,
+                                  (f.type == 'anime'
+                                          ? f.animeType
+                                          : f.tvType) ==
+                                      t.$1,
+                                  () => _updateDraft(
+                                    f.type == 'anime'
+                                        ? f.copyWith(animeType: t.$1)
+                                        : f.copyWith(tvType: t.$1),
+                                  ),
+                                ),
+                            ]),
+                          ],
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+                // Rodapé fixo: Aplicar sempre visível, mesmo no
+                // compacto com o painel rolando.
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      const Divider(height: 28),
+                      Text(
+                        _draftDirty
+                            ? 'Alterações pendentes: só valem ao aplicar.'
+                            : 'Mexa nos filtros e aplique quando terminar.',
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.end,
+                        children: [
+                          TextButton(
+                            onPressed: _clearDraft,
+                            style: TextButton.styleFrom(
+                              minimumSize: const Size(0, 48),
+                            ),
+                            child: const Text('Limpar'),
+                          ),
+                          const SizedBox(width: 8),
+                          FilledButton.icon(
+                            onPressed: _confirmFilters,
+                            style: FilledButton.styleFrom(
+                              minimumSize: const Size(0, 48),
+                            ),
+                            icon: const Icon(Icons.check, size: 18),
+                            label: const Text('Aplicar filtros'),
+                          ),
+                        ],
+                      ),
                     ],
-                  ],
-                ],
-              ),
+                  ),
+                ),
+              ],
             ),
           ),
         ),
@@ -2838,9 +3109,13 @@ class _DiscoverPageState extends State<DiscoverPage> {
         final mode = _effectiveMode;
         final wide = MediaQuery.sizeOf(context).width >= 900;
         final pad = wide ? 24.0 : 16.0;
+        final currentYear = DateTime.now().year;
         final years = <(int, String)>[
           (0, 'Qualquer ano'),
-          for (var y = 2026; y >= 1960; y--) (y, '$y'),
+          for (var d = (currentYear ~/ 10) * 10; d >= 1960; d -= 10)
+            (-d, 'Anos $d'),
+          // Anunciados do ano que vem também entram.
+          for (var y = currentYear + 1; y >= 1960; y--) (y, '$y'),
         ];
         return PopScope(
           // Voltar recua um nível por vez (padrão TV): painel
@@ -2947,50 +3222,57 @@ class _DiscoverPageState extends State<DiscoverPage> {
                             ),
                           ),
                         ),
-                      if (!_f.isDefault)
+                      if (!_f.isDefault && !_filtersOpen)
                         IconButton(
                           icon: const Icon(
                             Icons.filter_alt_off_outlined,
                             size: 20,
                           ),
                           tooltip: 'Limpar filtros',
-                          onPressed: () => _apply(
-                            DiscoverFilters(type: _f.type, sort: _f.sort),
-                          ),
+                          onPressed: _clearAppliedFilters,
                         ),
                     ],
                   ),
                 ),
                 Expanded(
-                  child: Stack(
-                    children: [
-                      Positioned.fill(child: _results(context, mode, pad)),
-                      if (_loading)
-                        const Positioned(
-                          top: 0,
-                          left: 0,
-                          right: 0,
-                          child: LinearProgressIndicator(minHeight: 2),
-                        ),
-                      if (_filtersOpen) ...[
-                        Positioned.fill(
-                          child: GestureDetector(
-                            behavior: HitTestBehavior.opaque,
-                            onTap: _closeFilters,
-                            child: ColoredBox(
-                              color: Theme.of(context).colorScheme.scrim
-                                  .withValues(alpha: 0.35),
+                  child: LayoutBuilder(
+                    builder: (context, stackConstraints) => Stack(
+                      children: [
+                        Positioned.fill(child: _results(context, mode, pad)),
+                        if (_loading)
+                          const Positioned(
+                            top: 0,
+                            left: 0,
+                            right: 0,
+                            child: LinearProgressIndicator(minHeight: 2),
+                          ),
+                        if (_filtersOpen) ...[
+                          Positioned.fill(
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: _closeFilters,
+                              child: ColoredBox(
+                                color: Theme.of(context).colorScheme.scrim
+                                    .withValues(alpha: 0.35),
+                              ),
                             ),
                           ),
-                        ),
-                        Positioned(
-                          top: 8,
-                          left: pad,
-                          right: pad,
-                          child: _filtersPanel(context, mode, years),
-                        ),
+                          Positioned(
+                            top: 8,
+                            left: pad,
+                            right: pad,
+                            child: _filtersPanel(
+                              context,
+                              _panelMode,
+                              years,
+                              // Cabe na área de resultados: rodapé
+                              // Aplicar nunca cai fora da tela.
+                              maxHeight: stackConstraints.maxHeight - 16,
+                            ),
+                          ),
+                        ],
                       ],
-                    ],
+                    ),
                   ),
                 ),
               ],
@@ -3289,8 +3571,109 @@ class _LibraryPageState extends State<LibraryPage> {
 /// Calendário de anime com alternância Semana/Mês (CDN público).
 /// Semana: 7 colunas domingo→sábado com listinha compacta por dia.
 /// Mês: grade dos dias com miniaturas; tocar no dia lista o dia.
+/// Capa do cache local em disco: baixa uma vez, depois lê do
+/// disco (trocar de aba não rebaixa). Memória segura a sessão.
+class LocalPoster extends StatefulWidget {
+  const LocalPoster({
+    super.key,
+    required this.url,
+    required this.width,
+    required this.height,
+    this.cacheWidth = 90,
+  });
+  final String? url;
+  final double width;
+  final double height;
+  final int cacheWidth;
+  static final _memory = <String, Uint8List>{};
+  @override
+  State<LocalPoster> createState() => _LocalPosterState();
+}
+
+class _LocalPosterState extends State<LocalPoster> {
+  Uint8List? _bytes;
+  bool _failed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void didUpdateWidget(LocalPoster old) {
+    super.didUpdateWidget(old);
+    if (old.url != widget.url) {
+      _bytes = null;
+      _failed = false;
+      _load();
+    }
+  }
+
+  Future<void> _load() async {
+    final url = widget.url;
+    if (url == null || url.isEmpty) {
+      if (mounted) setState(() => _failed = true);
+      return;
+    }
+    final mem = LocalPoster._memory[url];
+    if (mem != null) {
+      if (mounted) setState(() => _bytes = mem);
+      return;
+    }
+    final disk = await diskCache.getBytes('poster|$url');
+    if (disk != null && disk.isNotEmpty) {
+      final bytes = Uint8List.fromList(disk);
+      LocalPoster._memory[url] = bytes;
+      if (mounted) setState(() => _bytes = bytes);
+      return;
+    }
+    try {
+      final res = await http
+          .get(Uri.parse(url))
+          .timeout(const Duration(seconds: 15));
+      if (res.statusCode != 200 || res.bodyBytes.isEmpty) {
+        throw Exception('${res.statusCode}');
+      }
+      LocalPoster._memory[url] = res.bodyBytes;
+      unawaited(diskCache.putBytes('poster|$url', res.bodyBytes));
+      if (mounted) setState(() => _bytes = res.bodyBytes);
+    } catch (_) {
+      if (mounted) setState(() => _failed = true);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final placeholder = ColoredBox(
+      color: Theme.of(context).colorScheme.surfaceContainerHighest,
+    );
+    return SizedBox(
+      width: widget.width,
+      height: widget.height,
+      child: _failed
+          ? placeholder
+          : _bytes != null
+          ? Image.memory(
+              _bytes!,
+              fit: BoxFit.cover,
+              cacheWidth: widget.cacheWidth,
+              errorBuilder: (_, _, _) => placeholder,
+            )
+          : placeholder,
+    );
+  }
+}
+
+/// Calendário pessoal: só o que a pessoa acompanha/favorita
+/// (assistindo, quero assistir, em pausa), anime/série/filme,
+/// semana e mês. Colunas dos dias roláveis; capas do cache
+/// local em disco.
 class CalendarPage extends StatefulWidget {
-  const CalendarPage({super.key, this.embedded = false});
+  const CalendarPage({super.key, this.embedded = false, this.initialItems});
+
+  /// Itens prontos (teste/validação visual); null = busca real.
+  final List<MediaItem>? initialItems;
 
   /// Embutida na navegação: só busca na primeira ativação
   /// (abrir o app não gasta chamada à toa).
@@ -3311,9 +3694,14 @@ class _CalendarPageState extends State<CalendarPage> {
     super.initState();
     shellTabNotifier.addListener(_onTab);
     calendarRefreshTick.addListener(_onRefreshTick);
-    if (!widget.embedded || shellTabNotifier.value == 3) {
+    simklAuth.addListener(_onAuth);
+    if (widget.initialItems != null) {
       _activated = true;
-      _weekFuture = api.calendarCurrentWeek();
+      _weekFuture = Future.value(widget.initialItems);
+      _monthFuture = Future.value(widget.initialItems);
+    } else if (!widget.embedded || shellTabNotifier.value == 3) {
+      _activated = true;
+      _weekFuture = api.personalCalendar();
     }
   }
 
@@ -3321,14 +3709,19 @@ class _CalendarPageState extends State<CalendarPage> {
   void dispose() {
     shellTabNotifier.removeListener(_onTab);
     calendarRefreshTick.removeListener(_onRefreshTick);
+    simklAuth.removeListener(_onAuth);
     super.dispose();
+  }
+
+  void _onAuth() {
+    if (mounted && _activated && widget.initialItems == null) _reload();
   }
 
   void _onTab() {
     if (widget.embedded && shellTabNotifier.value == 3 && !_activated) {
       _activated = true;
       setState(() {
-        _weekFuture = api.calendarCurrentWeek();
+        _weekFuture = api.personalCalendar();
       });
       _weekFuture?.ignore();
     }
@@ -3356,8 +3749,8 @@ class _CalendarPageState extends State<CalendarPage> {
 
   void _reload() {
     setState(() {
-      _weekFuture = api.calendarCurrentWeek(force: true);
-      if (_month) _monthFuture = api.calendarMonth(force: true);
+      _weekFuture = api.personalCalendar(force: true);
+      if (_month) _monthFuture = api.personalCalendar(month: true, force: true);
     });
     _weekFuture?.ignore();
     _monthFuture?.ignore();
@@ -3389,26 +3782,7 @@ class _CalendarPageState extends State<CalendarPage> {
           children: [
             ClipRRect(
               borderRadius: BorderRadius.circular(appSettings.geoRadius(4)),
-              child: SizedBox(
-                width: 30,
-                height: 42,
-                child: item.posterUrl == null
-                    ? ColoredBox(
-                        color: Theme.of(context)
-                            .colorScheme
-                            .surfaceContainerHighest,
-                      )
-                    : Image.network(
-                        item.posterUrl!,
-                        fit: BoxFit.cover,
-                        cacheWidth: 90,
-                        errorBuilder: (_, _, _) => ColoredBox(
-                          color: Theme.of(context)
-                              .colorScheme
-                              .surfaceContainerHighest,
-                        ),
-                      ),
-              ),
+              child: LocalPoster(url: item.posterUrl, width: 30, height: 42),
             ),
             const SizedBox(width: 6),
             Expanded(
@@ -3422,7 +3796,11 @@ class _CalendarPageState extends State<CalendarPage> {
                     style: const TextStyle(fontSize: 11),
                   ),
                   Text(
-                    [time, item.episodeLabel].whereType<String>().join(' · '),
+                    [
+                      time,
+                      item.typeLabel,
+                      item.episodeLabel,
+                    ].whereType<String>().join(' · '),
                     style: TextStyle(
                       fontSize: 10,
                       color: Theme.of(context).colorScheme.onSurfaceVariant,
@@ -3440,71 +3818,88 @@ class _CalendarPageState extends State<CalendarPage> {
   Widget _weekView(List<MediaItem> items) {
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
-    // Domingo da semana atual (weekday: seg=1..dom=7).
     final sunday = today.subtract(Duration(days: today.weekday % 7));
     final byDay = _byDay(items);
-    final width = MediaQuery.sizeOf(context).width;
-    final colW = width >= 1000 ? (width - 80) / 7 : 168.0;
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      padding: const EdgeInsets.all(12),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          for (var i = 0; i < 7; i++)
-            Builder(
-              builder: (context) {
-                final day = sunday.add(Duration(days: i));
-                final dayItems = byDay[day] ?? const <MediaItem>[];
-                final isToday = day == today;
-                return Container(
-                  width: colW,
-                  margin: const EdgeInsets.only(right: 8),
-                  padding: const EdgeInsets.all(8),
-                  decoration: BoxDecoration(
-                    color: Theme.of(context).colorScheme.surfaceContainer
-                        .withValues(alpha: 0.5),
-                    borderRadius: BorderRadius.circular(
-                      appSettings.geoRadius(10),
-                    ),
-                    border: isToday
-                        ? Border.all(
-                            color: Theme.of(context).colorScheme.primary,
-                          )
-                        : null,
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        '${_names[i]} ${day.day.toString().padLeft(2, '0')}/${day.month.toString().padLeft(2, '0')}',
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                          color: isToday
-                              ? Theme.of(context).colorScheme.primary
-                              : null,
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = constraints.maxWidth;
+        final colW = width >= 1000 ? (width - 24 - 6 * 8) / 7 : 176.0;
+        final colH = constraints.maxHeight - 24;
+        // Horizontal só quando não cabe; cada coluna rola na
+        // vertical por conta própria, altura da tela inteira.
+        return SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.all(12),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              for (var i = 0; i < 7; i++)
+                Builder(
+                  builder: (context) {
+                    final day = sunday.add(Duration(days: i));
+                    final dayItems = byDay[day] ?? const <MediaItem>[];
+                    final isToday = day == today;
+                    return Container(
+                      width: colW,
+                      height: colH,
+                      margin: EdgeInsets.only(right: i == 6 ? 0 : 8),
+                      padding: const EdgeInsets.fromLTRB(8, 8, 4, 4),
+                      decoration: BoxDecoration(
+                        color: Theme.of(context).colorScheme.surfaceContainer
+                            .withValues(alpha: 0.5),
+                        borderRadius: BorderRadius.circular(
+                          appSettings.geoRadius(10),
                         ),
+                        border: isToday
+                            ? Border.all(
+                                color: Theme.of(context).colorScheme.primary,
+                              )
+                            : null,
                       ),
-                      const SizedBox(height: 6),
-                      if (dayItems.isEmpty)
-                        Text(
-                          '—',
-                          style: TextStyle(
-                            color: Theme.of(context)
-                                .colorScheme
-                                .onSurfaceVariant,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '${_names[i]} ${day.day.toString().padLeft(2, '0')}/${day.month.toString().padLeft(2, '0')}',
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                              color: isToday
+                                  ? Theme.of(context).colorScheme.primary
+                                  : null,
+                            ),
                           ),
-                        )
-                      else
-                        for (final item in dayItems) _miniRow(item),
-                    ],
-                  ),
-                );
-              },
-            ),
-        ],
-      ),
+                          Text(
+                            dayItems.isEmpty
+                                ? 'nada seu'
+                                : '${dayItems.length} '
+                                      '${dayItems.length == 1 ? 'título' : 'títulos'}',
+                            style: TextStyle(
+                              fontSize: 10,
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .onSurfaceVariant,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Expanded(
+                            child: dayItems.isEmpty
+                                ? const Text('—')
+                                : ListView.builder(
+                                    itemCount: dayItems.length,
+                                    itemBuilder: (context, j) =>
+                                        _miniRow(dayItems[j]),
+                                  ),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+            ],
+          ),
+        );
+      },
     );
   }
 
@@ -3599,25 +3994,11 @@ class _CalendarPageState extends State<CalendarPage> {
                               borderRadius: BorderRadius.circular(
                                 appSettings.geoRadius(2),
                               ),
-                              child: SizedBox(
+                              child: LocalPoster(
+                                url: item.posterUrl,
                                 width: 14,
                                 height: 20,
-                                child: item.posterUrl == null
-                                    ? ColoredBox(
-                                        color: Theme.of(context)
-                                            .colorScheme
-                                            .surfaceContainerHighest,
-                                      )
-                                    : Image.network(
-                                        item.posterUrl!,
-                                        fit: BoxFit.cover,
-                                        cacheWidth: 42,
-                                        errorBuilder: (_, _, _) => ColoredBox(
-                                          color: Theme.of(context)
-                                              .colorScheme
-                                              .surfaceContainerHighest,
-                                        ),
-                                      ),
+                                cacheWidth: 42,
                               ),
                             ),
                             const SizedBox(width: 3),
@@ -3662,7 +4043,7 @@ class _CalendarPageState extends State<CalendarPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Calendário · Anime'),
+        title: const Text('Calendário'),
         actions: [
           SegmentedButton<bool>(
             segments: const [
@@ -3672,7 +4053,7 @@ class _CalendarPageState extends State<CalendarPage> {
             selected: {_month},
             onSelectionChanged: (v) => setState(() {
               _month = v.first;
-              if (_month) _monthFuture ??= api.calendarMonth();
+              if (_month) _monthFuture ??= api.personalCalendar(month: true);
             }),
           ),
           const SizedBox(width: 12),
@@ -3692,6 +4073,19 @@ class _CalendarPageState extends State<CalendarPage> {
             );
           }
           final items = snap.data ?? const <MediaItem>[];
+          if (items.isEmpty && widget.initialItems == null) {
+            return _HomeMessage(
+              icon: Icons.calendar_month_outlined,
+              text: simklAuth.isLoggedIn
+                  ? 'Nada que você acompanha sai '
+                        '${_month ? 'neste mês' : 'nesta semana'}. '
+                        'O calendário mostra só assistindo, quero '
+                        'assistir e em pausa — anime, série e filme.'
+                  : 'Entre no Simkl pra ver o calendário do que '
+                        'você acompanha.',
+              onRetry: _reload,
+            );
+          }
           return _month ? _monthView(items) : _weekView(items);
         },
       ),
@@ -4855,18 +5249,6 @@ class _SettingsPageState extends State<SettingsPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          title: const Text('Prévia do canal'),
-          subtitle: const Text(
-            'Mostra o canal tocando mudo no topo da grade. '
-            'Desligada por padrão: o vídeo só carrega quando '
-            'você abre o canal (TV fraca).',
-          ),
-          value: appSettings.channelPreview,
-          onChanged: appSettings.setChannelPreview,
-        ),
-        const SizedBox(height: 16),
         const Text(
           'Listas de canais',
           style: TextStyle(fontWeight: FontWeight.w600),

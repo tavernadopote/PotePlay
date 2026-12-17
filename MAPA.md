@@ -2,7 +2,7 @@
 
 Documento enxuto para qualquer IA/pessoa pegar o projeto sem reler tudo.
 Atualizar a cada mudança estrutural. Última atualização: 16/12/2026,
-versão **0.0.41** (`app/pubspec.yaml`, ver fim de `docs/passos.md`).
+versão **0.0.42** (`app/pubspec.yaml`, ver fim de `docs/passos.md`).
 
 ## O que é
 
@@ -319,3 +319,20 @@ carregando/falha do detalhe completo viram aviso com
 no TV: relacionados primeiro à esquerda, notas/informações
 e extras do TMDB na coluna da direita; empilhado na mesma
 ordem.
+
+0.0.42 (16/12/2026): Descobrir com filtros em rascunho +
+**Aplicar filtros** (rodapé fixo do painel; fechar descarta;
+uma consulta por confirmação) — causa do "Japão mostrando
+tudo" era a base local ignorando país/formato na queda por
+cota, agora `LocalBase.browse` filtra tudo e TMDB alimenta
+país via `origin_country`; auditoria híbrida: gêneros
+completos, mais países, emissora (só slug documentado),
+década, Nota 5+, busca filtra país/formato. Calendário
+pessoal (só assistindo/quero/em pausa; anime/série/filme;
+semana/mês via CDN cruzado com biblioteca local, 0 cota;
+colunas roláveis; capas `LocalPoster` do disco). Canais em
+3 colunas categorias|canais|grade, sem reprodução na lista
+— prévia removida (segundo libmpv vivo era suspeito do
+crash Pluto) e player live blindado (cache enxuto, teto
+HLS, hwdec seguro, sem seek, textura coalescida/par,
+reconexão até 3×, erro amigável; nunca fecha o app).

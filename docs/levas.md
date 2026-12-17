@@ -8,7 +8,7 @@ com o motivo.
 
 ## Leva aberta
 
-(nenhuma — 0.0.41 fechada em 16/12/2026)
+(nenhuma — 0.0.42 fechada em 16/12/2026)
 
 ## Fila (próximas levas, sem ordem fechada)
 
@@ -24,8 +24,6 @@ com o motivo.
 - **Enriquecimento de episódios de série via TMDB**: foto/sinopse
   do episódio vindas do TMDB por cima da lista do Simkl
   (numeração/marcação continuam Simkl).
-- **Calendário via TMDB**: datas de série/filme pelo TMDB quando
-  houver chave (anime continua no calendário do Simkl).
 - **APK via GitHub Actions**: subir o workflow
   `.github/workflows/build.yml` (o Leandro precisa enviar uma vez,
   a integração não tem permissão de workflow) e validar APK no
@@ -42,6 +40,40 @@ com o motivo.
   fila de pendências não cobre nota).
 
 ## Fechadas
+
+### 0.0.42 (16/12/2026)
+
+- Descobrir: filtros viram rascunho — mexer no painel não
+  consulta nem muda a grade; só **Aplicar filtros** (rodapé
+  fixo do painel, sempre visível) confirma de uma vez.
+  Fechar sem aplicar descarta. Causa do "Séries + Japão
+  mostrando tudo": com a cota do Simkl estourada, a queda pra
+  base local ignorava país/formato; `LocalBase.browse` agora
+  respeita tipo/gênero/ano/década/nota/país/formato/emissora
+  (país desconhecido não passa; idioma só infere país quando
+  inequívoco). Auditoria de filtros: gêneros completos do
+  Simkl, mais países, **emissora/plataforma** (só slugs
+  documentados), **década**, anos até atual+1, Nota 5+;
+  busca com texto filtra país/formato localmente. Resposta
+  velha não pinta a grade; troca durante busca não se perde.
+- Calendário pessoal: só o que a pessoa acompanha
+  (assistindo/quero assistir/em pausa), anime + série +
+  filme, semana e mês, cruzando a biblioteca local com os
+  arquivos CDN do Simkl (0 cota, só baixa tipo seguido).
+  Colunas dos dias roláveis na altura da tela; capas do
+  cache local em disco (`LocalPoster`, baixa uma vez).
+- Crash canais/Pluto: prévia de canal removida (era um
+  segundo player libmpv vivo sob o player cheio; vídeo só no
+  player). Player ao vivo blindado: cache/demuxer enxutos
+  (30s/32MiB/8MiB), teto de variante HLS, hwdec só codecs
+  seguros, sem seek no live, textura redimensionada com
+  coalescência e dimensões pares, erro/fim/travamento do
+  live reconecta até 3× e depois erro amigável — nunca
+  fecha o app.
+- Canais em 3 colunas na tela inteira: categorias (com
+  contagem) | canais | grade de horários do selecionado
+  (EPG/agora-a seguir + Assistir). Toque seleciona; nada
+  toca na lista. Compacto mantém chips + toque abre.
 
 ### 0.0.41 (16/12/2026)
 
