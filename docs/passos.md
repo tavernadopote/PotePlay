@@ -836,3 +836,29 @@ quando tudo estiver pronto, incluindo APK.**
   grade; tocar/OK no canal abre o player. Categorias ganham
   **Esportes** como agregador automático (grupo/nome) além de
   Todos/Favoritos, também no celular.
+
+## 0.0.45 (17/12/2026)
+
+- Canal ao vivo (Pluto) não reproduzia: servidor de live
+  barrava o UA do app — canal sem UA próprio agora usa UA de
+  navegador (UA da lista/canal sempre vence; VOD mantém o do
+  app). Vigia de travamento conta buffering (spinner infinito
+  nunca mais: reconecta ou erro amigável) e
+  `cache-pause-initial: no` no live.
+- EPG vazio: XMLTV `.xml.gz` descomprimido (antes virava lixo
+  silencioso), `x-tvg-url` declarado na lista adotado sozinho
+  se não há EPG configurado (o do usuário vence; lista antiga
+  só ganha ao readicionar ou colar a URL), casamento
+  canal×EPG sem acento/caixa/pontuação, título CDATA.
+- Detalhe abria outra mídia (vários doramas; "As Células de
+  Yumi" 2021 abria o filme "¡Olé torero!" com a capa da
+  série): id TMDB não é único entre filme e série e a ponte
+  TMDB→Simkl não mandava o tipo nem conferia o candidato,
+  cacheando a obra errada. Agora manda `type=movie|tv`,
+  valida tipo (série TMDB pode ser anime no Simkl) e ano
+  (±1), escolhe o melhor candidato — sem válido, fica sem
+  rastreio. Cache da ponte `bytmdb-v2|tipo|id` (envenenado
+  abandonado); extras/título TMDB sem queda pra outra rota
+  (filme de anime usa rota movie); base local descarta
+  entrada envenenada (ano longe do lançamento) e dedupes
+  ganharam o tipo junto do id TMDB.

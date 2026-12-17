@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io' show File, Platform;
+import 'dart:io' show File, GZipCodec, Platform;
 
 import 'package:flutter/services.dart' show MethodChannel;
 import 'package:http/http.dart' as http;
@@ -236,6 +236,38 @@ class ChannelPlaylist {
   );
 }
 
+/// URL de EPG declarada no cabeçalho da lista
+/// (#EXTM3U x-tvg-url="..." / url-tvg / tvg-url): listas do
+/// GitHub (Pluto e afins) já trazem o XMLTV ali — ignorar
+/// isso deixava a grade vazia até o usuário colar na mão.
+String? parseM3uEpgUrl(String body) {
+  for (final raw in const LineSplitter().convert(body)) {
+    final line = raw.trim();
+    if (!line.startsWith('#EXTM3U')) continue;
+    for (final m in RegExp(
+      r"""([\w-]+)\s*=\s*"([^"]+)"|([\w-]+)\s*=\s*'([^']+)'""",
+    ).allMatches(line)) {
+      final key = (m.group(1) ?? m.group(3) ?? '').toLowerCase();
+      if (key == 'x-tvg-url' || key == 'url-tvg' || key == 'tvg-url') {
+        // Pode vir mais de uma separada por vírgula: a primeira.
+        return (m.group(2) ?? m.group(4) ?? '').split(',').first.trim();
+      }
+    }
+    return null;
+  }
+  return null;
+}
+
+/// Bytes do EPG -> texto: XMLTV do GitHub costuma vir
+/// .xml.gz; decodificar gzip como UTF-8 gerava lixo e grade
+/// vazia sem erro nenhum. Detecta pela assinatura 1f 8b.
+String decodeEpgBytes(List<int> bytes) {
+  final gzipped =
+      bytes.length > 2 && bytes[0] == 0x1f && bytes[1] == 0x8b;
+  final raw = gzipped ? GZipCodec().decode(bytes) : bytes;
+  return utf8.decode(raw, allowMalformed: true);
+}
+
 /// Parse M3U/M3U8: #EXTINF com tvg-id, tvg-logo, group-title,
 /// tvg-chno; nome depois da vírgula; URL na linha seguinte.
 List<Channel> parseM3u(String body) {
@@ -358,20 +390,43 @@ class Epg {
       .replaceAll('&apos;', "'")
       .trim();
 
+  /// Chave de casamento sem acento/caixa/pontuação:
+  /// "Pluto TV Ação!" casa com "pluto tv acao".
+  static String matchKey(String s) {
+    const accents = {
+      'á': 'a', 'à': 'a', 'â': 'a', 'ã': 'a', 'ä': 'a',
+      'é': 'e', 'è': 'e', 'ê': 'e', 'ë': 'e',
+      'í': 'i', 'ì': 'i', 'î': 'i', 'ï': 'i',
+      'ó': 'o', 'ò': 'o', 'ô': 'o', 'õ': 'o', 'ö': 'o',
+      'ú': 'u', 'ù': 'u', 'û': 'u', 'ü': 'u',
+      'ç': 'c', 'ñ': 'n',
+    };
+    final lower = s.toLowerCase();
+    final buf = StringBuffer();
+    for (final ch in lower.split('')) {
+      final c = accents[ch] ?? ch;
+      if (RegExp(r'[a-z0-9]').hasMatch(c)) buf.write(c);
+    }
+    return buf.toString();
+  }
+
   factory Epg.parse(String xml) {
     final byChannel = <String, List<EpgProgramme>>{};
     // Nome de exibição -> id, pra casar com tvg-id ou nome do canal.
     final aliases = <String, String>{};
     for (final m in RegExp(
-      r'<channel\s+id="([^"]+)"[^>]*>(.*?)</channel>',
+      r"""<channel\s+id=(?:"([^"]+)"|'([^']+)')[^>]*>(.*?)</channel>""",
       dotAll: true,
     ).allMatches(xml)) {
-      final id = m.group(1)!;
+      final id = (m.group(1) ?? m.group(2))!;
       aliases[id.toLowerCase()] = id;
+      aliases[matchKey(id)] = id;
       for (final d in RegExp(
         r'<display-name[^>]*>([^<]*)</display-name>',
-      ).allMatches(m.group(2)!)) {
-        aliases[_unescape(d.group(1)!).toLowerCase()] = id;
+      ).allMatches(m.group(3)!)) {
+        final name = _unescape(d.group(1)!);
+        aliases[name.toLowerCase()] = id;
+        aliases[matchKey(name)] = id;
       }
     }
     for (final m in RegExp(
@@ -386,9 +441,11 @@ class Epg {
       final stop = _date(attrs['stop'] ?? '');
       final channel = attrs['channel'];
       if (start == null || stop == null || channel == null) continue;
-      final title = RegExp(r'<title[^>]*>([^<]*)</title>')
-          .firstMatch(m.group(2)!)
-          ?.group(1);
+      final titleMatch = RegExp(
+        r'<title[^>]*>(?:<!\[CDATA\[(.*?)\]\]>|([^<]*))</title>',
+        dotAll: true,
+      ).firstMatch(m.group(2)!);
+      final title = titleMatch?.group(1) ?? titleMatch?.group(2);
       byChannel
           .putIfAbsent(channel, () => [])
           .add(
@@ -414,7 +471,9 @@ class Epg {
   List<EpgProgramme>? _listFor(Channel channel) =>
       byChannel[channel.tvgId] ??
       byChannel[channel.tvgId?.toLowerCase()] ??
-      byChannel[channel.name.toLowerCase()];
+      byChannel[channel.name.toLowerCase()] ??
+      byChannel[matchKey(channel.tvgId ?? '')] ??
+      byChannel[matchKey(channel.name)];
 
   /// Grade do canal de agora em diante (coluna de horários).
   List<EpgProgramme> programmesFor(Channel channel, {int limit = 30}) {
@@ -516,6 +575,13 @@ class ChannelStore extends ChangeNotifier {
       sourceUrl: url,
     );
     playlists.add(playlist);
+    // EPG declarado na lista entra sozinho se o usuário ainda
+    // não configurou um (o dele sempre vence).
+    final declared = parseM3uEpgUrl(body);
+    if (epgUrl.isEmpty && declared != null && declared.isNotEmpty) {
+      epgUrl = declared;
+      unawaited(refreshEpg().catchError((_) {}));
+    }
     await _save();
     return playlist;
   }
@@ -870,7 +936,7 @@ class ChannelStore extends ChangeNotifier {
     if (res.statusCode != 200) {
       throw Exception('O EPG respondeu ${res.statusCode}.');
     }
-    epg = Epg.parse(utf8.decode(res.bodyBytes, allowMalformed: true));
+    epg = Epg.parse(decodeEpgBytes(res.bodyBytes));
     notifyListeners();
   }
 }

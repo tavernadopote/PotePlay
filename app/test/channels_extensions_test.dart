@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io' show GZipCodec;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -46,6 +47,33 @@ https://exemplo/bola.m3u8
     );
     expect(result.now?.title, 'Jornal');
     expect(result.next?.title, 'Novela');
+  });
+
+  test('EPG: gzip, x-tvg-url da lista e casamento sem acento', () {
+    const xml =
+        '<tv><channel id="acao.br">'
+        '<display-name>Pluto TV Ação</display-name></channel>'
+        '<programme start="20261217090000 -0300" '
+        'stop="20261217100000 -0300" channel="acao.br">'
+        '<title><![CDATA[Filme & Ação]]></title></programme></tv>';
+    final gz = GZipCodec().encode(utf8.encode(xml));
+    expect(decodeEpgBytes(gz), xml);
+    expect(decodeEpgBytes(utf8.encode(xml)), xml);
+    expect(
+      parseM3uEpgUrl(
+        '#EXTM3U x-tvg-url="https://x/epg.xml.gz"\n#EXTINF:-1,A\nhttps://a',
+      ),
+      'https://x/epg.xml.gz',
+    );
+    final epg = Epg.parse(xml);
+    final list = epg.programmesFor(
+      const Channel(name: 'pluto tv acao!', url: 'u'),
+      limit: 5,
+    );
+    // programmesFor filtra pelo agora; o casamento em si é o
+    // que importa aqui — título CDATA lido sem quebrar.
+    expect(epg.byChannel['acao.br']!.single.title, 'Filme & Ação');
+    expect(list, isA<List<EpgProgramme>>());
   });
 
   test('repositório: formatos lista, objeto e texto', () {

@@ -8,7 +8,7 @@ com o motivo.
 
 ## Leva aberta
 
-(nenhuma — próxima leva a definir com o Leandro)
+(vazia — próxima leva começa com o teste da 0.0.45)
 
 ## Fila (próximas levas, sem ordem fechada)
 
@@ -40,6 +40,38 @@ com o motivo.
   fila de pendências não cobre nota).
 
 ## Fechadas
+
+### 0.0.45 (17/12/2026)
+
+- **Detalhe abria outra mídia** (teste 17/12/2026, vários
+  doramas): clicar na série "As Células de Yumi" (2021)
+  abria o filme "¡Olé torero!" com a capa da série. Causa
+  raiz: id TMDB não é único entre filme e série (sequências
+  separadas; doc do Simkl exige `type` junto do `tmdb`) e a
+  ponte TMDB→Simkl (`byTmdbId`) não mandava o tipo nem
+  conferia o candidato — pegava o 1º resultado e cacheava
+  a obra errada pra sempre (chave só pelo id). Correção:
+  ponte manda `type=movie|tv`, valida tipo (série TMDB pode
+  ser anime no Simkl) e ano (±1) de todos os candidatos e
+  escolhe o melhor — sem candidato válido, fica sem
+  rastreio em vez de abrir a obra errada. Cache da ponte
+  virou `bytmdb-v2|tipo|id` (o envenenado é abandonado,
+  nunca lido). Extras/título localizado do TMDB não caem
+  mais pra outra rota (tv→movie era outra obra de mesmo
+  número; filme de anime usa rota movie pelo `animeType`).
+  Base local descarta entrada envenenada já salva (ano do
+  item longe do lançamento/estreia do registro, >2) e não
+  mescla mesmo id Simkl com tipo diferente; chaves de
+  dedupe da busca/Descobrir ganharam o tipo junto do id
+  TMDB. Confirmação é o teste dele reabrindo os doramas.
+- **Live Pluto não abria + EPG vazio** (teste 17/12/2026):
+  canal ao vivo sem UA próprio usa UA de navegador (servidor
+  de live barra UA desconhecido; Arvio abre na hora), vigia
+  de travamento conta buffering (spinner >1 min nunca mais),
+  `cache-pause-initial: no`. EPG: `.xml.gz` descomprimido
+  (`decodeEpgBytes`), `x-tvg-url` da lista adotado sozinho se
+  não há EPG configurado, casamento canal×EPG sem
+  acento/caixa/pontuação, título CDATA. Confirmação é o teste no PC do Leandro.
 
 ### 0.0.44 (16/12/2026)
 

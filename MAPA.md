@@ -2,7 +2,7 @@
 
 Documento enxuto para qualquer IA/pessoa pegar o projeto sem reler tudo.
 Atualizar a cada mudança estrutural. Última atualização: 16/12/2026,
-versão **0.0.44** (`app/pubspec.yaml`, ver fim de `docs/passos.md`).
+versão **0.0.45** (`app/pubspec.yaml`, ver fim de `docs/passos.md`).
 
 ## O que é
 
@@ -366,3 +366,15 @@ categorias 1/4, linha = botão do canal 1/4 + EPG dele no
 restante (régua compartilhada), sem coluna de grade; Esportes
 agregador automático (`channelLooksSports`) além de Todos/
 Favoritos, também no celular.
+
+0.0.45 (17/12/2026): live Pluto (UA de navegador no
+canal sem UA próprio, vigia conta buffering) + EPG
+(`.xml.gz`, `x-tvg-url`, casamento sem acento). Bug
+"Detalhe abre outra mídia" (doramas): id TMDB não é único
+entre filme/série — ponte `byTmdbId` agora manda
+`type=movie|tv` no `/search/id`, valida tipo+ano (±1) do
+candidato e cacheia em `bytmdb-v2|tipo|id` (cache antigo
+envenenado abandonado); extras/título TMDB sem queda pra
+outra rota (`TmdbApi.kindOf`, filme de anime = movie);
+base local descarta entrada envenenada (ano ≠ lançamento
+por >2, `LocalBase.looksPoisoned`).

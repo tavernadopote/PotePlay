@@ -34,6 +34,21 @@ class LocalBase {
   int get size => _entries.length;
   DateTime? get preloadedAt => _preloadedAt;
 
+  /// Entrada envenenada pela ponte TMDB→Simkl antiga (sem
+  /// tipo): o merge guardava título/id de uma obra com ano/
+  /// capa de outra — ex.: "¡Olé torero!" com ano 2021 e capa
+  /// de "As Células de Yumi". Sinal confiável: ano do item
+  /// longe do ano de lançamento/estreia do próprio registro
+  /// (>2). Item são nunca diverge assim (festival × estreia
+  /// é 1 ano); envenenado é descartado na leitura e nem
+  /// entra de novo pelo remember.
+  static bool looksPoisoned(MediaItem item) {
+    final year = item.year;
+    if (year == null) return false;
+    final releasedYear = (item.released ?? item.firstAired)?.year;
+    return releasedYear != null && (releasedYear - year).abs() > 2;
+  }
+
   static String _entryKey(MediaItem item) {
     if (item.simklId != null) return 's|${item.endpointType}|${item.simklId}';
     final tmdb = item.tmdbId;
@@ -90,6 +105,7 @@ class LocalBase {
           final item = MediaItem.fromCacheJson(
             (e['item'] as Map).cast<String, dynamic>(),
           );
+          if (looksPoisoned(item)) continue;
           final seen = (e['seen'] as num?)?.toInt() ?? 0;
           _entries[_entryKey(item)] = (
             DateTime.fromMillisecondsSinceEpoch(seen),
@@ -189,13 +205,19 @@ class LocalBase {
     var changed = false;
     for (final item in items) {
       if (item.isSample || item.title == 'Sem título') continue;
+      if (looksPoisoned(item)) continue;
       // Mesmo título pode chegar pelo Simkl (chave simkl) e pelo
       // TMDB (chave tmdb): casa por qualquer id conhecido ou
       // título+ano, enriquece e re-chaveia — sem duplicar.
       String? foundKey;
       for (final e in _entries.entries) {
         final old = e.value.$2;
-        final sameSimkl = item.simklId != null && old.simklId == item.simklId;
+        // Tipo junto: mesmo id Simkl com tipo diferente só
+        // aparece em registro envenenado — não mescla.
+        final sameSimkl =
+            item.simklId != null &&
+            old.simklId == item.simklId &&
+            old.endpointType == item.endpointType;
         final sameTmdb =
             item.tmdbId != null &&
             old.tmdbId == item.tmdbId &&

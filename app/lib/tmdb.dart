@@ -163,19 +163,28 @@ class TmdbApi {
   final String apiKey;
   final http.Client _client;
 
-  /// [endpointType]: movies | tv | anime (anime usa a rota de TV do TMDB
-  /// quando o id existe; se falhar, tenta movie).
+  /// Rota do TMDB p/ um item: id TMDB não é único entre
+  /// filme e série (sequências separadas), então NUNCA cair
+  /// pra outra rota quando a certa falha — o mesmo número
+  /// na outra rota é outra obra (elenco/sinopse errados).
+  /// Anime mora em tv no TMDB, exceto filme de anime
+  /// ([animeType] movie), cujo id é de filme.
+  static String kindOf(String endpointType, {String? animeType}) =>
+      endpointType == 'movies' || animeType == 'movie' ? 'movie' : 'tv';
+
+  /// [endpointType]: movies | tv | anime.
   Future<TmdbExtras?> extras(
     String endpointType,
     String tmdbId, {
     String language = 'pt-BR',
+    String? animeType,
   }) async {
-    final kinds = endpointType == 'movies' ? ['movie'] : ['tv', 'movie'];
-    for (final kind in kinds) {
-      final data = await _get(kind, tmdbId, language);
-      if (data != null) return parse(data);
-    }
-    return null;
+    final data = await _get(
+      kindOf(endpointType, animeType: animeType),
+      tmdbId,
+      language,
+    );
+    return data == null ? null : parse(data);
   }
 
   Future<Map<String, dynamic>?> _get(
@@ -221,27 +230,25 @@ class TmdbApi {
     String endpointType,
     String tmdbId, {
     String language = 'pt-BR',
+    String? animeType,
   }) async {
-    final kinds = endpointType == 'movies' ? ['movie'] : ['tv', 'movie'];
-    for (final kind in kinds) {
-      final key = '$language|$kind|$tmdbId';
-      if (_localizedTitleCache.containsKey(key)) {
-        final hit = _localizedTitleCache[key];
-        if (hit != null) return hit;
-        continue;
-      }
-      String? title;
-      try {
-        final data = await _getJson('$kind/$tmdbId', language: language);
-        title = (data?['title'] ?? data?['name'])?.toString().trim();
-        if (title != null && title.isEmpty) title = null;
-      } catch (_) {
-        title = null; // sem rede: quem chama mantém o nome atual
-      }
-      _localizedTitleCache[key] = title;
-      if (title != null) return title;
+    // Só a rota do tipo certo (ver kindOf): título da outra
+    // rota seria de outra obra com o mesmo número.
+    final kind = kindOf(endpointType, animeType: animeType);
+    final key = '$language|$kind|$tmdbId';
+    if (_localizedTitleCache.containsKey(key)) {
+      return _localizedTitleCache[key];
     }
-    return null;
+    String? title;
+    try {
+      final data = await _getJson('$kind/$tmdbId', language: language);
+      title = (data?['title'] ?? data?['name'])?.toString().trim();
+      if (title != null && title.isEmpty) title = null;
+    } catch (_) {
+      title = null; // sem rede: quem chama mantém o nome atual
+    }
+    _localizedTitleCache[key] = title;
+    return title;
   }
 
   Future<Map<String, dynamic>?> _getJson(

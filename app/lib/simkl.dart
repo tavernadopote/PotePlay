@@ -1589,40 +1589,106 @@ class SimklApi {
     }
   }
 
+  /// O candidato da ponte TMDB→Simkl é a MESMA obra?
+  /// Id TMDB não é único: filme e série têm sequências
+  /// separadas e o mesmo número existe nos dois (doc do
+  /// Simkl exige `type` junto do `tmdb`). Sem conferir,
+  /// abrir a série "As Células de Yumi" (2021) resolvia pro
+  /// filme de mesmo id TMDB "¡Olé torero!" com a capa da
+  /// série (teste do Leandro, 17/12/2026). Tipo tem de
+  /// bater (série TMDB pode ser anime no Simkl) e ano, quando
+  /// os dois lados têm, não pode divergir além de 1 (estreia
+  /// festival × lançamento). Não bateu = sem rastreio, nunca
+  /// a obra errada.
+  static bool tmdbBridgeMatches(
+    MediaItem candidate, {
+    required String tmdbId,
+    required String endpointType,
+    int? year,
+  }) {
+    if (candidate.simklId == null) return false;
+    final echoed = candidate.tmdbId;
+    if (echoed != null && echoed != tmdbId) return false;
+    final typeOk = switch (endpointType) {
+      'movies' => candidate.endpointType == 'movies',
+      // TMDB não tem tipo anime: anime mora em tv lá e pode
+      // voltar como anime ou tv do Simkl.
+      _ =>
+        candidate.endpointType == 'tv' || candidate.endpointType == 'anime',
+    };
+    if (!typeOk) return false;
+    if (year != null &&
+        candidate.year != null &&
+        (candidate.year! - year).abs() > 1) {
+      return false;
+    }
+    return true;
+  }
+
   /// Resolve um título pelo id TMDB (/search/id) — ponte da
-  /// filmografia do TMDB de volta pro catálogo Simkl.
-  Future<MediaItem?> byTmdbId(String tmdbId) async {
+  /// busca/filmografia do TMDB de volta pro catálogo Simkl.
+  /// [endpointType] (movies|tv|anime) é obrigatório porque o
+  /// id TMDB sozinho é ambíguo entre filme e série; [year]
+  /// valida o candidato antes de aceitar.
+  Future<MediaItem?> byTmdbId(
+    String tmdbId, {
+    required String endpointType,
+    int? year,
+  }) async {
+    final tmdbKind = endpointType == 'movies' ? 'movie' : 'tv';
+    // v2: a chave antiga era só o id (sem tipo) e guardava a
+    // obra errada pra sempre — abandonada, nunca lida.
+    final cacheKey = 'bytmdb-v2|$tmdbKind|$tmdbId';
+    bool ok(MediaItem item) => tmdbBridgeMatches(
+      item,
+      tmdbId: tmdbId,
+      endpointType: endpointType,
+      year: year,
+    );
     // Mapa TMDB→Simkl não muda: memória+disco sem validade, a
     // filmografia não repaga a ponte a cada título aberto.
-    final mem = _byTmdbCache[tmdbId];
-    if (mem != null) return mem;
-    final disk = await diskCache.get('bytmdb|$tmdbId');
+    final mem = _byTmdbCache[cacheKey];
+    if (mem != null && ok(mem)) return mem;
+    final disk = await diskCache.get(cacheKey);
     if (disk != null) {
       try {
         final item = MediaItem.fromCacheJson(
           (jsonDecode(disk.$1) as Map).cast<String, dynamic>(),
         );
-        if (item.simklId != null) {
-          _byTmdbCache[tmdbId] = item;
+        if (ok(item)) {
+          _byTmdbCache[cacheKey] = item;
           return item;
         }
       } catch (_) {}
     }
     try {
-      final data = await _get(_uri('/search/id', {'tmdb': tmdbId}));
+      final data = await _get(
+        _uri('/search/id', {'tmdb': tmdbId, 'type': tmdbKind}),
+      );
       final list = data is List ? data : (data is Map ? [data] : const []);
-      for (final e in list.whereType<Map>()) {
-        final item = MediaItem.fromSimkl(e.cast<String, dynamic>());
-        if (item.simklId != null) {
-          _byTmdbCache[tmdbId] = item;
-          await diskCache.put(
-            'bytmdb|$tmdbId',
-            jsonEncode(item.toCacheJson()),
-            storedAt: _clock(),
-          );
-          return item;
-        }
-      }
+      final candidates = [
+        for (final e in list.whereType<Map>())
+          MediaItem.fromSimkl(e.cast<String, dynamic>()),
+      ].where(ok).toList();
+      if (candidates.isEmpty) return null;
+      // Melhor candidato: tipo exato primeiro, ano mais perto
+      // depois — nunca "o primeiro da lista" (era o bug).
+      candidates.sort((a, b) {
+        final exactA = a.endpointType == endpointType ? 0 : 1;
+        final exactB = b.endpointType == endpointType ? 0 : 1;
+        if (exactA != exactB) return exactA - exactB;
+        int yearDiff(MediaItem e) =>
+            year == null || e.year == null ? 99 : (e.year! - year).abs();
+        return yearDiff(a) - yearDiff(b);
+      });
+      final item = candidates.first;
+      _byTmdbCache[cacheKey] = item;
+      await diskCache.put(
+        cacheKey,
+        jsonEncode(item.toCacheJson()),
+        storedAt: _clock(),
+      );
+      return item;
     } catch (_) {}
     return null;
   }

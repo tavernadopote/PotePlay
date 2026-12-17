@@ -53,6 +53,29 @@ class SkipSegment {
   final bool isEnding;
 }
 
+/// Headers de reprodução. Live (Pluto e afins) barra
+/// User-Agent desconhecido — o stream fica carregando pra
+/// sempre, enquanto o Arvio (UA de player conhecido) abre na
+/// hora. Canal ao vivo sem UA próprio usa UA de navegador;
+/// UA que a lista/canal exige sempre vence. VOD mantém o UA
+/// do app (fontes de extensão já funcionam assim).
+Map<String, String> playbackHeaders(
+  Map<String, String> sourceHeaders, {
+  required bool isLive,
+}) {
+  final hasUa = sourceHeaders.keys.any(
+    (k) => k.toLowerCase() == 'user-agent',
+  );
+  return {
+    if (!hasUa)
+      'User-Agent': isLive
+          ? 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 '
+                '(KHTML, like Gecko) Chrome/124.0 Safari/537.36'
+          : appUserAgent,
+    ...sourceHeaders,
+  };
+}
+
 /// Faixa de verdade ou pseudo-faixa do mpv ('auto'/'no')?
 /// As pseudo nunca aparecem na lista: eram o "faixa auto / faixa
 /// no" sem informação nenhuma que o Leandro viu.
@@ -649,7 +672,10 @@ class _PlayerPageState extends State<PlayerPage> {
           .open(
             Media(
               url,
-              httpHeaders: {'User-Agent': appUserAgent, ..._source.httpHeaders},
+              httpHeaders: playbackHeaders(
+                _source.httpHeaders,
+                isLive: widget.item.isLive,
+              ),
             ),
             play: false,
           )
@@ -725,6 +751,9 @@ class _PlayerPageState extends State<PlayerPage> {
         'demuxer-readahead-secs': '10',
         'network-timeout': '15',
         'cache-pause': 'no',
+        // Começa a tocar com o que tem: esperar encher cache
+        // em live é spinner eterno (canal que nunca abre).
+        'cache-pause-initial': 'no',
         // Teto de variante HLS: 1080p+ em live só pesa na APU/TV;
         // Alta libera.
         if (!alta) 'hls-bitrate': leve ? '1500000' : '4000000',
@@ -802,7 +831,12 @@ class _PlayerPageState extends State<PlayerPage> {
   }
 
   void _checkLiveStall() {
-    if (!mounted || !_opened || _error != null || !_playing) return;
+    // Buffering conta: canal que abre mas nunca sai do
+    // carregando (playing=false) também é travamento —
+    // antes o vigia ignorava e o spinner passava de 1 min.
+    // Pausa do usuário não é buffering, então não reconecta.
+    if (!mounted || !_opened || _error != null) return;
+    if (!_playing && !_buffering) return;
     if (DateTime.now().difference(_lastAdvance) > const Duration(seconds: 20)) {
       _lastAdvance = DateTime.now();
       _reconnectLive();

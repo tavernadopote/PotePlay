@@ -4,6 +4,27 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:poteplay/player.dart';
 
 void main() {
+  group('headers de reprodução', () {
+    test('live sem UA próprio usa UA de navegador (Pluto barra o do app)', () {
+      final h = playbackHeaders(const {}, isLive: true);
+      expect(h['User-Agent'], startsWith('Mozilla/5.0'));
+    });
+
+    test('UA exigido pelo canal sempre vence', () {
+      final h = playbackHeaders(
+        const {'user-agent': 'Agente X'},
+        isLive: true,
+      );
+      expect(h['user-agent'], 'Agente X');
+      expect(h.containsKey('User-Agent'), isFalse);
+    });
+
+    test('VOD mantém o UA do app', () {
+      final h = playbackHeaders(const {}, isLive: false);
+      expect(h['User-Agent'], startsWith('PotePlay/'));
+    });
+  });
+
   group('faixas do player', () {
     test('pseudo-faixas auto/no nunca aparecem', () {
       expect(isRealTrackId('auto'), isFalse);

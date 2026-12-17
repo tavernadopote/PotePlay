@@ -183,6 +183,7 @@ Future<List<MediaItem>> enrichLocalizedTitles(
             out[i].endpointType,
             out[i].tmdbId!,
             language: language,
+            animeType: out[i].animeType,
           );
           if (title != null) {
             out[i] = out[i].withLocalizedTitle(title, language);
@@ -2826,10 +2827,10 @@ class _DiscoverPageState extends State<DiscoverPage> {
     final seen = <String>{};
     for (final type in const ['movie', 'tv', 'anime']) {
       for (final item in await localBase.browse(filters.copyWith(type: type))) {
+        // Id TMDB só é único dentro do tipo (filme × série
+        // repetem número): chave sempre com o tipo junto.
         final key =
-            item.simklId?.toString() ??
-            item.tmdbId ??
-            '${item.title.toLowerCase()}|${item.year}';
+            '${item.endpointType}|${item.simklId ?? item.tmdbId ?? '${item.title.toLowerCase()}|${item.year}'}';
         if (seen.add(key)) merged.add(item);
       }
     }
@@ -2949,12 +2950,18 @@ class _DiscoverPageState extends State<DiscoverPage> {
               results = r.titles.map(mediaItemOfTmdbTitle).toList();
               hasMore = page < r.totalPages;
               if (!more) {
-                final seen = {for (final e in results) e.tmdbId};
+                // Tipo junto do id TMDB: filme e série repetem
+                // número, um não pode esconder o outro.
+                final seen = {
+                  for (final e in results) '${e.endpointType}|${e.tmdbId}',
+                };
                 final local = await localBase.search(q, _searchType);
                 results = [
                   ...results,
                   for (final e in local)
-                    if (e.simklId != null && !seen.contains(e.tmdbId)) e,
+                    if (e.simklId != null &&
+                        !seen.contains('${e.endpointType}|${e.tmdbId}'))
+                      e,
                 ];
               }
             }
@@ -6671,9 +6678,15 @@ class _DetailPageState extends State<DetailPage> {
 
   Future<void> _load() async {
     final a = api;
-    // Item vindo da filmografia TMDB: resolve no Simkl pelo id.
+    // Item vindo do TMDB: resolve no Simkl pelo id + tipo +
+    // ano (id TMDB sozinho é ambíguo entre filme e série —
+    // sem isso a série abria o filme de mesmo número).
     if (_item.simklId == null && _item.tmdbId != null) {
-      final resolved = await a.byTmdbId(_item.tmdbId!);
+      final resolved = await a.byTmdbId(
+        _item.tmdbId!,
+        endpointType: _item.endpointType,
+        year: _item.year,
+      );
       if (mounted && resolved != null) {
         setState(() => _item = _item.mergedWith(resolved));
       }
@@ -6691,6 +6704,7 @@ class _DetailPageState extends State<DetailPage> {
           _item.endpointType,
           _item.tmdbId!,
           language: overviewLangNotifier.value == 'pt' ? 'pt-BR' : 'en-US',
+          animeType: _item.animeType,
         );
         if (mounted && extras != null) setState(() => _extras = extras);
       } catch (_) {}
