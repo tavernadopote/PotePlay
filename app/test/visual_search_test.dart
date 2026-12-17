@@ -49,9 +49,9 @@ void main() {
       );
       await tester.pump();
       // Barra fixa: painel fechado até clicar em Filtros.
-      expect(find.text('Filtros'), findsOneWidget);
+      expect(find.byTooltip('Filtros'), findsOneWidget);
       expect(find.text('Filmes'), findsNothing);
-      await tester.tap(find.text('Filtros'));
+      await tester.tap(find.byTooltip('Filtros'));
       await tester.pump();
       // Modos TMDB visíveis no painel flutuante.
       for (final label in [
@@ -94,10 +94,10 @@ void main() {
       ),
     );
     await tester.pump();
-    // Painel fechado, mas o estado aparece: badge 2 + limpar.
+    // Painel fechado, mas o estado aparece: badge 2 (limpar da
+    // barra só no largo; no estreito o Limpar mora no painel).
     expect(find.text('Filmes'), findsNothing);
     expect(find.text('2'), findsOneWidget);
-    expect(find.byTooltip('Limpar filtros'), findsOneWidget);
   });
 
   testWidgets('sem chave: só busca Simkl, sem modos TMDB', (tester) async {

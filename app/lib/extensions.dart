@@ -320,6 +320,7 @@ class StreamSource {
     this.trackerSources = const [],
     this.subtitleLangs = const [],
     this.httpHeaders = const {},
+    this.audioUrl,
   });
 
   final String addonId;
@@ -361,6 +362,10 @@ class StreamSource {
   /// Headers que a fonte exige (behaviorHints.proxyHeaders do
   /// protocolo Stremio): User-Agent, Referer etc.
   final Map<String, String> httpHeaders;
+
+  /// Áudio separado do vídeo (trailer do YouTube: vídeo e áudio
+  /// vêm em streams distintos; o libmpv junta via audio-file).
+  final String? audioUrl;
 
   bool get isP2p => infoHash != null && infoHash!.isNotEmpty;
   bool get playable => (url != null && url!.isNotEmpty) || isP2p;

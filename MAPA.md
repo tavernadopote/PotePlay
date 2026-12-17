@@ -2,7 +2,7 @@
 
 Documento enxuto para qualquer IA/pessoa pegar o projeto sem reler tudo.
 Atualizar a cada mudança estrutural. Última atualização: 16/12/2026,
-versão **0.0.42** (`app/pubspec.yaml`, ver fim de `docs/passos.md`).
+versão **0.0.43** (`app/pubspec.yaml`, ver fim de `docs/passos.md`).
 
 ## O que é
 
@@ -336,3 +336,17 @@ colunas roláveis; capas `LocalPoster` do disco). Canais em
 crash Pluto) e player live blindado (cache enxuto, teto
 HLS, hwdec seguro, sem seek, textura coalescida/par,
 reconexão até 3×, erro amigável; nunca fecha o app).
+
+0.0.43 (16/12/2026): Semana/Mês metades fixas; canais TV/PC
+1/4+1/4+EPG 1/2 com linha do tempo e linha do agora, mobile
+estilo YouTube (categoria → player no topo + EPG rolável
+embaixo); Descobrir padrão Todos, paginação corrigida,
+TMDB alimentando o Descobrir com filtros híbridos (base
+local só sem rede/cota) e seletor visível Simkl/TMDB com
+indicador de acesso sem gastar chamadas; Detalhe TV painel
+de notas/informações/onde assistir sem parada de foco,
+títulos alternativos abaixo clicáveis pra buscar; trailer
+sem linha própria — botão abre popup estilo Fontes com
+carrossel e toca dentro do app (stream YouTube resolvido em
+`lib/trailers.dart`, vídeo até 720p + áudio via `audio-file`
+do libmpv, PlayerPage `ephemeral`).

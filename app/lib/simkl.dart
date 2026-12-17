@@ -901,17 +901,24 @@ class DiscoverResult {
     this.totalItems,
     this.pageCount,
     this.warning,
+    this.rawHasMore,
   });
   final List<MediaItem> items;
   final int page;
   final int? totalItems;
   final int? pageCount;
 
+  /// Página cheia ANTES do filtro local de nota: sem isso, nota
+  /// mínima encolhia a página pra menos de 60 e a grade parava
+  /// de paginar achando que tinha acabado.
+  final bool? rawHasMore;
+
   /// Aviso amigável quando o resultado veio do cache porque o
   /// Simkl limitou as consultas (429).
   final String? warning;
-  bool get hasMore =>
-      pageCount != null ? page < pageCount! : items.length >= 60;
+  bool get hasMore => pageCount != null
+      ? page < pageCount!
+      : (rawHasMore ?? items.length >= 60);
 }
 
 class SimklException implements Exception {
@@ -2939,6 +2946,7 @@ class SimklApi {
             totalItems: r.totalItems,
             pageCount: r.pageCount,
             warning: r.warning,
+            rawHasMore: r.rawHasMore,
           );
     var hit = _discoverCache[key];
     if (hit != null && _clock().difference(hit.$1) < _discoverFreshFor) {
@@ -2956,6 +2964,7 @@ class SimklApi {
           page: (j['page'] as num?)?.toInt() ?? page,
           totalItems: (j['totalItems'] as num?)?.toInt(),
           pageCount: (j['pageCount'] as num?)?.toInt(),
+          rawHasMore: j['hasMore'] as bool?,
         );
         hit = (disk.$2, result);
         _discoverCache[key] = hit;
@@ -2986,6 +2995,7 @@ class SimklApi {
         page: headerInt('x-pagination-page') ?? page,
         totalItems: headerInt('x-pagination-item-count'),
         pageCount: headerInt('x-pagination-page-count'),
+        rawHasMore: items.length >= 60,
       );
       _discoverCache[key] = (_clock(), result);
       await diskCache.put(
@@ -2995,6 +3005,7 @@ class SimklApi {
           'page': result.page,
           'totalItems': result.totalItems,
           'pageCount': result.pageCount,
+          'hasMore': result.rawHasMore,
         }),
         storedAt: _clock(),
       );
@@ -3009,6 +3020,7 @@ class SimklApi {
             totalItems: r.totalItems,
             pageCount: r.pageCount,
             warning: _staleWarning,
+            rawHasMore: r.rawHasMore,
           ),
         );
       }

@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'app_version.dart';
 
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 /// Um ator do elenco (TMDB credits).
@@ -149,6 +150,15 @@ class TmdbExtras {
 class TmdbApi {
   TmdbApi(this.apiKey, {http.Client? client})
     : _client = client ?? http.Client();
+
+  /// Última resposta do TMDB (ok/erro + quando), pra indicador
+  /// de acesso sem gastar chamada nenhuma: só lê o que já
+  /// aconteceu. Null = ainda não chamou nesta sessão.
+  static final lastStatus = ValueNotifier<(bool, DateTime)?>(null);
+
+  static void _noteStatus(int statusCode) {
+    lastStatus.value = (statusCode == 200, DateTime.now());
+  }
   final String apiKey;
   final http.Client _client;
 
@@ -191,6 +201,7 @@ class TmdbApi {
           },
         )
         .timeout(const Duration(seconds: 15));
+    _noteStatus(res.statusCode);
     if (res.statusCode != 200) return null;
     final data = jsonDecode(utf8.decode(res.bodyBytes));
     return data is Map ? data.cast<String, dynamic>() : null;
@@ -218,6 +229,7 @@ class TmdbApi {
           },
         )
         .timeout(const Duration(seconds: 15));
+    _noteStatus(res.statusCode);
     if (res.statusCode != 200) return null;
     final data = jsonDecode(utf8.decode(res.bodyBytes));
     return data is Map ? data.cast<String, dynamic>() : null;
@@ -338,6 +350,138 @@ class TmdbApi {
     return parseTitleResult(data, mediaType: kind == 'multi' ? null : kind);
   }
 
+  /// Descobrir com filtros híbridos (os mesmos do painel do
+  /// Simkl): gênero, ano/década, país, emissora, nota mínima e
+  /// ordenação. kind: movie | tv (anime fica no Simkl). Retorna
+  /// null quando algum filtro não tem equivalente no TMDB
+  /// (gênero/emissora sem mapa) — quem chama cai pro Simkl,
+  /// nunca finge que filtrou.
+  Future<TmdbTitleResult?> discoverFiltered(
+    String kind, {
+    String genre = 'all',
+    int? year,
+    bool yearIsDecade = false,
+    String country = 'all',
+    String network = 'all',
+    String sort = 'popular-this-month',
+    double? minRating,
+    int page = 1,
+    String language = 'pt-BR',
+  }) async {
+    final params = <String, String>{'page': '$page', 'include_adult': 'false'};
+    if (genre != 'all') {
+      final id = (kind == 'movie' ? _movieGenreIds : _tvGenreIds)[genre];
+      if (id == null) return null;
+      params['with_genres'] = '$id';
+    }
+    if (year != null) {
+      final from = yearIsDecade ? year : year;
+      final to = yearIsDecade ? year + 9 : year;
+      final field = kind == 'movie' ? 'primary_release_date' : 'first_air_date';
+      params['$field.gte'] = '$from-01-01';
+      params['$field.lte'] = '$to-12-31';
+    }
+    if (country != 'all') {
+      params['with_origin_country'] = country.toUpperCase();
+    }
+    if (network != 'all') {
+      final id = _networkIds[network];
+      if (id == null) return null;
+      if (kind == 'tv') {
+        params['with_networks'] = '$id';
+      } else {
+        // Filme não tem emissora no TMDB; plataforma vira
+        // provedor de streaming no Brasil (watch providers).
+        final provider = _providerIds[network];
+        if (provider == null) return null;
+        params['with_watch_providers'] = '$provider';
+        params['watch_region'] = 'BR';
+      }
+    }
+    if (minRating != null) {
+      params['vote_average.gte'] = '$minRating';
+      params['vote_count.gte'] = '50';
+    }
+    params['sort_by'] = switch (sort) {
+      'release-date' =>
+        kind == 'movie' ? 'primary_release_date.desc' : 'first_air_date.desc',
+      'rank' => 'vote_average.desc',
+      'voted' => 'vote_count.desc',
+      _ => 'popularity.desc',
+    };
+    if (sort == 'rank') params['vote_count.gte'] = '200';
+    final data = await _getJson(
+      'discover/$kind',
+      params: params,
+      language: language,
+    );
+    if (data == null) return null;
+    return parseTitleResult(data, mediaType: kind);
+  }
+
+  /// Slug de gênero do Simkl → id do TMDB (filme).
+  static const _movieGenreIds = <String, int>{
+    'action': 28,
+    'adventure': 12,
+    'animation': 16,
+    'comedy': 35,
+    'crime': 80,
+    'documentary': 99,
+    'drama': 18,
+    'family': 10751,
+    'fantasy': 14,
+    'history': 36,
+    'horror': 27,
+    'music': 10402,
+    'mystery': 9648,
+    'romance': 10749,
+    'science-fiction': 878,
+    'thriller': 53,
+    'tv-movie': 10770,
+    'war': 10752,
+    'western': 37,
+  };
+
+  /// Slug de gênero do Simkl → id do TMDB (série). TV do TMDB
+  /// funde ação+aventura e sci-fi+fantasia; terror/romance/
+  /// suspense não existem separados (null = cai pro Simkl).
+  static const _tvGenreIds = <String, int>{
+    'action': 10759,
+    'adventure': 10759,
+    'animation': 16,
+    'children': 10762,
+    'comedy': 35,
+    'crime': 80,
+    'documentary': 99,
+    'drama': 18,
+    'family': 10751,
+    'fantasy': 10765,
+    'mystery': 9648,
+    'news': 10763,
+    'reality': 10764,
+    'science-fiction': 10765,
+    'soap': 10766,
+    'talk-show': 10767,
+    'war': 10768,
+    'western': 37,
+  };
+
+  /// Emissora (slug Simkl) → id de network do TMDB.
+  static const _networkIds = <String, int>{
+    'netflix': 213,
+    'hbo': 49,
+    'prime-video': 1024,
+    'apple-tv': 2552,
+  };
+
+  /// Plataforma → id de watch provider do TMDB (filme).
+  static const _providerIds = <String, int>{
+    'netflix': 8,
+    'hbo': 1899,
+    'prime-video': 119,
+    'apple-tv': 350,
+  };
+
   /// Populares p/ pré-carga da base local (texto; capas depois,
   /// sob demanda). kind: movie | tv.
   Future<TmdbTitleResult> discoverPopular(
@@ -371,9 +515,11 @@ class TmdbApi {
       if (t != null) titles.add(t);
     }
     final total = j['total_pages'];
+    final results = j['total_results'];
     return TmdbTitleResult(
       titles: titles,
       totalPages: total is num ? total.toInt() : 1,
+      totalResults: results is num ? results.toInt() : null,
     );
   }
 
@@ -655,7 +801,12 @@ class TmdbTitle {
 
 /// Resultado paginado de títulos TMDB.
 class TmdbTitleResult {
-  const TmdbTitleResult({this.titles = const [], this.totalPages = 1});
+  const TmdbTitleResult({
+    this.titles = const [],
+    this.totalPages = 1,
+    this.totalResults,
+  });
   final List<TmdbTitle> titles;
   final int totalPages;
+  final int? totalResults;
 }

@@ -299,6 +299,9 @@ class PlayerPage extends StatefulWidget {
     this.watchedEpisodes = const {},
     this.onWatched,
     this.sourcesPanelBuilder,
+    this.embedded = false,
+    this.ephemeral = false,
+    this.titleOverride,
   });
 
   final MediaItem item;
@@ -327,6 +330,18 @@ class PlayerPage extends StatefulWidget {
     VoidCallback onClose,
   )?
   sourcesPanelBuilder;
+
+  /// Player embutido no topo de outra página (canais no celular:
+  /// vídeo em cima, EPG embaixo). Sem botão voltar próprio — quem
+  /// hospeda põe o voltar fixo no topo esquerdo.
+  final bool embedded;
+
+  /// Trailer: não salva progresso, não retoma, não marca
+  /// assistido, sem segmentos de abertura/encerramento.
+  final bool ephemeral;
+
+  /// Título mostrado no player (nome do trailer).
+  final String? titleOverride;
 
   @override
   State<PlayerPage> createState() => _PlayerPageState();
@@ -415,6 +430,7 @@ class _PlayerPageState extends State<PlayerPage> {
   }
 
   String get _title {
+    if (widget.titleOverride != null) return widget.titleOverride!;
     final ep = widget.episode;
     if (ep == null) return widget.item.title;
     final season = ep.season;
@@ -621,6 +637,14 @@ class _PlayerPageState extends State<PlayerPage> {
     });
     try {
       await _applyMpvTuning();
+      // Áudio separado (trailer): o libmpv junta via audio-file.
+      // Sem áudio separado, limpa pra não herdar da fonte anterior.
+      final platform = _player.platform;
+      if (platform is NativePlayer) {
+        try {
+          await platform.setProperty('audio-file', _source.audioUrl ?? '');
+        } catch (_) {}
+      }
       await _player
           .open(
             Media(
@@ -632,7 +656,7 @@ class _PlayerPageState extends State<PlayerPage> {
           .timeout(const Duration(seconds: 20));
       final resume =
           resumeAt ??
-          (widget.item.isLive || !appSettings.resumePlayback
+          (widget.item.isLive || widget.ephemeral || !appSettings.resumePlayback
               ? null
               : await PlaybackProgress.load(widget.item, widget.episode));
       if (resume != null) await _player.seek(resume);
@@ -640,7 +664,7 @@ class _PlayerPageState extends State<PlayerPage> {
       _opened = true;
       _watchdog?.cancel();
       _lastAdvance = DateTime.now();
-      if (!widget.item.isLive) _detectSegments();
+      if (!widget.item.isLive && !widget.ephemeral) _detectSegments();
     } catch (e) {
       _watchdog?.cancel();
       if (mounted) setState(() => _error = _friendlyError(e));
@@ -842,8 +866,15 @@ class _PlayerPageState extends State<PlayerPage> {
     }
   }
 
-  Future<void> _save() =>
-      PlaybackProgress.save(widget.item, widget.episode, _position, _duration);
+  Future<void> _save() async {
+    if (widget.ephemeral) return;
+    await PlaybackProgress.save(
+      widget.item,
+      widget.episode,
+      _position,
+      _duration,
+    );
+  }
 
   void _scheduleHide() {
     _hideTimer?.cancel();
@@ -1282,13 +1313,14 @@ class _PlayerPageState extends State<PlayerPage> {
       ),
       child: Row(
         children: [
-          IconButton(
-            icon: const Icon(Icons.arrow_back, color: Colors.white, size: 20),
-            // Fundo atrás: visível sobre qualquer cena.
-            style: IconButton.styleFrom(backgroundColor: Colors.black38),
-            tooltip: 'Voltar',
-            onPressed: () => Navigator.of(context).pop(),
-          ),
+          if (!widget.embedded)
+            IconButton(
+              icon: const Icon(Icons.arrow_back, color: Colors.white, size: 20),
+              // Fundo atrás: visível sobre qualquer cena.
+              style: IconButton.styleFrom(backgroundColor: Colors.black38),
+              tooltip: 'Voltar',
+              onPressed: () => Navigator.of(context).pop(),
+            ),
           Expanded(
             child: Text(
               _title,

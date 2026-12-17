@@ -925,12 +925,18 @@ class ChannelsPage extends StatefulWidget {
     required this.store,
     required this.settings,
     required this.openChannel,
+    this.embeddedPlayerBuilder,
   });
   final ChannelStore store;
   final AppSettings settings;
 
   /// Abre o canal no player (injetado pra não acoplar navegação).
   final void Function(BuildContext, Channel) openChannel;
+
+  /// Player embutido da página de assistir no celular (vídeo no
+  /// topo, EPG embaixo). Null = PlayerPage ao vivo de verdade;
+  /// injetável pra teste não subir libmpv.
+  final Widget Function(BuildContext, Channel)? embeddedPlayerBuilder;
 
   @override
   State<ChannelsPage> createState() => _ChannelsPageState();
@@ -1018,7 +1024,6 @@ class _ChannelsPageState extends State<ChannelsPage> {
                       onChanged: (v) => setState(() => _query = v),
                     ),
                   ),
-                  if (!medium) _categoryChips(groups, all.length),
                   Expanded(
                     child: filtered.isEmpty
                         ? _empty('Nenhum canal com esse filtro.', null)
@@ -1028,21 +1033,33 @@ class _ChannelsPageState extends State<ChannelsPage> {
                               filtered[i].channel,
                               filtered[i].index,
                               selectOnly: wide,
+                              mobile: !medium,
                             ),
                           ),
                   ),
                 ],
               );
-              if (!medium) return channelsCol;
+              if (!medium) return _mobileHome(groups, all, filtered);
+              // Organização da referência (TV/PC): categorias 1/4,
+              // canais 1/4, EPG 1/2 — a grade de horários é quem
+              // precisa de largura. Médio (sem EPG): 1/3 + 2/3.
               return Row(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  SizedBox(width: 208, child: _categoryColumn(groups, all)),
+                  Expanded(flex: 1, child: _categoryColumn(groups, all)),
                   const VerticalDivider(width: 1),
-                  Expanded(flex: wide ? 5 : 1, child: channelsCol),
+                  Expanded(flex: wide ? 1 : 2, child: channelsCol),
                   if (wide) ...[
                     const VerticalDivider(width: 1),
-                    SizedBox(width: 320, child: _scheduleColumn(selected)),
+                    Expanded(
+                      flex: 2,
+                      child: _scheduleColumn(
+                        selected,
+                        selected == null
+                            ? 0
+                            : all.indexWhere((c) => c.key == selected.key),
+                      ),
+                    ),
                   ],
                 ],
               );
@@ -1053,38 +1070,103 @@ class _ChannelsPageState extends State<ChannelsPage> {
     );
   }
 
-  Widget _categoryChips(List<String> groups, int total) => SizedBox(
-    height: 40,
-    child: ListView(
-      scrollDirection: Axis.horizontal,
-      padding: const EdgeInsets.symmetric(horizontal: 12),
+  /// Celular: categorias (Todos, Favoritos e as pastas da lista
+  /// IPTV/extensão) com busca no topo. Tocar numa categoria vai
+  /// direto pro player no topo (primeiro canal dela), estilo
+  /// YouTube — sem lista intermediária; embaixo do player fica a
+  /// lista rolável dos canais da categoria com EPG por linha.
+  /// Buscando, os resultados aparecem aqui e tocar abre igual.
+  Widget _mobileHome(
+    List<String> groups,
+    List<Channel> all,
+    List<({int index, Channel channel})> filtered,
+  ) {
+    final counts = <String, int>{};
+    for (final c in all) {
+      if (c.group != null && c.group!.isNotEmpty) {
+        counts[c.group!] = (counts[c.group!] ?? 0) + 1;
+      }
+    }
+    void openCategory(String title, List<Channel> channels) {
+      if (channels.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Nenhum canal em $title ainda.')),
+        );
+        return;
+      }
+      _watchMobile(channels.first, channels: channels, title: title);
+    }
+
+    Widget row(String label, int count, IconData icon, VoidCallback onTap) =>
+        ListTile(
+          leading: Icon(icon),
+          title: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+          subtitle: Text(count == 1 ? '1 canal' : '$count canais'),
+          trailing: const Icon(Icons.play_circle_outline),
+          onTap: onTap,
+        );
+    return Column(
       children: [
-        ChoiceChip(
-          label: Text('Todos · $total'),
-          selected: _group == null && !_onlyFavorites,
-          onSelected: (_) => setState(() {
-            _group = null;
-            _onlyFavorites = false;
-          }),
-        ),
-        const SizedBox(width: 6),
-        ChoiceChip(
-          avatar: const Icon(Icons.star, size: 14),
-          label: const Text('Favoritos'),
-          selected: _onlyFavorites,
-          onSelected: (v) => setState(() => _onlyFavorites = v),
-        ),
-        for (final g in groups) ...[
-          const SizedBox(width: 6),
-          ChoiceChip(
-            label: Text(g),
-            selected: _group == g,
-            onSelected: (v) => setState(() => _group = v ? g : null),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+          child: TextField(
+            decoration: const InputDecoration(
+              labelText: 'Buscar canal',
+              prefixIcon: Icon(Icons.search, size: 18),
+              isDense: true,
+            ),
+            onChanged: (v) => setState(() => _query = v),
           ),
-        ],
+        ),
+        Expanded(
+          child: _query.isNotEmpty
+              ? (filtered.isEmpty
+                    ? _empty('Nenhum canal com esse nome.', null)
+                    : ListView.builder(
+                        itemCount: filtered.length,
+                        itemBuilder: (context, i) => _tile(
+                          filtered[i].channel,
+                          filtered[i].index,
+                          mobile: true,
+                          mobileChannels: [for (final f in filtered) f.channel],
+                          mobileTitle: 'Busca',
+                        ),
+                      ))
+              : ListView(
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  children: [
+                    row(
+                      'Todos',
+                      all.length,
+                      Icons.live_tv_outlined,
+                      () => openCategory('Todos', all),
+                    ),
+                    row(
+                      'Favoritos',
+                      widget.store.favorites.length,
+                      Icons.star_border,
+                      () => openCategory('Favoritos', [
+                        for (final c in all)
+                          if (widget.store.favorites.contains(c.key)) c,
+                      ]),
+                    ),
+                    if (groups.isNotEmpty) const Divider(height: 16),
+                    for (final g in groups)
+                      row(
+                        g,
+                        counts[g] ?? 0,
+                        Icons.folder_outlined,
+                        () => openCategory(g, [
+                          for (final c in all)
+                            if (c.group == g) c,
+                        ]),
+                      ),
+                  ],
+                ),
+        ),
       ],
-    ),
-  );
+    );
+  }
 
   Widget _categoryColumn(List<String> groups, List<Channel> all) {
     final counts = <String, int>{};
@@ -1145,9 +1227,11 @@ class _ChannelsPageState extends State<ChannelsPage> {
     );
   }
 
-  /// Coluna da grade: horários do canal selecionado (EPG do
-  /// usuário ou agora/a seguir curto). Nada toca aqui.
-  Widget _scheduleColumn(Channel? channel) {
+  /// Metade direita da tela (TV/PC): grade de horários do canal
+  /// selecionado como linha do tempo larga — régua de horas,
+  /// blocos proporcionais à duração e linha do agora — com o
+  /// restante da grade em lista abaixo. Nada toca aqui.
+  Widget _scheduleColumn(Channel? channel, int index) {
     if (channel == null) {
       return _empty('Selecione um canal pra ver a grade.', null);
     }
@@ -1157,98 +1241,309 @@ class _ChannelsPageState extends State<ChannelsPage> {
     final now = DateTime.now();
     String hhmm(DateTime d) =>
         '${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
+    final scheme = Theme.of(context).colorScheme;
+    // Janela da linha do tempo: da hora cheia atual a +4 h.
+    final windowStart = DateTime(now.year, now.month, now.day, now.hour);
+    final windowEnd = windowStart.add(const Duration(hours: 4));
+    final inWindow = [
+      for (final p in programmes)
+        if (p.start.isBefore(windowEnd)) p,
+    ];
+    final later = [
+      for (final p in programmes)
+        if (!p.start.isBefore(windowEnd)) p,
+    ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+          padding: const EdgeInsets.fromLTRB(16, 12, 12, 10),
+          child: Row(
             children: [
-              const Text(
-                'Grade de horários',
-                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                channel.name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 12,
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Grade de horários',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      channel.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
                 ),
+              ),
+              FilledButton.icon(
+                onPressed: () => _open(channel),
+                icon: const Icon(Icons.play_arrow, size: 18),
+                label: const Text('Assistir'),
+              ),
+              PopupMenuButton<String>(
+                icon: const Icon(Icons.more_vert, size: 19),
+                tooltip: 'Opções do canal',
+                onSelected: (v) {
+                  if (v == 'number') _editNumber(channel, index);
+                },
+                itemBuilder: (_) => const [
+                  PopupMenuItem(
+                    value: 'number',
+                    child: Text('Editar número do canal'),
+                  ),
+                ],
               ),
             ],
           ),
         ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-          child: FilledButton.icon(
-            onPressed: () => _open(channel),
-            icon: const Icon(Icons.play_arrow, size: 18),
-            label: const Text('Assistir'),
-          ),
-        ),
         const Divider(height: 1),
-        Expanded(
-          child: programmes.isEmpty
-              ? ListView(
-                  padding: const EdgeInsets.all(16),
-                  children: [
-                    if (short?.now != null)
-                      ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        leading: const Icon(Icons.play_circle_outline),
-                        title: Text(short!.now!),
-                        subtitle: const Text('Agora'),
-                      ),
-                    if (short?.next != null)
-                      ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        leading: const Icon(Icons.schedule_outlined),
-                        title: Text(short!.next!),
-                        subtitle: const Text('A seguir'),
-                      ),
-                    if (short?.now == null && short?.next == null)
-                      const Text(
-                        'Sem grade pra este canal. Adicione um EPG '
-                        'XMLTV em Listas e EPG pra ver os horários.',
-                      ),
-                  ],
-                )
-              : ListView.builder(
-                  itemCount: programmes.length,
-                  itemBuilder: (context, i) {
-                    final p = programmes[i];
-                    final isNow =
-                        !now.isBefore(p.start) && now.isBefore(p.stop);
-                    return ListTile(
-                      dense: true,
-                      selected: isNow,
-                      title: Text(
-                        '${hhmm(p.start)}–${hhmm(p.stop)}'
-                        '${isNow ? ' · Agora' : ''}',
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: isNow ? FontWeight.w700 : FontWeight.w400,
-                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+        if (programmes.isEmpty)
+          Expanded(
+            child: ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                if (short?.now != null)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.play_circle_outline),
+                    title: Text(short!.now!),
+                    subtitle: const Text('Agora'),
+                  ),
+                if (short?.next != null)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.schedule_outlined),
+                    title: Text(short!.next!),
+                    subtitle: const Text('A seguir'),
+                  ),
+                if (short?.now == null && short?.next == null)
+                  const Text(
+                    'Sem grade pra este canal. Adicione um EPG '
+                    'XMLTV em Listas e EPG pra ver os horários.',
+                  ),
+              ],
+            ),
+          )
+        else ...[
+          _epgTimeline(inWindow, windowStart, windowEnd, now, hhmm),
+          const Divider(height: 1),
+          Expanded(
+            child: later.isEmpty
+                ? const SizedBox.shrink()
+                : ListView.builder(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    itemCount: later.length,
+                    itemBuilder: (context, i) {
+                      final p = later[i];
+                      return ListTile(
+                        dense: true,
+                        leading: SizedBox(
+                          width: 104,
+                          child: Text(
+                            '${hhmm(p.start)}–${hhmm(p.stop)}',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
                         ),
-                      ),
-                      subtitle: Text(
-                        p.title.isEmpty ? 'Sem título' : p.title,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: isNow ? FontWeight.w700 : FontWeight.w400,
+                        title: Text(
+                          p.title.isEmpty ? 'Sem título' : p.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 13),
                         ),
-                      ),
-                    );
-                  },
-                ),
-        ),
+                      );
+                    },
+                  ),
+          ),
+        ],
       ],
+    );
+  }
+
+  /// Linha do tempo do EPG: régua de horas no topo, blocos com
+  /// largura proporcional à duração e a linha do agora cruzando
+  /// tudo (organização da referência, Material 3 nosso).
+  Widget _epgTimeline(
+    List<EpgProgramme> programmes,
+    DateTime windowStart,
+    DateTime windowEnd,
+    DateTime now,
+    String Function(DateTime) hhmm,
+  ) {
+    final scheme = Theme.of(context).colorScheme;
+    const rulerHeight = 26.0;
+    const blockHeight = 88.0;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final width = constraints.maxWidth;
+          final totalMinutes = windowEnd.difference(windowStart).inMinutes;
+          double x(DateTime t) =>
+              (t.difference(windowStart).inMinutes / totalMinutes * width)
+                  .clamp(0, width);
+          final nowX = x(now);
+          return SizedBox(
+            height: rulerHeight + blockHeight,
+            child: Stack(
+              children: [
+                // Régua: marca de hora cheia + meia hora discreta.
+                for (var h = 0; h <= 4; h++) ...[
+                  Positioned(
+                    left: (x(windowStart.add(Duration(hours: h))) - 20).clamp(
+                      0,
+                      width - 40,
+                    ),
+                    top: 0,
+                    width: 40,
+                    child: Text(
+                      hhmm(windowStart.add(Duration(hours: h))),
+                      textAlign: h == 0
+                          ? TextAlign.left
+                          : h == 4
+                          ? TextAlign.right
+                          : TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                  if (h < 4)
+                    Positioned(
+                      left: x(windowStart.add(Duration(hours: h, minutes: 30))),
+                      top: rulerHeight - 8,
+                      child: Container(
+                        width: 1,
+                        height: 8,
+                        color: scheme.outlineVariant,
+                      ),
+                    ),
+                ],
+                // Blocos proporcionais à duração.
+                for (final p in programmes)
+                  Positioned(
+                    left: x(p.start) + 1,
+                    top: rulerHeight,
+                    width: (x(p.stop) - x(p.start) - 2).clamp(
+                      28,
+                      width - x(p.start),
+                    ),
+                    height: blockHeight,
+                    child: _epgBlock(p, now, hhmm),
+                  ),
+                // Linha do agora cruzando régua e blocos.
+                Positioned(
+                  left: nowX - 1,
+                  top: 14,
+                  bottom: 0,
+                  child: Container(width: 2, color: scheme.primary),
+                ),
+                Positioned(
+                  left: (nowX - 26).clamp(0, width - 52),
+                  top: 0,
+                  width: 52,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 1,
+                    ),
+                    decoration: BoxDecoration(
+                      color: scheme.primary,
+                      borderRadius: BorderRadius.circular(
+                        appSettings.geoRadius(8),
+                      ),
+                    ),
+                    child: Text(
+                      hhmm(now),
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: scheme.onPrimary,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _epgBlock(
+    EpgProgramme p,
+    DateTime now,
+    String Function(DateTime) hhmm,
+  ) {
+    final scheme = Theme.of(context).colorScheme;
+    final isNow = !now.isBefore(p.start) && now.isBefore(p.stop);
+    final progress = isNow
+        ? now.difference(p.start).inSeconds /
+              p.stop.difference(p.start).inSeconds.clamp(1, 1 << 31)
+        : 0.0;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
+      decoration: BoxDecoration(
+        color: isNow
+            ? scheme.primaryContainer
+            : scheme.surfaceContainerHighest.withValues(alpha: 0.55),
+        borderRadius: BorderRadius.circular(appSettings.geoRadius(8)),
+        border: Border.all(
+          color: isNow ? scheme.primary : scheme.outlineVariant,
+          width: isNow ? 1.5 : 1,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '${hhmm(p.start)}–${hhmm(p.stop)}${isNow ? ' · Agora' : ''}',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: isNow ? FontWeight.w700 : FontWeight.w400,
+              color: isNow
+                  ? scheme.onPrimaryContainer
+                  : scheme.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(height: 2),
+          Expanded(
+            child: Text(
+              p.title.isEmpty ? 'Sem título' : p.title,
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: isNow ? FontWeight.w700 : FontWeight.w400,
+                color: isNow ? scheme.onPrimaryContainer : scheme.onSurface,
+              ),
+            ),
+          ),
+          if (isNow)
+            LinearProgressIndicator(
+              value: progress.clamp(0, 1),
+              minHeight: 3,
+              backgroundColor: scheme.primary.withValues(alpha: 0.25),
+            ),
+        ],
+      ),
     );
   }
 
@@ -1272,7 +1567,14 @@ class _ChannelsPageState extends State<ChannelsPage> {
     ),
   );
 
-  Widget _tile(Channel channel, int index, {bool selectOnly = false}) {
+  Widget _tile(
+    Channel channel,
+    int index, {
+    bool selectOnly = false,
+    bool mobile = false,
+    List<Channel> mobileChannels = const [],
+    String mobileTitle = 'Canais',
+  }) {
     final store = widget.store;
     final favorite = store.favorites.contains(channel.key);
     final epg = store.epg?.nowNext(channel);
@@ -1286,7 +1588,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
         mainAxisSize: MainAxisSize.min,
         children: [
           SizedBox(
-            width: 44,
+            width: 34,
             child: Text(
               '${store.numberOf(channel, index)}',
               textAlign: TextAlign.right,
@@ -1301,8 +1603,8 @@ class _ChannelsPageState extends State<ChannelsPage> {
           ClipRRect(
             borderRadius: BorderRadius.circular(appSettings.geoRadius(6)),
             child: Container(
-              width: 52,
-              height: 36,
+              width: 46,
+              height: 34,
               color: Theme.of(context).colorScheme.surfaceContainerHighest,
               child: channel.logo == null
                   ? const Icon(Icons.live_tv_outlined, size: 18)
@@ -1334,15 +1636,12 @@ class _ChannelsPageState extends State<ChannelsPage> {
         overflow: TextOverflow.ellipsis,
         style: const TextStyle(fontSize: 11),
       ),
+      // Coluna de canais é 1/4 da tela: no largo só a estrela
+      // (Assistir e opções moram na grade ao lado); no compacto
+      // o menu continua aqui.
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (selectOnly)
-            IconButton(
-              icon: const Icon(Icons.play_arrow, size: 20),
-              tooltip: 'Assistir',
-              onPressed: () => _open(channel),
-            ),
           IconButton(
             icon: Icon(
               favorite ? Icons.star : Icons.star_border,
@@ -1352,26 +1651,38 @@ class _ChannelsPageState extends State<ChannelsPage> {
             tooltip: favorite ? 'Desfavoritar' : 'Favoritar',
             onPressed: () => store.toggleFavorite(channel),
           ),
-          PopupMenuButton<String>(
-            icon: const Icon(Icons.more_vert, size: 19),
-            onSelected: (v) {
-              if (v == 'number') _editNumber(channel, index);
-            },
-            itemBuilder: (_) => const [
-              PopupMenuItem(
-                value: 'number',
-                child: Text('Editar número do canal'),
-              ),
-            ],
-          ),
+          if (!selectOnly)
+            PopupMenuButton<String>(
+              icon: const Icon(Icons.more_vert, size: 19),
+              onSelected: (v) {
+                if (v == 'number') _editNumber(channel, index);
+              },
+              itemBuilder: (_) => const [
+                PopupMenuItem(
+                  value: 'number',
+                  child: Text('Editar número do canal'),
+                ),
+              ],
+            ),
         ],
       ),
       onTap: () {
         setState(() => _selected = channel);
         widget.store.loadShortEpg(channel);
         // Largo: toque só seleciona (grade à direita); Assistir
-        // ou segurar abre. Compacto: tocou, tocou.
-        if (!selectOnly) _open(channel);
+        // ou segurar abre. Celular: página de assistir (player
+        // no topo, EPG embaixo). Médio: player cheio.
+        if (!selectOnly) {
+          if (mobile) {
+            _watchMobile(
+              channel,
+              channels: mobileChannels.isEmpty ? [channel] : mobileChannels,
+              title: mobileTitle,
+            );
+          } else {
+            _open(channel);
+          }
+        }
       },
       onLongPress: () => _open(channel),
     );
@@ -1386,6 +1697,49 @@ class _ChannelsPageState extends State<ChannelsPage> {
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text(e.toString())));
       }
+    }
+  }
+
+  /// Celular: assistir com player no topo e EPG/lista embaixo.
+  /// Player externo continua abrindo fora, como antes.
+  Future<void> _watchMobile(
+    Channel channel, {
+    required List<Channel> channels,
+    required String title,
+  }) async {
+    if (appSettings.playerEngine != PlayerEngine.internal) {
+      await _open(channel);
+      return;
+    }
+    if (!PlayerGate.tryEnter()) return;
+    try {
+      final url = await widget.store.resolveUrl(channel);
+      if (!mounted) return;
+      final resolved = channel.withUrl(url);
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => ChannelWatchPage(
+            store: widget.store,
+            initial: resolved,
+            channels: channels,
+            title: title,
+            playerBuilder:
+                widget.embeddedPlayerBuilder ??
+                (context, ch) => _livePlayer(ch, embedded: true),
+            onEditNumber: (ch) => _editNumber(
+              ch,
+              widget.store.allChannels.indexWhere((c) => c.key == ch.key),
+            ),
+          ),
+        ),
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.toString())));
+      }
+    } finally {
+      PlayerGate.leave();
     }
   }
 
@@ -1690,6 +2044,327 @@ class _ChannelsPageState extends State<ChannelsPage> {
 
 /// Abre um canal no player do PotePlay. Um player por vez
 /// (PlayerGate): toque repetido não empilha players.
+/// Player ao vivo (interno) de um canal, cheio ou embutido.
+Widget _livePlayer(Channel channel, {bool embedded = false}) {
+  return PlayerPage(
+    item: MediaItem(
+      title: channel.name,
+      endpointType: 'tv',
+      externalPosterUrl: channel.logo,
+      isLive: true,
+    ),
+    source: StreamSource(
+      addonId: 'canais',
+      addonName: channel.group ?? 'Canais',
+      name: channel.name,
+      url: channel.url,
+      httpHeaders: channel.httpHeaders,
+    ),
+    embedded: embedded,
+  );
+}
+
+/// Celular: assistir estilo YouTube — player no topo (16:9,
+/// ~1/4+ da tela), voltar fixo no topo esquerdo, favorito e
+/// opções logo abaixo do vídeo e, ocupando a metade de baixo,
+/// a lista rolável com o dedo dos canais da categoria, uma
+/// linha por canal com o EPG de agora. Tocar troca o canal
+/// sem sair da página.
+class ChannelWatchPage extends StatefulWidget {
+  const ChannelWatchPage({
+    super.key,
+    required this.store,
+    required this.initial,
+    required this.channels,
+    required this.title,
+    required this.playerBuilder,
+    required this.onEditNumber,
+  });
+  final ChannelStore store;
+  final Channel initial;
+  final List<Channel> channels;
+  final String title;
+  final Widget Function(BuildContext, Channel) playerBuilder;
+  final void Function(Channel) onEditNumber;
+
+  @override
+  State<ChannelWatchPage> createState() => _ChannelWatchPageState();
+}
+
+class _ChannelWatchPageState extends State<ChannelWatchPage> {
+  late Channel _current = widget.initial;
+  final _scroll = ScrollController();
+  bool _switching = false;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.store.loadShortEpg(_current);
+    // Lista já nasce rolada até o canal tocando.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final i = widget.channels.indexWhere((c) => c.key == _current.key);
+      if (i > 2 && _scroll.hasClients) {
+        _scroll.jumpTo((i * 72.0).clamp(0, _scroll.position.maxScrollExtent));
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  Future<void> _switch(Channel channel) async {
+    if (channel.key == _current.key || _switching) return;
+    setState(() => _switching = true);
+    try {
+      final url = await widget.store.resolveUrl(channel);
+      if (!mounted) return;
+      setState(() => _current = channel.withUrl(url));
+      widget.store.loadShortEpg(_current);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.toString())));
+      }
+    } finally {
+      if (mounted) setState(() => _switching = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Scaffold(
+      body: SafeArea(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Stack(
+              children: [
+                AspectRatio(
+                  aspectRatio: 16 / 9,
+                  child: KeyedSubtree(
+                    key: ValueKey(_current.key),
+                    child: widget.playerBuilder(context, _current),
+                  ),
+                ),
+                Positioned(
+                  left: 4,
+                  top: 4,
+                  child: IconButton(
+                    icon: const Icon(
+                      Icons.arrow_back,
+                      color: Colors.white,
+                      size: 20,
+                    ),
+                    style: IconButton.styleFrom(
+                      backgroundColor: Colors.black38,
+                    ),
+                    tooltip: 'Voltar',
+                    onPressed: () => Navigator.of(context).pop(),
+                  ),
+                ),
+                if (_switching)
+                  const Positioned.fill(
+                    child: ColoredBox(
+                      color: Colors.black45,
+                      child: Center(child: CircularProgressIndicator()),
+                    ),
+                  ),
+              ],
+            ),
+            ListenableBuilder(
+              listenable: widget.store,
+              builder: (context, _) {
+                final favorite = widget.store.favorites.contains(_current.key);
+                final epg = widget.store.epg?.nowNext(_current);
+                final short = widget.store.shortEpg[_current.key];
+                return Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 10, 4, 6),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              _current.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            Text(
+                              [
+                                if (epg?.now != null) epg!.now!.title,
+                                if (epg?.now == null && short?.now != null)
+                                  short!.now!,
+                                if (_current.group != null) _current.group!,
+                              ].join(' · '),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      IconButton(
+                        icon: Icon(
+                          favorite ? Icons.star : Icons.star_border,
+                          color: favorite ? Colors.amber : null,
+                        ),
+                        tooltip: favorite ? 'Desfavoritar' : 'Favoritar',
+                        onPressed: () => widget.store.toggleFavorite(_current),
+                      ),
+                      PopupMenuButton<String>(
+                        icon: const Icon(Icons.more_vert),
+                        tooltip: 'Opções do canal',
+                        onSelected: (v) {
+                          if (v == 'number') {
+                            widget.onEditNumber(_current);
+                          }
+                        },
+                        itemBuilder: (_) => const [
+                          PopupMenuItem(
+                            value: 'number',
+                            child: Text('Editar número do canal'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+            const Divider(height: 1),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+              child: Text(
+                '${widget.title} · ${widget.channels.length} canais',
+                style: const TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+            Expanded(
+              child: ListenableBuilder(
+                listenable: widget.store,
+                builder: (context, _) => ListView.builder(
+                  controller: _scroll,
+                  itemCount: widget.channels.length,
+                  itemBuilder: (context, i) =>
+                      _channelLine(widget.channels[i], i),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Uma linha por canal: número, logo, nome e o programa de
+  /// agora do EPG (com horário); o tocando fica destacado.
+  Widget _channelLine(Channel channel, int index) {
+    final store = widget.store;
+    final selected = channel.key == _current.key;
+    final epg = store.epg?.nowNext(channel);
+    final short = store.shortEpg[channel.key];
+    String hhmm(DateTime d) =>
+        '${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
+    final now = DateTime.now();
+    final progress = epg?.now == null
+        ? null
+        : (now.difference(epg!.now!.start).inSeconds /
+                  epg.now!.stop
+                      .difference(epg.now!.start)
+                      .inSeconds
+                      .clamp(1, 1 << 31))
+              .clamp(0.0, 1.0);
+    return ListTile(
+      selected: selected,
+      leading: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SizedBox(
+            width: 34,
+            child: Text(
+              '${store.numberOf(channel, store.allChannels.indexWhere((c) => c.key == channel.key))}',
+              textAlign: TextAlign.right,
+              style: TextStyle(
+                fontWeight: FontWeight.w700,
+                color: Theme.of(context).colorScheme.onSurface
+                    .withValues(alpha: 0.6),
+              ),
+            ),
+          ),
+          const SizedBox(width: 10),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(appSettings.geoRadius(6)),
+            child: Container(
+              width: 52,
+              height: 36,
+              color: Theme.of(context).colorScheme.surfaceContainerHighest,
+              child: channel.logo == null
+                  ? const Icon(Icons.live_tv_outlined, size: 18)
+                  : Image.network(
+                      channel.logo!,
+                      fit: BoxFit.contain,
+                      cacheWidth: 120,
+                      errorBuilder: (_, _, _) =>
+                          const Icon(Icons.live_tv_outlined, size: 18),
+                    ),
+            ),
+          ),
+        ],
+      ),
+      title: Text(channel.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+      subtitle: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            [
+              if (epg?.now != null)
+                '${hhmm(epg!.now!.start)}–${hhmm(epg.now!.stop)} · ${epg.now!.title}',
+              if (epg?.now == null && short?.now != null)
+                'Agora · ${short!.now}',
+              if (epg?.next != null)
+                'A seguir ${hhmm(epg!.next!.start)} · ${epg.next!.title}',
+              if (epg?.now == null &&
+                  short?.now == null &&
+                  channel.group != null)
+                channel.group!,
+            ].join('\n'),
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontSize: 11),
+          ),
+          if (progress != null) ...[
+            const SizedBox(height: 4),
+            LinearProgressIndicator(value: progress, minHeight: 3),
+          ],
+        ],
+      ),
+      trailing: selected
+          ? Icon(
+              Icons.graphic_eq,
+              size: 20,
+              color: Theme.of(context).colorScheme.primary,
+            )
+          : null,
+      onTap: () => _switch(channel),
+    );
+  }
+}
+
 Future<void> openChannelPlayer(BuildContext context, Channel channel) async {
   if (!PlayerGate.tryEnter()) return;
   try {
@@ -1703,12 +2378,6 @@ Future<void> _openChannelPlayerInner(
   BuildContext context,
   Channel channel,
 ) async {
-  final item = MediaItem(
-    title: channel.name,
-    endpointType: 'tv',
-    externalPosterUrl: channel.logo,
-    isLive: true,
-  );
   final source = StreamSource(
     addonId: 'canais',
     addonName: channel.group ?? 'Canais',
@@ -1730,11 +2399,8 @@ Future<void> _openChannelPlayerInner(
     return;
   }
   if (!context.mounted) return;
-  await Navigator.of(context).push(
-    MaterialPageRoute<void>(
-      builder: (_) => PlayerPage(item: item, source: source),
-    ),
-  );
+  await Navigator.of(context)
+      .push(MaterialPageRoute<void>(builder: (_) => _livePlayer(channel)));
 }
 
 /// TV aberta como ponte: o Android não deixa app de terceiro usar o

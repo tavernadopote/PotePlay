@@ -65,6 +65,11 @@ const _item = MediaItem(
   similar: [
     MediaItem(title: 'Parecida de Teste', year: 2025, endpointType: 'tv'),
   ],
+  altTitles: [AltTitle(name: 'Tesuto Shirizu', type: 'ja')],
+  trailers: [
+    TrailerInfo(name: 'Trailer Oficial', youtubeId: 'abc123', type: 'Trailer'),
+    TrailerInfo(name: 'Teaser 1', youtubeId: 'def456', type: 'Teaser'),
+  ],
 );
 
 final _episodes = [
@@ -202,13 +207,52 @@ void main() {
     expect(panel.left, greaterThan(related.right + 200));
     expect((panel.top - related.top).abs(), lessThan(60));
 
-    // A caixa inteira é uma parada só de foco.
-    Focus.of(tester.element(find.text('Rank Simkl'))).requestFocus();
+    // Painel de notas/informações SEM parada de foco: é só
+    // leitura, o controle pula pros clicáveis.
+    expect(
+      find.bySemanticsLabel('Notas, comunidade e informações'),
+      findsNothing,
+    );
+    // Títulos alternativos abaixo do painel, clicáveis.
+    await tester.scrollUntilVisible(
+      find.text('Tesuto Shirizu (ja)'),
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
     await tester.pump();
-    expect(_hasFocus(tester, find.text('Rank Simkl')), isTrue);
-    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    expect(find.text('Títulos alternativos'), findsOneWidget);
+    final altTop = tester.getRect(find.text('Tesuto Shirizu (ja)')).top;
+    expect(altTop, greaterThan(panel.top));
+  });
+
+  testWidgets('Detalhe: título alternativo busca; trailer abre popup', (
+    tester,
+  ) async {
+    await pumpDetail(tester, 1920, 1080);
+    // Sem linha própria de trailers no Detalhe.
+    expect(find.text('Trailer Oficial'), findsNothing);
+    // Botão Trailer abre o popup estilo Fontes com o carrossel.
+    await tester.tap(find.text('Trailer'));
     await tester.pump();
-    expect(_hasFocus(tester, find.text('Rank Simkl')), isFalse);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Trailers e vídeos'), findsOneWidget);
+    expect(find.text('Trailer Oficial'), findsOneWidget);
+    expect(find.text('Teaser 1'), findsOneWidget);
+    // Fecha o popup e toca no título alternativo: busca por ele.
+    await tester.tapAt(const Offset(960, 120));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.scrollUntilVisible(
+      find.text('Tesuto Shirizu (ja)'),
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pump();
+    await tester.tap(find.text('Tesuto Shirizu (ja)'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    final field = tester.widget<TextField>(find.byType(TextField).first);
+    expect(field.controller?.text, 'Tesuto Shirizu');
   });
 
   testWidgets('Detalhe TV: descer das ações chega nos episódios', (
@@ -290,7 +334,7 @@ void main() {
     expect(episodeFocused('1:2'), isTrue);
   });
 
-  testWidgets('Detalhe TV estreito: notas viram parada, sem pular', (
+  testWidgets('Detalhe TV estreito: notas visíveis, sem parada', (
     tester,
   ) async {
     await pumpDetail(tester, 1000, 562);
@@ -302,10 +346,11 @@ void main() {
     );
     await tester.pump();
     expect(find.text('Notas e comunidade'), findsOneWidget);
-    // A seção inteira é focável (descer rola até ela).
-    Focus.of(tester.element(find.text('Rank Simkl'))).requestFocus();
-    await tester.pump();
-    expect(_hasFocus(tester, find.text('Rank Simkl')), isTrue);
+    // Sem parada de foco na seção de informação.
+    expect(
+      find.bySemanticsLabel('Notas, comunidade e informações'),
+      findsNothing,
+    );
   });
 
   testWidgets('stepper TV: − e + focáveis separados, OK aplica', (
@@ -453,13 +498,13 @@ void main() {
       expect(find.text('Filmes'), findsNothing);
 
       // Clicar em Filtros abre o painel flutuante e restaura
-      // o foco no chip selecionado (Anime é o padrão).
+      // o foco no chip selecionado (Todos é o padrão).
       await tester.tap(find.text('Filtros'));
       await tester.pump();
       expect(find.text('Filmes'), findsOneWidget);
       expect(
         FocusManager.instance.primaryFocus?.debugLabel,
-        'discover-filter-anime',
+        'discover-filter-all',
       );
 
       // Clicar de novo fecha.
@@ -503,7 +548,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 350));
       FocusManager.instance.primaryFocus?.unfocus();
       await tester.pump();
-      expect(find.text('Filtros'), findsOneWidget);
+      expect(find.byTooltip('Filtros'), findsOneWidget);
       expect(find.text('Filmes'), findsNothing);
       await expectLater(
         find.byKey(ValueKey('shot-discover-$w')),
@@ -516,7 +561,7 @@ void main() {
     ) async {
       appSettings.navPlacement = NavPlacement.top;
       await pumpDiscover(tester, w, h, goldenKey: 'shot-panel-$w');
-      await tester.tap(find.text('Filtros'));
+      await tester.tap(find.byTooltip('Filtros'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 350));
       expect(find.text('Filmes'), findsOneWidget);
@@ -538,13 +583,13 @@ void main() {
     final filters = tester.getRect(find.text('Filtros'));
     expect(filters.left - search.right, lessThan(80));
 
-    // Abre o painel: foco no chip selecionado (Anime).
+    // Abre o painel: foco no chip selecionado (Todos).
     await tester.tap(find.text('Filtros'));
     await tester.pump();
     expect(find.text('Filmes'), findsOneWidget);
     expect(
       FocusManager.instance.primaryFocus?.debugLabel,
-      'discover-filter-anime',
+      'discover-filter-all',
     );
 
     // ↑ na fileira do topo não vaza pro cabeçalho/busca:
@@ -607,7 +652,7 @@ void main() {
   ) async {
     appSettings.navPlacement = NavPlacement.top;
     await pumpDiscover(tester, 1280, 720);
-    expect(find.textContaining('Anime · Populares'), findsOneWidget);
+    expect(find.textContaining('Todos · Populares'), findsOneWidget);
 
     // Mexer no painel é rascunho: resumo/grade não mudam.
     await tester.tap(find.text('Filtros'));
@@ -615,14 +660,14 @@ void main() {
     await tester.tap(find.text('Séries'));
     await tester.pump();
     expect(find.textContaining('Alterações pendentes'), findsOneWidget);
-    expect(find.textContaining('Anime · Populares'), findsOneWidget);
+    expect(find.textContaining('Todos · Populares'), findsOneWidget);
     expect(find.textContaining('Séries · Populares'), findsNothing);
 
     // Fechar sem aplicar descarta.
     await tester.tap(find.text('Filtros'));
     await tester.pump();
     expect(find.text('Filmes'), findsNothing);
-    expect(find.textContaining('Anime · Populares'), findsOneWidget);
+    expect(find.textContaining('Todos · Populares'), findsOneWidget);
 
     // Aplicar confirma de uma vez e fecha o painel.
     await tester.tap(find.text('Filtros'));

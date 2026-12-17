@@ -756,3 +756,51 @@ quando tudo estiver pronto, incluindo APK.**
   país+emissora+década, calendário pessoal 3 tipos +
   semana, canais 3 colunas sem tocar, bytes de capa no
   cache. `calendar_channels_test` novo.
+
+## 0.0.43 (16/12/2026)
+
+- Calendário: botão Semana/Mês com metades iguais e fixas
+  (sem o ✓ de selecionado, que empurrava a divisória e fazia
+  a largura pular ao alternar).
+- Canais TV/PC na organização da referência: categorias 1/4,
+  canais 1/4, EPG 1/2 da tela. Grade vira linha do tempo
+  larga (régua de horas, blocos proporcionais à duração,
+  linha do agora com progresso no programa atual) + restante
+  em lista abaixo; Assistir/opções no cabeçalho da grade,
+  tile do canal só com estrela no largo.
+- Canais mobile estilo YouTube: categorias (Todos/Favoritos/
+  pastas da lista) com busca; tocar na categoria vai direto
+  pro player no topo (16:9, ~1/4+ da tela, primeiro canal
+  dela — sem lista intermediária), voltar fixo no topo
+  esquerdo, favorito/opções logo abaixo do vídeo e lista
+  rolável com o dedo ocupando a metade de baixo (uma linha
+  por canal da categoria com EPG de agora/a seguir e
+  progresso; tocar troca o canal sem sair da página).
+  PlayerPage ganhou modo `embedded` (sem voltar próprio).
+- Descobrir: padrão **Todos** (filme+série+anime misturados;
+  limpar filtros volta pra Todos, não Anime). Paginação
+  corrigida (grade parava em ~5 linhas: página cheia encolhia
+  no filtro local de nota e parecia fim; `rawHasMore` +
+  rolagem perto do fim carrega a próxima). Com TMDB, o
+  Descobrir usa TMDB também (filtros híbridos mapeados;
+  gênero/emissora sem mapa cai pro Simkl naquele tipo, sem
+  fingir filtro; anime sempre Simkl); base local só quando
+  tudo falha (sem rede/cota), com aviso.
+- Seletor visível de fonte no Descobrir (Simkl/TMDB): padrão
+  segue a configuração, tocar fixa a escolha (persistida);
+  pontinho de acesso sem gastar chamadas (login/cota última
+  lida do Simkl; chave/última resposta do TMDB). Vale pra
+  busca por título e modos TMDB também.
+- Detalhe TV: painel notas/informações/onde assistir **sem
+  parada de foco** (só leitura; controle pula pros clicáveis).
+  Títulos alternativos abaixo do painel, clicáveis pra buscar
+  pelo nome como ele é (romaji/original/outro idioma — Simkl
+  e TMDB casam busca por título alternativo).
+- Trailer: sai a linha própria do Detalhe; botão Trailer abre
+  popup estilo Fontes (folha no largo, tela própria no
+  compacto) com carrossel de trailers/vídeos; tocar resolve o
+  stream do YouTube (`lib/trailers.dart`, youtube_explode_dart:
+  melhor vídeo até 720p + melhor áudio juntados pelo libmpv
+  via `audio-file`; reserva muxado 360p) e toca **dentro do
+  app** (PlayerPage `ephemeral`: sem progresso/retomar/marcar;
+  PlayerGate respeitado). Sem stream: aviso honesto.

@@ -22,6 +22,7 @@ import 'profiles.dart';
 import 'settings.dart';
 import 'simkl.dart';
 import 'tmdb.dart';
+import 'trailers.dart';
 
 // client_id do Simkl: embutido e fixo (defaultClientId em
 // simkl.dart). Sem UI de troca — decisão do Leandro
@@ -87,6 +88,12 @@ final tmdbFeaturesNotifier = ValueNotifier<TmdbFeatures>(const TmdbFeatures());
 
 /// TMDB utilizável agora: tem chave do usuário.
 bool get tmdbAvailable => tmdbKeyNotifier.value.trim().isNotEmpty;
+
+/// Fonte do Descobrir/busca de títulos: 'auto' segue a
+/// configuração (TMDB com chave + toggle ligado, senão Simkl),
+/// 'simkl' força Simkl, 'tmdb' força TMDB (híbrido: anime
+/// continua Simkl). Seletor visível na barra do Descobrir.
+final discoverSourceNotifier = ValueNotifier<String>('auto');
 String get tmdbLanguage =>
     overviewLangNotifier.value == 'pt' ? 'pt-BR' : 'en-US';
 
@@ -271,6 +278,7 @@ Future<void> main() async {
   );
   tmdbKeyNotifier.value = prefs.getString('tmdb_api_key') ?? '';
   tmdbFeaturesNotifier.value = await TmdbFeatures.load(prefs);
+  discoverSourceNotifier.value = prefs.getString('discover_source') ?? 'auto';
   await profileStore.load();
   await appSettings.loadForProfile(profileStore.activeId);
   await simklAuth.loadForProfile(profileStore.activeId);
@@ -914,9 +922,15 @@ class PosterGrid extends StatelessWidget {
     required this.items,
     this.footer,
     this.firstFocusNode,
+    this.onNearEnd,
   });
   final List<MediaItem> items;
   final Widget? footer;
+
+  /// Rolou perto do fim: carrega a próxima página sozinho
+  /// (antes só o botão do rodapé paginava e a grade parecia
+  /// parar em ~5 linhas).
+  final VoidCallback? onNearEnd;
 
   /// Foco do primeiro card (buscar no modo TV cai nele).
   final FocusNode? firstFocusNode;
@@ -926,21 +940,31 @@ class PosterGrid extends StatelessWidget {
     return LayoutBuilder(
       builder: (context, c) {
         final cols = (c.maxWidth / 150).floor().clamp(2, 8);
-        return GridView.builder(
-          padding: const EdgeInsets.all(12),
-          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: cols,
-            mainAxisSpacing: 14,
-            crossAxisSpacing: 12,
-            childAspectRatio: 0.52,
+        return NotificationListener<ScrollNotification>(
+          onNotification: (n) {
+            if (onNearEnd != null &&
+                n.metrics.axis == Axis.vertical &&
+                n.metrics.extentAfter < 800) {
+              onNearEnd!();
+            }
+            return false;
+          },
+          child: GridView.builder(
+            padding: const EdgeInsets.all(12),
+            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: cols,
+              mainAxisSpacing: 14,
+              crossAxisSpacing: 12,
+              childAspectRatio: 0.52,
+            ),
+            itemCount: items.length + (footer == null ? 0 : 1),
+            itemBuilder: (context, i) => i < items.length
+                ? PosterCard(
+                    item: items[i],
+                    focusNode: i == 0 ? firstFocusNode : null,
+                  )
+                : footer!,
           ),
-          itemCount: items.length + (footer == null ? 0 : 1),
-          itemBuilder: (context, i) => i < items.length
-              ? PosterCard(
-                  item: items[i],
-                  focusNode: i == 0 ? firstFocusNode : null,
-                )
-              : footer!,
         );
       },
     );
@@ -1752,8 +1776,10 @@ class _DiscoverPageState extends State<DiscoverPage> {
   /// Busca em todos os tipos (chip Todos). Vindo de um clique do
   /// Detalhe sem contexto de tipo, começa ligado; na aba, o tipo
   /// selecionado nos filtros é o escopo da busca.
+  /// Padrão é Todos (filme + série + anime misturados); só um
+  /// clique vindo do Detalhe com tipo definido começa estreito.
   late bool _searchAll =
-      (widget.initialQuery ?? '').isNotEmpty && widget.initialMode == 'titles';
+      widget.initialFilters == null && widget.initialMode == 'titles';
 
   String _activeQuery = '';
   bool _activated = false;
@@ -1768,7 +1794,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
   late List<MediaItem> _items = widget.initialItems;
   int _page = 0;
   int? _total;
-  int? _pageCount;
+  bool _discoverHasMore = false;
 
   // Busca (com texto): títulos Simkl ou referências TMDB.
   List<MediaItem> _searchItems = const [];
@@ -1989,7 +2015,14 @@ class _DiscoverPageState extends State<DiscoverPage> {
     ('watched', 'Mais assistidos'),
   ];
 
-  bool get _tmdbSearch => tmdbAvailable && tmdbFeaturesNotifier.value.search;
+  /// TMDB alimenta Descobrir/busca? Segue o seletor de fonte:
+  /// auto = configuração (chave + toggle), tmdb = força com
+  /// chave, simkl = nunca.
+  bool get _tmdbSearch => switch (discoverSourceNotifier.value) {
+    'simkl' => false,
+    'tmdb' => tmdbAvailable,
+    _ => tmdbAvailable && tmdbFeaturesNotifier.value.search,
+  };
   String get _effectiveMode => _tmdbSearch ? _mode : 'titles';
   bool get _searching => _activeQuery.isNotEmpty;
   String get _searchType => _searchAll ? 'all' : _f.type;
@@ -2186,7 +2219,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
         if (scopeChanged) _search();
       } else if (draftMode != 'titles') {
         // Modo TMDB sem texto: só o convite de busca.
-      } else if (!draftAll) {
+      } else {
         _loadDiscover();
       }
     }
@@ -2220,8 +2253,8 @@ class _DiscoverPageState extends State<DiscoverPage> {
   void _draftSelectMode(String m) => setState(() => _draftMode = m);
 
   void _clearDraft() => setState(() {
-    _draft = DiscoverFilters(type: _panelFilters.type);
-    _draftSearchAll = false;
+    _draft = const DiscoverFilters();
+    _draftSearchAll = true;
     _draftMode = 'titles';
   });
 
@@ -2286,6 +2319,96 @@ class _DiscoverPageState extends State<DiscoverPage> {
     return KeyEventResult.handled;
   }
 
+  /// Seletor visível de fonte (Simkl × TMDB) na barra do
+  /// Descobrir. Padrão segue a configuração; tocar fixa a
+  /// escolha (persistida). O pontinho é o acesso conhecido
+  /// SEM gastar chamada: login/cota já lida do Simkl, chave e
+  /// última resposta do TMDB.
+  Widget _sourceSelector(BuildContext context, {required bool wide}) {
+    final scheme = Theme.of(context).colorScheme;
+    final source = discoverSourceNotifier.value;
+    final effective = source == 'auto'
+        ? (_tmdbSearch ? 'tmdb' : 'simkl')
+        : source;
+    String hhmm(DateTime d) =>
+        '${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
+    final quota = SimklApi.rateLimitNotifier.value;
+    final (simklColor, simklTip) = !simklAuth.isLoggedIn
+        ? (Colors.amber, 'Simkl: sem login')
+        : quota.$1 == null
+        ? (scheme.primary, 'Simkl: logado (cota ainda não lida)')
+        : quota.$1! <= 0
+        ? (scheme.error, 'Simkl: cota do dia acabou')
+        : (
+            scheme.primary,
+            'Simkl: logado, restam ${quota.$1} de ${quota.$2 ?? '?'} '
+                'consultas hoje',
+          );
+    final last = TmdbApi.lastStatus.value;
+    final (tmdbColor, tmdbTip) = !tmdbAvailable
+        ? (scheme.outline, 'TMDB: sem chave (Contas → TMDB)')
+        : last == null
+        ? (Colors.amber, 'TMDB: chave configurada, ainda sem resposta')
+        : last.$1
+        ? (scheme.primary, 'TMDB: respondeu ok às ${hhmm(last.$2)}')
+        : (scheme.error, 'TMDB: última resposta falhou às ${hhmm(last.$2)}');
+    Widget segment(String value, String label, Color dot, String tip) {
+      return Tooltip(
+        message: tip,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 8,
+              height: 8,
+              decoration: BoxDecoration(color: dot, shape: BoxShape.circle),
+            ),
+            const SizedBox(width: 6),
+            Text(label),
+          ],
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.only(left: 8),
+      child: SegmentedButton<String>(
+        showSelectedIcon: false,
+        style: SegmentedButton.styleFrom(
+          visualDensity: VisualDensity.compact,
+          padding: const EdgeInsets.symmetric(horizontal: 6),
+          textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+        ),
+        segments: [
+          ButtonSegment(
+            value: 'simkl',
+            label: segment('simkl', 'Simkl', simklColor, simklTip),
+          ),
+          ButtonSegment(
+            value: 'tmdb',
+            label: segment('tmdb', 'TMDB', tmdbColor, tmdbTip),
+            enabled: tmdbAvailable,
+          ),
+        ],
+        selected: {effective},
+        onSelectionChanged: (sel) async {
+          final chosen = sel.first;
+          if (chosen == effective && source != 'auto') return;
+          discoverSourceNotifier.value = chosen;
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.setString('discover_source', chosen);
+          if (!mounted) return;
+          setState(() {});
+          if (_searching) {
+            _search();
+          } else if (_effectiveMode == 'titles') {
+            _loadDiscover();
+          }
+        },
+      ),
+    );
+  }
+
   /// Resumo dos filtros ativos pra barrinha encolhida.
   String get _filterSummary {
     final mode = _effectiveMode;
@@ -2301,7 +2424,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
               _ => 'Anime',
             },
     ];
-    if (!_searchAll && _f.genre != 'all') {
+    if (_f.genre != 'all') {
       for (final g in _genreOptions) {
         if (g.$1 == _f.genre) parts.add(g.$2);
       }
@@ -2309,7 +2432,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
     if (_f.year != null) {
       parts.add(_f.yearIsDecade ? 'Anos ${_f.year}' : '${_f.year}');
     }
-    if (!_searchAll && _f.type != 'anime' && _f.country != 'all') {
+    if ((_searchAll || _f.type != 'anime') && _f.country != 'all') {
       for (final c in _countries) {
         if (c.$1 == _f.country) parts.add(c.$2);
       }
@@ -2334,7 +2457,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
     if (!mounted) return;
     if (_controller.text.trim().isNotEmpty) {
       _submitSearch();
-    } else if (!_searchAll) {
+    } else {
       _loadDiscover();
     }
   }
@@ -2343,7 +2466,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
     if (!_activated || !simklAuth.isLoggedIn) return;
     if (_searching && _effectiveMode == 'titles' && _searchItems.isEmpty) {
       _search();
-    } else if (!_searching && !_started && !_searchAll) {
+    } else if (!_searching && !_started) {
       _loadDiscover();
     }
   }
@@ -2356,13 +2479,116 @@ class _DiscoverPageState extends State<DiscoverPage> {
 
   // --- Descobrir (sem texto) ---
 
+  /// Uma página do Descobrir na fonte escolhida: com TMDB,
+  /// filme/série vêm do TMDB com os filtros híbridos mapeados
+  /// e anime continua Simkl (território dele); sem TMDB, tudo
+  /// Simkl. Todos mistura os três tipos intercalados. Filtro
+  /// sem equivalente no TMDB cai pro Simkl naquele tipo.
+  /// Base local NÃO entra aqui — só quando tudo falha.
+  Future<({List<MediaItem> items, bool hasMore, int? total, String? warning})>
+  _discoverPage(DiscoverFilters filters, bool all, int page) async {
+    final types = all ? const ['movie', 'tv', 'anime'] : [filters.type];
+    final perType = <String, List<MediaItem>>{};
+    var hasMore = false;
+    int? total = 0;
+    String? warning;
+    Object? firstError;
+    var successes = 0;
+    for (final type in types) {
+      // Anime sem login não tem fonte (Simkl exige); com TMDB
+      // o resto da grade anda sem ele.
+      if (type == 'anime' && !simklAuth.isLoggedIn) continue;
+      try {
+        List<MediaItem>? items;
+        if (type != 'anime' && _tmdbSearch) {
+          final r = await TmdbApi(tmdbKeyNotifier.value.trim())
+              .discoverFiltered(
+                type,
+                genre: filters.genre,
+                year: filters.year,
+                yearIsDecade: filters.yearIsDecade,
+                country: filters.country,
+                network: all ? 'all' : filters.network,
+                sort: filters.sort,
+                minRating: filters.minRating,
+                page: page,
+                language: tmdbLanguage,
+              );
+          if (r != null && (r.titles.isNotEmpty || page > 1)) {
+            items = r.titles.map(mediaItemOfTmdbTitle).toList();
+            hasMore = hasMore || page < r.totalPages;
+            total = (total != null && r.totalResults != null)
+                ? total + r.totalResults!
+                : null;
+          }
+        }
+        if (items == null) {
+          if (!simklAuth.isLoggedIn) {
+            throw SimklException(
+              'Entre com sua conta do Simkl para descobrir.',
+            );
+          }
+          final f = filters.copyWith(
+            type: type,
+            genre: type == 'anime'
+                ? switch (filters.genre) {
+                    'science-fiction' => 'sci-fi',
+                    'animation' || 'family' || 'history' => 'all',
+                    final g => g,
+                  }
+                : filters.genre,
+            network: all ? 'all' : filters.network,
+          );
+          final r = await api.discover(f, page: page);
+          items = r.items;
+          hasMore = hasMore || r.hasMore;
+          total = (total != null && r.totalItems != null)
+              ? total + r.totalItems!
+              : null;
+          warning ??= r.warning;
+        }
+        perType[type] = items;
+        successes++;
+      } catch (e) {
+        firstError ??= e;
+      }
+    }
+    if (successes == 0) {
+      throw firstError ??
+          SimklException('Entre com sua conta do Simkl para descobrir.');
+    }
+    // Intercala os tipos (Todos não vira bloco de um tipo só)
+    // e dedupe pela ponte de IDs/título+ano.
+    final merged = <MediaItem>[];
+    final seen = <String>{};
+    var i = 0;
+    var added = true;
+    while (added) {
+      added = false;
+      for (final type in types) {
+        final list = perType[type] ?? const <MediaItem>[];
+        if (i >= list.length) continue;
+        added = true;
+        final item = list[i];
+        final key =
+            item.simklId?.toString() ??
+            item.tmdbId ??
+            '${item.title.toLowerCase()}|${item.year}';
+        if (seen.add(key)) merged.add(item);
+      }
+      i++;
+    }
+    return (items: merged, hasMore: hasMore, total: total, warning: warning);
+  }
+
   Future<void> _loadDiscover({bool more = false}) async {
-    if (!simklAuth.isLoggedIn) return;
+    if (!simklAuth.isLoggedIn && !_tmdbSearch) return;
     if (_loading) {
       _pendingDiscover = true;
       return;
     }
     final filters = _f;
+    final all = _searchAll;
     setState(() {
       _loading = true;
       _error = null;
@@ -2370,29 +2596,30 @@ class _DiscoverPageState extends State<DiscoverPage> {
       _started = true;
     });
     try {
-      final r = await api.discover(filters, page: more ? _page + 1 : 1);
+      final page = more ? _page + 1 : 1;
+      final r = await _discoverPage(filters, all, page);
       unawaited(localBase.remember(r.items));
       if (!mounted) return;
       // Filtro mudou no meio da consulta: a resposta velha não
       // pinta a grade; o finally dispara a consulta nova.
-      if (filters != _f || _searching || _searchAll) {
+      if (filters != _f || all != _searchAll || _searching) {
         _pendingDiscover = true;
         return;
       }
       setState(() {
         _items = more ? [..._items, ...r.items] : r.items;
-        _page = r.page;
-        _total = r.totalItems;
-        _pageCount = r.pageCount;
+        _page = page;
+        _total = r.total;
+        _discoverHasMore = r.hasMore;
         _warning = r.warning;
       });
     } catch (e) {
-      // Cota acabou/rede caiu: Descobrir responde da base local.
+      // Sem rede/cota em tudo: aí sim a base local responde.
       final local = more
           ? const <MediaItem>[]
-          : await localBase.browse(filters);
+          : await _localDiscover(filters, all);
       if (!mounted) return;
-      if (filters != _f || _searching || _searchAll) {
+      if (filters != _f || all != _searchAll || _searching) {
         _pendingDiscover = true;
         return;
       }
@@ -2401,10 +2628,10 @@ class _DiscoverPageState extends State<DiscoverPage> {
           _items = local;
           _page = 1;
           _total = local.length;
-          _pageCount = 1;
+          _discoverHasMore = false;
           _warning =
-              'Mostrando a base local do aparelho: o Simkl não '
-              'respondeu agora (cota ou rede).';
+              'Mostrando a base local do aparelho: sem rede ou '
+              'cota agora.';
         });
       } else {
         setState(() => _error = e.toString());
@@ -2415,7 +2642,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
         if (_pendingSearch && _searching) {
           _pendingSearch = false;
           _search();
-        } else if (_pendingDiscover && !_searching && !_searchAll) {
+        } else if (_pendingDiscover && !_searching) {
           _pendingDiscover = false;
           _loadDiscover();
         }
@@ -2423,16 +2650,33 @@ class _DiscoverPageState extends State<DiscoverPage> {
     }
   }
 
-  bool get _discoverHasMore =>
-      _pageCount != null ? _page < _pageCount! : _items.length >= 60;
+  Future<List<MediaItem>> _localDiscover(
+    DiscoverFilters filters,
+    bool all,
+  ) async {
+    if (!all) return localBase.browse(filters);
+    final merged = <MediaItem>[];
+    final seen = <String>{};
+    for (final type in const ['movie', 'tv', 'anime']) {
+      for (final item in await localBase.browse(filters.copyWith(type: type))) {
+        final key =
+            item.simklId?.toString() ??
+            item.tmdbId ??
+            '${item.title.toLowerCase()}|${item.year}';
+        if (seen.add(key)) merged.add(item);
+      }
+    }
+    return merged;
+  }
 
   /// Limpar filtros da barra do topo: vale na hora (fora do
   /// painel não há rascunho) e zera tudo, inclusive ordenação.
   void _clearAppliedFilters() {
-    setState(() => _f = DiscoverFilters(type: _f.type));
-    if (!_searching && !_searchAll && _effectiveMode == 'titles') {
-      _loadDiscover();
-    }
+    setState(() {
+      _f = const DiscoverFilters();
+      _searchAll = true;
+    });
+    if (!_searching && _effectiveMode == 'titles') _loadDiscover();
   }
 
   // --- Busca (com texto) ---
@@ -2476,7 +2720,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _focusNode.requestFocus();
     });
-    if (!_searchAll && _items.isEmpty) _loadDiscover();
+    if (_items.isEmpty) _loadDiscover();
   }
 
   Future<void> _search({bool more = false}) async {
@@ -2714,7 +2958,9 @@ class _DiscoverPageState extends State<DiscoverPage> {
   List<(String, String)> get _genreOptions => _genreOptionsFor(_f);
 
   List<(String, String)> _genreOptionsFor(DiscoverFilters f) {
-    final all = _genres[f.type]!;
+    // Em Todos, vocabulário comum (o de filme, que os três
+    // serviços entendem com o mapa de cada um).
+    final all = _genres[_draftSearchAll || _searchAll ? 'movie' : f.type]!;
     if (!_searching || f.type != 'tv') return all;
     const simklOnly = {
       'adventure',
@@ -2804,7 +3050,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
           'para “$_activeQuery”'
           '${items.length != _searchItems.length ? ' (filtros aplicados)' : ''}';
     }
-    if (_searchAll || _items.isEmpty) return null;
+    if (_items.isEmpty) return null;
     return _total == null
         ? '${_items.length} títulos'
         : '${_items.length} de $_total títulos'
@@ -2942,15 +3188,14 @@ class _DiscoverPageState extends State<DiscoverPage> {
                           const Divider(height: 28),
                           _panelLabel(context, 'Refinar'),
                           wrap([
-                            if (!searchAll)
-                              _dropdown<String>(
-                                value: genreOptions.any((g) => g.$1 == f.genre)
-                                    ? f.genre
-                                    : 'all',
-                                options: genreOptions,
-                                onChanged: (v) =>
-                                    _updateDraft(f.copyWith(genre: v)),
-                              ),
+                            _dropdown<String>(
+                              value: genreOptions.any((g) => g.$1 == f.genre)
+                                  ? f.genre
+                                  : 'all',
+                              options: genreOptions,
+                              onChanged: (v) =>
+                                  _updateDraft(f.copyWith(genre: v)),
+                            ),
                             _dropdown<int>(
                               // Década vem codificada negativa (-2010).
                               value: f.year == null
@@ -2966,7 +3211,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
                                       ),
                               ),
                             ),
-                            if (!searchAll && f.type != 'anime')
+                            if (searchAll || f.type != 'anime')
                               _dropdown<String>(
                                 value: f.country,
                                 options: _countries,
@@ -3104,10 +3349,15 @@ class _DiscoverPageState extends State<DiscoverPage> {
         appSettings,
         tmdbKeyNotifier,
         tmdbFeaturesNotifier,
+        discoverSourceNotifier,
+        TmdbApi.lastStatus,
+        SimklApi.rateLimitNotifier,
+        simklAuth,
       ]),
       builder: (context, _) {
         final mode = _effectiveMode;
         final wide = MediaQuery.sizeOf(context).width >= 900;
+        final narrow = MediaQuery.sizeOf(context).width < 600;
         final pad = wide ? 24.0 : 16.0;
         final currentYear = DateTime.now().year;
         final years = <(int, String)>[
@@ -3173,11 +3423,15 @@ class _DiscoverPageState extends State<DiscoverPage> {
                                     tooltip: 'Limpar busca',
                                     onPressed: _clearSearch,
                                   ),
-                                IconButton(
-                                  icon: const Icon(Icons.arrow_forward),
-                                  tooltip: 'Buscar',
-                                  onPressed: _submitSearch,
-                                ),
+                                // No estreito o Enter do teclado
+                                // busca; a seta roubava largura
+                                // do seletor de fonte.
+                                if (!narrow)
+                                  IconButton(
+                                    icon: const Icon(Icons.arrow_forward),
+                                    tooltip: 'Buscar',
+                                    onPressed: _submitSearch,
+                                  ),
                               ],
                             ),
                             isDense: true,
@@ -3188,20 +3442,30 @@ class _DiscoverPageState extends State<DiscoverPage> {
                       Badge(
                         isLabelVisible: _activeFilterCount > 0,
                         label: Text('$_activeFilterCount'),
-                        child: _filtersOpen
-                            ? FilledButton.tonalIcon(
-                                focusNode: _filtersButtonFocusNode,
-                                onPressed: _toggleFilters,
-                                icon: const Icon(Icons.expand_less, size: 18),
-                                label: const Text('Filtros'),
-                              )
-                            : OutlinedButton.icon(
-                                focusNode: _filtersButtonFocusNode,
-                                onPressed: _toggleFilters,
-                                icon: const Icon(Icons.tune, size: 18),
-                                label: const Text('Filtros'),
-                              ),
+                        // Estreito: Filtros só ícone (tooltip diz o
+                        // nome) pra caber busca + seletor de fonte.
+                        child: Tooltip(
+                          message: 'Filtros',
+                          child: _filtersOpen
+                              ? FilledButton.tonalIcon(
+                                  focusNode: _filtersButtonFocusNode,
+                                  onPressed: _toggleFilters,
+                                  icon: const Icon(Icons.expand_less, size: 18),
+                                  label: narrow
+                                      ? const SizedBox.shrink()
+                                      : const Text('Filtros'),
+                                )
+                              : OutlinedButton.icon(
+                                  focusNode: _filtersButtonFocusNode,
+                                  onPressed: _toggleFilters,
+                                  icon: const Icon(Icons.tune, size: 18),
+                                  label: narrow
+                                      ? const SizedBox.shrink()
+                                      : const Text('Filtros'),
+                                ),
+                        ),
                       ),
+                      if (!narrow) _sourceSelector(context, wide: wide),
                       _statusButton(context, wide: wide),
                       if (wide)
                         Flexible(
@@ -3222,7 +3486,9 @@ class _DiscoverPageState extends State<DiscoverPage> {
                             ),
                           ),
                         ),
-                      if (!_f.isDefault && !_filtersOpen)
+                      if (wide &&
+                          (!_f.isDefault || !_searchAll) &&
+                          !_filtersOpen)
                         IconButton(
                           icon: const Icon(
                             Icons.filter_alt_off_outlined,
@@ -3234,6 +3500,29 @@ class _DiscoverPageState extends State<DiscoverPage> {
                     ],
                   ),
                 ),
+                if (narrow)
+                  Padding(
+                    padding: EdgeInsets.fromLTRB(pad, 0, pad, 10),
+                    child: Row(
+                      children: [
+                        _sourceSelector(context, wide: false),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Text(
+                            _filterSummary,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.bodySmall
+                                ?.copyWith(
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .onSurfaceVariant,
+                                ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 Expanded(
                   child: LayoutBuilder(
                     builder: (context, stackConstraints) => Stack(
@@ -3352,6 +3641,9 @@ class _DiscoverPageState extends State<DiscoverPage> {
       return PosterGrid(
         items: items,
         firstFocusNode: _firstResultFocusNode,
+        onNearEnd: _searchHasMore && !_loading
+            ? () => _search(more: true)
+            : null,
         footer: _searchHasMore
             ? Center(
                 child: FilledButton.tonal(
@@ -3363,12 +3655,9 @@ class _DiscoverPageState extends State<DiscoverPage> {
       );
     }
 
-    if (_searchAll) {
-      return _empty('Digite um título e busque no catálogo do Simkl.');
-    }
     if (_items.isEmpty) {
       return _empty(
-        !simklAuth.isLoggedIn
+        !simklAuth.isLoggedIn && !_tmdbSearch
             ? 'Entre com sua conta do Simkl para descobrir.'
             : _loading || !_started
             ? 'Carregando…'
@@ -3378,16 +3667,14 @@ class _DiscoverPageState extends State<DiscoverPage> {
     return PosterGrid(
       items: _items,
       firstFocusNode: _firstResultFocusNode,
+      onNearEnd: _discoverHasMore && !_loading
+          ? () => _loadDiscover(more: true)
+          : null,
       footer: _discoverHasMore
           ? Center(
               child: FilledButton.tonal(
                 onPressed: _loading ? null : () => _loadDiscover(more: true),
-                child: Text(
-                  _loading
-                      ? 'Carregando…'
-                      : 'Carregar mais (página ${_page + 1}'
-                            '${_pageCount != null ? ' de $_pageCount' : ''})',
-                ),
+                child: Text(_loading ? 'Carregando…' : 'Carregar mais'),
               ),
             )
           : null,
@@ -4045,10 +4332,21 @@ class _CalendarPageState extends State<CalendarPage> {
       appBar: AppBar(
         title: const Text('Calendário'),
         actions: [
+          // Metades iguais e fixas: sem o ✓ de selecionado (ele
+          // entrava num segmento e empurrava a divisória, a
+          // largura pulava ao alternar Semana/Mês). O fundo
+          // preenchido já marca a seleção.
           SegmentedButton<bool>(
-            segments: const [
-              ButtonSegment(value: false, label: Text('Semana')),
-              ButtonSegment(value: true, label: Text('Mês')),
+            showSelectedIcon: false,
+            segments: [
+              for (final (value, label) in [(false, 'Semana'), (true, 'Mês')])
+                ButtonSegment(
+                  value: value,
+                  label: SizedBox(
+                    width: 72 * MediaQuery.textScalerOf(context).scale(14) / 14,
+                    child: Center(child: Text(label)),
+                  ),
+                ),
             ],
             selected: {_month},
             onSelectionChanged: (v) => setState(() {
@@ -6053,62 +6351,6 @@ class _CollapsibleChipsState extends State<_CollapsibleChips> {
   }
 }
 
-/// Parada de foco de uma seção só de informação no modo TV
-/// (notas/comunidade, informações, onde assistir): sem ela, o
-/// direcional pulava a seção inteira até o próximo focável e
-/// ela sumia do caminho; com ela, é uma parada só — não uma
-/// por linha/card — que rola a seção pra vista.
-class DetailSectionFocus extends StatefulWidget {
-  const DetailSectionFocus({
-    super.key,
-    required this.label,
-    required this.child,
-  });
-  final String label;
-  final Widget child;
-  @override
-  State<DetailSectionFocus> createState() => _DetailSectionFocusState();
-}
-
-class _DetailSectionFocusState extends State<DetailSectionFocus> {
-  bool _focused = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final primary = Theme.of(context).colorScheme.primary;
-    return Focus(
-      onFocusChange: (focused) {
-        setState(() => _focused = focused);
-        if (focused) {
-          Scrollable.ensureVisible(
-            context,
-            alignment: 0.08,
-            duration: const Duration(milliseconds: 220),
-            curve: Curves.easeOut,
-          );
-        }
-      },
-      child: Semantics(
-        focusable: true,
-        focused: _focused,
-        label: widget.label,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 150),
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(appSettings.geoRadius(16)),
-            border: Border.all(
-              color: _focused ? primary : Colors.transparent,
-              width: 2,
-            ),
-          ),
-          child: widget.child,
-        ),
-      ),
-    );
-  }
-}
-
 class DetailPage extends StatefulWidget {
   const DetailPage({
     super.key,
@@ -6543,6 +6785,44 @@ class _DetailPageState extends State<DetailPage> {
       watchedEpisodes: _watched,
     );
     if (next != null && mounted) unawaited(_play(next));
+  }
+
+  /// Botão Trailer: popup estilo Fontes com o carrossel de
+  /// trailers/vídeos (a linha própria no Detalhe saiu — Leandro,
+  /// 16/12/2026). Tocar num trailer toca DENTRO do app.
+  Future<void> _showTrailers() async {
+    final trailer = await showTrailersSheet(context, _item);
+    if (trailer == null || !mounted) return;
+    if (!PlayerGate.tryEnter()) return;
+    final navigator = Navigator.of(context);
+    final loadingRoute = fadeSlideRoute<void>(
+      builder: (_) => PlayLoadingPage(item: _item, episode: null),
+    );
+    unawaited(navigator.push(loadingRoute));
+    try {
+      final source = await resolveTrailerSource(trailer);
+      if (loadingRoute.isActive) navigator.removeRoute(loadingRoute);
+      if (!mounted) return;
+      if (source == null) {
+        _snack(
+          'Não consegui pegar o stream deste trailer agora — '
+          'o YouTube pode ter barrado; tenta de novo daqui a pouco.',
+        );
+        return;
+      }
+      await Navigator.of(context).push(
+        fadeSlideRoute<void>(
+          builder: (_) => PlayerPage(
+            item: _item,
+            source: source,
+            ephemeral: true,
+            titleOverride: trailer.name,
+          ),
+        ),
+      );
+    } finally {
+      PlayerGate.leave();
+    }
   }
 
   /// Episódio alvo dos botões do topo: próximo não assistido que já
@@ -7081,7 +7361,7 @@ class _DetailPageState extends State<DetailPage> {
             style: tv
                 ? OutlinedButton.styleFrom(minimumSize: const Size(0, 48))
                 : null,
-            onPressed: () => openExternalUrl(_item.trailers.first.url),
+            onPressed: () => _showTrailers(),
             icon: const Icon(Icons.smart_display_outlined, size: 18),
             label: const Text('Trailer'),
           ),
@@ -7696,9 +7976,9 @@ class _DetailPageState extends State<DetailPage> {
 
   /// Caixa de notas/comunidade + informações do Detalhe TV:
   /// mora na coluna da direita abaixo do elenco (Leandro,
-  /// 16/12/2026; o layout da caixa ele aprovou), como uma
-  /// parada só de foco — sem passar linha a linha nem pular
-  /// a seção ao descer pelo controle.
+  /// 16/12/2026; o layout da caixa ele aprovou). SEM parada de
+  /// foco: é só leitura, o direcional pula direto pros
+  /// elementos clicáveis (títulos alternativos, relacionados).
   Widget _tvInfoPanel(BuildContext context) {
     final item = _item;
     final theme = Theme.of(context);
@@ -7716,8 +7996,9 @@ class _DetailPageState extends State<DetailPage> {
       'total': 'Total no Simkl',
     };
     final info = _infoRows();
-    return DetailSectionFocus(
-      label: 'Notas, comunidade e informações',
+    return Padding(
+      // Mesmo recuo visual de antes, sem o foco.
+      padding: const EdgeInsets.symmetric(horizontal: 12),
       child: Container(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
         decoration: BoxDecoration(
@@ -7826,24 +8107,11 @@ class _DetailPageState extends State<DetailPage> {
     final item = _item;
     final theme = Theme.of(context);
     final out = <Widget>[];
-    final tv = appSettings.layout == LayoutMode.tv;
-    // Seção só de informação vira uma parada de foco no TV:
-    // descer rola até ela em vez de pular por cima, sem
-    // obrigar passar informação por informação.
+    // Seção só de informação NÃO é parada de foco (Leandro,
+    // 16/12/2026): notas/informações/onde assistir são leitura;
+    // o controle vai direto pros clicáveis.
     void addSection(String label, List<Widget> widgets) {
-      if (tv) {
-        out.add(
-          DetailSectionFocus(
-            label: label,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: widgets,
-            ),
-          ),
-        );
-      } else {
-        out.addAll(widgets);
-      }
+      out.addAll(widgets);
     }
 
     // Notas com votos + rank/abandono + estatísticas da comunidade.
@@ -7981,12 +8249,22 @@ class _DetailPageState extends State<DetailPage> {
             runSpacing: 8,
             children: [
               for (final t in item.altTitles)
-                Chip(
+                // Clicável: busca pelo título alternativo como ele
+                // é (romaji, original, outro idioma) — Simkl e TMDB
+                // casam busca por título alternativo, então dá pra
+                // achar a obra pelo nome em outro idioma.
+                ActionChip(
+                  avatar: const Icon(Icons.search, size: 14),
                   label: Text(
                     t.type == null ? t.name : '${t.name} (${t.type})',
                     style: const TextStyle(fontSize: 12),
                   ),
                   visualDensity: VisualDensity.compact,
+                  onPressed: () => Navigator.of(context).push(
+                    fadeSlideRoute(
+                      builder: (_) => DiscoverPage(initialQuery: t.name),
+                    ),
+                  ),
                 ),
             ],
           ),
@@ -8014,82 +8292,6 @@ class _DetailPageState extends State<DetailPage> {
           ),
         );
       }
-    }
-
-    // Trailers.
-    if (!infoOnly && item.trailers.isNotEmpty) {
-      out.add(_sectionTitle(context, 'Trailers e vídeos'));
-      out.add(
-        SizedBox(
-          height: 148,
-          child: ListView.separated(
-            scrollDirection: Axis.horizontal,
-            itemCount: item.trailers.length,
-            separatorBuilder: (_, _) => const SizedBox(width: 12),
-            itemBuilder: (context, i) {
-              final t = item.trailers[i];
-              return InkWell(
-                borderRadius: BorderRadius.circular(appSettings.geoRadius(10)),
-                onTap: () => openExternalUrl(t.url),
-                child: SizedBox(
-                  width: 200,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(
-                          appSettings.geoRadius(10),
-                        ),
-                        child: Stack(
-                          alignment: Alignment.center,
-                          children: [
-                            Image.network(
-                              t.thumbUrl,
-                              width: 200,
-                              height: 100,
-                              fit: BoxFit.cover,
-                              cacheWidth: 320,
-                              errorBuilder: (_, _, _) => Container(
-                                width: 200,
-                                height: 100,
-                                color: Theme.of(context)
-                                    .colorScheme
-                                    .surfaceContainerHighest,
-                              ),
-                            ),
-                            const Icon(
-                              Icons.play_circle_fill,
-                              size: 40,
-                              color: Colors.white,
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        t.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      Text(
-                        [
-                          if (t.type != null) t.type!,
-                          if (t.size != null) '${t.size}p',
-                        ].join(' · '),
-                        style: theme.textTheme.bodySmall,
-                      ),
-                    ],
-                  ),
-                ),
-              );
-            },
-          ),
-        ),
-      );
     }
 
     // Relacionados ainda não vieram: carregando ou falha do
@@ -8328,19 +8530,7 @@ class _DetailPageState extends State<DetailPage> {
         );
       }
     }
-    if (appSettings.layout == LayoutMode.tv) {
-      out.add(
-        DetailSectionFocus(
-          label: 'Mais do TMDB',
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: infoOnly,
-          ),
-        ),
-      );
-    } else {
-      out.addAll(infoOnly);
-    }
+    out.addAll(infoOnly);
     if (ex.creators.isNotEmpty) {
       out.add(const SizedBox(height: 8));
       out.add(Text('Criação', style: theme.textTheme.titleSmall));
@@ -10385,6 +10575,155 @@ Future<StreamSource?> showSourcesSheet(
     );
   } finally {
     _sourcesSheetOpen = false;
+  }
+}
+
+/// Popup de trailers, estilo Fontes: compacto vira tela própria,
+/// largo vira folha embaixo. Devolve o trailer tocado; quem chama
+/// resolve o stream e toca dentro do app.
+bool _trailersSheetOpen = false;
+
+Future<TrailerInfo?> showTrailersSheet(
+  BuildContext context,
+  MediaItem item,
+) async {
+  if (_trailersSheetOpen) return null;
+  _trailersSheetOpen = true;
+  try {
+    final compact = switch (appSettings.layout) {
+      LayoutMode.phone => true,
+      LayoutMode.pc || LayoutMode.tv => false,
+      LayoutMode.auto => MediaQuery.sizeOf(context).width < 720,
+    };
+    if (compact) {
+      return await Navigator.of(context).push<TrailerInfo>(
+        fadeSlideRoute(builder: (_) => TrailersPage(item: item)),
+      );
+    }
+    return await showModalBottomSheet<TrailerInfo>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (_) => SafeArea(child: TrailersPanel(item: item)),
+    );
+  } finally {
+    _trailersSheetOpen = false;
+  }
+}
+
+class TrailersPage extends StatelessWidget {
+  const TrailersPage({super.key, required this.item});
+  final MediaItem item;
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Trailers e vídeos')),
+      body: TrailersPanel(item: item, fill: true),
+    );
+  }
+}
+
+/// Carrossel de trailers/vídeos do popup: miniatura + nome +
+/// tipo/qualidade; tocar devolve o trailer pra tocar no app.
+class TrailersPanel extends StatelessWidget {
+  const TrailersPanel({super.key, required this.item, this.fill = false});
+  final MediaItem item;
+  final bool fill;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+      child: Column(
+        mainAxisSize: fill ? MainAxisSize.max : MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (!fill) ...[
+            Text('Trailers e vídeos', style: theme.textTheme.titleMedium),
+            const SizedBox(height: 4),
+            Text(
+              item.title,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
+          SizedBox(
+            height: 168,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: item.trailers.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 12),
+              itemBuilder: (context, i) {
+                final t = item.trailers[i];
+                return InkWell(
+                  borderRadius: BorderRadius.circular(
+                    appSettings.geoRadius(10),
+                  ),
+                  autofocus: i == 0 && appSettings.layout == LayoutMode.tv,
+                  onTap: () => Navigator.of(context).pop(t),
+                  child: SizedBox(
+                    width: 220,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(
+                            appSettings.geoRadius(10),
+                          ),
+                          child: Stack(
+                            alignment: Alignment.center,
+                            children: [
+                              Image.network(
+                                t.thumbUrl,
+                                width: 220,
+                                height: 110,
+                                fit: BoxFit.cover,
+                                cacheWidth: 360,
+                                errorBuilder: (_, _, _) => Container(
+                                  width: 220,
+                                  height: 110,
+                                  color:
+                                      theme.colorScheme.surfaceContainerHighest,
+                                ),
+                              ),
+                              const Icon(
+                                Icons.play_circle_fill,
+                                size: 44,
+                                color: Colors.white,
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          t.name,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        Text(
+                          [
+                            if (t.type != null) t.type!,
+                            if (t.size != null) '${t.size}p',
+                          ].join(' · '),
+                          style: theme.textTheme.bodySmall,
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
   }
 }
 

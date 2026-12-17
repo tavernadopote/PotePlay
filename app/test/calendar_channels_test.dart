@@ -121,6 +121,34 @@ void main() {
     expect(find.byType(ListView), findsWidgets);
   });
 
+  testWidgets('calendário: Semana/Mês sem pular de largura', (tester) async {
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      const MaterialApp(home: CalendarPage(initialItems: [])),
+    );
+    await tester.pump();
+    final button = find.byType(SegmentedButton<bool>);
+    final sizeBefore = tester.getSize(button);
+    final semanaBefore = tester.getCenter(find.text('Semana'));
+    final mesBefore = tester.getCenter(find.text('Mês'));
+    // Metades iguais: centros a 1/4 e 3/4 da largura total.
+    final left = tester.getTopLeft(button).dx;
+    expect(semanaBefore.dx - left, closeTo(sizeBefore.width / 4, 1));
+    expect(mesBefore.dx - left, closeTo(sizeBefore.width * 3 / 4, 1));
+    await tester.tap(find.text('Mês'));
+    await tester.pump();
+    // Alternar não muda largura total nem a divisória (centros).
+    expect(tester.getSize(button), sizeBefore);
+    expect(tester.getCenter(find.text('Semana')), semanaBefore);
+    expect(tester.getCenter(find.text('Mês')), mesBefore);
+    await tester.tap(find.text('Semana'));
+    await tester.pump();
+    expect(tester.getSize(button), sizeBefore);
+    expect(tester.getCenter(find.text('Semana')), semanaBefore);
+  });
+
   testWidgets('canais: categorias | canais | grade, sem tocar', (tester) async {
     tester.view.physicalSize = const Size(1280, 720);
     tester.view.devicePixelRatio = 1;
@@ -172,6 +200,12 @@ void main() {
     expect(find.text('Categorias'), findsOneWidget);
     expect(find.text('Anime & Geek'), findsWidgets);
     expect(find.text('Grade de horários'), findsOneWidget);
+    // Proporção TV/PC: categorias 1/4, canais 1/4, EPG 1/2 —
+    // divisórias a 320 e 640 numa tela de 1280.
+    final dividers = find.byType(VerticalDivider);
+    expect(dividers, findsNWidgets(2));
+    expect(tester.getTopLeft(dividers.at(0)).dx, closeTo(320, 2));
+    expect(tester.getTopLeft(dividers.at(1)).dx, closeTo(640, 2));
     expect(find.text('Programa Agora'), findsWidgets);
     expect(find.text('Programa Depois'), findsOneWidget);
     // Toque no canal só seleciona: nada toca na lista.
@@ -182,5 +216,83 @@ void main() {
     await tester.tap(find.text('Assistir'));
     await tester.pump();
     expect(opened?.name, 'Canal Filme');
+  });
+
+  testWidgets('canais mobile: categoria direto pro player + EPG embaixo', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final store = ChannelStore();
+    store.playlists.add(
+      const ChannelPlaylist(
+        id: 'p1',
+        name: 'Minha lista',
+        channels: [
+          Channel(
+            name: 'Canal Anime 1',
+            url: 'https://exemplo/a1.m3u8',
+            group: 'Anime & Geek',
+            tvgId: 'anime.br',
+          ),
+          Channel(
+            name: 'Canal Anime 2',
+            url: 'https://exemplo/a2.m3u8',
+            group: 'Anime & Geek',
+          ),
+          Channel(
+            name: 'Canal Filme',
+            url: 'https://exemplo/f.m3u8',
+            group: 'Filmes',
+          ),
+        ],
+      ),
+    );
+    final now = DateTime.now();
+    String fmt(DateTime d) {
+      final u = d.toUtc();
+      String p(int v) => v.toString().padLeft(2, '0');
+      return '${u.year}${p(u.month)}${p(u.day)}${p(u.hour)}${p(u.minute)}${p(u.second)} +0000';
+    }
+
+    store.epg = Epg.parse('''
+<tv>
+<channel id="anime.br"><display-name>Canal Anime 1</display-name></channel>
+<programme start="${fmt(now.subtract(const Duration(minutes: 10)))}" stop="${fmt(now.add(const Duration(minutes: 50)))}" channel="anime.br"><title>Programa Agora</title></programme>
+</tv>''');
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ChannelsPage(
+          store: store,
+          settings: AppSettings(),
+          openChannel: (_, _) {},
+          embeddedPlayerBuilder: (_, ch) => ColoredBox(
+            color: Colors.black,
+            child: Center(child: Text('Tocando ${ch.name}')),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    // Primeira tela: categorias, sem lista de canais.
+    expect(find.text('Todos'), findsOneWidget);
+    expect(find.text('Favoritos'), findsOneWidget);
+    expect(find.text('Canal Anime 1'), findsNothing);
+    // Categoria vai direto pro player (primeiro canal dela).
+    await tester.tap(find.text('Anime & Geek'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ChannelWatchPage), findsOneWidget);
+    expect(find.text('Tocando Canal Anime 1'), findsOneWidget);
+    expect(find.textContaining('Programa Agora'), findsWidgets);
+    // Linha de baixo troca o canal sem sair da página.
+    await tester.tap(find.text('Canal Anime 2'));
+    await tester.pumpAndSettle();
+    expect(find.text('Tocando Canal Anime 2'), findsOneWidget);
+    // Voltar no topo esquerdo retorna às categorias.
+    await tester.tap(find.byTooltip('Voltar'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ChannelWatchPage), findsNothing);
+    expect(find.text('Todos'), findsOneWidget);
   });
 }
