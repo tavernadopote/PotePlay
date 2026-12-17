@@ -8,7 +8,7 @@ com o motivo.
 
 ## Leva aberta
 
-(vazia — próxima leva começa com o teste da 0.0.46)
+(vazia — próxima leva ainda não começou)
 
 ## Fila (próximas levas, sem ordem fechada)
 
@@ -40,6 +40,79 @@ com o motivo.
   fila de pendências não cobre nota).
 
 ## Fechadas
+
+### 0.0.47 (17/12/2026)
+
+- **Auditoria ampla de fluxos (17/12/2026, pedido do Leandro:
+  "mais testes severos")** — corrigidos e fechados na 0.0.47:
+  navegação TV (abas escondidas focáveis, Ctrl+K/`/` atrás de rota,
+  ↑ no Descobrir empilhado, Esc furando PopScope, foco invisível do
+  split button), Detalhe/Descobrir (setState após dispose, cancelar
+  trailer ignorado, rascunho de filtro vazando, vazio com hasMore sem
+  saída, dedupe colidindo ID entre tipos), PIN contornável pela
+  edição de perfil (+ validação 4–8 dígitos), player (progresso
+  apagado em abertura lenta, `_open` sem geração, erro VOD engolido,
+  live reconectando em loop, painel de episódios rolando sozinho,
+  faixas preferidas, troca de fonte, próximo episódio não lançado),
+  fontes/extensões (legendas externas agora entram no player, parse
+  defensivo por stream, teto de bytes, `supports()` completo, query
+  do manifesto preservada, diagnóstico sem token, progresso por
+  perfil), player externo (pipe drenado, exit code, detecção),
+  auth (refresh transitório não desloga), fila pendente (sessão
+  expirada não descarta edições), configurações (idioma "Nenhum"
+  persiste, `channelPreview` morto removido, corrida de perfil nos
+  saves), cache em disco (priority relida, eviction, órfãos, dados
+  pessoais protegidos), base local (match por id, sem status pessoal,
+  índices), canais (EPG limpar/TTL Xtream/token Stalker+paginação,
+  XMLTV sem fuso, M3U vírgula/aspas/gz, órfãos ao remover lista),
+  Simkl (calendário fim exclusivo, force sem gastar cota, CDN
+  coalescido, cota por escopo/dia). 273/273 testes, analyze limpo,
+  app rodando validado (HOME limpo, Xvfb). Confirmação final é o
+  teste do Leandro (canal Pluto, trailer, PIN, retomada).
+
+Recomendações Nuvio/Arvio/Stremio aprovadas e implementadas:
+
+Leandro aprovou todas (vale muito + talvez): "gostei de todas elas
+e pode adicionar". Implementado e validado em loop (aplicar →
+bateria → corrigir → nova bateria) até convergir:
+
+- Pular abertura/recap/encerramento por base (AniSkip p/ anime via
+  MAL, IntroDB via IMDb), modo botão; capítulo do arquivo vence a
+  base. Busca atrás, player não espera a rede.
+- Próximo episódio preferindo mesmo bingeGroup/fonte/qualidade;
+  mesmo episódio reusa o último link fresco (2 h) sem buscar.
+- Legendas das extensões buscáveis dentro do painel do player.
+- Áudio/legenda lembrados por série e por perfil (LRU 200).
+- Exportar/importar configuração JSON sem segredos (PIN, token
+  Simkl, chave TMDB e senha de lista nunca viajam; URL com segredo
+  é cortada e marcada pra reconfigurar; Xtream/Stalker pedem
+  reautenticação) + clonar perfil (sem PIN/login).
+- QR pra URLs (extensão, loja/repositório, lista M3U, config
+  exportada) — ler com o celular em vez de digitar na TV.
+- Canais: recentes, limite de conexões local (1–4, sessão
+  adquirida/liberada ao abrir/fechar canal) e catch-up (bloco de
+  EPG passado tocável "voltar no tempo" quando a fonte declara).
+- Player: relógio + hora que termina no HUD, velocidade 0,5–2x
+  persistida, downmix 5.1→estéreo persistido, ajuste fino de
+  legenda (auto-sync leve por fala quando viável).
+- Episódio novo: banner local na Home a partir do calendário
+  pessoal (sem notificação do sistema, não repete).
+- Abas visíveis por perfil (Configurações sempre; mínimo uma).
+- Busca também nos catálogos das extensões (seção "Nas extensões"
+  no Descobrir, em paralelo à busca principal).
+- Download offline só celular (Android fora da TV, fonte HTTP,
+  progresso/cancelar/retomar, headers da fonte) + arquivos locais
+  de uma pasta do aparelho.
+
+Loop: rodada 1 analyze limpo, 386/388 testes (golden da Aparência
+com a seção nova de abas + trava do cache de última fonte segurando
+a busca — corrigidos); rodada 2 analyze limpo, 388/388, build Linux
+release ok, app rodando em HOME limpo/Xvfb com rede real (Home
+carregou). Confirmação final é o teste do Leandro no aparelho
+(catch-up/download/QR/legenda de extensão dependem das fontes dele).
+Não vale (mantido fora): Jellyfin/Plex/Trakt, plugins JS locais,
+torrent embutido, debrid nativo, preview de trailer ao focar,
+cast/iOS.
 
 ### 0.0.46 (17/12/2026)
 

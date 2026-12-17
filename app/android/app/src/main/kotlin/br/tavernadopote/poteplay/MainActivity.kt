@@ -52,6 +52,9 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "cacheDir" -> result.success(cacheDir.absolutePath)
+                    // Downloads offline moram fora do cache (o sistema
+                    // pode limpar o cache; download é do usuário).
+                    "filesDir" -> result.success(filesDir.absolutePath)
                     "freeBytes" -> result.success(
                         StatFs(cacheDir.absolutePath).availableBytes
                     )

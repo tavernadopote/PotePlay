@@ -1,8 +1,8 @@
 # PotePlay — mapa do projeto (leia isto em vez do código inteiro)
 
 Documento enxuto para qualquer IA/pessoa pegar o projeto sem reler tudo.
-Atualizar a cada mudança estrutural. Última atualização: 16/12/2026,
-versão **0.0.46** (`app/pubspec.yaml`, ver fim de `docs/passos.md`).
+Atualizar a cada mudança estrutural. Última atualização: 17/12/2026,
+versão **0.0.47** (`app/pubspec.yaml`, ver fim de `docs/passos.md`).
 
 ## O que é
 
@@ -47,7 +47,7 @@ Conta do app/Simkl/TMDB em seções) — o tema Vidro foi
 descartado na 0.0.19 (nunca virou vidro de verdade; Material é
 mais leve, sem blur).
 
-## Código — `app/lib/` (11 arquivos, ~11,5 mil linhas)
+## Código — `app/lib/`
 
 | Arquivo | Linhas | O que faz |
 |---|---:|---|
@@ -63,6 +63,11 @@ mais leve, sem blur).
 | `languages.dart` | — | Lista de idiomas dos seletores primário/secundário. |
 | `external_player.dart` | — | Player externo opcional (MPV/VLC do sistema, player do aparelho via intent Android): detecção, args com URL/headers/posição. Interno é o padrão; externo abre em janela própria. |
 | `local_base.dart` | — | Base local de texto (até 12 mil títulos compactos em pedaços prioritários no cache; capas otimizadas w342 no mesmo cache limitado): tudo que o app viu + pré-carga TMDB 10 págs/tipo 1×/24 h; busca/Descobrir respondem dela sem cota/rede. |
+| `skip_segments.dart` | — | Pular abertura/recap/encerramento por base: AniSkip (anime, MAL) + IntroDB (IMDb), botão no player; capítulo do arquivo vence a base; falha = sem botão. |
+| `config_transfer.dart` | — | Exportar/importar configuração JSON sem segredos (allowlist: PIN/token Simkl/chave TMDB/senha nunca viajam; URL com segredo cortada + marcada). |
+| `local_media.dart` | — | Arquivos locais de uma pasta + download offline (só Android não-TV; progresso/cancelar/retomar Range, headers da fonte, índice JSON). |
+| `episode_alerts.dart` | — | Alerta local de episódio novo a partir do calendário pessoal (banner na Home, sem notificação do sistema, não repete). |
+| `qr_text.dart` | — | QR próprio (byte mode, EC M, sem dependência) pra mostrar URL/config e ler com o celular; texto grande demais cai pra texto selecionável. |
 | `tmdb.dart` | — | Extras que o Simkl não tem: sinopse/título pt-BR, elenco/filmografia, onde assistir BR, busca ampliada (pessoa/empresa/coleção/palavra-chave/emissora), com a chave TMDB do usuário (opcional) e toggles por recurso. |
 
 Fora de `lib/`: `app/android/` e `app/linux/` (plataformas Flutter),
@@ -390,3 +395,29 @@ escolha única (pasta+Esportes compunha em E = lista vazia com
 contagem). Shell: `IndexedStack` sem `ValueKey(_index)` —
 abas mantêm estado, troca instantânea, atualização em
 segundo plano mantendo o último dado (sem spinner).
+
+0.0.47 (17/12/2026): auditoria ampla de fluxos + recomendações
+Nuvio/Arvio/Stremio aprovadas pelo Leandro, em loop
+(aplicar → bateria → corrigir → nova bateria, 388/388 testes).
+Auditoria: abas escondidas sem foco, Ctrl+K/`/` só com Shell no
+topo, PIN exigido na edição de perfil, progresso não apagado em
+abertura lenta, `_open` com geração, legendas externas da fonte
+no player, erro VOD com saída, parse defensivo de extensões com
+teto de bytes, refresh transitório não desloga, fila pendente
+não descartada em sessão expirada, cache/base local protegendo
+dados pessoais, canais (EPG TTL/token Stalker/XMLTV fuso/M3U
+gz), cota por escopo/dia. Recomendações: pular
+abertura/recap/encerramento por base (`skip_segments.dart`,
+AniSkip+IntroDB, botão), próximo episódio mesma fonte/bingeGroup
++ reuso de link fresco, legendas das extensões no player,
+áudio/legenda lembrados por série, exportar/importar config sem
+segredos (`config_transfer.dart`) + clonar perfil, QR próprio
+(`qr_text.dart`), canais recentes/limite de conexões/catch-up,
+relógio/hora que termina/velocidade/downmix no player, banner
+de episódio novo (`episode_alerts.dart`), auto-sync leve de
+legenda, abas visíveis por perfil, busca nos catálogos das
+extensões, download offline só celular + arquivos locais
+(`local_media.dart`). Fora de propósito: Jellyfin/Plex/Trakt,
+plugins JS, torrent embutido, debrid nativo, preview de trailer
+ao focar, cast/iOS. Confirmação final é o teste do Leandro
+(canal Pluto, catch-up, download, QR, legenda de extensão).

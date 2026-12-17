@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:ui' show PlatformDispatcher;
-import 'dart:io' show Platform, Process;
+import 'dart:io' show Directory, Platform, Process;
 
 import 'package:flutter/gestures.dart' show kBackMouseButton;
 import 'package:flutter/services.dart';
@@ -12,14 +12,19 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'app_version.dart';
 import 'auth.dart';
 import 'channels.dart';
+import 'config_transfer.dart';
 import 'disk_cache.dart';
+import 'episode_alerts.dart';
 import 'external_player.dart';
 import 'extensions.dart';
 import 'languages.dart';
 import 'local_base.dart';
+import 'local_media.dart';
 import 'player.dart';
 import 'profiles.dart';
+import 'qr_text.dart';
 import 'settings.dart';
+import 'skip_segments.dart';
 import 'simkl.dart';
 import 'tmdb.dart';
 import 'trailers.dart';
@@ -244,6 +249,13 @@ final addonStore = AddonStore();
 /// Listas de canais do usuário (M3U, sem lista embutida).
 final channelStore = ChannelStore();
 
+/// Última fonte por título/episódio (próximo episódio na mesma
+/// fonte/bingeGroup e reusar o link do mesmo episódio).
+final lastSourceCache = LastSourceCache();
+
+/// Bases de segmentos puláveis (AniSkip/IntroDB), cache da sessão.
+final skipSegmentsClient = SkipSegmentsClient();
+
 /// Navegador raiz (atalho Esc volta de qualquer tela).
 final navigatorKey = GlobalKey<NavigatorState>();
 
@@ -288,9 +300,83 @@ Future<void> openExternalUrl(String url) async {
   }
 }
 
+/// Chave de dedupe de títulos: tipo + fonte + id. Id sozinho
+/// colide — filme e série repetem número no TMDB, e o id do
+/// Simkl pode igualar o do TMDB de outro título; sem a fonte
+/// um título escondia o outro na grade do Todos. Sem id,
+/// título+ano (também com o tipo junto).
+String mediaItemDedupeKey(MediaItem item) {
+  final id = item.simklId != null
+      ? 'simkl:${item.simklId}'
+      : item.tmdbId != null
+      ? 'tmdb:${item.tmdbId}'
+      : 'titulo:${item.title.toLowerCase()}|${item.year}';
+  return '${item.endpointType}|$id';
+}
+
+/// PIN de perfil válido: 4 a 8 dígitos, só números.
+bool isValidProfilePin(String pin) => RegExp(r'^\d{4,8}$').hasMatch(pin);
+
+/// A rota do Shell é a do topo? Qualquer rota empilhada
+/// (Detalhe, Descobrir solto, diálogo, player) faz canPop
+/// ser verdadeiro — atalho global não age atrás dela.
+bool get shellRouteIsOnTop {
+  final nav = navigatorKey.currentState;
+  return nav != null && !nav.canPop();
+}
+
+/// Há um campo de texto editável com foco? '/' digitando
+/// nele é texto, não atalho de busca.
+bool get editableTextHasFocus {
+  final context = FocusManager.instance.primaryFocus?.context;
+  if (context == null) return false;
+  return context.widget is EditableText ||
+      context.findAncestorWidgetOfExactType<EditableText>() != null;
+}
+
 void goToSearch() {
+  // Atrás de rota empilhada o atalho não rouba o foco pra
+  // aba escondida do Shell.
+  if (!shellRouteIsOnTop) return;
   shellTabNotifier.value = 1;
   searchFocusTick.value++;
+}
+
+/// Atalho de busca (Ctrl+K ou '/'): desabilitado atrás de
+/// rota empilhada — e o '/' também digitando em campo de
+/// texto. Desabilitado, a tecla NÃO é consumida: o '/' é
+/// digitado normalmente em vez de sumir no atalho.
+class _SearchShortcutIntent extends Intent {
+  const _SearchShortcutIntent({required this.fromSlash});
+  final bool fromSlash;
+}
+
+class _SearchShortcutAction extends Action<_SearchShortcutIntent> {
+  @override
+  bool isEnabled(_SearchShortcutIntent intent) =>
+      shellRouteIsOnTop && (!intent.fromSlash || !editableTextHasFocus);
+
+  @override
+  Object? invoke(_SearchShortcutIntent intent) {
+    goToSearch();
+    return null;
+  }
+}
+
+/// Esc = voltar respeitando PopScope (maybePop, não pop:
+/// painel de filtros aberto / voltar em dois passos da TV
+/// interceptam em vez de a rota cair direto).
+class _BackShortcutIntent extends Intent {
+  const _BackShortcutIntent();
+}
+
+class _BackShortcutAction extends Action<_BackShortcutIntent> {
+  @override
+  Object? invoke(_BackShortcutIntent intent) {
+    final nav = navigatorKey.currentState;
+    if (nav != null) unawaited(nav.maybePop());
+    return null;
+  }
 }
 
 /// Calendário é destino da navegação (índice 3, entre Minha
@@ -388,27 +474,33 @@ class PotePlayApp extends StatelessWidget {
             data: mq.copyWith(
               textScaler: TextScaler.linear(appSettings.uiScale),
             ),
-            child: CallbackShortcuts(
-              bindings: {
+            child: Shortcuts(
+              shortcuts: const {
                 // Atalhos de PC: / ou Ctrl+K busca, Esc volta.
-                const SingleActivator(LogicalKeyboardKey.slash): goToSearch,
-                const SingleActivator(LogicalKeyboardKey.keyK, control: true):
-                    goToSearch,
-                const SingleActivator(LogicalKeyboardKey.escape): () {
-                  final nav = navigatorKey.currentState;
-                  if (nav != null && nav.canPop()) nav.pop();
-                },
+                SingleActivator(LogicalKeyboardKey.slash):
+                    _SearchShortcutIntent(fromSlash: true),
+                SingleActivator(LogicalKeyboardKey.keyK, control: true):
+                    _SearchShortcutIntent(fromSlash: false),
+                SingleActivator(LogicalKeyboardKey.escape):
+                    _BackShortcutIntent(),
               },
-              // Botão lateral do mouse = voltar (PC).
-              child: Listener(
-                behavior: HitTestBehavior.translucent,
-                onPointerDown: (event) {
-                  if (event.buttons & kBackMouseButton != 0) {
-                    final nav = navigatorKey.currentState;
-                    if (nav != null && nav.canPop()) nav.pop();
-                  }
+              child: Actions(
+                actions: {
+                  _SearchShortcutIntent: _SearchShortcutAction(),
+                  _BackShortcutIntent: _BackShortcutAction(),
                 },
-                child: Focus(autofocus: true, child: child!),
+                // Botão lateral do mouse = voltar (PC), também
+                // via maybePop pra respeitar o PopScope.
+                child: Listener(
+                  behavior: HitTestBehavior.translucent,
+                  onPointerDown: (event) {
+                    if (event.buttons & kBackMouseButton != 0) {
+                      final nav = navigatorKey.currentState;
+                      if (nav != null) unawaited(nav.maybePop());
+                    }
+                  },
+                  child: Focus(autofocus: true, child: child!),
+                ),
               ),
             ),
           );
@@ -478,7 +570,8 @@ class _ShellState extends State<Shell> {
       ChannelsPage(
         store: channelStore,
         settings: appSettings,
-        openChannel: openChannelPlayer,
+        openChannel: (context, channel) =>
+            openChannelPlayer(context, channel, store: channelStore),
       ),
       SettingsPage(key: ValueKey('settings-$profileKey')),
     ];
@@ -493,7 +586,29 @@ class _ShellState extends State<Shell> {
     // com spinner e delay de segundos. Sem a chave, cada aba
     // mantém estado/rolagem/dados e a troca é instantânea;
     // atualização vai em segundo plano (listeners de aba).
-    final body = IndexedStack(index: _index, children: pages);
+    // Aba escondida fora do foco e da semântica: sem isso o
+    // Tab/setas do controle passeavam pelos controles das
+    // abas invisíveis (IndexedStack mantém todas vivas).
+    // Abas visíveis por perfil: Configurações (5) sempre aparece;
+    // aba escondida some da navegação e, se era a atual, cai pra
+    // primeira visível sem perder o estado das páginas.
+    final visible = [
+      for (final t in appSettings.visibleTabsOrdered) t.shellIndex,
+    ];
+    final navIndices = [...visible, 5];
+    final effective = (_index == 5 || visible.contains(_index))
+        ? _index
+        : visible.first;
+    final body = IndexedStack(
+      index: effective,
+      children: [
+        for (var i = 0; i < pages.length; i++)
+          ExcludeFocus(
+            excluding: i != effective,
+            child: ExcludeSemantics(excluding: i != effective, child: pages[i]),
+          ),
+      ],
+    );
     if (!wide) {
       return Scaffold(
         body: SafeArea(child: body),
@@ -502,14 +617,14 @@ class _ShellState extends State<Shell> {
           // desalinhava no estreito (print do Leandro).
           labelBehavior: NavigationDestinationLabelBehavior.alwaysHide,
           height: 64,
-          selectedIndex: _index,
-          onDestinationSelected: _select,
+          selectedIndex: navIndices.indexOf(effective),
+          onDestinationSelected: (pos) => _select(navIndices[pos]),
           destinations: [
-            for (final d in shellDestinations)
+            for (final i in navIndices)
               NavigationDestination(
-                icon: Icon(d.$1),
-                selectedIcon: Icon(d.$2),
-                label: d.$3,
+                icon: Icon(shellDestinations[i].$1),
+                selectedIcon: Icon(shellDestinations[i].$2),
+                label: shellDestinations[i].$3,
               ),
           ],
         ),
@@ -524,10 +639,11 @@ class _ShellState extends State<Shell> {
         body: Column(
           children: [
             TvTopNavBar(
-              selectedIndex: _index,
+              selectedIndex: effective,
               onSelect: _select,
               onProfile: () => _openProfiles(context),
               focusNodes: shellNavFocusNodes,
+              visibleIndices: visible,
             ),
             const Divider(height: 1),
             Expanded(child: body),
@@ -538,7 +654,7 @@ class _ShellState extends State<Shell> {
     return Scaffold(
       body: Row(
         children: [
-          _sideNav(context),
+          _sideNav(context, visible, effective),
           const VerticalDivider(width: 1),
           Expanded(child: body),
         ],
@@ -552,7 +668,7 @@ class _ShellState extends State<Shell> {
 
   /// Coluna estreita à esquerda, só ícones; Configurações
   /// separada no fundo (colada nos atalhos ela se confundia).
-  Widget _sideNav(BuildContext context) {
+  Widget _sideNav(BuildContext context, List<int> visible, int effective) {
     return SizedBox(
       width: 64,
       child: Column(
@@ -572,14 +688,18 @@ class _ShellState extends State<Shell> {
             ),
           ),
           const SizedBox(height: 12),
-          for (var i = 0; i < shellDestinations.length - 1; i++)
+          for (final i in visible)
             IconButton(
               focusNode: shellNavFocusNodes[i],
               tooltip: shellDestinations[i].$3,
               icon: Icon(
-                _index == i ? shellDestinations[i].$2 : shellDestinations[i].$1,
+                effective == i
+                    ? shellDestinations[i].$2
+                    : shellDestinations[i].$1,
               ),
-              color: _index == i ? Theme.of(context).colorScheme.primary : null,
+              color: effective == i
+                  ? Theme.of(context).colorScheme.primary
+                  : null,
               onPressed: () => _select(i),
             ),
           const Spacer(),
@@ -587,11 +707,11 @@ class _ShellState extends State<Shell> {
             focusNode: shellNavFocusNodes.last,
             tooltip: shellDestinations.last.$3,
             icon: Icon(
-              _index == shellDestinations.length - 1
+              effective == shellDestinations.length - 1
                   ? shellDestinations.last.$2
                   : shellDestinations.last.$1,
             ),
-            color: _index == shellDestinations.length - 1
+            color: effective == shellDestinations.length - 1
                 ? Theme.of(context).colorScheme.primary
                 : null,
             onPressed: () => _select(shellDestinations.length - 1),
@@ -616,6 +736,7 @@ class TvTopNavBar extends StatelessWidget {
     required this.onSelect,
     required this.onProfile,
     this.focusNodes,
+    this.visibleIndices,
   });
 
   final int selectedIndex;
@@ -625,6 +746,9 @@ class TvTopNavBar extends StatelessWidget {
   /// Nós de foco por destino; nulo = foco comum da árvore
   /// (cabeçalho repetido no Detalhe não divide nó com o Shell).
   final List<FocusNode>? focusNodes;
+
+  /// Abas visíveis do perfil (índices 0–4); null = todas.
+  final List<int>? visibleIndices;
 
   @override
   Widget build(BuildContext context) {
@@ -658,8 +782,10 @@ class TvTopNavBar extends StatelessWidget {
               ),
             ),
             const Spacer(),
-            for (var i = 0; i < last; i++) ...[
-              if (i > 0) const SizedBox(width: 4),
+            for (final (pos, i)
+                in (visibleIndices ?? [for (var j = 0; j < last; j++) j])
+                    .indexed) ...[
+              if (pos > 0) const SizedBox(width: 4),
               _HeaderNavButton(
                 focusNode: focusNodes?[i],
                 tooltip: shellDestinations[i].$3,
@@ -1056,10 +1182,7 @@ class _PosterGridState extends State<PosterGrid> {
                 ? PosterCard(
                     // Chave estável: anexar página não recria os
                     // cards (capa/foco) que já estavam na tela.
-                    key: ValueKey(
-                      'poster|${items[i].endpointType}|'
-                      '${items[i].simklId ?? items[i].tmdbId ?? items[i].title}',
-                    ),
+                    key: ValueKey('poster|${mediaItemDedupeKey(items[i])}'),
                     item: items[i],
                     focusNode: i == 0 ? widget.firstFocusNode : null,
                   )
@@ -1084,6 +1207,10 @@ class _HomePageState extends State<HomePage> {
   /// volta pro spinner nem apaga a tela se a rede falhar.
   (HomeData, List<MediaItem>)? _lastData;
 
+  /// Episódios novos das séries acompanhadas (banner local,
+  /// sem notificação do sistema). Some ao fechar; não repete.
+  List<EpisodeAlert> _episodeAlerts = const [];
+
   Future<(HomeData, List<MediaItem>)> _load({bool force = false}) async {
     final home = await api.home(force: force);
     var history = const <MediaItem>[];
@@ -1106,7 +1233,31 @@ class _HomePageState extends State<HomePage> {
       ]),
     );
     unawaited(preloadLocalBase());
+    if (simklAuth.isLoggedIn) {
+      unawaited(_checkEpisodeAlerts());
+    }
     return (home, history);
+  }
+
+  Future<void> _checkEpisodeAlerts() async {
+    try {
+      final items = await api.personalCalendar();
+      final alerts = await EpisodeAlerts().check([
+        for (final item in items)
+          if (item.airDate != null)
+            CalendarEpisode(
+              id: item.simklId?.toString(),
+              showTitle: item.title,
+              episodeTitle: item.episodeLabel,
+              airDate: item.airDate!,
+            ),
+      ]);
+      if (mounted && alerts.isNotEmpty) {
+        setState(() => _episodeAlerts = alerts);
+      }
+    } catch (_) {
+      // Alerta é bônus: falhar não aparece pro usuário.
+    }
   }
 
   void _reload({bool force = true}) {
@@ -1157,8 +1308,7 @@ class _HomePageState extends State<HomePage> {
           builder: (context, snap) {
             if (snap.hasData) _lastData = snap.data;
             final data = snap.data ?? _lastData;
-            if (data == null &&
-                snap.connectionState != ConnectionState.done) {
+            if (data == null && snap.connectionState != ConnectionState.done) {
               return const Center(child: CircularProgressIndicator());
             }
             if (data == null || data.$1.isEmpty) {
@@ -1235,6 +1385,28 @@ class _HomePageState extends State<HomePage> {
                         'O catálogo em alta e o calendário são abertos, '
                         'sem conta. Seu histórico e favoritos ficam '
                         'guardados na sua conta do Simkl.',
+                  ),
+                if (_episodeAlerts.isNotEmpty)
+                  Card(
+                    margin: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+                    child: ListTile(
+                      leading: const Icon(Icons.notifications_active_outlined),
+                      title: Text(
+                        _episodeAlerts.length == 1
+                            ? 'Episódio novo'
+                            : '${_episodeAlerts.length} episódios novos',
+                      ),
+                      subtitle: Text(
+                        _episodeAlerts.take(3).map((a) => a.message).join('\n'),
+                      ),
+                      trailing: IconButton(
+                        tooltip: 'Fechar aviso',
+                        icon: const Icon(Icons.close),
+                        onPressed: () =>
+                            setState(() => _episodeAlerts = const []),
+                      ),
+                      onTap: goToCalendar,
+                    ),
                   ),
                 // Carrosséis na ordem do gerenciador da tela inicial
                 // (Configurações → Tela inicial), por perfil.
@@ -1531,6 +1703,7 @@ class _CarouselState extends State<_Carousel> {
 
   @override
   void dispose() {
+    _controller.dispose();
     super.dispose();
   }
 
@@ -1958,6 +2131,8 @@ class _DiscoverPageState extends State<DiscoverPage> {
 
   // Busca (com texto): títulos Simkl ou referências TMDB.
   List<MediaItem> _searchItems = const [];
+  AddonCatalogSearchResult? _extSearch;
+  bool _extSearching = false;
   List<TmdbRef> _refs = const [];
   int _searchPage = 1;
   int _searchTotalPages = 1;
@@ -2307,6 +2482,16 @@ class _DiscoverPageState extends State<DiscoverPage> {
     }
   }
 
+  /// Rascunho volta a espelhar o aplicado (painel fechado):
+  /// sem resetar tudo, o _draftSearchAll/_draftMode do
+  /// rascunho descartado vazavam pra fora do painel (gênero
+  /// do resumo/busca lia o Todos descartado).
+  void _resetDraft() {
+    _draft = null;
+    _draftSearchAll = _searchAll;
+    _draftMode = _mode;
+  }
+
   /// Fecha o painel; se o foco estava dentro dele, volta pro
   /// botão Filtros (nunca se perde, nunca empurra conteúdo).
   /// Saindo por baixo ([refocusButton] falso), o foco vai pros
@@ -2314,10 +2499,10 @@ class _DiscoverPageState extends State<DiscoverPage> {
   void _closeFilters({bool refocusButton = true}) {
     if (!_filtersOpen || !mounted) return;
     final refocus = refocusButton && _panelHasFocus;
-    // Fechar sem aplicar descarta o rascunho.
+    // Fechar sem aplicar descarta o rascunho inteiro.
     setState(() {
       _filtersOpen = false;
-      _draft = null;
+      _resetDraft();
     });
     if (refocus) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -2362,7 +2547,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
       _f = draft;
       _searchAll = draftAll;
       _mode = draftMode;
-      _draft = null;
+      _resetDraft();
       _filtersOpen = false;
       if (scopeChanged) {
         _searchItems = const [];
@@ -2475,7 +2660,12 @@ class _DiscoverPageState extends State<DiscoverPage> {
     };
     if (direction == null) return KeyEventResult.ignored;
     final moved = FocusScope.of(context).focusInDirection(direction);
-    if (!moved && direction == TraversalDirection.up) _focusShellNav();
+    // Fallback pra navegação do Shell só na aba embutida: no
+    // Descobrir empilhado (busca vinda do Detalhe) focava a
+    // navegação escondida atrás da rota.
+    if (!moved && direction == TraversalDirection.up && widget.embedded) {
+      _focusShellNav();
+    }
     return KeyEventResult.handled;
   }
 
@@ -2730,11 +2920,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
         if (i >= list.length) continue;
         added = true;
         final item = list[i];
-        final key =
-            item.simklId?.toString() ??
-            item.tmdbId ??
-            '${item.title.toLowerCase()}|${item.year}';
-        if (seen.add(key)) merged.add(item);
+        if (seen.add(mediaItemDedupeKey(item))) merged.add(item);
       }
       i++;
     }
@@ -2827,13 +3013,11 @@ class _DiscoverPageState extends State<DiscoverPage> {
     List<MediaItem> current,
     List<MediaItem> next,
   ) {
-    String keyOf(MediaItem e) =>
-        '${e.endpointType}|${e.simklId ?? e.tmdbId ?? '${e.title.toLowerCase()}|${e.year}'}';
-    final seen = {for (final e in current) keyOf(e)};
+    final seen = {for (final e in current) mediaItemDedupeKey(e)};
     return [
       ...current,
       for (final e in next)
-        if (seen.add(keyOf(e))) e,
+        if (seen.add(mediaItemDedupeKey(e))) e,
     ];
   }
 
@@ -2846,11 +3030,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
     final seen = <String>{};
     for (final type in const ['movie', 'tv', 'anime']) {
       for (final item in await localBase.browse(filters.copyWith(type: type))) {
-        // Id TMDB só é único dentro do tipo (filme × série
-        // repetem número): chave sempre com o tipo junto.
-        final key =
-            '${item.endpointType}|${item.simklId ?? item.tmdbId ?? '${item.title.toLowerCase()}|${item.year}'}';
-        if (seen.add(key)) merged.add(item);
+        if (seen.add(mediaItemDedupeKey(item))) merged.add(item);
       }
     }
     return merged;
@@ -2886,6 +3066,9 @@ class _DiscoverPageState extends State<DiscoverPage> {
     // fica no campo.
     final tv = appSettings.layout == LayoutMode.tv;
     if (tv) _closeFilters();
+    // Busca nos catálogos das extensões em paralelo (não segura
+    // a busca principal; grupo aparece quando chegar).
+    unawaited(_searchExtensions(q));
     await _search();
     if (!mounted || !tv) return;
     if (_filteredSearchItems.isNotEmpty || _refs.isNotEmpty) {
@@ -2899,6 +3082,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
       _activeQuery = '';
       _searchItems = const [];
       _refs = const [];
+      _extSearch = null;
       _searchHasMore = false;
       _error = null;
       _warning = null;
@@ -2908,6 +3092,83 @@ class _DiscoverPageState extends State<DiscoverPage> {
       if (mounted) _focusNode.requestFocus();
     });
     if (_items.isEmpty) _loadDiscover();
+  }
+
+  static bool _manifestsRefreshedForSearch = false;
+
+  Future<void> _searchExtensions(String q) async {
+    setState(() => _extSearching = true);
+    try {
+      // Extensões instaladas antes do campo `extra` existir no
+      // manifesto salvo não declaram busca: atualiza os manifestos
+      // uma vez por sessão pra busca enxergar os catálogos.
+      final anySearchable = addonStore.enabled.any(
+        (a) => a.manifest.catalogs.any((c) => c.supportsSearch),
+      );
+      if (!anySearchable &&
+          !_manifestsRefreshedForSearch &&
+          addonStore.enabled.isNotEmpty) {
+        _manifestsRefreshedForSearch = true;
+        for (final addon in addonStore.enabled) {
+          try {
+            await addonStore.refresh(addon);
+          } catch (_) {}
+        }
+      }
+      final result = await addonStore.searchCatalogs(q);
+      if (!mounted || q != _activeQuery) return;
+      setState(() => _extSearch = result);
+    } catch (_) {
+      // Extensão fora do ar não derruba a busca principal.
+    } finally {
+      if (mounted && q == _activeQuery) {
+        setState(() => _extSearching = false);
+      }
+    }
+  }
+
+  /// Seção "Nas extensões" abaixo dos resultados principais.
+  Widget _extensionSearchSection(BuildContext context) {
+    final result = _extSearch;
+    if (_extSearching && (result == null || result.isEmpty)) {
+      return const Padding(
+        padding: EdgeInsets.all(16),
+        child: Text('Procurando também nos catálogos das extensões…'),
+      );
+    }
+    if (result == null || result.isEmpty) return const SizedBox.shrink();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Divider(height: 32),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Text(
+            'Nas extensões',
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
+        ),
+        for (final group in result.groups) ...[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+            child: Text(
+              group.title,
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
+          ),
+          SizedBox(
+            height: 210,
+            child: ListView.builder(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              itemCount: group.items.length,
+              itemBuilder: (context, i) =>
+                  SizedBox(width: 130, child: PosterCard(item: group.items[i])),
+            ),
+          ),
+        ],
+      ],
+    );
   }
 
   Future<void> _search({bool more = false}) async {
@@ -3171,12 +3432,20 @@ class _DiscoverPageState extends State<DiscoverPage> {
   /// TV no TMDB não tem aventura/fantasia/terror/romance/
   /// suspense separados (nem dorama/minissérie, que são do
   /// Simkl); anime é território Simkl, mantém tudo.
-  List<(String, String)> get _genreOptions => _genreOptionsFor(_f);
+  /// Gêneros do filtro APLICADO (resumo, envio da busca).
+  List<(String, String)> get _genreOptions =>
+      _genreOptionsFor(_f, searchAll: _searchAll);
 
-  List<(String, String)> _genreOptionsFor(DiscoverFilters f) {
+  /// [searchAll] vem de quem chama: painel passa o rascunho,
+  /// o resto passa o aplicado — rascunho descartado não pode
+  /// mudar o vocabulário de gênero fora do painel.
+  List<(String, String)> _genreOptionsFor(
+    DiscoverFilters f, {
+    required bool searchAll,
+  }) {
     // Em Todos, vocabulário comum (o de filme, que os três
     // serviços entendem com o mapa de cada um).
-    final all = _genres[_draftSearchAll || _searchAll ? 'movie' : f.type]!;
+    final all = _genres[searchAll ? 'movie' : f.type]!;
     if (!_searching || f.type != 'tv') return all;
     const simklOnly = {
       'adventure',
@@ -3341,7 +3610,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
   }) {
     final f = _panelFilters;
     final searchAll = _draftSearchAll;
-    final genreOptions = _genreOptionsFor(f);
+    final genreOptions = _genreOptionsFor(f, searchAll: searchAll);
     Widget wrap(List<Widget> children) => Wrap(
       spacing: 8,
       runSpacing: 8,
@@ -3788,12 +4057,38 @@ class _DiscoverPageState extends State<DiscoverPage> {
     );
   }
 
-  Widget _empty(String text) => Center(
+  /// Estado vazio. Com [onLoadMore] (há próxima página, mas
+  /// esta veio vazia/filtrada por inteiro) mostra o botão:
+  /// sem ele a tela era um beco sem saída, sem como pedir a
+  /// página seguinte.
+  Widget _empty(String text, {VoidCallback? onLoadMore}) => Center(
     child: Padding(
       padding: const EdgeInsets.all(24),
-      child: Text(text, textAlign: TextAlign.center),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(text, textAlign: TextAlign.center),
+          if (onLoadMore != null) ...[
+            const SizedBox(height: 16),
+            FilledButton.tonal(
+              onPressed: _loading ? null : onLoadMore,
+              child: Text(_loading ? 'Carregando…' : 'Carregar mais'),
+            ),
+          ],
+        ],
+      ),
     ),
   );
+
+  void _loadMoreSearch() {
+    _searchMoreFailedPage = null;
+    _search(more: true);
+  }
+
+  void _loadMoreDiscover() {
+    _discoverMoreFailedPage = null;
+    _loadDiscover(more: true);
+  }
 
   Widget _results(BuildContext context, String mode, double pad) {
     if (mode != 'titles') {
@@ -3804,6 +4099,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
                     ? 'Buscando…'
                     : 'Nada encontrado para “$_activeQuery”.')
               : 'Busque no TMDB: $_hint',
+          onLoadMore: _searching && _searchHasMore ? _loadMoreSearch : null,
         );
       }
       return ListView.builder(
@@ -3856,6 +4152,8 @@ class _DiscoverPageState extends State<DiscoverPage> {
               ? 'Nada encontrado para “$_activeQuery”.'
               : 'Nada para “$_activeQuery” com esses filtros. '
                     'Afrouxe um pouco.',
+          // Página inteira filtrada fora, mas há mais: saída.
+          onLoadMore: _searchHasMore ? _loadMoreSearch : null,
         );
       }
       // Contagem mora discreta na linha do topo (_countText).
@@ -3865,8 +4163,11 @@ class _DiscoverPageState extends State<DiscoverPage> {
         onNearEnd: _searchHasMore && !_loading
             ? () => _search(more: true)
             : null,
-        footer: _searchHasMore
-            ? Center(
+        footer: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (_searchHasMore)
+              Center(
                 child: FilledButton.tonal(
                   onPressed: _loading
                       ? null
@@ -3876,8 +4177,10 @@ class _DiscoverPageState extends State<DiscoverPage> {
                         },
                   child: const Text('Carregar mais'),
                 ),
-              )
-            : null,
+              ),
+            _extensionSearchSection(context),
+          ],
+        ),
       );
     }
 
@@ -3888,6 +4191,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
             : _loading || !_started
             ? 'Carregando…'
             : 'Nada com esses filtros. Tente afrouxar um pouco.',
+        onLoadMore: _discoverHasMore ? _loadMoreDiscover : null,
       );
     }
     return PosterGrid(
@@ -4671,8 +4975,7 @@ class _CalendarPageState extends State<CalendarPage> {
           }
           final items =
               snap.data ?? (_month ? _lastMonthItems : _lastWeekItems);
-          if (items == null &&
-              snap.connectionState != ConnectionState.done) {
+          if (items == null && snap.connectionState != ConnectionState.done) {
             return const Center(child: CircularProgressIndicator());
           }
           if (items == null && snap.hasError) {
@@ -5036,6 +5339,48 @@ class _SettingsPageState extends State<SettingsPage> {
         const Text(
           'Tema, cor, fonte, layout e login do Simkl são de cada '
           'perfil. Perfis ficam neste aparelho por enquanto.',
+        ),
+        const SizedBox(height: 16),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            OutlinedButton.icon(
+              onPressed: () async {
+                final clone = await profileStore.clone(profileStore.activeId);
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        clone == null
+                            ? 'Não deu pra clonar o perfil.'
+                            : 'Perfil clonado: ${clone.name} (sem PIN e '
+                                  'sem login do Simkl).',
+                      ),
+                    ),
+                  );
+                }
+              },
+              icon: const Icon(Icons.copy_outlined),
+              label: const Text('Clonar perfil atual'),
+            ),
+            OutlinedButton.icon(
+              onPressed: () => showExportConfigDialog(context),
+              icon: const Icon(Icons.upload_outlined),
+              label: const Text('Exportar configuração'),
+            ),
+            OutlinedButton.icon(
+              onPressed: () => showImportConfigDialog(context),
+              icon: const Icon(Icons.download_outlined),
+              label: const Text('Importar configuração'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        const Text(
+          'Exportar gera um JSON sem segredos: nada de PIN, token '
+          'do Simkl, chave do TMDB ou senha de lista de canais.',
+          style: TextStyle(fontSize: 12),
         ),
       ],
     );
@@ -5478,6 +5823,34 @@ class _SettingsPageState extends State<SettingsPage> {
               _navPlacementButton(context, n),
           ],
         ),
+        const SizedBox(height: 24),
+        const Text(
+          'Abas visíveis',
+          style: TextStyle(fontWeight: FontWeight.w600),
+        ),
+        const SizedBox(height: 4),
+        const Text(
+          'Quais abas aparecem na navegação deste perfil. '
+          'Configurações sempre aparece; pelo menos uma aba '
+          'fica visível.',
+          style: TextStyle(fontSize: 12),
+        ),
+        for (final tab in AppTab.values)
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+            title: Text(tab.label),
+            value: appSettings.isTabVisible(tab),
+            onChanged: (v) {
+              if (!appSettings.setTabVisible(tab, v) && context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text('Pelo menos uma aba precisa ficar visível.'),
+                  ),
+                );
+              }
+            },
+          ),
       ],
     );
   }
@@ -5486,6 +5859,24 @@ class _SettingsPageState extends State<SettingsPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: const Icon(Icons.folder_outlined),
+          title: const Text('Arquivos locais e downloads'),
+          subtitle: Text(
+            isDownloadSupported(
+                  isAndroid: Platform.isAndroid,
+                  isTvLayout: appSettings.layout == LayoutMode.tv,
+                )
+                ? 'Vídeos do aparelho e downloads pra assistir offline'
+                : 'Vídeos do aparelho (download offline é só no celular)',
+          ),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () =>
+              Navigator.of(context)
+                  .push(fadeSlideRoute(builder: (_) => const LocalMediaPage())),
+        ),
+        const SizedBox(height: 12),
         const Text(
           'Busca de fontes: uma por vez respeita a hierarquia '
           'das extensões; simultânea pergunta a todas ao mesmo '
@@ -5955,9 +6346,14 @@ class _SettingsPageState extends State<SettingsPage> {
         TextField(
           controller: urlController,
           keyboardType: TextInputType.url,
-          decoration: const InputDecoration(
+          decoration: InputDecoration(
             labelText: 'URL da lista .m3u/.m3u8',
             isDense: true,
+            suffixIcon: qrIconButton(
+              context,
+              title: 'URL da lista em QR',
+              textOf: () => urlController.text,
+            ),
           ),
         ),
         const SizedBox(height: 8),
@@ -6551,6 +6947,12 @@ class _ArrowCarouselState extends State<ArrowCarousel> {
   final _controller = ScrollController();
   bool _hover = false;
 
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
   void _scroll(double delta) {
     if (!_controller.hasClients) return;
     _controller.animateTo(
@@ -6561,11 +6963,6 @@ class _ArrowCarouselState extends State<ArrowCarousel> {
       duration: const Duration(milliseconds: 350),
       curve: Curves.easeOut,
     );
-  }
-
-  @override
-  void dispose() {
-    super.dispose();
   }
 
   @override
@@ -6753,11 +7150,14 @@ class _DetailPageState extends State<DetailPage> {
         endpointType: _item.endpointType,
         year: _item.year,
       );
-      if (mounted && resolved != null) {
+      if (!mounted) return;
+      if (resolved != null) {
         setState(() => _item = _item.mergedWith(resolved));
       }
     }
+    if (!mounted) return;
     if (_item.simklId != null) await _loadDetail();
+    if (!mounted) return;
     // Sinopse localizada + elenco via TMDB (chave do usuário; sem
     // chave ou sem id tmdb, fica a sinopse em inglês do Simkl).
     final tmdbKey = tmdbKeyNotifier.value.trim();
@@ -6775,6 +7175,7 @@ class _DetailPageState extends State<DetailPage> {
         if (mounted && extras != null) setState(() => _extras = extras);
       } catch (_) {}
     }
+    if (!mounted) return;
     if (_isSeries && _item.simklId != null) {
       setState(() => _loadingEps = true);
       try {
@@ -6803,7 +7204,9 @@ class _DetailPageState extends State<DetailPage> {
   /// similares...). Falha marca [_detailFailed] pra seção
   /// avisar e oferecer tentar de novo, em vez de sumir.
   Future<void> _loadDetail() async {
-    if (_item.simklId == null) return;
+    // Chamado depois de await do _load: se a tela já saiu,
+    // setState aqui lançava "setState() called after dispose()".
+    if (!mounted || _item.simklId == null) return;
     setState(() {
       _loading = true;
       _detailFailed = false;
@@ -7117,11 +7520,26 @@ class _DetailPageState extends State<DetailPage> {
     final loadingRoute = fadeSlideRoute<void>(
       builder: (_) => PlayLoadingPage(item: _item, episode: null),
     );
-    unawaited(navigator.push(loadingRoute));
+    // Mesmo padrão do _play: Voltar/Cancelar na tela de
+    // carregamento desiste — a resolução termina atrás, mas
+    // o resultado é descartado (antes o player abria mesmo
+    // depois de cancelar).
+    var userCancelled = false;
+    var settledByUs = false;
+    unawaited(
+      navigator.push(loadingRoute).then((_) {
+        if (!settledByUs) userCancelled = true;
+      }),
+    );
+    void closeLoading() {
+      settledByUs = true;
+      if (loadingRoute.isActive) navigator.removeRoute(loadingRoute);
+    }
+
     try {
       final source = await resolveTrailerSource(trailer);
-      if (loadingRoute.isActive) navigator.removeRoute(loadingRoute);
-      if (!mounted) return;
+      closeLoading();
+      if (!mounted || userCancelled) return;
       if (source == null) {
         _snack(
           'Não consegui pegar o stream deste trailer agora — '
@@ -7140,6 +7558,7 @@ class _DetailPageState extends State<DetailPage> {
         ),
       );
     } finally {
+      closeLoading();
       PlayerGate.leave();
     }
   }
@@ -7206,6 +7625,47 @@ class _DetailPageState extends State<DetailPage> {
 
     EpisodeItem? nextFromPlayer;
     try {
+      // Reusar o último link do MESMO episódio (fresco): retomar
+      // sem buscar de novo. Se o link morreu, a tela de erro do
+      // player oferece Fontes pra trocar.
+      // Cache local não pode segurar a busca: se demorar, segue
+      // sem reuso (a busca normal resolve).
+      await lastSourceCache.load().timeout(
+        const Duration(milliseconds: 300),
+        onTimeout: () {},
+      );
+      final lastChoice = lastSourceCache.lookupFor(_item, episode: target);
+      final exactEpisode =
+          target == null ||
+          lastSourceCache.lookup(
+                lastSourceTitleKey(_item),
+                episodeKey: target.key,
+              ) ==
+              lastChoice;
+      if (lastChoice != null &&
+          exactEpisode &&
+          lastChoice.playable &&
+          lastChoice.url != null &&
+          lastChoice.isFresh(const Duration(hours: 2))) {
+        closeLoading();
+        if (!mounted) return;
+        nextFromPlayer = await openPlayer(
+          context,
+          _item,
+          lastChoice.toSource(),
+          target,
+          episodes: _episodes,
+          watchedEpisodes: _watched,
+        );
+        if (nextFromPlayer != null && mounted) {
+          final next = nextFromPlayer;
+          // Depois do finally soltar a trava de abertura.
+          scheduleMicrotask(() {
+            if (mounted) unawaited(_play(next));
+          });
+        }
+        return;
+      }
       final result = await addonStore.fetchSources(
         _item,
         target,
@@ -7237,7 +7697,7 @@ class _DetailPageState extends State<DetailPage> {
             );
             _snack(
               'Seu filtro de qualidade escondeu todas as fontes — '
-              'usando a melhor disponível (${ordered.visible.first.quality.label}).',
+              'usando a melhor disponível (${pickNextEpisodeSource(ordered.visible, last: lastChoice) ?? ordered.visible.first.quality.label}).',
             );
           }
           if (appSettings.playerEngine != PlayerEngine.internal) {
@@ -7247,7 +7707,8 @@ class _DetailPageState extends State<DetailPage> {
             nextFromPlayer = await openPlayer(
               context,
               _item,
-              ordered.visible.first,
+              pickNextEpisodeSource(ordered.visible, last: lastChoice) ??
+                  ordered.visible.first,
               target,
               episodes: _episodes,
               watchedEpisodes: _watched,
@@ -7260,7 +7721,8 @@ class _DetailPageState extends State<DetailPage> {
             nextFromPlayer = await openPlayer(
               context,
               _item,
-              ordered.visible.first,
+              pickNextEpisodeSource(ordered.visible, last: lastChoice) ??
+                  ordered.visible.first,
               target,
               replaceCurrent: true,
               episodes: _episodes,
@@ -7411,6 +7873,9 @@ class _DetailPageState extends State<DetailPage> {
       child: Column(
         children: [
           TvTopNavBar(
+            visibleIndices: [
+              for (final t in appSettings.visibleTabsOrdered) t.shellIndex,
+            ],
             selectedIndex: shellTabNotifier.value,
             onSelect: (i) {
               if (i == shellTabNotifier.value) {
@@ -7838,6 +8303,8 @@ class _DetailPageState extends State<DetailPage> {
     }
   }
 
+  bool _listButtonFocused = false;
+
   /// Botão dividido: esquerda mostra o estado atual, direita
   /// (seta pra baixo) abre as opções de escolha única, com
   /// 'Não adicionado' pra remover da lista/histórico.
@@ -7864,74 +8331,107 @@ class _DetailPageState extends State<DetailPage> {
             ],
           ),
         );
-    return PopupMenuButton<String>(
-      tooltip: 'Escolher estado da lista',
-      enabled: !_busyList,
-      onSelected: (v) {
-        if (v == 'none') {
-          if (_listStatus != null) _removeFromLibrary();
-        } else {
-          _setStatus(v, _listLabel(v));
+    // Foco visível na TV: os dois FilledButton internos são
+    // desabilitados (só desenho) e cobrem o realce de foco do
+    // PopupMenuButton — sem a borda, o controle pousava aqui
+    // sem nada acender. O Focus ancestral só observa.
+    return Focus(
+      canRequestFocus: false,
+      onFocusChange: (f) {
+        if (mounted && f != _listButtonFocused) {
+          setState(() => _listButtonFocused = f);
         }
       },
-      itemBuilder: (context) => [
-        item('none', 'Não adicionado'),
-        const PopupMenuDivider(),
-        for (final st in _listOptions) item(st.$1, st.$2),
-      ],
-      child: Semantics(
-        button: true,
-        label: 'Minha lista: $label. Abrir opções da lista',
-        child: FittedBox(
-          fit: BoxFit.scaleDown,
-          alignment: Alignment.centerLeft,
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              // Esquerda: estado atual.
-              FilledButton.tonalIcon(
-                onPressed: null,
-                style: FilledButton.styleFrom(
-                  minimumSize: const Size(0, 48),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.horizontal(
-                      left: Radius.circular(radius),
-                    ),
-                  ),
-                  disabledBackgroundColor: theme.colorScheme.secondaryContainer,
-                  disabledForegroundColor:
-                      theme.colorScheme.onSecondaryContainer,
-                ),
-                icon: _busyList
-                    ? const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.bookmark_outline, size: 18),
-                label: Text(label),
-              ),
-              const SizedBox(width: 2),
-              // Direita: seta pra baixo abre as opções.
-              FilledButton.tonal(
-                onPressed: null,
-                style: FilledButton.styleFrom(
-                  minimumSize: const Size(0, 48),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.horizontal(
-                      right: Radius.circular(radius),
-                    ),
-                  ),
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  disabledBackgroundColor: theme.colorScheme.secondaryContainer,
-                  disabledForegroundColor:
-                      theme.colorScheme.onSecondaryContainer,
-                ),
-                child: const Icon(Icons.arrow_drop_down),
-              ),
+      child: Stack(
+        children: [
+          PopupMenuButton<String>(
+            tooltip: 'Escolher estado da lista',
+            enabled: !_busyList,
+            onSelected: (v) {
+              if (v == 'none') {
+                if (_listStatus != null) _removeFromLibrary();
+              } else {
+                _setStatus(v, _listLabel(v));
+              }
+            },
+            itemBuilder: (context) => [
+              item('none', 'Não adicionado'),
+              const PopupMenuDivider(),
+              for (final st in _listOptions) item(st.$1, st.$2),
             ],
+            child: Semantics(
+              button: true,
+              label: 'Minha lista: $label. Abrir opções da lista',
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    // Esquerda: estado atual.
+                    FilledButton.tonalIcon(
+                      onPressed: null,
+                      style: FilledButton.styleFrom(
+                        minimumSize: const Size(0, 48),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.horizontal(
+                            left: Radius.circular(radius),
+                          ),
+                        ),
+                        disabledBackgroundColor:
+                            theme.colorScheme.secondaryContainer,
+                        disabledForegroundColor:
+                            theme.colorScheme.onSecondaryContainer,
+                      ),
+                      icon: _busyList
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.bookmark_outline, size: 18),
+                      label: Text(label),
+                    ),
+                    const SizedBox(width: 2),
+                    // Direita: seta pra baixo abre as opções.
+                    FilledButton.tonal(
+                      onPressed: null,
+                      style: FilledButton.styleFrom(
+                        minimumSize: const Size(0, 48),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.horizontal(
+                            right: Radius.circular(radius),
+                          ),
+                        ),
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        disabledBackgroundColor:
+                            theme.colorScheme.secondaryContainer,
+                        disabledForegroundColor:
+                            theme.colorScheme.onSecondaryContainer,
+                      ),
+                      child: const Icon(Icons.arrow_drop_down),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           ),
-        ),
+          if (_listButtonFocused)
+            Positioned.fill(
+              child: IgnorePointer(
+                child: DecoratedBox(
+                  key: const ValueKey('detail-list-split-focus-border'),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(radius),
+                    border: Border.all(
+                      color: theme.colorScheme.primary,
+                      width: 2,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }
@@ -10112,10 +10612,15 @@ class _ExtensionsManagerState extends State<ExtensionsManager> {
                   controller: _controller,
                   keyboardType: TextInputType.url,
                   onSubmitted: (_) => _install(),
-                  decoration: const InputDecoration(
+                  decoration: InputDecoration(
                     labelText: 'Endereço da extensão',
                     hintText: 'https://…/manifest.json',
                     isDense: true,
+                    suffixIcon: qrIconButton(
+                      context,
+                      title: 'Endereço da extensão em QR',
+                      textOf: () => _controller.text,
+                    ),
                   ),
                 ),
               ),
@@ -10590,10 +11095,15 @@ class _AddonStorePageState extends State<AddonStorePage> {
                     controller: _addController,
                     keyboardType: TextInputType.url,
                     onSubmitted: (_) => _addStoreOrRepo(),
-                    decoration: const InputDecoration(
+                    decoration: InputDecoration(
                       labelText: 'Endereço da loja ou do repositório',
                       hintText: 'https://…/manifest.json',
                       isDense: true,
+                      suffixIcon: qrIconButton(
+                        context,
+                        title: 'Endereço da loja em QR',
+                        textOf: () => _addController.text,
+                      ),
                     ),
                   ),
                 ),
@@ -11450,6 +11960,24 @@ class _SourcesPanelState extends State<SourcesPanel> {
           mainAxisSize: MainAxisSize.min,
           children: [
             if (isCurrent) Icon(Icons.check, color: scheme.primary, size: 20),
+            // Download offline: só celular (Android fora da TV) e
+            // só fonte HTTP direta — P2P não baixa aqui.
+            if (!s.isP2p &&
+                s.url != null &&
+                isDownloadSupported(
+                  isAndroid: Platform.isAndroid,
+                  isTvLayout: appSettings.layout == LayoutMode.tv,
+                ))
+              IconButton(
+                icon: const Icon(Icons.download_outlined, size: 18),
+                tooltip: 'Baixar pra assistir offline',
+                onPressed: () => downloadSourceOffline(
+                  context,
+                  item: widget.item,
+                  source: s,
+                  episode: widget.episode,
+                ),
+              ),
             IconButton(
               icon: const Icon(Icons.info_outline, size: 18),
               tooltip: 'Ver todos os dados da fonte',
@@ -11731,6 +12259,11 @@ Future<EpisodeItem?> _openPlayerInner(
     return null;
   }
   if (!context.mounted) return null;
+  // Última fonte guardada: próximo episódio prefere a mesma
+  // (bingeGroup) e o mesmo episódio pode reusar o link.
+  unawaited(lastSourceCache.rememberFor(item, source, episode: episode));
+  final seriesKey = lastSourceTitleKey(item);
+  final remembered = appSettings.seriesTrackPreference(seriesKey);
   final route = fadeSlideRoute<EpisodeItem>(
     builder: (_) => PlayerPage(
       item: item,
@@ -11738,6 +12271,41 @@ Future<EpisodeItem?> _openPlayerInner(
       episode: episode,
       episodes: episodes,
       watchedEpisodes: watchedEpisodes,
+      // Abertura/recap/encerramento por base (AniSkip/IntroDB):
+      // busca atrás, player abre sem esperar a rede.
+      skipSegmentsFuture: item.isLive
+          ? null
+          : skipSegmentsClient.fetch(
+              malId: int.tryParse(item.malId ?? ''),
+              episode: episode?.number,
+              imdbId: item.imdbId,
+              season: episode?.tvdbSeason ?? episode?.season,
+            ),
+      trackPreference: remembered == null
+          ? null
+          : PlayerTrackPreference(
+              audioLanguage: remembered.audioLanguage,
+              audioTitle: remembered.audioTitle,
+              subtitleLanguage: remembered.subtitleLanguage,
+              subtitleTitle: remembered.subtitleTitle,
+              subtitlesOff: remembered.subtitleOff,
+            ),
+      onTracksChosen: (pref) {
+        appSettings.rememberSeriesAudio(
+          seriesKey,
+          language: pref.audioLanguage,
+          title: pref.audioTitle,
+        );
+        appSettings.rememberSeriesSubtitle(
+          seriesKey,
+          language: pref.subtitleLanguage,
+          title: pref.subtitleTitle,
+          off: pref.subtitlesOff,
+        );
+      },
+      subtitlesSearch: item.isLive
+          ? null
+          : () => addonStore.fetchSubtitles(item, episode),
       sourcesPanelBuilder: (ctx, current, onChosen, onClose) => SourcesPanel(
         item: item,
         episode: episode,
@@ -11852,6 +12420,23 @@ Future<void> showSourceData(BuildContext context, StreamSource s) {
 class ProfilesPage extends StatelessWidget {
   const ProfilesPage({super.key});
 
+  /// Editar (e, dentro da edição, excluir) perfil com PIN
+  /// pede o PIN antes: sem isso o lápis/segurar contornava
+  /// o PIN — dava pra trocar/remover o PIN e excluir o
+  /// perfil de outra pessoa sem saber o código.
+  Future<void> _edit(BuildContext context, Profile profile) async {
+    if (profile.hasPin) {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (_) => _PinDialog(profile: profile),
+      );
+      if (ok != true || !context.mounted) return;
+    }
+    await Navigator.of(
+      context,
+    ).push(fadeSlideRoute(builder: (_) => ProfileEditPage(profile: profile)));
+  }
+
   Future<void> _select(BuildContext context, Profile profile) async {
     if (profile.id == profileStore.activeId) {
       Navigator.of(context).pop();
@@ -11903,11 +12488,7 @@ class ProfilesPage extends StatelessWidget {
               selected: profile.id == profileStore.activeId,
               hasPin: profile.hasPin,
               onTap: () => _select(context, profile),
-              onEdit: () => Navigator.of(context).push(
-                fadeSlideRoute(
-                  builder: (_) => ProfileEditPage(profile: profile),
-                ),
-              ),
+              onEdit: () => _edit(context, profile),
             );
           },
         ),
@@ -12055,16 +12636,29 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
   late bool _hideAdult = widget.profile?.hideAdult ?? true;
   late bool _usePin = widget.profile?.hasPin ?? false;
   final _pin = TextEditingController();
+  String? _pinError;
 
   Future<void> _save() async {
     final existing = widget.profile;
+    // PIN novo precisa ser 4–8 dígitos: antes, PIN curto/
+    // vazio salvava em silêncio (perfil novo nascia sem PIN
+    // mesmo com a chave ligada). Vazio só vale editando
+    // perfil que já tem PIN (= manter o atual).
+    final pinText = _pin.text.trim();
+    final keepsCurrentPin =
+        existing != null && existing.hasPin && pinText.isEmpty;
+    if (_usePin && !keepsCurrentPin && !isValidProfilePin(pinText)) {
+      setState(() => _pinError = 'PIN precisa ter de 4 a 8 números.');
+      return;
+    }
+    if (_pinError != null) setState(() => _pinError = null);
     if (existing == null) {
       await profileStore.create(
         name: _name.text,
         emoji: _emoji,
         kid: _kid,
         ageCeiling: _ageCeiling,
-        pin: _usePin ? _pin.text.trim() : null,
+        pin: _usePin ? pinText : null,
         hideAdult: _hideAdult,
       );
     } else {
@@ -12075,8 +12669,8 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
           kid: _kid,
           ageCeiling: _kid ? _ageCeiling : null,
           clearAgeCeiling: !_kid,
-          pinHash: _usePin && _pin.text.trim().isNotEmpty
-              ? Profile.hashPin(existing.id, _pin.text.trim())
+          pinHash: _usePin && pinText.isNotEmpty
+              ? Profile.hashPin(existing.id, pinText)
               : null,
           clearPin: !_usePin,
           hideAdult: _hideAdult,
@@ -12187,11 +12781,16 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
               controller: _pin,
               obscureText: true,
               keyboardType: TextInputType.number,
+              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
               maxLength: 8,
+              onChanged: (_) {
+                if (_pinError != null) setState(() => _pinError = null);
+              },
               decoration: InputDecoration(
                 labelText: editing && widget.profile!.hasPin
                     ? 'Novo PIN (vazio mantém o atual)'
                     : 'PIN (4 a 8 números)',
+                errorText: _pinError,
                 isDense: true,
               ),
             ),
@@ -12590,6 +13189,541 @@ class _LanguagePickerDialogState extends State<_LanguagePickerDialog> {
           child: const Text('Cancelar'),
         ),
       ],
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Recomendações da auditoria (leva aberta): QR, exportar/importar
+// configuração, arquivos locais/downloads e alertas de episódio.
+// ---------------------------------------------------------------------------
+
+/// Mostra um texto/URL como QR (digitar URL longa com controle da
+/// TV é sofrimento; o celular lê e abre/copia). Texto grande demais
+/// pro QR cai pra texto selecionável (o próprio QrTextView faz).
+Future<void> showQrTextDialog(
+  BuildContext context, {
+  required String title,
+  required String text,
+}) {
+  return showDialog<void>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: Text(title),
+      content: SizedBox(
+        width: 280,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            QrTextView(text: text, size: 240),
+            const SizedBox(height: 12),
+            SelectableText(
+              text,
+              style: const TextStyle(fontSize: 12),
+              maxLines: 3,
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () async {
+            await Clipboard.setData(ClipboardData(text: text));
+            if (context.mounted) {
+              ScaffoldMessenger.of(context)
+                  .showSnackBar(const SnackBar(content: Text('Copiado.')));
+            }
+          },
+          child: const Text('Copiar'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Fechar'),
+        ),
+      ],
+    ),
+  );
+}
+
+/// Botão de QR ao lado de campo de URL (extensão, lista, EPG).
+Widget qrIconButton(
+  BuildContext context, {
+  required String title,
+  required String Function() textOf,
+}) {
+  return IconButton(
+    tooltip: 'Mostrar como QR',
+    icon: const Icon(Icons.qr_code_2_outlined),
+    onPressed: () {
+      final text = textOf().trim();
+      if (text.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Preencha a URL primeiro.')),
+        );
+        return;
+      }
+      showQrTextDialog(context, title: title, text: text);
+    },
+  );
+}
+
+/// Exportar configuração: JSON sem segredos (ver config_transfer),
+/// copiar, salvar em arquivo ou mostrar QR quando couber.
+Future<void> showExportConfigDialog(BuildContext context) async {
+  String json;
+  try {
+    json = await exportConfigTransferJson(
+      profileStore: profileStore,
+      settings: appSettings,
+    );
+  } catch (e) {
+    if (context.mounted) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('Não deu pra exportar: $e')));
+    }
+    return;
+  }
+  if (!context.mounted) return;
+  await showDialog<void>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('Exportar configuração'),
+      content: SizedBox(
+        width: 520,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Perfis, ajustes, extensões e listas — sem PIN, sem '
+                'token do Simkl, sem chave do TMDB e sem senha de '
+                'lista. No outro aparelho, Importar lê este JSON.',
+              ),
+              const SizedBox(height: 12),
+              SelectableText(
+                json,
+                style: const TextStyle(fontSize: 11, fontFamily: 'monospace'),
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton.icon(
+          onPressed: () => showQrTextDialog(
+            context,
+            title: 'Configuração em QR',
+            text: json,
+          ),
+          icon: const Icon(Icons.qr_code_2_outlined),
+          label: const Text('QR'),
+        ),
+        TextButton.icon(
+          onPressed: () async {
+            await Clipboard.setData(ClipboardData(text: json));
+            if (context.mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('Configuração copiada.')),
+              );
+            }
+          },
+          icon: const Icon(Icons.copy_outlined),
+          label: const Text('Copiar'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Fechar'),
+        ),
+      ],
+    ),
+  );
+}
+
+/// Importar configuração colando o JSON exportado. Depois recarrega
+/// extensões/canais e avisa o que precisa reautenticar/reconfigurar.
+Future<void> showImportConfigDialog(BuildContext context) async {
+  final controller = TextEditingController();
+  final ok = await showDialog<bool>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('Importar configuração'),
+      content: SizedBox(
+        width: 520,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Cole o JSON exportado de outro aparelho. Nada que já '
+              'existe aqui é apagado: perfil de mesmo nome atualiza '
+              'os ajustes (PIN e login ficam), extensão/lista que '
+              'já existe não é sobrescrita.',
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: controller,
+              minLines: 5,
+              maxLines: 10,
+              decoration: const InputDecoration(
+                border: OutlineInputBorder(),
+                hintText: '{"format":"poteplay-config",…}',
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context, false),
+          child: const Text('Cancelar'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, true),
+          child: const Text('Importar'),
+        ),
+      ],
+    ),
+  );
+  if (ok != true || !context.mounted) return;
+  try {
+    final report = await applyConfigTransferJson(
+      controller.text,
+      profileStore: profileStore,
+      settings: appSettings,
+    );
+    if (report.needsStoreReload) {
+      await addonStore.load();
+      await channelStore.load();
+    }
+    if (!context.mounted) return;
+    final extra = [
+      if (report.needsReauth.isNotEmpty)
+        'Precisa entrar de novo (usuário/senha não viajam): '
+            '${report.needsReauth.join(', ')}.',
+      if (report.needsReconfigure.isNotEmpty)
+        'Confira a URL (tinha segredo e foi cortada): '
+            '${report.needsReconfigure.join(', ')}.',
+    ].join('\n');
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Importação concluída'),
+        content: Text(
+          extra.isEmpty
+              ? report.summaryPtBr
+              : '${report.summaryPtBr}\n\n$extra',
+        ),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Entendi'),
+          ),
+        ],
+      ),
+    );
+  } on FormatException catch (e) {
+    if (context.mounted) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(e.message)));
+    }
+  } catch (e) {
+    if (context.mounted) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('Não deu pra importar: $e')));
+    }
+  }
+}
+
+/// Pasta dos downloads offline: filesDir no Android (fora do cache,
+/// que o sistema pode limpar), dados do app no desktop.
+Future<Directory?> downloadsDirectory() async {
+  if (Platform.isAndroid) {
+    try {
+      final path = await const MethodChannel('poteplay/storage')
+          .invokeMethod<String>('filesDir');
+      if (path != null && path.isNotEmpty) {
+        return Directory('$path/downloads');
+      }
+    } catch (_) {}
+    return null;
+  }
+  final home = Platform.environment['HOME'];
+  if (home != null && home.isNotEmpty) {
+    return Directory('$home/.local/share/br.tavernadopote.poteplay/downloads');
+  }
+  return null;
+}
+
+/// Baixa uma fonte HTTP pra assistir offline (só celular: quem
+/// chama confere [isDownloadSupported]). Progresso + cancelar na
+/// folha; cancelar guarda o parcial pra retomar depois.
+Future<void> downloadSourceOffline(
+  BuildContext context, {
+  required MediaItem item,
+  required StreamSource source,
+  EpisodeItem? episode,
+}) async {
+  final url = source.url;
+  if (url == null || url.isEmpty) return;
+  final dir = await downloadsDirectory();
+  if (dir == null) {
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Não achei a pasta de downloads neste aparelho.'),
+        ),
+      );
+    }
+    return;
+  }
+  if (!context.mounted) return;
+  final title = episode == null ? item.title : '${item.title} ${episode.key}';
+  final token = DownloadCancelToken();
+  final progress = ValueNotifier<double?>(null);
+  var finished = false;
+  final sheet = showModalBottomSheet<void>(
+    context: context,
+    isDismissible: false,
+    enableDrag: false,
+    builder: (context) => SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Baixando $title',
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+            const SizedBox(height: 12),
+            ValueListenableBuilder<double?>(
+              valueListenable: progress,
+              builder: (context, value, _) => Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  LinearProgressIndicator(value: value),
+                  const SizedBox(height: 8),
+                  Text(
+                    value == null ? 'Preparando…' : '${(value * 100).round()}%',
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton(
+                onPressed: () {
+                  token.cancel();
+                  Navigator.pop(context);
+                },
+                child: const Text('Cancelar (guarda pra retomar)'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+  try {
+    final downloader = OfflineDownloader(baseDir: dir);
+    await downloader.download(
+      url: Uri.parse(url),
+      title: title,
+      fileName: safeDownloadFileName(title),
+      headers: source.httpHeaders,
+      cancelToken: token,
+      onProgress: (p) => progress.value = p.fraction,
+    );
+    finished = true;
+  } catch (e) {
+    if (context.mounted && !token.isCancelled) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('Download falhou: $e')));
+    }
+  }
+  if (context.mounted && !token.isCancelled) {
+    Navigator.of(context, rootNavigator: true).maybePop();
+  }
+  await sheet;
+  if (finished && context.mounted) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text(
+          'Download pronto: Configurações → Player e fontes → '
+          'Arquivos locais e downloads.',
+        ),
+      ),
+    );
+  }
+}
+
+/// Arquivos locais (pasta do aparelho) + downloads offline.
+/// Tocar reproduz no player interno como arquivo local.
+class LocalMediaPage extends StatefulWidget {
+  const LocalMediaPage({super.key});
+
+  @override
+  State<LocalMediaPage> createState() => _LocalMediaPageState();
+}
+
+class _LocalMediaPageState extends State<LocalMediaPage> {
+  final _folderController = TextEditingController();
+  List<LocalMediaFile> _local = const [];
+  List<DownloadedMedia> _downloads = const [];
+  bool _loading = false;
+  String? _message;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadDownloads();
+  }
+
+  @override
+  void dispose() {
+    _folderController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadDownloads() async {
+    final dir = await downloadsDirectory();
+    if (dir == null) return;
+    final list = await OfflineDownloader(baseDir: dir).listDownloads();
+    if (mounted) setState(() => _downloads = list);
+  }
+
+  Future<void> _scanFolder() async {
+    final path = _folderController.text.trim();
+    if (path.isEmpty) return;
+    setState(() {
+      _loading = true;
+      _message = null;
+    });
+    final files = await listLocalVideos(Directory(path));
+    if (!mounted) return;
+    setState(() {
+      _loading = false;
+      _local = files;
+      _message = files.isEmpty
+          ? 'Nenhum vídeo achado nessa pasta (confere o caminho e '
+                'a permissão de leitura).'
+          : null;
+    });
+  }
+
+  Future<void> _playFile(String path, String title) async {
+    final item = MediaItem(title: title, endpointType: 'movies');
+    final source = StreamSource(
+      addonId: 'local',
+      addonName: 'Arquivo local',
+      name: 'Local',
+      title: title,
+      url: Uri.file(path).toString(),
+    );
+    await openPlayer(context, item, source, null);
+  }
+
+  String _sizeLabel(int bytes) {
+    if (bytes >= 1 << 30) {
+      return '${(bytes / (1 << 30)).toStringAsFixed(1)} GB';
+    }
+    if (bytes >= 1 << 20) {
+      return '${(bytes / (1 << 20)).round()} MB';
+    }
+    return '${(bytes / 1024).round()} KB';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final canDownload = isDownloadSupported(
+      isAndroid: Platform.isAndroid,
+      isTvLayout: appSettings.layout == LayoutMode.tv,
+    );
+    return Scaffold(
+      appBar: AppBar(title: const Text('Arquivos locais e downloads')),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Text(
+            'Downloads offline',
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
+          const SizedBox(height: 4),
+          Text(
+            canDownload
+                ? 'Baixe pela folha de Fontes de um título (botão de '
+                      'download) e assista sem internet.'
+                : 'Download offline é só no celular (na TV o espaço '
+                      'é curto). Aqui ficam os vídeos do aparelho.',
+            style: const TextStyle(fontSize: 12),
+          ),
+          const SizedBox(height: 8),
+          if (_downloads.isEmpty)
+            const ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(Icons.download_outlined),
+              title: Text('Nenhum download ainda'),
+            )
+          else
+            for (final d in _downloads)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.movie_outlined),
+                title: Text(d.title),
+                subtitle: Text(_sizeLabel(d.sizeBytes)),
+                trailing: IconButton(
+                  tooltip: 'Apagar download',
+                  icon: const Icon(Icons.delete_outline),
+                  onPressed: () async {
+                    final dir = await downloadsDirectory();
+                    if (dir == null) return;
+                    await OfflineDownloader(baseDir: dir).deleteDownload(d);
+                    await _loadDownloads();
+                  },
+                ),
+                onTap: () => _playFile(d.path, d.title),
+              ),
+          const Divider(height: 32),
+          Text(
+            'Vídeos de uma pasta do aparelho',
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _folderController,
+                  decoration: const InputDecoration(
+                    border: OutlineInputBorder(),
+                    labelText: 'Pasta',
+                    hintText: '/storage/emulated/0/Movies',
+                  ),
+                  onSubmitted: (_) => _scanFolder(),
+                ),
+              ),
+              const SizedBox(width: 8),
+              FilledButton(
+                onPressed: _loading ? null : _scanFolder,
+                child: Text(_loading ? 'Procurando…' : 'Procurar'),
+              ),
+            ],
+          ),
+          if (_message != null) ...[const SizedBox(height: 8), Text(_message!)],
+          const SizedBox(height: 8),
+          for (final f in _local)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.play_circle_outline),
+              title: Text(f.title),
+              subtitle: Text('${f.name} · ${_sizeLabel(f.sizeBytes)}'),
+              onTap: () => _playFile(f.path, f.title),
+            ),
+        ],
+      ),
     );
   }
 }

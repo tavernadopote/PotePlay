@@ -137,6 +137,9 @@ class DiskCache {
                     DateTime.fromMillisecondsSinceEpoch(0),
                 DateTime.tryParse('${v['accessedAt']}') ??
                     DateTime.fromMillisecondsSinceEpoch(0),
+                // Prioridade relida do índice: sem isso, texto da
+                // base local perdia a proteção a cada abertura.
+                (v['priority'] as num?)?.toInt() ?? 0,
               );
             }
           }
@@ -190,6 +193,19 @@ class DiskCache {
   int _total(Map<String, _Entry> index) =>
       index.values.fold(0, (sum, e) => sum + e.size);
 
+  /// Dados pessoais que eviction/trim/clear NÃO apagam: cópia da
+  /// biblioteca e estado assistido. "Limpar cache" é pra
+  /// capa/busca/CDN — apagar a biblioteca local custaria cota do
+  /// Simkl pra reconstruir. Só saem por sobrescrita da chave.
+  static bool _isProtected(String key) =>
+      key.startsWith('personal|') || key.startsWith('watch|');
+
+  /// Base local de texto: trim/clear também preservam, mas a
+  /// eviction de um put pode expulsar pedaço velho dela (é o
+  /// desenho em pedaços com prioridade: limite apertado perde
+  /// só os pedaços antigos, nunca a base inteira de uma vez).
+  static bool _isLocalBase(String key) => key.startsWith('local-base');
+
   /// Remove os menos usados recentemente até caber no limite
   /// (deixando [keepKey] e espaço para [incoming] bytes).
   Future<void> _evict(
@@ -198,6 +214,7 @@ class DiskCache {
     int limit, {
     String? keepKey,
     int incoming = 0,
+    bool protectLocalBase = false,
   }) async {
     final byOldest = index.entries.toList()
       ..sort((a, b) {
@@ -210,6 +227,8 @@ class DiskCache {
     for (final e in byOldest) {
       if (total + incoming <= limit) break;
       if (e.key == keepKey) continue;
+      if (_isProtected(e.key)) continue;
+      if (protectLocalBase && _isLocalBase(e.key)) continue;
       total -= e.value.size;
       index.remove(e.key);
       try {
@@ -273,14 +292,11 @@ class DiskCache {
       if (bytes.length > limit) return; // entrada maior que o teto
       final index = await _ensureIndex(dir);
       if (index == null) return;
-      final old = index.remove(key);
-      await _evict(
-        dir,
-        index,
-        limit,
-        keepKey: key,
-        incoming: bytes.length - (old?.size ?? 0),
-      );
+      index.remove(key);
+      // A entrada antiga já saiu do índice/total: o que entra é
+      // o tamanho cheio do valor novo (descontar o velho de novo
+      // deixava o cache passar do limite a cada sobrescrita).
+      await _evict(dir, index, limit, keepKey: key, incoming: bytes.length);
       final tmp = File('${dir.path}/${_fileName(key)}.tmp');
       await tmp.writeAsBytes(bytes, flush: true);
       await tmp.rename('${dir.path}/${_fileName(key)}');
@@ -297,22 +313,35 @@ class DiskCache {
       if (dir == null) return;
       final index = await _ensureIndex(dir);
       if (index == null) return;
-      await _evict(dir, index, await _limit(dir));
+      await _evict(dir, index, await _limit(dir), protectLocalBase: true);
       await _saveIndex(dir);
     } catch (_) {}
   });
 
+  /// Limpa o cache descartável (capa/busca/CDN), preservando
+  /// biblioteca/estado/base local. Varre o diretório: arquivo
+  /// órfão (sem entrada no índice — índice perdido, .tmp de
+  /// gravação interrompida) também sai, senão ocupava disco
+  /// pra sempre sem ninguém contar.
   Future<void> clear() => _serial(() async {
     try {
       final dir = await _ensureDir();
       if (dir == null) return;
-      final index = await _ensureIndex(dir);
-      for (final key in (index ?? const <String, _Entry>{}).keys) {
+      final index = await _ensureIndex(dir) ?? {};
+      final keepFiles = <String>{
+        for (final key in index.keys)
+          if (_isProtected(key) || _isLocalBase(key)) _fileName(key),
+      };
+      index.removeWhere((key, _) => !_isProtected(key) && !_isLocalBase(key));
+      _index = index;
+      await for (final entity in dir.list()) {
+        if (entity is! File) continue;
+        final name = entity.uri.pathSegments.last;
+        if (name == 'index.json' || keepFiles.contains(name)) continue;
         try {
-          await File('${dir.path}/${_fileName(key)}').delete();
+          await entity.delete();
         } catch (_) {}
       }
-      _index = {};
       await _saveIndex(dir);
     } catch (_) {}
   });

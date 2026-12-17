@@ -26,6 +26,14 @@ class LocalBase {
   static const _maxEntries = 12000;
 
   final _entries = <String, (DateTime, MediaItem)>{};
+
+  /// Índices p/ remember não varrer a base inteira por item
+  /// (12 mil títulos × página de 60 = O(n²) com norm() em tudo):
+  /// id Simkl, id TMDB e nome normalizado apontam pra chave.
+  final _bySimkl = <String, String>{};
+  final _byTmdb = <String, String>{};
+  final _byName = <String, Set<String>>{};
+
   bool _loaded = false;
   Future<void>? _loading;
   Timer? _saveTimer;
@@ -54,6 +62,42 @@ class LocalBase {
     final tmdb = item.tmdbId;
     if (tmdb != null) return 't|${item.endpointType}|$tmdb';
     return 'n|${item.endpointType}|${norm(item.title)}|${item.year}';
+  }
+
+  static String _simklIndexKey(MediaItem item) =>
+      '${item.endpointType}|${item.simklId}';
+  static String _tmdbIndexKey(MediaItem item) =>
+      '${item.endpointType}|${item.tmdbId}';
+  static String _nameIndexKey(MediaItem item) =>
+      '${item.endpointType}|${norm(item.title)}';
+
+  void _indexAdd(String key, MediaItem item) {
+    if (item.simklId != null) _bySimkl[_simklIndexKey(item)] = key;
+    if (item.tmdbId != null) _byTmdb[_tmdbIndexKey(item)] = key;
+    _byName.putIfAbsent(_nameIndexKey(item), () => {}).add(key);
+  }
+
+  void _indexRemove(String key, MediaItem item) {
+    if (item.simklId != null && _bySimkl[_simklIndexKey(item)] == key) {
+      _bySimkl.remove(_simklIndexKey(item));
+    }
+    if (item.tmdbId != null && _byTmdb[_tmdbIndexKey(item)] == key) {
+      _byTmdb.remove(_tmdbIndexKey(item));
+    }
+    final names = _byName[_nameIndexKey(item)];
+    if (names != null) {
+      names.remove(key);
+      if (names.isEmpty) _byName.remove(_nameIndexKey(item));
+    }
+  }
+
+  void _rebuildIndexes() {
+    _bySimkl.clear();
+    _byTmdb.clear();
+    _byName.clear();
+    for (final e in _entries.entries) {
+      _indexAdd(e.key, e.value.$2);
+    }
   }
 
   /// Normalização p/ casar busca local: minúsculas, sem acento
@@ -107,9 +151,11 @@ class LocalBase {
           );
           if (looksPoisoned(item)) continue;
           final seen = (e['seen'] as num?)?.toInt() ?? 0;
-          _entries[_entryKey(item)] = (
+          // Status pessoal gravado por versão antiga não volta.
+          final clean = item.withoutStatus();
+          _entries[_entryKey(clean)] = (
             DateTime.fromMillisecondsSinceEpoch(seen),
-            item,
+            clean,
           );
         }
       }
@@ -136,6 +182,7 @@ class LocalBase {
           }
         }
       } catch (_) {}
+      _rebuildIndexes();
       _loaded = true;
     }();
   }
@@ -145,6 +192,7 @@ class LocalBase {
   /// que existe: títulos, sinopse, gêneros, ids, datas.
   static Map<String, dynamic> _compact(MediaItem item) {
     final j = item.toCacheJson();
+    j.remove('status'); // pessoal: base é compartilhada
     j.removeWhere(
       (_, v) =>
           v == null || (v is List && v.isEmpty) || (v is Map && v.isEmpty),
@@ -162,6 +210,7 @@ class LocalBase {
       _entries
         ..clear()
         ..addEntries(kept.map((e) => MapEntry(_entryKey(e.$2), e)));
+      _rebuildIndexes();
       // Pedaços do mais recente pro mais antigo, prioridade
       // alta: capa não expulsa texto; limite apertado perde
       // só os pedaços velhos, nunca a base inteira.
@@ -203,38 +252,55 @@ class LocalBase {
   Future<void> remember(Iterable<MediaItem> items) async {
     await ensureLoaded();
     var changed = false;
-    for (final item in items) {
-      if (item.isSample || item.title == 'Sem título') continue;
-      if (looksPoisoned(item)) continue;
+    for (final raw in items) {
+      if (raw.isSample || raw.title == 'Sem título') continue;
+      if (looksPoisoned(raw)) continue;
+      // Status pessoal nunca entra na base compartilhada.
+      final item = raw.withoutStatus();
       // Mesmo título pode chegar pelo Simkl (chave simkl) e pelo
-      // TMDB (chave tmdb): casa por qualquer id conhecido ou
-      // título+ano, enriquece e re-chaveia — sem duplicar.
+      // TMDB (chave tmdb): casa por id EXATO primeiro (simkl,
+      // depois tmdb) e só então por título+ano — casar por nome
+      // antes do id fundia a obra errada quando outra entrada
+      // homônima aparecia primeiro na base.
       String? foundKey;
-      for (final e in _entries.entries) {
-        final old = e.value.$2;
-        // Tipo junto: mesmo id Simkl com tipo diferente só
-        // aparece em registro envenenado — não mescla.
-        final sameSimkl =
-            item.simklId != null &&
-            old.simklId == item.simklId &&
-            old.endpointType == item.endpointType;
-        final sameTmdb =
-            item.tmdbId != null &&
-            old.tmdbId == item.tmdbId &&
-            old.endpointType == item.endpointType;
-        final sameName =
-            old.endpointType == item.endpointType &&
-            norm(old.title) == norm(item.title) &&
-            (old.year == null || item.year == null || old.year == item.year);
-        if (sameSimkl || sameTmdb || sameName) {
-          foundKey = e.key;
-          break;
+      if (item.simklId != null) foundKey = _bySimkl[_simklIndexKey(item)];
+      if (foundKey == null && item.tmdbId != null) {
+        foundKey = _byTmdb[_tmdbIndexKey(item)];
+      }
+      if (foundKey == null) {
+        for (final key in _byName[_nameIndexKey(item)] ?? const <String>{}) {
+          final old = _entries[key]?.$2;
+          if (old == null) continue;
+          // Ids conhecidos e diferentes = obras diferentes,
+          // mesmo com nome/ano iguais (remake, homônimo).
+          if (old.simklId != null &&
+              item.simklId != null &&
+              old.simklId != item.simklId) {
+            continue;
+          }
+          if (old.tmdbId != null &&
+              item.tmdbId != null &&
+              old.tmdbId != item.tmdbId) {
+            continue;
+          }
+          if (old.year == null || item.year == null || old.year == item.year) {
+            foundKey = key;
+            break;
+          }
         }
       }
-      final old = foundKey == null ? null : _entries[foundKey]!.$2;
-      final merged = old == null ? item : old.mergedWith(item);
-      if (foundKey != null) _entries.remove(foundKey);
-      _entries[_entryKey(merged)] = (DateTime.now(), merged);
+      final old = foundKey == null ? null : _entries[foundKey]?.$2;
+      final merged = (old == null ? item : old.mergedWith(item))
+          .withoutStatus();
+      if (foundKey != null && old != null) {
+        _entries.remove(foundKey);
+        _indexRemove(foundKey, old);
+      }
+      final key = _entryKey(merged);
+      final replaced = _entries[key];
+      if (replaced != null) _indexRemove(key, replaced.$2);
+      _entries[key] = (DateTime.now(), merged);
+      _indexAdd(key, merged);
       changed = true;
     }
     if (changed) _scheduleSave();
@@ -424,6 +490,7 @@ class LocalBase {
 
   static void clearForTest() {
     instance._entries.clear();
+    instance._rebuildIndexes();
     instance._loaded = true;
     instance._preloadedAt = null;
     instance._saveTimer?.cancel();

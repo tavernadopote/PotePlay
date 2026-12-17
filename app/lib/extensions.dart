@@ -25,8 +25,14 @@ class AddonResource {
 
   factory AddonResource.fromJson(Object? j) {
     if (j is String) return AddonResource(name: j);
-    final m = (j as Map).cast<String, dynamic>();
-    List<String>? list(String k) => (m[k] as List?)?.map((e) => '$e').toList();
+    if (j is! Map) return const AddonResource(name: '');
+    final m = j.cast<String, dynamic>();
+    List<String>? list(String k) {
+      final v = m[k];
+      if (v is! List) return null;
+      return v.map((e) => '$e').toList();
+    }
+
     return AddonResource(
       name: '${m['name'] ?? ''}',
       types: list('types'),
@@ -51,22 +57,109 @@ class AddonResource {
   }
 }
 
+/// Um `extra` declarado num catálogo do manifest:
+/// `{name: search, isRequired: true}` ou
+/// `{name: genre, options: [Ação, Drama]}`. É o extra `search`
+/// que habilita buscar dentro do catálogo da extensão.
+class AddonCatalogExtra {
+  const AddonCatalogExtra({
+    required this.name,
+    this.isRequired = false,
+    this.options = const [],
+  });
+  final String name;
+  final bool isRequired;
+  final List<String> options;
+
+  factory AddonCatalogExtra.fromJson(Object? j) {
+    if (j is String) return AddonCatalogExtra(name: j);
+    if (j is! Map) return const AddonCatalogExtra(name: '');
+    final m = j.cast<String, dynamic>();
+    final rawOptions = m['options'];
+    return AddonCatalogExtra(
+      name: '${m['name'] ?? ''}',
+      isRequired: m['isRequired'] == true,
+      options: rawOptions is List
+          ? rawOptions.map((e) => '$e').toList()
+          : const [],
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'name': name,
+    if (isRequired) 'isRequired': true,
+    if (options.isNotEmpty) 'options': options,
+  };
+}
+
 class AddonCatalog {
-  const AddonCatalog({required this.type, required this.id, this.name});
+  const AddonCatalog({
+    required this.type,
+    required this.id,
+    this.name,
+    this.extra = const [],
+  });
   final String type;
   final String id;
   final String? name;
 
-  factory AddonCatalog.fromJson(Map<String, dynamic> j) => AddonCatalog(
-    type: '${j['type'] ?? ''}',
-    id: '${j['id'] ?? ''}',
-    name: j['name']?.toString(),
-  );
+  /// Extras que o catálogo aceita (search/genre/skip...), como
+  /// declarados no manifest. Guardados no [toJson]: sem isso a
+  /// declaração se perdia ao salvar a extensão instalada e a
+  /// busca no catálogo sumia no próximo arranque.
+  final List<AddonCatalogExtra> extra;
+
+  /// O catálogo declara busca (`extra` com name=search)?
+  bool get supportsSearch => extra.any((e) => e.name == 'search');
+
+  factory AddonCatalog.fromJson(Map<String, dynamic> j) {
+    // Formato atual: extra: [{name: search, isRequired: true}].
+    // Formato antigo de alguns manifests: extraSupported /
+    // extraRequired como lista de nomes — aceita os dois.
+    final byName = <String, AddonCatalogExtra>{};
+    void add(AddonCatalogExtra e) {
+      if (e.name.isEmpty) return;
+      final old = byName[e.name];
+      byName[e.name] = old == null
+          ? e
+          : AddonCatalogExtra(
+              name: e.name,
+              isRequired: old.isRequired || e.isRequired,
+              options: e.options.isNotEmpty ? e.options : old.options,
+            );
+    }
+
+    final rawExtra = j['extra'];
+    if (rawExtra is List) {
+      for (final e in rawExtra) {
+        add(AddonCatalogExtra.fromJson(e));
+      }
+    }
+    final supported = j['extraSupported'];
+    if (supported is List) {
+      for (final e in supported) {
+        add(AddonCatalogExtra(name: '$e'));
+      }
+    }
+    final required = j['extraRequired'];
+    if (required is List) {
+      for (final e in required) {
+        add(AddonCatalogExtra(name: '$e', isRequired: true));
+      }
+    }
+    return AddonCatalog(
+      type: '${j['type'] ?? ''}',
+      id: '${j['id'] ?? ''}',
+      name: j['name']?.toString(),
+      extra: byName.values.toList(),
+    );
+  }
 
   Map<String, dynamic> toJson() => {
     'type': type,
     'id': id,
     if (name != null) 'name': name,
+    if (extra.isNotEmpty) 'extra': extra.map((e) => e.toJson()).toList(),
   };
 }
 
@@ -105,24 +198,29 @@ class AddonManifest {
         'Esse endereço não parece um manifest de extensão (sem id/nome).',
       );
     }
+    List<dynamic> listOf(String k) {
+      final v = j[k];
+      return v is List ? v : const [];
+    }
+
+    final hints = j['behaviorHints'];
     return AddonManifest(
       id: id,
       name: name,
       version: j['version']?.toString(),
       description: j['description']?.toString(),
       logo: j['logo']?.toString(),
-      types: ((j['types'] as List?) ?? const []).map((e) => '$e').toList(),
-      resources: ((j['resources'] as List?) ?? const [])
+      types: listOf('types').map((e) => '$e').toList(),
+      resources: listOf('resources')
           .map(AddonResource.fromJson)
+          .where((r) => r.name.isNotEmpty)
           .toList(),
-      catalogs: ((j['catalogs'] as List?) ?? const [])
+      catalogs: listOf('catalogs')
           .whereType<Map>()
           .map((e) => AddonCatalog.fromJson(e.cast<String, dynamic>()))
           .toList(),
-      idPrefixes: ((j['idPrefixes'] as List?) ?? const [])
-          .map((e) => '$e')
-          .toList(),
-      configurable: (j['behaviorHints'] as Map?)?['configurable'] == true,
+      idPrefixes: listOf('idPrefixes').map((e) => '$e').toList(),
+      configurable: hints is Map && hints['configurable'] == true,
     );
   }
 
@@ -142,17 +240,23 @@ class AddonManifest {
   /// A extensão atende esse recurso/tipo/id? Manifest antigo pode só
   /// declarar resources como texto e idPrefixes na raiz.
   bool supports(String resource, String type, String id) {
+    // Manifest pode declarar o mesmo recurso mais de uma vez
+    // (ex.: stream p/ movie/tt e stream p/ series/kitsu): basta
+    // UMA declaração atender — não decide na primeira.
+    var declared = false;
     for (final r in resources) {
       if (r.name != resource) continue;
+      declared = true;
       if (r.types == null && r.idPrefixes == null) {
-        if (types.isNotEmpty && !types.contains(type)) return false;
+        if (types.isNotEmpty && !types.contains(type)) continue;
         if (idPrefixes.isNotEmpty && !idPrefixes.any((p) => id.startsWith(p))) {
-          return false;
+          continue;
         }
         return true;
       }
-      return r.supports(type, id);
+      if (r.supports(type, id)) return true;
     }
+    if (declared) return false;
     // Sem declarar o recurso: catalogs implicam catalog.
     if (resource == 'catalog') return catalogs.isNotEmpty;
     return false;
@@ -171,11 +275,41 @@ class InstalledAddon {
   AddonManifest manifest;
   bool enabled;
 
-  String get baseUrl =>
-      manifestUrl.substring(0, manifestUrl.length - 'manifest.json'.length);
+  /// Diretório da extensão, sem query: a query do manifest
+  /// (token de configuração de algumas extensões) vai separada
+  /// em [querySuffix], no fim de cada endereço montado.
+  String get baseUrl {
+    final uri = Uri.tryParse(manifestUrl);
+    if (uri == null || !uri.hasScheme) {
+      final clean = manifestUrl.split('?').first.split('#').first;
+      return clean.endsWith('manifest.json')
+          ? clean.substring(0, clean.length - 'manifest.json'.length)
+          : clean;
+    }
+    var path = uri.path;
+    if (path.endsWith('manifest.json')) {
+      path = path.substring(0, path.length - 'manifest.json'.length);
+    } else if (!path.endsWith('/')) {
+      path = '$path/';
+    }
+    // Uri.replace(query: null) MANTÉM a query — monta na mão.
+    return Uri(
+      scheme: uri.scheme,
+      userInfo: uri.userInfo,
+      host: uri.host,
+      port: uri.hasPort ? uri.port : null,
+      path: path,
+    ).toString();
+  }
+
+  /// '?token=...' do manifest, pra reaplicar nos endpoints.
+  String get querySuffix {
+    final q = Uri.tryParse(manifestUrl)?.query ?? '';
+    return q.isEmpty ? '' : '?$q';
+  }
 
   /// Página de configuração da extensão (quando configurável).
-  String get configureUrl => '${baseUrl}configure';
+  String get configureUrl => '${baseUrl}configure$querySuffix';
 
   Map<String, dynamic> toJson() => {
     'manifestUrl': manifestUrl,
@@ -299,6 +433,75 @@ List<String> detectSourceLanguages(String text) {
   ];
 }
 
+/// Legenda externa: a que a própria fonte carrega (campo
+/// `subtitles` do stream) ou a do recurso `subtitles` da
+/// extensão. Guardar só o idioma descartava a legenda — o
+/// player adiciona cada uma via sub-add.
+class ExternalSubtitle {
+  const ExternalSubtitle({
+    required this.lang,
+    required this.url,
+    this.id,
+    this.addonId,
+    this.addonName,
+  });
+  final String lang;
+  final String url;
+
+  /// Id da legenda dentro da extensão (recurso subtitles);
+  /// legenda embutida numa fonte pode não trazer.
+  final String? id;
+
+  /// Extensão de onde a legenda veio (rótulo na lista de
+  /// legendas: a mesma língua pode vir de várias).
+  final String? addonId;
+  final String? addonName;
+
+  Map<String, dynamic> toJson() => {
+    'lang': lang,
+    'url': url,
+    if (id != null) 'id': id,
+    if (addonId != null) 'addonId': addonId,
+    if (addonName != null) 'addonName': addonName,
+  };
+
+  /// Null quando não há URL utilizável (item defensivo).
+  static ExternalSubtitle? fromJson(
+    Object? j, {
+    String? addonId,
+    String? addonName,
+  }) {
+    if (j is! Map) return null;
+    final m = j.cast<String, dynamic>();
+    String? str(Object? v) {
+      if (v is! String && v is! num) return null;
+      final t = '$v'.trim();
+      return t.isEmpty ? null : t;
+    }
+
+    final url = str(m['url']);
+    if (url == null) return null;
+    return ExternalSubtitle(
+      lang: str(m['lang']) ?? '',
+      url: url,
+      id: str(m['id']),
+      addonId: str(m['addonId']) ?? addonId,
+      addonName: str(m['addonName']) ?? addonName,
+    );
+  }
+
+  /// Identidade é o arquivo (idioma + endereço): a mesma
+  /// legenda vinda de duas extensões é o mesmo arquivo pra
+  /// tocar. Quem lista separa pela extensão ([addonId]) antes
+  /// de deduplicar, se quiser mostrar as duas origens.
+  @override
+  bool operator ==(Object other) =>
+      other is ExternalSubtitle && other.lang == lang && other.url == url;
+
+  @override
+  int get hashCode => Object.hash(lang, url);
+}
+
 /// Uma fonte devolvida por uma extensão (recurso stream).
 class StreamSource {
   const StreamSource({
@@ -318,7 +521,7 @@ class StreamSource {
     this.notWebReady = false,
     this.bingeGroup,
     this.trackerSources = const [],
-    this.subtitleLangs = const [],
+    this.externalSubtitles = const [],
     this.httpHeaders = const {},
     this.audioUrl,
   });
@@ -356,8 +559,15 @@ class StreamSource {
   /// Trackers do torrent (campo sources do stream), quando vêm.
   final List<String> trackerSources;
 
-  /// Idiomas das legendas que a própria fonte carrega (subtitles).
-  final List<String> subtitleLangs;
+  /// Legendas externas que a própria fonte carrega (subtitles),
+  /// com endereço pra tocar — não só o idioma.
+  final List<ExternalSubtitle> externalSubtitles;
+
+  /// Idiomas dessas legendas (rótulo na folha de Fontes).
+  List<String> get subtitleLangs => [
+    for (final s in externalSubtitles)
+      if (s.lang.isNotEmpty) s.lang,
+  ];
 
   /// Headers que a fonte exige (behaviorHints.proxyHeaders do
   /// protocolo Stremio): User-Agent, Referer etc.
@@ -413,35 +623,60 @@ class StreamSource {
     required String addonName,
     String? addonLogo,
   }) {
-    final hints = (j['behaviorHints'] as Map?)?.cast<String, dynamic>();
-    final filename = (hints?['filename'] ?? j['filename'])?.toString();
+    // Parse defensivo: extensão entrega campo com tipo errado
+    // (número como texto, hints como lista...) e isso não pode
+    // derrubar a fonte — muito menos a extensão inteira.
+    final rawHints = j['behaviorHints'];
+    final hints = rawHints is Map ? rawHints.cast<String, dynamic>() : null;
+    String? str(Object? v) {
+      // Lista/mapa virando texto ('[a, b]') criava URL falsa
+      // tocável — só texto/número contam.
+      if (v is! String && v is! num) return null;
+      final t = '$v'.trim();
+      return t.isEmpty ? null : t;
+    }
+
+    int? integer(Object? v) {
+      if (v is num) return v.toInt();
+      if (v is String) return int.tryParse(v.trim());
+      return null;
+    }
+
+    final filename = str(hints?['filename'] ?? j['filename']);
     final text =
         '${j['name'] ?? ''}\n${j['title'] ?? ''}\n'
         '${j['description'] ?? ''}\n${filename ?? ''}';
+    final rawSources = j['sources'];
+    final rawSubs = j['subtitles'];
     return StreamSource(
       addonId: addonId,
       addonName: addonName,
       addonLogo: addonLogo,
-      name: j['name']?.toString(),
-      title: j['title']?.toString(),
-      description: j['description']?.toString(),
+      name: str(j['name']),
+      title: str(j['title']),
+      description: str(j['description']),
       filename: filename,
-      url: j['url']?.toString(),
-      infoHash: j['infoHash']?.toString(),
-      fileIdx: (j['fileIdx'] as num?)?.toInt(),
+      url: str(j['url']),
+      infoHash: str(j['infoHash']),
+      fileIdx: integer(j['fileIdx']),
       seeders: _parseSeeders(text),
       sizeLabel: _parseSize(text, hints),
-      videoSizeBytes: (hints?['videoSize'] as num?)?.toInt(),
+      videoSizeBytes: integer(hints?['videoSize']),
       notWebReady: hints?['notWebReady'] == true,
-      bingeGroup: hints?['bingeGroup']?.toString(),
-      trackerSources: ((j['sources'] as List?) ?? const [])
-          .map((e) => '$e')
-          .toList(),
-      subtitleLangs: ((j['subtitles'] as List?) ?? const [])
-          .whereType<Map>()
-          .map((e) => '${e['lang'] ?? ''}')
-          .where((lang) => lang.isNotEmpty)
-          .toList(),
+      bingeGroup: str(hints?['bingeGroup']),
+      trackerSources: rawSources is List
+          ? rawSources.map((e) => '$e').toList()
+          : const [],
+      externalSubtitles: rawSubs is List
+          ? [
+              for (final e in rawSubs)
+                ?ExternalSubtitle.fromJson(
+                  e,
+                  addonId: addonId,
+                  addonName: addonName,
+                ),
+            ]
+          : const [],
       httpHeaders: _parseHeaders(j, hints),
     );
   }
@@ -454,13 +689,20 @@ class StreamSource {
     void add(Object? raw) {
       if (raw is Map) {
         raw.forEach((k, v) {
-          if (v != null && '$v'.isNotEmpty) out['$k'] = '$v';
+          // Chave normalizada em minúsculas: 'User-Agent' e
+          // 'user-agent' são o mesmo header — sem isso ele
+          // duplicava rio abaixo (player externo, identidade).
+          final key = '$k'.trim().toLowerCase();
+          final value = '$v'.replaceAll(RegExp(r'[\r\n]'), ' ').trim();
+          if (key.isNotEmpty && v != null && value.isNotEmpty) {
+            out[key] = value;
+          }
         });
       }
     }
 
-    final proxy = (hints?['proxyHeaders'] as Map?)?.cast<String, dynamic>();
-    add(proxy?['request']);
+    final proxy = hints?['proxyHeaders'];
+    if (proxy is Map) add(proxy['request']);
     add(j['headers']);
     return out;
   }
@@ -475,7 +717,10 @@ class StreamSource {
   }
 
   static String? _parseSize(String text, Map<String, dynamic>? hints) {
-    final bytes = (hints?['videoSize'] as num?)?.toInt();
+    final rawBytes = hints?['videoSize'];
+    final bytes = rawBytes is num
+        ? rawBytes.toInt()
+        : int.tryParse('${rawBytes ?? ''}');
     if (bytes != null && bytes > 0) {
       final gb = bytes / (1 << 30);
       return gb >= 1
@@ -536,12 +781,405 @@ class StreamSource {
   return (visible: [for (final e in kept) e.$2], hidden: hidden);
 }
 
+/// Reordena as fontes do próximo episódio pra continuar na
+/// "mesma fonte" do episódio anterior, sem mexer no filtro/
+/// ordenação que o usuário configurou: [ordered] já vem de
+/// [filterAndSortSources] e dentro de cada faixa a ordem
+/// original é mantida (estável).
+///
+/// Faixas, da mais pra menos preferida:
+/// 1. mesmo `bingeGroup` E mesma extensão da fonte anterior
+///    (o grupo de maratona que a extensão declarou);
+/// 2. mesmo `bingeGroup` em outra extensão (valor igual por
+///    coincidência é raro, mas o grupo manda mais que o resto);
+/// 3. mesma extensão e mesma qualidade;
+/// 4. mesma extensão e qualidade parecida (um degrau de
+///    resolução pra cima ou pra baixo);
+/// 5. o resto, na ordem normal já filtrada.
+///
+/// A referência é [previous] (fonte tocada) ou, sem ela,
+/// [last] (última fonte guardada do título — ver
+/// [LastSourceCache]). Sem referência nenhuma, devolve
+/// [ordered] como veio.
+List<StreamSource> rankNextEpisodeSources(
+  List<StreamSource> ordered, {
+  StreamSource? previous,
+  LastSourceChoice? last,
+}) {
+  // A referência é UMA fonte só: com [previous], [last] é
+  // ignorado inteiro (misturar bingeGroup de um com extensão
+  // do outro inventava uma fonte que nunca existiu).
+  final addonId = previous?.addonId ?? last?.addonId;
+  final bingeGroup = previous != null ? previous.bingeGroup : last?.bingeGroup;
+  final quality = previous?.quality ?? last?.quality;
+  if (addonId == null && (bingeGroup == null || bingeGroup.isEmpty)) {
+    return List.of(ordered);
+  }
+  int tier(StreamSource s) {
+    final sameAddon = addonId != null && s.addonId == addonId;
+    final sameGroup =
+        bingeGroup != null &&
+        bingeGroup.isNotEmpty &&
+        s.bingeGroup == bingeGroup;
+    if (sameGroup && sameAddon) return 0;
+    if (sameGroup) return 1;
+    if (sameAddon && quality != null) {
+      final diff = (s.quality.rank - quality.rank).abs();
+      if (diff == 0) return 2;
+      if (diff == 1) return 3;
+    }
+    return 4;
+  }
+
+  final indexed = ordered.indexed.toList()
+    ..sort((x, y) {
+      final byTier = tier(x.$2).compareTo(tier(y.$2));
+      return byTier != 0 ? byTier : x.$1.compareTo(y.$1);
+    });
+  return [for (final e in indexed) e.$2];
+}
+
+/// A fonte escolhida pro próximo episódio: a primeira de
+/// [rankNextEpisodeSources]. Null quando não há fonte nenhuma.
+/// Quem toca com fallback (tentou, falhou, tenta a próxima)
+/// usa a lista reordenada inteira.
+StreamSource? pickNextEpisodeSource(
+  List<StreamSource> ordered, {
+  StreamSource? previous,
+  LastSourceChoice? last,
+}) {
+  if (ordered.isEmpty) return null;
+  return rankNextEpisodeSources(ordered, previous: previous, last: last).first;
+}
+
+/// Retrato da última fonte tocada num título/episódio: o que
+/// precisa pra (a) preferir a mesma fonte no próximo episódio
+/// ([rankNextEpisodeSources]) e (b) reusar o último link no
+/// mesmo episódio sem buscar de novo ([toSource]).
+///
+/// O endereço pode carregar token de curta duração: ele fica
+/// só no aparelho (shared_preferences, como o token do
+/// manifest da extensão) e nunca vai pra log. Antes de reusar
+/// o link direto, confira [isFresh] e caia pra busca normal
+/// se a reprodução falhar.
+class LastSourceChoice {
+  const LastSourceChoice({
+    required this.addonId,
+    required this.addonName,
+    required this.quality,
+    required this.savedAt,
+    this.bingeGroup,
+    this.name,
+    this.title,
+    this.url,
+    this.infoHash,
+    this.fileIdx,
+    this.httpHeaders = const {},
+    this.externalSubtitles = const [],
+  });
+
+  final String addonId;
+  final String addonName;
+  final String? bingeGroup;
+  final SourceQuality quality;
+  final String? name;
+  final String? title;
+  final String? url;
+  final String? infoHash;
+  final int? fileIdx;
+  final Map<String, String> httpHeaders;
+  final List<ExternalSubtitle> externalSubtitles;
+  final DateTime savedAt;
+
+  factory LastSourceChoice.fromSource(StreamSource source, {DateTime? now}) =>
+      LastSourceChoice(
+        addonId: source.addonId,
+        addonName: source.addonName,
+        bingeGroup: source.bingeGroup,
+        quality: source.quality,
+        name: source.name,
+        title: source.title,
+        url: source.url,
+        infoHash: source.infoHash,
+        fileIdx: source.fileIdx,
+        httpHeaders: source.httpHeaders,
+        externalSubtitles: source.externalSubtitles,
+        savedAt: now ?? DateTime.now(),
+      );
+
+  bool get playable =>
+      (url != null && url!.isNotEmpty) ||
+      (infoHash != null && infoHash!.isNotEmpty);
+
+  /// O link guardado ainda é recente o bastante pra tentar
+  /// reusar direto? Quem chama escolhe o prazo.
+  bool isFresh(Duration maxAge, {DateTime? now}) =>
+      (now ?? DateTime.now()).difference(savedAt) <= maxAge;
+
+  /// A fonte de volta, pronta pra tocar (sem logo da extensão:
+  /// quem mostra busca no manifest instalado pelo [addonId]).
+  StreamSource toSource() => StreamSource(
+    addonId: addonId,
+    addonName: addonName,
+    name: name,
+    title: title,
+    url: url,
+    infoHash: infoHash,
+    fileIdx: fileIdx,
+    bingeGroup: bingeGroup,
+    externalSubtitles: externalSubtitles,
+    httpHeaders: httpHeaders,
+  );
+
+  Map<String, dynamic> toJson() => {
+    'addonId': addonId,
+    'addonName': addonName,
+    'quality': quality.name,
+    'savedAt': savedAt.millisecondsSinceEpoch,
+    if (bingeGroup != null) 'bingeGroup': bingeGroup,
+    if (name != null) 'name': name,
+    if (title != null) 'title': title,
+    if (url != null) 'url': url,
+    if (infoHash != null) 'infoHash': infoHash,
+    if (fileIdx != null) 'fileIdx': fileIdx,
+    if (httpHeaders.isNotEmpty) 'httpHeaders': httpHeaders,
+    if (externalSubtitles.isNotEmpty)
+      'externalSubtitles': externalSubtitles.map((s) => s.toJson()).toList(),
+  };
+
+  /// Null quando o registro está corrompido/sem extensão —
+  /// cache ruim nunca derruba o app.
+  static LastSourceChoice? fromJson(Object? j) {
+    if (j is! Map) return null;
+    final m = j.cast<String, dynamic>();
+    String? str(Object? v) {
+      if (v is! String && v is! num) return null;
+      final t = '$v'.trim();
+      return t.isEmpty ? null : t;
+    }
+
+    final addonId = str(m['addonId']);
+    if (addonId == null) return null;
+    final rawHeaders = m['httpHeaders'];
+    final rawSubs = m['externalSubtitles'];
+    final savedMs = m['savedAt'];
+    return LastSourceChoice(
+      addonId: addonId,
+      addonName: str(m['addonName']) ?? addonId,
+      bingeGroup: str(m['bingeGroup']),
+      quality: SourceQuality.values.firstWhere(
+        (q) => q.name == m['quality'],
+        orElse: () => SourceQuality.unknown,
+      ),
+      name: str(m['name']),
+      title: str(m['title']),
+      url: str(m['url']),
+      infoHash: str(m['infoHash']),
+      fileIdx: m['fileIdx'] is num
+          ? (m['fileIdx'] as num).toInt()
+          : int.tryParse('${m['fileIdx'] ?? ''}'),
+      httpHeaders: rawHeaders is Map
+          ? {
+              for (final e in rawHeaders.entries)
+                if (str(e.value) != null) '${e.key}': str(e.value)!,
+            }
+          : const {},
+      externalSubtitles: rawSubs is List
+          ? [for (final e in rawSubs) ?ExternalSubtitle.fromJson(e)]
+          : const [],
+      savedAt: savedMs is num
+          ? DateTime.fromMillisecondsSinceEpoch(savedMs.toInt())
+          : DateTime.fromMillisecondsSinceEpoch(0),
+    );
+  }
+}
+
+/// Chave estável do título pro [LastSourceCache]: o ID mais
+/// forte que o item tiver; sem ID nenhum, título+ano
+/// normalizados (melhor que nada, pode colidir em remake).
+String lastSourceTitleKey(MediaItem item) {
+  if (item.simklId != null) return 'simkl:${item.simklId}';
+  if (item.imdbId != null) return 'imdb:${item.imdbId}';
+  if (item.kitsuId != null) return 'kitsu:${item.kitsuId}';
+  if (item.malId != null) return 'mal:${item.malId}';
+  if (item.sourceId != null) {
+    return 'ext:${item.sourceType ?? ''}:${item.sourceId}';
+  }
+  final title = item.title.trim().toLowerCase();
+  return 'titulo:$title:${item.year ?? ''}';
+}
+
+/// Última fonte por título/episódio, em memória +
+/// shared_preferences (`last_source_v1`). Por título guarda a
+/// escolha mais recente (referência pro próximo episódio) e
+/// as últimas por episódio (reusar o link do mesmo episódio).
+/// Teto de títulos/episódios pra não crescer sem fim na TV.
+class LastSourceCache {
+  LastSourceCache({this.maxTitles = 60, this.maxEpisodesPerTitle = 20});
+
+  final int maxTitles;
+  final int maxEpisodesPerTitle;
+
+  /// titleKey -> (latest, episódios por episodeKey)
+  final Map<
+    String,
+    ({LastSourceChoice latest, Map<String, LastSourceChoice> episodes})
+  >
+  _byTitle = {};
+  Future<void>? _loading;
+
+  int get length => _byTitle.length;
+
+  Future<void> load({bool force = false}) {
+    // Uma leitura só, mesmo com chamadas ao mesmo tempo:
+    // lembrar durante o load não pode ser apagado por ele.
+    if (_loading != null && !force) return _loading!;
+    return _loading = _load();
+  }
+
+  Future<void> _load() async {
+    _byTitle.clear();
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString('last_source_v1');
+    if (raw == null || raw.isEmpty) return;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return;
+      for (final entry in decoded.entries) {
+        final value = entry.value;
+        if (value is! Map) continue;
+        final latest = LastSourceChoice.fromJson(value['latest']);
+        if (latest == null) continue;
+        final episodes = <String, LastSourceChoice>{};
+        final rawEpisodes = value['episodes'];
+        if (rawEpisodes is Map) {
+          for (final ep in rawEpisodes.entries) {
+            final choice = LastSourceChoice.fromJson(ep.value);
+            if (choice != null) episodes['${ep.key}'] = choice;
+          }
+        }
+        _byTitle['${entry.key}'] = (latest: latest, episodes: episodes);
+      }
+      _prune();
+    } catch (_) {
+      // Cache corrompido não pode derrubar o app.
+      _byTitle.clear();
+    }
+  }
+
+  Future<void> _save() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      'last_source_v1',
+      jsonEncode({
+        for (final e in _byTitle.entries)
+          e.key: {
+            'latest': e.value.latest.toJson(),
+            if (e.value.episodes.isNotEmpty)
+              'episodes': {
+                for (final ep in e.value.episodes.entries)
+                  ep.key: ep.value.toJson(),
+              },
+          },
+      }),
+    );
+  }
+
+  void _prune() {
+    for (final entry in _byTitle.values) {
+      final episodes = entry.episodes;
+      if (episodes.length > maxEpisodesPerTitle) {
+        final oldestFirst = episodes.entries.toList()
+          ..sort((a, b) => a.value.savedAt.compareTo(b.value.savedAt));
+        for (final e in oldestFirst.take(
+          episodes.length - maxEpisodesPerTitle,
+        )) {
+          episodes.remove(e.key);
+        }
+      }
+    }
+    if (_byTitle.length > maxTitles) {
+      final oldestFirst = _byTitle.entries.toList()
+        ..sort(
+          (a, b) => a.value.latest.savedAt.compareTo(b.value.latest.savedAt),
+        );
+      for (final e in oldestFirst.take(_byTitle.length - maxTitles)) {
+        _byTitle.remove(e.key);
+      }
+    }
+  }
+
+  /// Escolha guardada: a do episódio exato quando houver
+  /// (reusar link), senão a mais recente do título
+  /// (referência pro próximo episódio). Null = nunca tocou.
+  /// Chame [load] antes (ou use [lookupFor] após o load do app).
+  LastSourceChoice? lookup(String titleKey, {String? episodeKey}) {
+    final entry = _byTitle[titleKey];
+    if (entry == null) return null;
+    if (episodeKey != null) {
+      final exact = entry.episodes[episodeKey];
+      if (exact != null) return exact;
+    }
+    return entry.latest;
+  }
+
+  LastSourceChoice? lookupFor(MediaItem item, {EpisodeItem? episode}) =>
+      lookup(lastSourceTitleKey(item), episodeKey: episode?.key);
+
+  /// Guarda a fonte tocada como última do título (e do
+  /// episódio, quando houver). Devolve o retrato guardado.
+  Future<LastSourceChoice> remember(
+    String titleKey,
+    StreamSource source, {
+    String? episodeKey,
+    DateTime? now,
+  }) async {
+    await load();
+    final choice = LastSourceChoice.fromSource(source, now: now);
+    final episodes = _byTitle[titleKey]?.episodes ?? {};
+    if (episodeKey != null) episodes[episodeKey] = choice;
+    _byTitle[titleKey] = (latest: choice, episodes: episodes);
+    _prune();
+    await _save();
+    return choice;
+  }
+
+  Future<LastSourceChoice> rememberFor(
+    MediaItem item,
+    StreamSource source, {
+    EpisodeItem? episode,
+    DateTime? now,
+  }) => remember(
+    lastSourceTitleKey(item),
+    source,
+    episodeKey: episode?.key,
+    now: now,
+  );
+
+  Future<void> forget(String titleKey) async {
+    await load();
+    if (_byTitle.remove(titleKey) != null) await _save();
+  }
+
+  Future<void> clear() async {
+    _loading = Future.value();
+    _byTitle.clear();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove('last_source_v1');
+  }
+}
+
 /// Cliente do protocolo Stremio. [client] injetável p/ teste com mock.
 class StremioClient {
   StremioClient([http.Client? client]) : _client = client ?? http.Client();
   final http.Client _client;
 
   static const _timeout = Duration(seconds: 12);
+
+  /// Teto de bytes de uma resposta de extensão: manifest/stream
+  /// legítimo é bem menor que isso; acima é extensão quebrada
+  /// ou hostil tentando encher a memória da TV fraca.
+  static const maxResponseBytes = 5 * 1024 * 1024;
 
   /// Aceita o que o usuário colar: com/sem https, stremio://,
   /// com/sem /manifest.json no fim.
@@ -557,17 +1195,48 @@ class StremioClient {
       if (!path.endsWith('/')) path = '$path/';
       path = '${path}manifest.json';
     }
-    return uri.replace(path: path, query: null, fragment: null).toString();
+    // Query preservada: extensão configurada guarda token nela
+    // (manifest.json?token=...) e apagar quebrava a instalação.
+    // Fragmento fora (replace(fragment: null) manteria).
+    return Uri(
+      scheme: uri.scheme,
+      userInfo: uri.userInfo,
+      host: uri.host,
+      port: uri.hasPort ? uri.port : null,
+      path: path,
+      query: uri.query.isEmpty ? null : uri.query,
+    ).toString();
+  }
+
+  /// GET com teto de bytes, lendo em fluxo e abortando ao
+  /// passar do teto (não espera baixar tudo pra descobrir).
+  /// Erro nunca carrega a URL inteira: query pode ter token.
+  Future<List<int>> getBytesCapped(String url) =>
+      _getBytesCapped(url).timeout(_timeout);
+
+  Future<List<int>> _getBytesCapped(String url) async {
+    final uri = Uri.parse(url);
+    final request = http.Request('GET', uri)
+      ..headers['User-Agent'] = appUserAgent;
+    final res = await _client.send(request);
+    if (res.statusCode != 200) {
+      throw Exception('Extensão respondeu ${res.statusCode} (${uri.host}).');
+    }
+    if (res.contentLength != null && res.contentLength! > maxResponseBytes) {
+      throw const FormatException('Resposta da extensão grande demais.');
+    }
+    final bytes = <int>[];
+    await for (final chunk in res.stream) {
+      bytes.addAll(chunk);
+      if (bytes.length > maxResponseBytes) {
+        throw const FormatException('Resposta da extensão grande demais.');
+      }
+    }
+    return bytes;
   }
 
   Future<Map<String, dynamic>> _getJson(String url) async {
-    final res = await _client
-        .get(Uri.parse(url), headers: {'User-Agent': appUserAgent})
-        .timeout(_timeout);
-    if (res.statusCode != 200) {
-      throw Exception('Extensão respondeu ${res.statusCode} em $url');
-    }
-    final body = jsonDecode(utf8.decode(res.bodyBytes));
+    final body = jsonDecode(utf8.decode(await getBytesCapped(url)));
     if (body is! Map) throw const FormatException('Resposta inválida.');
     return body.cast<String, dynamic>();
   }
@@ -587,9 +1256,11 @@ class StremioClient {
         ? ''
         : '/${extra.entries.map((e) => '${e.key}=${Uri.encodeComponent(e.value)}').join('&')}';
     final j = await _getJson(
-      '${addon.baseUrl}catalog/$type/$id$extraPart.json',
+      '${addon.baseUrl}catalog/$type/$id$extraPart.json${addon.querySuffix}',
     );
-    return ((j['metas'] as List?) ?? const [])
+    final metas = j['metas'];
+    if (metas is! List) return const [];
+    return metas
         .whereType<Map>()
         .map((e) => e.cast<String, dynamic>())
         .toList();
@@ -601,7 +1272,8 @@ class StremioClient {
     String id,
   ) async {
     final j = await _getJson(
-      '${addon.baseUrl}meta/$type/${Uri.encodeComponent(id)}.json',
+      '${addon.baseUrl}meta/$type/${Uri.encodeComponent(id)}.json'
+      '${addon.querySuffix}',
     );
     final meta = j['meta'];
     return meta is Map ? meta.cast<String, dynamic>() : null;
@@ -613,20 +1285,62 @@ class StremioClient {
     String id,
   ) async {
     final j = await _getJson(
-      '${addon.baseUrl}stream/$type/${Uri.encodeComponent(id)}.json',
+      '${addon.baseUrl}stream/$type/${Uri.encodeComponent(id)}.json'
+      '${addon.querySuffix}',
     );
-    return ((j['streams'] as List?) ?? const [])
-        .whereType<Map>()
-        .map(
-          (e) => StreamSource.fromJson(
-            e.cast<String, dynamic>(),
-            addonId: addon.manifest.id,
-            addonName: addon.manifest.name,
-            addonLogo: addon.manifest.logo,
-          ),
-        )
-        .where((s) => s.playable)
-        .toList();
+    final raw = j['streams'];
+    if (raw is! List) return const [];
+    final out = <StreamSource>[];
+    for (final e in raw) {
+      // Item ruim é pulado sozinho: uma fonte malformada não
+      // derruba as outras nem a extensão inteira.
+      if (e is! Map) continue;
+      try {
+        final source = StreamSource.fromJson(
+          e.cast<String, dynamic>(),
+          addonId: addon.manifest.id,
+          addonName: addon.manifest.name,
+          addonLogo: addon.manifest.logo,
+        );
+        if (source.playable) out.add(source);
+      } catch (_) {
+        continue;
+      }
+    }
+    return out;
+  }
+
+  /// Teto de legendas aceitas de uma extensão: lista legítima
+  /// (todos os idiomas) fica bem abaixo; acima é resposta
+  /// quebrada enchendo a memória da TV fraca.
+  static const maxSubtitlesPerAddon = 1000;
+
+  /// subtitles/{type}/{id}.json — id pode trazer
+  /// `:temporada:episódio` (vai codificado no caminho, como em
+  /// stream/meta). Mesmo teto de bytes/timeout dos streams,
+  /// via [_getJson]. Item ruim é pulado sozinho.
+  Future<List<ExternalSubtitle>> subtitles(
+    InstalledAddon addon,
+    String type,
+    String id,
+  ) async {
+    final j = await _getJson(
+      '${addon.baseUrl}subtitles/$type/${Uri.encodeComponent(id)}.json'
+      '${addon.querySuffix}',
+    );
+    final raw = j['subtitles'];
+    if (raw is! List) return const [];
+    final out = <ExternalSubtitle>[];
+    for (final e in raw) {
+      final sub = ExternalSubtitle.fromJson(
+        e,
+        addonId: addon.manifest.id,
+        addonName: addon.manifest.name,
+      );
+      if (sub != null) out.add(sub);
+      if (out.length >= maxSubtitlesPerAddon) break;
+    }
+    return out;
   }
 }
 
@@ -717,6 +1431,69 @@ class SourcesResult {
   final Map<String, String> errors;
 }
 
+/// Resultado da busca de legendas nas extensões.
+class SubtitlesResult {
+  const SubtitlesResult({required this.subtitles, required this.errors});
+  final List<ExternalSubtitle> subtitles;
+
+  /// Erro por extensão (nome -> mensagem): a falha de uma não
+  /// esconde as legendas das outras.
+  final Map<String, String> errors;
+}
+
+/// Um grupo da busca nos catálogos das extensões: os itens de
+/// UM catálogo de UMA extensão (a tela mostra agrupado assim).
+class AddonCatalogSearchGroup {
+  const AddonCatalogSearchGroup({
+    required this.addon,
+    required this.catalog,
+    required this.items,
+  });
+  final InstalledAddon addon;
+  final AddonCatalog catalog;
+  final List<MediaItem> items;
+
+  String get addonName => addon.manifest.name;
+
+  /// Rótulo do grupo: "Extensão · Catálogo".
+  String get title => '${addon.manifest.name} · ${catalog.name ?? catalog.id}';
+}
+
+/// Resultado da busca nos catálogos das extensões.
+class AddonCatalogSearchResult {
+  const AddonCatalogSearchResult({required this.groups, required this.errors});
+
+  /// Só grupos com item, na hierarquia das extensões.
+  final List<AddonCatalogSearchGroup> groups;
+
+  /// Erro por catálogo ("Extensão · Catálogo" -> mensagem):
+  /// catálogo fora do ar não derruba a busca inteira.
+  final Map<String, String> errors;
+
+  bool get isEmpty => groups.isEmpty;
+}
+
+/// Roda [tasks] com no máximo [limit] ao mesmo tempo (TV fraca:
+/// perguntar a 20 extensões de uma vez entope rede/memória),
+/// devolvendo na ordem das tarefas, não na de chegada.
+Future<List<T>> _runLimited<T>(
+  List<Future<T> Function()> tasks, {
+  int limit = 4,
+}) async {
+  final results = List<T?>.filled(tasks.length, null);
+  var next = 0;
+  Future<void> worker() async {
+    while (next < tasks.length) {
+      final i = next++;
+      results[i] = await tasks[i]();
+    }
+  }
+
+  final workers = limit < tasks.length ? limit : tasks.length;
+  await Future.wait([for (var i = 0; i < workers; i++) worker()]);
+  return [for (final r in results) r as T];
+}
+
 /// Extensões instaladas, guardadas neste aparelho (global, não por
 /// perfil: quem administra instala uma vez pra família toda).
 class AddonStore extends ChangeNotifier {
@@ -769,13 +1546,10 @@ class AddonStore extends ChangeNotifier {
   Future<AddonRepository> addRepository(String rawUrl) async {
     var url = rawUrl.trim();
     if (!url.contains('://')) url = 'https://$url';
-    final res = await client._client
-        .get(Uri.parse(url), headers: {'User-Agent': appUserAgent})
-        .timeout(StremioClient._timeout);
-    if (res.statusCode != 200) {
-      throw Exception('Repositório respondeu ${res.statusCode}.');
-    }
-    final repo = parseRepository(url, utf8.decode(res.bodyBytes));
+    final repo = parseRepository(
+      url,
+      utf8.decode(await client.getBytesCapped(url)),
+    );
     final i = repositories.indexWhere((r) => r.url == url);
     if (i >= 0) {
       repositories[i] = repo;
@@ -969,6 +1743,147 @@ class AddonStore extends ChangeNotifier {
       sources: [for (final addon in enabled) ...?byAddon[addon.manifest.id]],
       errors: errors,
     );
+  }
+
+  /// Legendas de um título/episódio em todas as extensões
+  /// ligadas que declaram o recurso `subtitles` pra esse
+  /// tipo/id (mesmos IDs candidatos das fontes: imdb com
+  /// `:temporada:episódio`, kitsu, mal). A falha de uma
+  /// extensão vira entrada em [SubtitlesResult.errors] e não
+  /// derruba as outras. Resultado na hierarquia das extensões;
+  /// ordenar por idioma preferido é da tela/player.
+  Future<SubtitlesResult> fetchSubtitles(
+    MediaItem item, [
+    EpisodeItem? episode,
+  ]) => _fetchSubtitles(stremioType(item), streamIdCandidates(item, episode));
+
+  /// Idem, pra quem já tem tipo/id Stremio na mão
+  /// (ex.: `series`, `tt1234567:1:2`).
+  Future<SubtitlesResult> fetchSubtitlesForId(String type, String id) =>
+      _fetchSubtitles(type, [id]);
+
+  Future<SubtitlesResult> _fetchSubtitles(
+    String type,
+    List<String> candidates,
+  ) async {
+    final targets = enabled
+        .where(
+          (a) => candidates.any(
+            (id) => a.manifest.supports('subtitles', type, id),
+          ),
+        )
+        .toList();
+    final perAddon = await _runLimited([
+      for (final addon in targets)
+        () async {
+          Object? lastError;
+          for (final id in candidates.where(
+            (id) => addon.manifest.supports('subtitles', type, id),
+          )) {
+            try {
+              final found = await client.subtitles(addon, type, id);
+              if (found.isNotEmpty) return (subs: found, error: null);
+            } catch (e) {
+              lastError = e;
+            }
+          }
+          return (
+            subs: const <ExternalSubtitle>[],
+            error: lastError?.toString(),
+          );
+        },
+    ]);
+    final subtitles = <ExternalSubtitle>[];
+    final seen = <String>{};
+    final errors = <String, String>{};
+    for (var i = 0; i < targets.length; i++) {
+      final result = perAddon[i];
+      if (result.error != null) {
+        errors[targets[i].manifest.name] = result.error!;
+      }
+      for (final sub in result.subs) {
+        // A mesma extensão repetindo a legenda sai uma vez;
+        // a mesma legenda de OUTRA extensão fica (a origem
+        // importa na lista e uma pode estar fora do ar).
+        final key = '${sub.addonId}|${sub.id ?? sub.url}|${sub.lang}';
+        if (seen.add(key)) subtitles.add(sub);
+      }
+    }
+    return SubtitlesResult(subtitles: subtitles, errors: errors);
+  }
+
+  /// Busca [term] nos catálogos das extensões ligadas que
+  /// declaram o extra `search` (extra=search=termo no caminho,
+  /// via [StremioClient.catalog]). Catálogo de loja de
+  /// extensões (tipo addon) fica fora: aquilo é a loja, não
+  /// título. Grupo vazio não entra; catálogo que falha vira
+  /// entrada em [AddonCatalogSearchResult.errors] sem derrubar
+  /// os outros. Termo vazio não pergunta a ninguém.
+  Future<AddonCatalogSearchResult> searchCatalogs(
+    String term, {
+    int limitPerCatalog = 30,
+  }) async {
+    final query = term.trim();
+    if (query.isEmpty) {
+      return const AddonCatalogSearchResult(groups: [], errors: {});
+    }
+    final targets = <(InstalledAddon, AddonCatalog)>[
+      for (final addon in enabled)
+        for (final catalog in addon.manifest.catalogs)
+          if (catalog.supportsSearch && !catalogIsAddonStore(catalog))
+            (addon, catalog),
+    ];
+    final perCatalog = await _runLimited([
+      for (final (addon, catalog) in targets)
+        () async {
+          try {
+            final metas = await client.catalog(
+              addon,
+              catalog.type,
+              catalog.id,
+              extra: {'search': query},
+            );
+            final sports = isSportsCatalog(catalog);
+            final items = <MediaItem>[];
+            final seen = <String>{};
+            for (final meta in metas) {
+              // Meta sem nome nem id não vira card fantasma.
+              final hasName = '${meta['name'] ?? meta['title'] ?? ''}'
+                  .trim()
+                  .isNotEmpty;
+              final hasId = '${meta['id'] ?? ''}'.trim().isNotEmpty;
+              if (!hasName && !hasId) continue;
+              final item = mediaItemFromMeta(meta, sports: sports);
+              final key = '${item.sourceType}|${item.sourceId}';
+              if (item.sourceId != null && !seen.add(key)) continue;
+              items.add(item);
+              if (items.length >= limitPerCatalog) break;
+            }
+            return (items: items, error: null);
+          } catch (e) {
+            return (items: const <MediaItem>[], error: e.toString());
+          }
+        },
+    ]);
+    final groups = <AddonCatalogSearchGroup>[];
+    final errors = <String, String>{};
+    for (var i = 0; i < targets.length; i++) {
+      final (addon, catalog) = targets[i];
+      final result = perCatalog[i];
+      if (result.error != null) {
+        errors['${addon.manifest.name} · ${catalog.name ?? catalog.id}'] =
+            result.error!;
+      } else if (result.items.isNotEmpty) {
+        groups.add(
+          AddonCatalogSearchGroup(
+            addon: addon,
+            catalog: catalog,
+            items: result.items,
+          ),
+        );
+      }
+    }
+    return AddonCatalogSearchResult(groups: groups, errors: errors);
   }
 }
 

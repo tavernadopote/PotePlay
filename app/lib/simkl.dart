@@ -568,10 +568,14 @@ class MediaItem {
     );
   }
 
+  /// Fusão com uma versão mais nova do mesmo título: campo
+  /// mutável (ano corrigido, capa, nota, nº de episódios,
+  /// status, data de estreia...) vale o do item novo quando ele
+  /// traz valor; campo ausente no novo mantém o conhecido.
   MediaItem mergedWith(MediaItem other) => MediaItem(
     title: other.title,
     simklId: simklId ?? other.simklId,
-    year: year ?? other.year,
+    year: other.year ?? year,
     // Item nascido no TMDB (sem id Simkl) resolvido p/ uma
     // entrada anime do Simkl adota o tipo dela: episódio e
     // marcação de anime são numeração corrida, sem temporada —
@@ -579,25 +583,25 @@ class MediaItem {
     endpointType: simklId == null && other.simklId != null
         ? other.endpointType
         : endpointType,
-    animeType: animeType ?? other.animeType,
-    posterPath: posterPath ?? other.posterPath,
-    rating: rating ?? other.rating,
+    animeType: other.animeType ?? animeType,
+    posterPath: other.posterPath ?? posterPath,
+    rating: other.rating ?? rating,
     overview: other.overview ?? overview,
     genres: other.genres.isNotEmpty ? other.genres : genres,
-    epCount: epCount ?? other.epCount,
-    status: status ?? other.status,
+    epCount: other.epCount ?? epCount,
+    status: other.status ?? status,
     isSample: isSample,
     // União: detalhe costuma trazer mais IDs; nenhum dos dois perde.
     ids: {...ids, ...other.ids},
-    fanartPath: fanartPath ?? other.fanartPath,
+    fanartPath: other.fanartPath ?? fanartPath,
     network: other.network ?? network,
     studios: other.studios.isNotEmpty ? other.studios : studios,
     director: other.director ?? director,
     certification: other.certification ?? certification,
-    airDate: airDate ?? other.airDate,
-    episodeLabel: episodeLabel ?? other.episodeLabel,
-    externalPosterUrl: externalPosterUrl ?? other.externalPosterUrl,
-    externalFanartUrl: externalFanartUrl ?? other.externalFanartUrl,
+    airDate: other.airDate ?? airDate,
+    episodeLabel: other.episodeLabel ?? episodeLabel,
+    externalPosterUrl: other.externalPosterUrl ?? externalPosterUrl,
+    externalFanartUrl: other.externalFanartUrl ?? externalFanartUrl,
     sourceType: sourceType ?? other.sourceType,
     sourceId: sourceId ?? other.sourceId,
     isLive: isLive || other.isLive,
@@ -642,9 +646,76 @@ class MediaItem {
     relations: other.relations.isNotEmpty ? other.relations : relations,
     similar: other.similar.isNotEmpty ? other.similar : similar,
     relationType: relationType ?? other.relationType,
-    usersPercent: usersPercent ?? other.usersPercent,
-    usersCount: usersCount ?? other.usersCount,
+    usersPercent: other.usersPercent ?? usersPercent,
+    usersCount: other.usersCount ?? usersCount,
   );
+
+  /// Cópia sem o status pessoal da lista (assistindo/quero
+  /// assistir...): a base local é do aparelho, compartilhada
+  /// entre perfis/contas — status de um não pode vazar pro outro.
+  MediaItem withoutStatus() => status == null
+      ? this
+      : MediaItem(
+          title: title,
+          simklId: simklId,
+          year: year,
+          endpointType: endpointType,
+          animeType: animeType,
+          posterPath: posterPath,
+          rating: rating,
+          overview: overview,
+          genres: genres,
+          epCount: epCount,
+          isSample: isSample,
+          ids: ids,
+          airDate: airDate,
+          episodeLabel: episodeLabel,
+          fanartPath: fanartPath,
+          network: network,
+          studios: studios,
+          director: director,
+          certification: certification,
+          externalPosterUrl: externalPosterUrl,
+          externalFanartUrl: externalFanartUrl,
+          sourceType: sourceType,
+          sourceId: sourceId,
+          isLive: isLive,
+          liveScore: liveScore,
+          homeCrest: homeCrest,
+          awayCrest: awayCrest,
+          homeColor: homeColor,
+          awayColor: awayColor,
+          ratings: ratings,
+          runtime: runtime,
+          country: country,
+          originalLanguage: originalLanguage,
+          rank: rank,
+          droprate: droprate,
+          enTitle: enTitle,
+          localizedTitle: localizedTitle,
+          localizedTitleLanguage: localizedTitleLanguage,
+          altTitles: altTitles,
+          trailers: trailers,
+          firstAired: firstAired,
+          lastAired: lastAired,
+          released: released,
+          airsDay: airsDay,
+          airsTime: airsTime,
+          airsTimezone: airsTimezone,
+          seasonNameYear: seasonNameYear,
+          yearStartEnd: yearStartEnd,
+          statusAdditional: statusAdditional,
+          budget: budget,
+          revenue: revenue,
+          releaseDates: releaseDates,
+          usersStats: usersStats,
+          recommendations: recommendations,
+          relations: relations,
+          similar: similar,
+          relationType: relationType,
+          usersPercent: usersPercent,
+          usersCount: usersCount,
+        );
 
   /// Forma de texto p/ caches e base local: metadado completo o
   /// bastante pra tela funcionar sem rede (sinopse inclusa); capa
@@ -1050,13 +1121,27 @@ class DiscoverResult {
 }
 
 class SimklException implements Exception {
-  SimklException(this.message, {this.permanent = false});
+  SimklException(
+    this.message, {
+    this.permanent = false,
+    this.session = false,
+    this.discardPending = false,
+  });
   final String message;
 
   /// Erro que repetir não resolve (título não reconhecido, sessão
-  /// expirada, identificação recusada): escrita com erro permanente
-  /// NÃO entra na fila de pendentes.
+  /// expirada, identificação recusada): escrita nova com erro
+  /// permanente sobe pra tela em vez de entrar na fila — exceto
+  /// [session], que pausa na fila esperando novo login.
   final bool permanent;
+
+  /// Sessão expirada/deslogada: a fila de pendentes PAUSA e
+  /// mantém tudo (nunca descarta edição do usuário por login).
+  final bool session;
+
+  /// Único caso em que a fila descarta a alteração: o Simkl não
+  /// reconheceu o título (not_found) — repetir nunca resolve.
+  final bool discardPending;
   @override
   String toString() => message;
 }
@@ -1222,11 +1307,19 @@ class SimklApi {
   // desligado) — e sobe sozinho na próxima sincronização ou pelo
   // botão em Contas → Simkl. O usuário não precisa se preocupar.
   static final _pendingQueues = <String, List<PendingSyncChange>>{};
-  static final _pendingLoaded = <String>{};
+
+  /// Carga da fila em andamento por escopo: chamadas simultâneas
+  /// dividem o mesmo Future (antes, a segunda via "já carregando"
+  /// e lia a fila vazia/inexistente — edição sumia da tela e um
+  /// enqueue simultâneo podia sobrescrever a fila do disco).
+  static final _pendingLoads = <String, Future<List<PendingSyncChange>>>{};
   static final pendingNotifier = ValueNotifier<List<PendingSyncChange>>(
     const [],
   );
-  static bool _flushing = false;
+
+  /// Envio em andamento por escopo: escopos diferentes não se
+  /// bloqueiam; mesmo escopo divide o mesmo envio.
+  static final _pendingFlushes = <String, Future<int>>{};
   static const _activitiesGateFor = Duration(minutes: 15);
 
   static final _episodesCache = <String, (DateTime, List<EpisodeItem>)>{};
@@ -1240,55 +1333,126 @@ class SimklApi {
   // o mesmo arquivo não se baixa duas vezes em 6 h, e o mapa de
   // ids não muda nunca.
   static final _cdnCache = <String, (DateTime, dynamic)>{};
+  static final _cdnInflight = <String, Future<dynamic>>{};
   static final _byTmdbCache = <String, MediaItem>{};
 
   /// Quanto resta da cota diária (headers X-RateLimit-* das chamadas
   /// autenticadas), persistido p/ o Sobre mostrar mesmo sem chamada
   /// nesta sessão. (restantes, limite, quando foi lido)
+  /// POR ESCOPO (perfil+conta): trocar de conta não mostra a cota
+  /// da outra, e leitura de outro dia (reset à meia-noite do leste
+  /// dos EUA) é descartada em vez de exibida como se fosse hoje.
   static int? rateLimitRemaining;
   static int? rateLimitLimit;
   static DateTime? rateLimitAt;
+  static String? _quotaScope;
   static final rateLimitNotifier = ValueNotifier<(int?, int?, DateTime?)>((
     null,
     null,
     null,
   ));
 
-  static void _noteRateLimit(http.Response res) {
+  /// Dia no leste dos EUA (reset da cota): EDT (UTC-4) do 2º
+  /// domingo de março ao 1º domingo de novembro, EST (UTC-5) fora.
+  static String _easternDayKey(DateTime instant) {
+    final utc = instant.toUtc();
+    DateTime nthSunday(int year, int month, int n) {
+      final first = DateTime.utc(year, month, 1);
+      final offset = (7 - first.weekday) % 7; // domingo = weekday 7
+      return DateTime.utc(year, month, 1 + offset + 7 * (n - 1));
+    }
+
+    final dstStart = nthSunday(utc.year, 3, 2).add(const Duration(hours: 7));
+    final dstEnd = nthSunday(utc.year, 11, 1).add(const Duration(hours: 6));
+    final offset = utc.isAfter(dstStart) && utc.isBefore(dstEnd) ? -4 : -5;
+    final eastern = utc.add(Duration(hours: offset));
+    return '${eastern.year}-${eastern.month}-${eastern.day}';
+  }
+
+  /// Leitura de cota ainda vale? Só se foi no mesmo dia do leste
+  /// dos EUA que [now] — depois do reset ela não diz nada.
+  static bool quotaReadingIsCurrent(DateTime at, DateTime now) =>
+      _easternDayKey(at) == _easternDayKey(now);
+
+  static void _resetQuota(String scope) {
+    _quotaScope = scope;
+    rateLimitRemaining = null;
+    rateLimitLimit = null;
+    rateLimitAt = null;
+    rateLimitNotifier.value = (null, null, null);
+  }
+
+  /// Chamada autenticada deste escopo vai acontecer: se o escopo
+  /// mudou (troca de perfil/conta), zera o contador exibido e
+  /// relê o persistido DESTE escopo.
+  void _noteQuotaScope() {
+    final scope = _scope;
+    if (_quotaScope == scope) return;
+    _resetQuota(scope);
+    loadPersistedRateLimit(scope);
+  }
+
+  void _noteRateLimit(http.Response res) {
     final remaining = int.tryParse(res.headers['x-ratelimit-remaining'] ?? '');
     final limit = int.tryParse(res.headers['x-ratelimit-limit'] ?? '');
     if (remaining == null && limit == null) return;
+    final scope = _scope;
+    if (_quotaScope != scope) _resetQuota(scope);
     rateLimitRemaining = remaining ?? rateLimitRemaining;
     rateLimitLimit = limit ?? rateLimitLimit;
-    rateLimitAt = DateTime.now();
+    rateLimitAt = _clock();
     rateLimitNotifier.value = (rateLimitRemaining, rateLimitLimit, rateLimitAt);
-    // Persiste sem travar a chamada (fire-and-forget).
+    final savedRemaining = rateLimitRemaining;
+    final savedLimit = rateLimitLimit;
+    final savedAt = rateLimitAt!;
+    // Persiste sem travar a chamada (fire-and-forget), na chave
+    // do escopo capturado — não na de quem logar depois.
     () async {
       try {
         final prefs = await SharedPreferences.getInstance();
-        if (rateLimitRemaining != null) {
-          await prefs.setInt('simkl_quota_remaining', rateLimitRemaining!);
+        if (savedRemaining != null) {
+          await prefs.setInt('simkl_quota_${scope}_remaining', savedRemaining);
         }
-        if (rateLimitLimit != null) {
-          await prefs.setInt('simkl_quota_limit', rateLimitLimit!);
+        if (savedLimit != null) {
+          await prefs.setInt('simkl_quota_${scope}_limit', savedLimit);
         }
         await prefs.setInt(
-          'simkl_quota_at',
-          rateLimitAt!.millisecondsSinceEpoch,
+          'simkl_quota_${scope}_at',
+          savedAt.millisecondsSinceEpoch,
         );
       } catch (_) {}
     }();
   }
 
-  /// Lê a cota persistida (Sobre, antes de qualquer chamada).
-  static Future<void> loadPersistedRateLimit() async {
+  /// Lê a cota persistida do escopo (Sobre, antes de qualquer
+  /// chamada). Sem escopo conhecido nesta sessão, nada é lido —
+  /// melhor "ainda sem leitura" que a cota de outra conta.
+  /// Leitura de outro dia é descartada (e apagada).
+  static Future<void> loadPersistedRateLimit([String? scope]) async {
+    final effective = scope ?? _quotaScope;
+    if (effective == null) return;
+    if (_quotaScope != effective) _resetQuota(effective);
     if (rateLimitAt != null) return;
     try {
       final prefs = await SharedPreferences.getInstance();
-      rateLimitRemaining = prefs.getInt('simkl_quota_remaining');
-      rateLimitLimit = prefs.getInt('simkl_quota_limit');
-      final at = prefs.getInt('simkl_quota_at');
-      rateLimitAt = at == null ? null : DateTime.fromMillisecondsSinceEpoch(at);
+      final at = prefs.getInt('simkl_quota_${effective}_at');
+      final readAt = at == null
+          ? null
+          : DateTime.fromMillisecondsSinceEpoch(at);
+      if (readAt == null || !quotaReadingIsCurrent(readAt, DateTime.now())) {
+        // Leitura fresca chegou durante o await: não apaga o que
+        // ela acabou de persistir.
+        if (_quotaScope == effective && rateLimitAt != null) return;
+        await prefs.remove('simkl_quota_${effective}_remaining');
+        await prefs.remove('simkl_quota_${effective}_limit');
+        await prefs.remove('simkl_quota_${effective}_at');
+        return;
+      }
+      // Escopo pode ter mudado durante o await: não sobrescreve.
+      if (_quotaScope != effective || rateLimitAt != null) return;
+      rateLimitRemaining = prefs.getInt('simkl_quota_${effective}_remaining');
+      rateLimitLimit = prefs.getInt('simkl_quota_${effective}_limit');
+      rateLimitAt = readAt;
       rateLimitNotifier.value = (
         rateLimitRemaining,
         rateLimitLimit,
@@ -1303,13 +1467,14 @@ class SimklApi {
     _libraries.clear();
     _librarySyncs.clear();
     _pendingQueues.clear();
-    _pendingLoaded.clear();
+    _pendingLoads.clear();
+    _pendingFlushes.clear();
     pendingNotifier.value = const [];
-    _flushing = false;
     _episodesCache.clear();
     _detailCache.clear();
     _watchStateCache.clear();
     _cdnCache.clear();
+    _cdnInflight.clear();
     _byTmdbCache.clear();
     _homeMemory = null;
     _homeMemoryAt = null;
@@ -1317,6 +1482,7 @@ class SimklApi {
     rateLimitRemaining = null;
     rateLimitLimit = null;
     rateLimitAt = null;
+    _quotaScope = null;
     rateLimitNotifier.value = (null, null, null);
     _inflightGet.clear();
     _lastStart = null;
@@ -1376,7 +1542,7 @@ class SimklApi {
         queryParameters: {
           'client_id': clientId,
           'app-name': 'PotePlay',
-          'app-version': '0.1.0',
+          'app-version': appVersion,
           ...extra,
         },
       );
@@ -1390,6 +1556,7 @@ class SimklApi {
         'No Simkl atual, buscar exige login. Entre com sua conta do '
         'Simkl em Configurações.',
         permanent: true,
+        session: true,
       );
     }
     return {
@@ -1437,6 +1604,7 @@ class SimklApi {
     Future<http.Response> Function(Map<String, String> headers) send, {
     required bool needsAuth,
   }) async {
+    if (needsAuth) _noteQuotaScope();
     await _pace(needsAuth: needsAuth);
     var headers = await _headers(needsAuth: needsAuth);
     var refreshed = false;
@@ -1477,6 +1645,7 @@ class SimklApi {
         throw SimklException(
           'Sessão do Simkl expirada. Entre de novo em Configurações.',
           permanent: true,
+          session: true,
         );
       }
       if (res.statusCode == 412) {
@@ -1613,8 +1782,7 @@ class SimklApi {
       'movies' => candidate.endpointType == 'movies',
       // TMDB não tem tipo anime: anime mora em tv lá e pode
       // voltar como anime ou tv do Simkl.
-      _ =>
-        candidate.endpointType == 'tv' || candidate.endpointType == 'anime',
+      _ => candidate.endpointType == 'tv' || candidate.endpointType == 'anime',
     };
     if (!typeOk) return false;
     if (year != null &&
@@ -1759,7 +1927,7 @@ class SimklApi {
     queryParameters: {
       'client_id': clientId,
       'app-name': 'PotePlay',
-      'app-version': '0.1.0',
+      'app-version': appVersion,
     },
   );
 
@@ -1767,7 +1935,26 @@ class SimklApi {
   /// Calendário leem o MESMO anime.json — antes cada tela baixava
   /// o arquivo de novo. [force] (atualizar explícito) fura o fresco,
   /// mas em erro o salvo ainda segura.
-  Future<dynamic> _getCdn(String path, {bool force = false}) async {
+  Future<dynamic> _getCdn(String path, {bool force = false}) {
+    // Coalescência: Home e Calendário pedindo o mesmo arquivo ao
+    // mesmo tempo = um download só (force e normal não se misturam).
+    final key = '$path|$force';
+    final running = _cdnInflight[key];
+    if (running != null) return running;
+    final future = _getCdnUncached(path, force: force);
+    _cdnInflight[key] = future;
+    future.then(
+      (_) {
+        _cdnInflight.remove(key);
+      },
+      onError: (_) {
+        _cdnInflight.remove(key);
+      },
+    );
+    return future;
+  }
+
+  Future<dynamic> _getCdnUncached(String path, {bool force = false}) async {
     final mem = _cdnCache[path];
     if (!force &&
         mem != null &&
@@ -1957,7 +2144,9 @@ class SimklApi {
     bool month = false,
     bool force = false,
   }) async {
-    final lib = await _ensureLibrary(force: force);
+    // force é só dos arquivos CDN do calendário: forçar a
+    // biblioteca junto gastaria o portão de activities à toa.
+    final lib = await _ensureLibrary();
     const followedStatuses = {'watching', 'plantowatch', 'hold'};
     final followed = <String, Set<int>>{};
     final libraryItems = <String, MediaItem>{};
@@ -2116,7 +2305,9 @@ class SimklApi {
     final end = now.add(window);
     for (final e in entries) {
       final date = DateTime.tryParse('${e['date']}')?.toLocal();
-      if (date == null || date.isAfter(end)) continue;
+      // Fim EXCLUSIVO: episódio exatamente no fim da janela
+      // (ex.: domingo 00:00 da semana seguinte) é da próxima.
+      if (date == null || !date.isBefore(end)) continue;
       // Home: a partir de agora. Semana: [now] já é o início de hoje,
       // então episódios de mais cedo hoje também entram.
       if (date.isBefore(now)) continue;
@@ -2408,10 +2599,13 @@ class SimklApi {
 
   /// Garante a cópia local sincronizada (portão de activities).
   /// Chamadas simultâneas dividem a mesma sincronização.
-  Future<_PersonalLibrary> _ensureLibrary({bool force = false}) {
+  Future<_PersonalLibrary> _ensureLibrary({
+    bool force = false,
+    bool flushFirst = true,
+  }) {
     final pending = _librarySyncs[_scope];
     if (pending != null) return pending;
-    final future = _syncLibrary(force: force);
+    final future = _syncLibrary(force: force, flushFirst: flushFirst);
     _librarySyncs[_scope] = future;
     future.then(
       (_) {
@@ -2424,7 +2618,10 @@ class SimklApi {
     return future;
   }
 
-  Future<_PersonalLibrary> _syncLibrary({bool force = false}) async {
+  Future<_PersonalLibrary> _syncLibrary({
+    bool force = false,
+    bool flushFirst = true,
+  }) async {
     final lib = await _loadLibrary();
     final checked = lib.checkedAt;
     if (!force &&
@@ -2437,8 +2634,8 @@ class SimklApi {
     // reflete o que o usuário fez offline, sem sobrescrever o
     // estado local com o servidor velho. Se o envio falhar (cota/
     // rede), a leitura abaixo provavelmente falha igual e a cópia
-    // local segura as telas.
-    await flushPending();
+    // local segura as telas. forceSync já subiu a fila: não repete.
+    if (flushFirst) await flushPending();
     try {
       // Snapshot ANTES da leitura que ele ancora (regra da doc):
       // o que mudar durante a leitura entra no próximo delta.
@@ -2800,17 +2997,25 @@ class SimklApi {
 
   // --- Fila de alterações pendentes ---
 
-  String get _pendingKey => 'simkl_pending|$_scope';
+  String _pendingKeyFor(String scope) => 'simkl_pending|$scope';
 
   /// Carrega a fila persistida da conta ativa (Contas → Simkl e
-  /// qualquer escrita/envio chamam antes).
-  Future<List<PendingSyncChange>> pendingChanges() async {
-    if (!_pendingLoaded.contains(_scope)) {
-      _pendingLoaded.add(_scope);
+  /// qualquer escrita/envio chamam antes). Escopo capturado no
+  /// início e carga dividida por escopo: trocar de perfil no
+  /// meio não mistura filas nem lê fila ainda carregando.
+  Future<List<PendingSyncChange>> pendingChanges() => _loadPending(_scope);
+
+  Future<List<PendingSyncChange>> _loadPending(String scope) {
+    final loaded = _pendingQueues[scope];
+    if (loaded != null) {
+      pendingNotifier.value = List.unmodifiable(loaded);
+      return Future.value(loaded);
+    }
+    return _pendingLoads[scope] ??= () async {
       var queue = <PendingSyncChange>[];
       try {
         final prefs = await SharedPreferences.getInstance();
-        final raw = prefs.getString(_pendingKey);
+        final raw = prefs.getString(_pendingKeyFor(scope));
         if (raw != null) {
           queue = [
             for (final e in asList(jsonDecode(raw)))
@@ -2818,32 +3023,38 @@ class SimklApi {
           ];
         }
       } catch (_) {}
-      _pendingQueues[_scope] = queue;
-    }
-    final queue = _pendingQueues[_scope] ?? const <PendingSyncChange>[];
-    pendingNotifier.value = List.unmodifiable(queue);
-    return queue;
+      _pendingQueues[scope] = queue;
+      _pendingLoads.remove(scope);
+      if (_scope == scope) {
+        pendingNotifier.value = List.unmodifiable(queue);
+      }
+      return queue;
+    }();
   }
 
-  Future<void> _savePending() async {
-    final queue = _pendingQueues[_scope] ?? const <PendingSyncChange>[];
-    pendingNotifier.value = List.unmodifiable(queue);
+  Future<void> _savePending(String scope) async {
+    final queue = _pendingQueues[scope] ?? const <PendingSyncChange>[];
+    if (_scope == scope) {
+      pendingNotifier.value = List.unmodifiable(queue);
+    }
+    // Snapshot já: a fila pode mudar durante o await.
+    final raw = queue.isEmpty
+        ? null
+        : jsonEncode([for (final c in queue) c.toJson()]);
     try {
       final prefs = await SharedPreferences.getInstance();
-      if (queue.isEmpty) {
-        await prefs.remove(_pendingKey);
+      if (raw == null) {
+        await prefs.remove(_pendingKeyFor(scope));
       } else {
-        await prefs.setString(
-          _pendingKey,
-          jsonEncode([for (final c in queue) c.toJson()]),
-        );
+        await prefs.setString(_pendingKeyFor(scope), raw);
       }
     } catch (_) {}
   }
 
   Future<void> _enqueuePending(PendingSyncChange change) async {
-    await pendingChanges();
-    final queue = _pendingQueues[_scope]!;
+    final scope = _scope;
+    await _loadPending(scope);
+    final queue = _pendingQueues[scope]!;
     // Mesma alteração de novo (trocar estado duas vezes, marcar e
     // desmarcar o mesmo episódio): só a última intenção importa.
     // Remover o título substitui qualquer pendência dele.
@@ -2855,53 +3066,70 @@ class SimklApi {
               c.dedupeKey.startsWith('$titleKey|')),
     );
     queue.add(change);
-    await _savePending();
+    await _savePending(scope);
   }
 
   /// Tenta subir tudo que está na fila, na ordem. Para no primeiro
   /// erro (preserva a ordem e não martela um Simkl fora do ar).
   /// Devolve quantas subiram; o resto continua guardado.
-  Future<int> flushPending() async {
-    if (_flushing) return 0;
-    _flushing = true;
+  /// Sessão expirada/deslogada PAUSA mantendo a fila inteira —
+  /// só not_found descarta (título que o Simkl não reconhece).
+  Future<int> flushPending() {
+    final scope = _scope;
+    final running = _pendingFlushes[scope];
+    if (running != null) return running;
+    final future = _flushPending(scope);
+    _pendingFlushes[scope] = future;
+    future.then(
+      (_) {
+        _pendingFlushes.remove(scope);
+      },
+      onError: (_) {
+        _pendingFlushes.remove(scope);
+      },
+    );
+    return future;
+  }
+
+  Future<int> _flushPending(String scope) async {
     var sent = 0;
-    try {
-      await pendingChanges();
-      final queue = _pendingQueues[_scope]!;
-      while (queue.isNotEmpty) {
-        final change = queue.first;
-        try {
-          await _postSync(change.path, change.body);
-        } on SimklException catch (e) {
-          if (e.permanent) {
-            // Repetir não resolve: sai da fila pra não travar o resto.
-            queue.removeAt(0);
-            await _savePending();
-            continue;
-          }
-          queue[0] = change.retried(e.message);
-          await _savePending();
-          break;
-        } catch (e) {
-          queue[0] = change.retried('Sem conexão com o Simkl agora.');
-          await _savePending();
-          break;
+    await _loadPending(scope);
+    final queue = _pendingQueues[scope]!;
+    while (queue.isNotEmpty) {
+      final change = queue.first;
+      try {
+        await _postSync(change.path, change.body);
+      } on SimklException catch (e) {
+        if (e.discardPending) {
+          // not_found: repetir nunca resolve; sai pra não travar
+          // o resto da fila.
+          queue.removeAt(0);
+          await _savePending(scope);
+          continue;
         }
-        queue.removeAt(0);
-        sent++;
-        await _savePending();
+        // Cota/rede/sessão expirada: pausa e mantém tudo.
+        queue[0] = change.retried(e.message);
+        await _savePending(scope);
+        break;
+      } catch (e) {
+        queue[0] = change.retried('Sem conexão com o Simkl agora.');
+        await _savePending(scope);
+        break;
       }
-      return sent;
-    } finally {
-      _flushing = false;
+      queue.removeAt(0);
+      sent++;
+      await _savePending(scope);
     }
+    return sent;
   }
 
   /// Forçar sincronização (Contas → Simkl): sobe o que falta e
-  /// relê a biblioteca ignorando o portão de 15 min.
+  /// relê a biblioteca ignorando o portão de 15 min. O flush é
+  /// um só: a releitura não tenta subir a fila de novo na
+  /// sequência (se pausou por erro, repetir já já não ajuda).
   Future<int> forceSync() async {
     final sent = await flushPending();
-    await _ensureLibrary(force: true);
+    await _ensureLibrary(force: true, flushFirst: false);
     return sent;
   }
 
@@ -2919,7 +3147,12 @@ class SimklApi {
     try {
       await _postSync(path, body);
     } on SimklException catch (e) {
-      if (e.permanent) rethrow;
+      // Sessão expirada com login guardado: pausa na fila (sobe
+      // quando a sessão voltar), não perde a edição. Deslogado
+      // de verdade não tem conta pra fila: sobe pra tela.
+      if (e.permanent && !(e.session && (auth?.isLoggedIn ?? false))) {
+        rethrow;
+      }
       await _enqueuePending(
         PendingSyncChange(
           dedupeKey: dedupeKey,
@@ -2974,6 +3207,7 @@ class SimklApi {
         throw SimklException(
           'O Simkl não reconheceu este título.',
           permanent: true,
+          discardPending: true,
         );
       }
     }

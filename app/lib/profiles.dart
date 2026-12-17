@@ -4,6 +4,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'settings.dart';
 import 'simkl.dart';
 
 /// Um perfil de família local (sem conta na nuvem por enquanto).
@@ -95,8 +96,26 @@ class Profile {
 }
 
 const profileEmojis = [
-  '🍺', '🦊', '🐼', '🦉', '🐙', '🌙', '⭐', '🎲', '🍄', '🐲',
-  '🦄', '🐢', '🍓', '🎮', '📚', '🚀', '🌻', '🐱', '🐶', '👾',
+  '🍺',
+  '🦊',
+  '🐼',
+  '🦉',
+  '🐙',
+  '🌙',
+  '⭐',
+  '🎲',
+  '🍄',
+  '🐲',
+  '🦄',
+  '🐢',
+  '🍓',
+  '🎮',
+  '📚',
+  '🚀',
+  '🌻',
+  '🐱',
+  '🐶',
+  '👾',
 ];
 
 /// Lista de perfis + perfil ativo, persistidos localmente.
@@ -120,9 +139,18 @@ class ProfileStore extends ChangeNotifier {
       activeId = defaultId;
       await _save();
     } else {
-      final list = (jsonDecode(raw) as List)
-          .map((e) => Profile.fromJson((e as Map).cast<String, dynamic>()))
-          .toList();
+      // JSON corrompido (gravação interrompida, edição manual)
+      // não derruba a abertura: item ilegível é pulado e, se
+      // nada sobrar, cai no perfil padrão em memória — o bruto
+      // salvo não é sobrescrito aqui, só numa próxima alteração.
+      final list = <Profile>[];
+      try {
+        for (final e in jsonDecode(raw) as List) {
+          try {
+            list.add(Profile.fromJson((e as Map).cast<String, dynamic>()));
+          } catch (_) {}
+        }
+      } catch (_) {}
       profiles = list.isEmpty
           ? const [Profile(id: defaultId, name: 'Principal')]
           : list;
@@ -143,6 +171,18 @@ class ProfileStore extends ChangeNotifier {
     await prefs.setString('active_profile', activeId);
   }
 
+  /// Id novo que não colide com os existentes (criar/clonar/
+  /// importar vários no mesmo milissegundo não pode repetir).
+  String _newId() {
+    final base = 'p${DateTime.now().millisecondsSinceEpoch}';
+    var id = base;
+    var n = 1;
+    while (profiles.any((p) => p.id == id)) {
+      id = '${base}_${n++}';
+    }
+    return id;
+  }
+
   Future<Profile> create({
     required String name,
     String emoji = '🍺',
@@ -151,7 +191,7 @@ class ProfileStore extends ChangeNotifier {
     String? pin,
     bool hideAdult = true,
   }) async {
-    final id = 'p${DateTime.now().millisecondsSinceEpoch}';
+    final id = _newId();
     final profile = Profile(
       id: id,
       name: name.trim().isEmpty ? 'Perfil' : name.trim(),
@@ -167,10 +207,64 @@ class ProfileStore extends ChangeNotifier {
     return profile;
   }
 
+  /// Clona um perfil: nome + " (cópia)", emoji, infantil/teto,
+  /// filtro adulto e as configurações do perfil (allowlist
+  /// [AppSettings.profileSettingKeys] copiada chave a chave do
+  /// prefixo de origem pro novo).
+  ///
+  /// O que NÃO clona, de propósito:
+  /// - PIN: o hash é salgado com o id do perfil, então copiar
+  ///   o hash nem validaria no clone — e duplicar credencial
+  ///   sem a pessoa digitar é má ideia. O clone nasce sem PIN;
+  ///   quem quiser define um novo nele.
+  /// - Login Simkl (tokens) e progresso de reprodução: o
+  ///   clone começa deslogado e sem histórico, só com a cara
+  ///   e os ajustes do original.
+  ///
+  /// Retorna null se o perfil não existe. Não troca o ativo.
+  Future<Profile?> clone(String id) async {
+    Profile? source;
+    for (final p in profiles) {
+      if (p.id == id) source = p;
+    }
+    if (source == null) return null;
+    final newId = _newId();
+    final name = '${source.name} (cópia)';
+    final profile = Profile(
+      id: newId,
+      name: name.length > 60 ? name.substring(0, 60).trim() : name,
+      emoji: source.emoji,
+      kid: source.kid,
+      ageCeiling: source.ageCeiling,
+      pinHash: null,
+      hideAdult: source.hideAdult,
+    );
+    final prefs = await SharedPreferences.getInstance();
+    final fromPrefix = id == defaultId ? '' : 'profile_${id}_';
+    final toPrefix = 'profile_${newId}_';
+    for (final key in AppSettings.profileSettingKeys) {
+      final value = prefs.get('$fromPrefix$key');
+      switch (value) {
+        case String v:
+          await prefs.setString('$toPrefix$key', v);
+        case bool v:
+          await prefs.setBool('$toPrefix$key', v);
+        case int v:
+          await prefs.setInt('$toPrefix$key', v);
+        case double v:
+          await prefs.setDouble('$toPrefix$key', v);
+        case List v:
+          await prefs.setStringList('$toPrefix$key', v.cast<String>());
+      }
+    }
+    profiles = [...profiles, profile];
+    await _save();
+    notifyListeners();
+    return profile;
+  }
+
   Future<void> update(Profile profile) async {
-    profiles = [
-      for (final p in profiles) p.id == profile.id ? profile : p,
-    ];
+    profiles = [for (final p in profiles) p.id == profile.id ? profile : p];
     await _save();
     notifyListeners();
   }

@@ -9,6 +9,8 @@ import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'app_version.dart';
+
 /// Login Simkl AUTH V2: authorization code + PKCE S256 (obrigatório).
 /// No AUTH V2, busca/descobrir exigem usuário logado (Bearer); só o
 /// catálogo por ID é público. Scope pedido: media:read media:write
@@ -169,6 +171,16 @@ class SimklAuth extends ChangeNotifier {
       final result = Completer<String>();
       final sub = server.listen((req) async {
         final q = req.uri.queryParameters;
+        // Requisição estranha ao retorno do OAuth (favicon.ico do
+        // navegador, sondagem na porta): ignora e continua
+        // esperando o retorno de verdade, sem derrubar o login.
+        if (!q.containsKey('state') &&
+            !q.containsKey('code') &&
+            !q.containsKey('error')) {
+          req.response.statusCode = HttpStatus.notFound;
+          await req.response.close();
+          return;
+        }
         final ok = q['state'] == state && q['code'] != null;
         req.response
           ..headers.contentType = ContentType.html
@@ -237,7 +249,7 @@ class SimklAuth extends ChangeNotifier {
       queryParameters: {
         'client_id': clientId,
         'app-name': 'PotePlay',
-        'app-version': '0.1.0',
+        'app-version': appVersion,
       },
     );
     final res = await _client
@@ -247,20 +259,48 @@ class SimklAuth extends ChangeNotifier {
           body: {'client_id': clientId, ...body},
         )
         .timeout(const Duration(seconds: 20));
-    final data = jsonDecode(utf8.decode(res.bodyBytes));
+    // Corpo não-JSON (página de erro de proxy/CDN) é falha
+    // transitória, não recusa: nada é mutado.
+    dynamic data;
+    try {
+      data = jsonDecode(utf8.decode(res.bodyBytes));
+    } catch (_) {
+      data = null;
+    }
     if (res.statusCode != 200 || data is! Map) {
       final err = data is Map
           ? (data['error_description'] ?? data['error'] ?? res.statusCode)
           : res.statusCode;
-      throw SimklAuthException('Simkl recusou o login: $err');
+      throw SimklAuthException(
+        'Simkl recusou o login: $err',
+        statusCode: res.statusCode,
+        errorCode: data is Map ? data['error']?.toString() : null,
+      );
     }
-    _accessToken = data['access_token']?.toString();
-    _refreshToken = data['refresh_token']?.toString() ?? _refreshToken;
-    final expiresIn = (data['expires_in'] as num?)?.toInt() ?? 604800;
-    _expiresAt = DateTime.now().add(Duration(seconds: expiresIn));
-    if (_accessToken == null || _refreshToken == null) {
+    // Valida TUDO antes de mutar: resposta incompleta não pode
+    // deixar access novo pareado com refresh/expiração velhos.
+    String? nonEmpty(dynamic v) {
+      final s = v?.toString().trim() ?? '';
+      return s.isEmpty ? null : s;
+    }
+
+    final access = nonEmpty(data['access_token']);
+    final rotated = nonEmpty(data['refresh_token']);
+    final isRefresh = body['grant_type'] == 'refresh_token';
+    // Refresh pode não rotacionar (aí o atual continua valendo, é
+    // a mesma conta); login novo SEM refresh não herda o refresh
+    // da conta anterior — seria parear contas diferentes.
+    final refresh = rotated ?? (isRefresh ? _refreshToken : null);
+    if (access == null || refresh == null) {
       throw SimklAuthException('Resposta de login incompleta do Simkl.');
     }
+    final expiresIn =
+        (data['expires_in'] as num?)?.toInt() ??
+        int.tryParse('${data['expires_in']}') ??
+        604800;
+    _accessToken = access;
+    _refreshToken = refresh;
+    _expiresAt = DateTime.now().add(Duration(seconds: expiresIn));
     await _save();
   }
 
@@ -281,12 +321,20 @@ class SimklAuth extends ChangeNotifier {
         'refresh_token': _refreshToken!,
       });
       return _accessToken;
+    } on SimklAuthException catch (e) {
+      // Só recusa confirmada (invalid_grant/401) desloga. Erro
+      // transitório (5xx, corpo ilegível, resposta incompleta)
+      // mantém os tokens: a próxima tentativa pode dar certo e
+      // o usuário não perde a sessão por uma falha passageira.
+      if (e.confirmedInvalid) {
+        _accessToken = null;
+        _refreshToken = null;
+        _expiresAt = null;
+        await _save();
+      }
+      return null;
     } catch (_) {
-      // Refresh recusado (revogado/expirado): volta a deslogado.
-      _accessToken = null;
-      _refreshToken = null;
-      _expiresAt = null;
-      await _save();
+      // Rede/timeout: transitório, mantém a sessão guardada.
       return null;
     }
   }
@@ -305,7 +353,7 @@ class SimklAuth extends ChangeNotifier {
                 queryParameters: {
                   'client_id': clientId,
                   'app-name': 'PotePlay',
-                  'app-version': '0.1.0',
+                  'app-version': appVersion,
                 },
               ),
               headers: {'Content-Type': 'application/x-www-form-urlencoded'},
@@ -320,8 +368,17 @@ class SimklAuth extends ChangeNotifier {
 }
 
 class SimklAuthException implements Exception {
-  SimklAuthException(this.message);
+  SimklAuthException(this.message, {this.statusCode, this.errorCode});
   final String message;
+  final int? statusCode;
+  final String? errorCode;
+
+  /// Recusa confirmada do servidor: o refresh token não vale
+  /// mais (revogado/expirado). Qualquer outra falha é transitória
+  /// e não pode apagar a sessão guardada.
+  bool get confirmedInvalid =>
+      statusCode == 401 || errorCode == 'invalid_grant';
+
   @override
   String toString() => message;
 }

@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -18,6 +20,138 @@ extension NavPlacementX on NavPlacement {
     NavPlacement.side => 'Coluna à esquerda',
     NavPlacement.top => 'Cabeçalho no topo',
   };
+}
+
+/// Abas principais que cada perfil pode mostrar/esconder.
+/// Configurações NÃO entra aqui de propósito: é sempre visível
+/// (índice 5 no shell), senão esconder aba trancaria a pessoa
+/// fora do lugar onde desfaz a escolha. Os índices 0–4 batem
+/// com `shellDestinations` do main.dart.
+enum AppTab { inicio, descobrir, lista, calendario, canais }
+
+extension AppTabX on AppTab {
+  String get label => switch (this) {
+    AppTab.inicio => 'Início',
+    AppTab.descobrir => 'Descobrir',
+    AppTab.lista => 'Minha Lista',
+    AppTab.calendario => 'Calendário',
+    AppTab.canais => 'Canais',
+  };
+
+  /// Índice no shell (Configurações é sempre o 5).
+  int get shellIndex => index;
+}
+
+/// Sanitiza uma lista qualquer de nomes de aba: só nomes
+/// conhecidos, sem repetir — e nunca vazia (tudo inválido ou
+/// vazio = todas visíveis; esconder todas não é permitido).
+Set<AppTab> sanitizeVisibleTabs(Iterable<Object?> raw) {
+  final tabs = <AppTab>{
+    for (final e in raw)
+      for (final t in AppTab.values)
+        if (e == t.name) t,
+  };
+  return tabs.isEmpty ? {...AppTab.values} : tabs;
+}
+
+/// Áudio/legenda lembrados de uma série (por perfil): idioma e
+/// título da faixa escolhida na mão. Título importa porque a
+/// mesma série pode ter duas faixas do mesmo idioma (ex.:
+/// "Português" e "Português (dublado)") e só o idioma não
+/// desambigua. [subtitleOff] = legenda desligada de propósito.
+class SeriesTrackPreference {
+  const SeriesTrackPreference({
+    this.audioLanguage,
+    this.audioTitle,
+    this.subtitleLanguage,
+    this.subtitleTitle,
+    this.subtitleOff = false,
+  });
+
+  final String? audioLanguage;
+  final String? audioTitle;
+  final String? subtitleLanguage;
+  final String? subtitleTitle;
+  final bool subtitleOff;
+
+  bool get isEmpty =>
+      audioLanguage == null &&
+      audioTitle == null &&
+      subtitleLanguage == null &&
+      subtitleTitle == null &&
+      !subtitleOff;
+
+  Map<String, dynamic> toJson() => {
+    if (audioLanguage != null) 'audioLanguage': audioLanguage,
+    if (audioTitle != null) 'audioTitle': audioTitle,
+    if (subtitleLanguage != null) 'subtitleLanguage': subtitleLanguage,
+    if (subtitleTitle != null) 'subtitleTitle': subtitleTitle,
+    if (subtitleOff) 'subtitleOff': true,
+  };
+
+  /// Leitura defensiva (arquivo importado/editado na mão):
+  /// campo de tipo errado ou gigante é descartado, não quebra.
+  static SeriesTrackPreference? fromJson(Object? raw) {
+    if (raw is! Map) return null;
+    String? lang(Object? v) {
+      if (v is! String) return null;
+      final code = v.trim().toLowerCase();
+      if (code.isEmpty || code.length > 12) return null;
+      return languageByCode(code)?.code ??
+          (RegExp(r'^[a-z]{2,3}(-[a-z]{2})?$').hasMatch(code) ? code : null);
+    }
+
+    String? title(Object? v) {
+      if (v is! String) return null;
+      final t = v.trim();
+      return t.isEmpty ? null : t.substring(0, t.length.clamp(0, 120));
+    }
+
+    final pref = SeriesTrackPreference(
+      audioLanguage: lang(raw['audioLanguage']),
+      audioTitle: title(raw['audioTitle']),
+      subtitleLanguage: lang(raw['subtitleLanguage']),
+      subtitleTitle: title(raw['subtitleTitle']),
+      subtitleOff: raw['subtitleOff'] == true,
+    );
+    return pref.isEmpty ? null : pref;
+  }
+}
+
+/// Índice da faixa que casa com a preferência lembrada, ou -1.
+/// Título exato (sem caixa/espaço) ganha do idioma sozinho;
+/// idioma casa pelos aliases (pt = por = pob...). Função pura
+/// pro player usar sem conhecer o store.
+int pickRememberedTrackIndex(
+  List<({String? language, String? title})> tracks, {
+  String? language,
+  String? title,
+}) {
+  String norm(String? s) => (s ?? '').trim().toLowerCase();
+  bool langMatches(String? trackLang) {
+    if (language == null) return true;
+    final wanted = languageByCode(language);
+    final t = norm(trackLang);
+    if (t.isEmpty) return false;
+    return wanted != null ? wanted.aliases.contains(t) : t == norm(language);
+  }
+
+  final wantedTitle = norm(title);
+  if (wantedTitle.isNotEmpty) {
+    for (var i = 0; i < tracks.length; i++) {
+      if (norm(tracks[i].title) == wantedTitle &&
+          langMatches(tracks[i].language)) {
+        return i;
+      }
+    }
+    // Título sumiu (outra fonte): cai pro idioma abaixo.
+  }
+  if (language != null) {
+    for (var i = 0; i < tracks.length; i++) {
+      if (langMatches(tracks[i].language)) return i;
+    }
+  }
+  return -1;
 }
 
 /// Qualidade de reprodução: automática (equilíbrio), alta (escala
@@ -169,6 +303,17 @@ class AppSettings extends ChangeNotifier {
   /// Posição da navegação no modo TV (coluna ou cabeçalho).
   NavPlacement navPlacement = NavPlacement.side;
 
+  /// Abas visíveis deste perfil (Configurações sempre visível,
+  /// fora do conjunto). Nunca vazio — ver [sanitizeVisibleTabs].
+  Set<AppTab> visibleTabs = {...AppTab.values};
+
+  /// Áudio/legenda lembrados por série, chave = id estável da
+  /// série (quem chama decide, ex.: 'simkl:123' ou título).
+  /// Ordem de inserção = uso mais recente por último (LRU com
+  /// teto [maxSeriesTrackPrefs], pra TV fraca não acumular).
+  final Map<String, SeriesTrackPreference> _seriesTracks = {};
+  static const maxSeriesTrackPrefs = 200;
+
   /// Busca de fontes: uma por vez (padrão) ou simultânea.
   SourceSearchMode sourceMode = SourceSearchMode.sequential;
 
@@ -219,6 +364,16 @@ class AppSettings extends ChangeNotifier {
   String? audioSecondary;
   String? subPrimary = 'pt';
   String? subSecondary;
+
+  /// Sentinela persistida do primário "Nenhum" (null em memória):
+  /// sem ela, chave ausente = padrão 'pt' e a escolha se perdia.
+  static const _noLang = 'none';
+
+  static String? _primaryLang(String? saved, String? legacy) {
+    if (saved == _noLang) return null;
+    return saved ?? migrateOldLang(legacy) ?? 'pt';
+  }
+
   String get audioLang => mpvLangPreference(audioPrimary, audioSecondary);
   String get subLang => mpvLangPreference(subPrimary, subSecondary);
   SkipMode skipMode = SkipMode.button;
@@ -259,10 +414,6 @@ class AppSettings extends ChangeNotifier {
   /// algumas telas, display-adrop descarta áudio pra acompanhar.
   String videoSync = 'audio';
 
-  /// Prévia de canal na grade. Desligada por padrão (leveza: no
-  /// Arvio a prévia automática pesava na TV).
-  bool channelPreview = false;
-
   Palette get palette =>
       palettes.firstWhere((p) => p.id == paletteId, orElse: () => palettes[0]);
 
@@ -277,13 +428,14 @@ class AppSettings extends ChangeNotifier {
     uiScale = 1.0;
     layout = LayoutMode.auto;
     navPlacement = NavPlacement.side;
+    visibleTabs = {...AppTab.values};
+    _seriesTracks.clear();
     sourceMode = SourceSearchMode.sequential;
     autoPlayEpisode = true;
     allowedQualities = {...SourceQuality.values};
     sourcePriority = SourcePriority.quality;
     homeCatalogs = {};
     homeRows = [...defaultHomeRows];
-    channelPreview = false;
     hwdec = true;
     decoder = DecoderMode.gpuSafe;
     cacheSecs = 120;
@@ -350,7 +502,6 @@ class AppSettings extends ChangeNotifier {
     homeRows =
         p.getStringList('${keyPrefix}home_rows') ??
         [...defaultHomeRows, for (final k in homeCatalogs) 'ext:$k'];
-    channelPreview = p.getBool('${keyPrefix}channel_preview') ?? false;
     hwdec = p.getBool('${keyPrefix}hwdec') ?? true;
     decoder = switch (p.getString('${keyPrefix}decoder')) {
       'gpuAuto' => DecoderMode.gpuAuto,
@@ -363,16 +514,18 @@ class AppSettings extends ChangeNotifier {
     subColor = p.getString('${keyPrefix}sub_color') ?? '#FFFFFF';
     subBackground = p.getBool('${keyPrefix}sub_background') ?? false;
     // Migração: valor antigo era uma lista ('pt,por,pob,eng');
-    // o primeiro código vira o primário.
-    audioPrimary =
-        p.getString('${keyPrefix}audio_primary') ??
-        migrateOldLang(p.getString('${keyPrefix}audio_lang')) ??
-        'pt';
+    // o primeiro código vira o primário. Primário "Nenhum" é
+    // escolha explícita e persiste como sentinela — apagar a
+    // chave faria o padrão 'pt' voltar na próxima abertura.
+    audioPrimary = _primaryLang(
+      p.getString('${keyPrefix}audio_primary'),
+      p.getString('${keyPrefix}audio_lang'),
+    );
     audioSecondary = p.getString('${keyPrefix}audio_secondary');
-    subPrimary =
-        p.getString('${keyPrefix}sub_primary') ??
-        migrateOldLang(p.getString('${keyPrefix}sub_lang')) ??
-        'pt';
+    subPrimary = _primaryLang(
+      p.getString('${keyPrefix}sub_primary'),
+      p.getString('${keyPrefix}sub_lang'),
+    );
     subSecondary = p.getString('${keyPrefix}sub_secondary');
     skipMode = switch (p.getString('${keyPrefix}skip_mode')) {
       'auto' => SkipMode.auto,
@@ -403,20 +556,31 @@ class AppSettings extends ChangeNotifier {
     navPlacement = p.getString('${keyPrefix}nav_placement') == 'top'
         ? NavPlacement.top
         : NavPlacement.side;
+    visibleTabs = sanitizeVisibleTabs(
+      p.getStringList('${keyPrefix}visible_tabs') ?? const [],
+    );
+    _seriesTracks
+      ..clear()
+      ..addAll(
+        _decodeSeriesTracks(p.getString('${keyPrefix}series_track_prefs_v1')),
+      );
     notifyListeners();
   }
 
   Future<void> _save(String key, Object value) async {
+    // Prefixo capturado já: trocar de perfil durante o await
+    // gravaria o valor deste perfil nas chaves do outro.
+    final prefix = keyPrefix;
     final p = await SharedPreferences.getInstance();
     switch (value) {
       case String v:
-        await p.setString('$keyPrefix$key', v);
+        await p.setString('$prefix$key', v);
       case bool v:
-        await p.setBool('$keyPrefix$key', v);
+        await p.setBool('$prefix$key', v);
       case double v:
-        await p.setDouble('$keyPrefix$key', v);
+        await p.setDouble('$prefix$key', v);
       case int v:
-        await p.setInt('$keyPrefix$key', v);
+        await p.setInt('$prefix$key', v);
     }
   }
 
@@ -473,11 +637,11 @@ class AppSettings extends ChangeNotifier {
 
   void setQualityAllowed(SourceQuality quality, bool allowed) {
     allowed ? allowedQualities.add(quality) : allowedQualities.remove(quality);
+    // Prefixo e lista capturados já (troca de perfil no meio).
+    final prefix = keyPrefix;
+    final saved = allowedQualities.map((q) => q.name).toList();
     SharedPreferences.getInstance().then(
-      (p) => p.setStringList(
-        '${keyPrefix}source_qualities',
-        allowedQualities.map((q) => q.name).toList(),
-      ),
+      (p) => p.setStringList('${prefix}source_qualities', saved),
     );
     notifyListeners();
   }
@@ -499,9 +663,14 @@ class AppSettings extends ChangeNotifier {
       for (final r in homeRows)
         if (r.startsWith('ext:')) r.substring(4),
     };
+    // Prefixo e listas capturados já (troca de perfil no meio
+    // gravaria as fileiras deste perfil no outro).
+    final prefix = keyPrefix;
+    final rows = [...homeRows];
+    final catalogs = homeCatalogs.toList();
     final p = await SharedPreferences.getInstance();
-    await p.setStringList('${keyPrefix}home_rows', homeRows);
-    await p.setStringList('${keyPrefix}home_catalogs', homeCatalogs.toList());
+    await p.setStringList('${prefix}home_rows', rows);
+    await p.setStringList('${prefix}home_catalogs', catalogs);
     notifyListeners();
   }
 
@@ -531,12 +700,6 @@ class AppSettings extends ChangeNotifier {
   ) async {
     final key = 'ext:${catalogKey(addonId, type, catalogId)}';
     on ? addHomeRow(key) : removeHomeRow(key);
-  }
-
-  void setChannelPreview(bool v) {
-    channelPreview = v;
-    _save('channel_preview', v);
-    notifyListeners();
   }
 
   void setHwdec(bool v) {
@@ -585,18 +748,20 @@ class AppSettings extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> _saveLang(String key, String? v) async {
+  Future<void> _saveLang(String key, String? v, {bool primary = false}) async {
+    final prefix = keyPrefix;
     final p = await SharedPreferences.getInstance();
-    if (v == null) {
-      await p.remove('$keyPrefix$key');
+    if (v == null && !primary) {
+      await p.remove('$prefix$key');
     } else {
-      await p.setString('$keyPrefix$key', v);
+      // Primário "Nenhum" grava a sentinela, não apaga a chave.
+      await p.setString('$prefix$key', v ?? _noLang);
     }
   }
 
   void setAudioPrimary(String? v) {
     audioPrimary = v;
-    _saveLang('audio_primary', v);
+    _saveLang('audio_primary', v, primary: true);
     notifyListeners();
   }
 
@@ -608,7 +773,7 @@ class AppSettings extends ChangeNotifier {
 
   void setSubPrimary(String? v) {
     subPrimary = v;
-    _saveLang('sub_primary', v);
+    _saveLang('sub_primary', v, primary: true);
     notifyListeners();
   }
 
@@ -669,6 +834,426 @@ class AppSettings extends ChangeNotifier {
     navPlacement = v;
     _save('nav_placement', v.name);
     notifyListeners();
+  }
+
+  // --- Abas visíveis por perfil ---
+
+  bool isTabVisible(AppTab tab) => visibleTabs.contains(tab);
+
+  /// Abas visíveis na ordem do shell (Configurações, índice 5,
+  /// o main acrescenta sempre).
+  List<AppTab> get visibleTabsOrdered => [
+    for (final t in AppTab.values)
+      if (visibleTabs.contains(t)) t,
+  ];
+
+  /// Mostra/esconde uma aba. Retorna false (e não muda nada)
+  /// se fosse esconder a última visível.
+  bool setTabVisible(AppTab tab, bool visible) {
+    if (!visible && visibleTabs.length <= 1 && visibleTabs.contains(tab)) {
+      return false;
+    }
+    visible ? visibleTabs.add(tab) : visibleTabs.remove(tab);
+    final prefix = keyPrefix;
+    final saved = [for (final t in visibleTabsOrdered) t.name];
+    SharedPreferences.getInstance().then(
+      (p) => p.setStringList('${prefix}visible_tabs', saved),
+    );
+    notifyListeners();
+    return true;
+  }
+
+  void setVisibleTabs(Iterable<AppTab> tabs) {
+    visibleTabs = sanitizeVisibleTabs(tabs.map((t) => t.name));
+    final prefix = keyPrefix;
+    final saved = [for (final t in visibleTabsOrdered) t.name];
+    SharedPreferences.getInstance().then(
+      (p) => p.setStringList('${prefix}visible_tabs', saved),
+    );
+    notifyListeners();
+  }
+
+  // --- Áudio/legenda lembrados por série ---
+
+  Map<String, SeriesTrackPreference> get seriesTrackPrefs =>
+      Map.unmodifiable(_seriesTracks);
+
+  SeriesTrackPreference? seriesTrackPreference(String seriesKey) =>
+      _seriesTracks[seriesKey.trim()];
+
+  static Map<String, SeriesTrackPreference> _decodeSeriesTracks(String? raw) {
+    final out = <String, SeriesTrackPreference>{};
+    if (raw == null || raw.isEmpty) return out;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return out;
+      for (final e in decoded.entries) {
+        final key = '${e.key}'.trim();
+        if (key.isEmpty || key.length > 200) continue;
+        final pref = SeriesTrackPreference.fromJson(e.value);
+        if (pref != null) out[key] = pref;
+        if (out.length >= maxSeriesTrackPrefs) break;
+      }
+    } catch (_) {
+      // JSON corrompido: preferência de faixa não derruba o app.
+    }
+    return out;
+  }
+
+  void _persistSeriesTracks() {
+    // Prefixo e conteúdo capturados já (troca de perfil no meio
+    // gravaria as faixas deste perfil no outro). Sem
+    // notifyListeners: lembrar faixa no meio do vídeo não pode
+    // reconstruir a interface inteira.
+    final prefix = keyPrefix;
+    final encoded = jsonEncode({
+      for (final e in _seriesTracks.entries) e.key: e.value.toJson(),
+    });
+    SharedPreferences.getInstance().then(
+      (p) => p.setString('${prefix}series_track_prefs_v1', encoded),
+    );
+  }
+
+  void _touchSeriesTrack(String seriesKey, SeriesTrackPreference pref) {
+    final key = seriesKey.trim();
+    if (key.isEmpty || key.length > 200) return;
+    _seriesTracks.remove(key); // reinserir = mais recente (LRU)
+    if (!pref.isEmpty) _seriesTracks[key] = pref;
+    while (_seriesTracks.length > maxSeriesTrackPrefs) {
+      _seriesTracks.remove(_seriesTracks.keys.first);
+    }
+    _persistSeriesTracks();
+  }
+
+  /// Lembra a faixa de áudio escolhida pra esta série.
+  void rememberSeriesAudio(
+    String seriesKey, {
+    String? language,
+    String? title,
+  }) {
+    final old = seriesTrackPreference(seriesKey);
+    _touchSeriesTrack(
+      seriesKey,
+      SeriesTrackPreference(
+        audioLanguage: SeriesTrackPreference.fromJson({
+          'audioLanguage': language,
+        })?.audioLanguage,
+        audioTitle: title?.trim().isEmpty ?? true
+            ? null
+            : title!.trim().substring(0, title.trim().length.clamp(0, 120)),
+        subtitleLanguage: old?.subtitleLanguage,
+        subtitleTitle: old?.subtitleTitle,
+        subtitleOff: old?.subtitleOff ?? false,
+      ),
+    );
+  }
+
+  /// Lembra a legenda escolhida (ou desligada) pra esta série.
+  void rememberSeriesSubtitle(
+    String seriesKey, {
+    String? language,
+    String? title,
+    bool off = false,
+  }) {
+    final old = seriesTrackPreference(seriesKey);
+    _touchSeriesTrack(
+      seriesKey,
+      SeriesTrackPreference(
+        audioLanguage: old?.audioLanguage,
+        audioTitle: old?.audioTitle,
+        subtitleLanguage: off
+            ? null
+            : SeriesTrackPreference.fromJson({'subtitleLanguage': language})
+                  ?.subtitleLanguage,
+        subtitleTitle: off || (title?.trim().isEmpty ?? true)
+            ? null
+            : title!.trim().substring(0, title.trim().length.clamp(0, 120)),
+        subtitleOff: off,
+      ),
+    );
+  }
+
+  void forgetSeriesTracks(String seriesKey) {
+    if (_seriesTracks.remove(seriesKey.trim()) != null) {
+      _persistSeriesTracks();
+    }
+  }
+
+  void clearSeriesTracks() {
+    _seriesTracks.clear();
+    _persistSeriesTracks();
+  }
+
+  // --- Exportar/importar (allowlist, sem segredos) ---
+
+  /// Chaves de configuração por perfil que podem sair do
+  /// aparelho (exportar/clonar). É uma ALLOWLIST: token Simkl,
+  /// chave TMDB, PIN e diagnóstico ficam fora por construção —
+  /// chave nova só entra aqui de propósito, nunca por descuido.
+  static const profileSettingKeys = <String>[
+    'theme_mode',
+    'palette',
+    'amoled_black',
+    'geometry',
+    'font_scale',
+    'ui_scale',
+    'layout_mode',
+    'nav_placement',
+    'visible_tabs',
+    'source_mode',
+    'auto_play_episode',
+    'source_qualities',
+    'source_priority',
+    'home_catalogs',
+    'home_rows',
+    'hwdec',
+    'decoder',
+    'cache_secs',
+    'sub_size',
+    'sub_font',
+    'sub_color',
+    'sub_background',
+    'audio_primary',
+    'audio_secondary',
+    'sub_primary',
+    'sub_secondary',
+    'skip_mode',
+    'resume',
+    'video_quality',
+    'player_engine',
+    'playback_diagnostic',
+    'video_sync',
+    'series_track_prefs_v1',
+  ];
+
+  /// Configurações atuais (em memória) no formato de
+  /// transferência: chaves = nomes das chaves persistidas.
+  Map<String, dynamic> toTransferJson() => {
+    'theme_mode': themeMode.name,
+    'palette': paletteId,
+    'amoled_black': amoledBlack,
+    'geometry': geometry.name,
+    'font_scale': fontScale,
+    'ui_scale': uiScale,
+    'layout_mode': layout.name,
+    'nav_placement': navPlacement.name,
+    'visible_tabs': [for (final t in visibleTabsOrdered) t.name],
+    'source_mode': sourceMode.name,
+    'auto_play_episode': autoPlayEpisode,
+    'source_qualities': [
+      for (final q in SourceQuality.values)
+        if (allowedQualities.contains(q)) q.name,
+    ],
+    'source_priority': sourcePriority.name,
+    'home_catalogs': homeCatalogs.toList(),
+    'home_rows': [...homeRows],
+    'hwdec': hwdec,
+    'decoder': decoder.name,
+    'cache_secs': cacheSecs,
+    'sub_size': subSize,
+    'sub_font': subFont,
+    'sub_color': subColor,
+    'sub_background': subBackground,
+    'audio_primary': audioPrimary ?? _noLang,
+    'audio_secondary': audioSecondary,
+    'sub_primary': subPrimary ?? _noLang,
+    'sub_secondary': subSecondary,
+    'skip_mode': skipMode.name,
+    'resume': resumePlayback,
+    'video_quality': videoQuality.name,
+    'player_engine': playerEngine.name,
+    'playback_diagnostic': playbackDiagnostic,
+    'video_sync': videoSync,
+    'series_track_prefs_v1': {
+      for (final e in _seriesTracks.entries) e.key: e.value.toJson(),
+    },
+  };
+
+  /// Valida um mapa de transferência vindo de fora (arquivo
+  /// importado): só chaves da allowlist, enums conhecidos,
+  /// números limitados às faixas da interface, listas com teto.
+  /// Qualquer outra coisa — token, senha, chave TMDB — é
+  /// ignorada em silêncio. Função pura e testável.
+  static Map<String, dynamic> sanitizeTransferSettings(
+    Map<String, dynamic> input,
+  ) {
+    final out = <String, dynamic>{};
+    void enumKey(String key, Set<String> allowed) {
+      final v = input[key];
+      if (v is String && allowed.contains(v)) out[key] = v;
+    }
+
+    void boolKey(String key) {
+      final v = input[key];
+      if (v is bool) out[key] = v;
+    }
+
+    void numKey(String key, double min, double max) {
+      final v = input[key];
+      if (v is num && v.isFinite) {
+        out[key] = v.toDouble().clamp(min, max);
+      }
+    }
+
+    List<String>? strList(String key, {int maxItems = 50, int maxLen = 200}) {
+      final v = input[key];
+      if (v is! List) return null;
+      final seen = <String>{};
+      return [
+        for (final e in v)
+          if (e is String && e.isNotEmpty && e.length <= maxLen && seen.add(e))
+            e,
+      ].take(maxItems).toList();
+    }
+
+    enumKey('theme_mode', {'dark', 'light', 'system'});
+    enumKey('palette', {for (final p in palettes) p.id});
+    boolKey('amoled_black');
+    enumKey('geometry', {for (final g in GeometryPreset.values) g.name});
+    numKey('font_scale', 0.8, 1.4);
+    numKey('ui_scale', 0.8, 1.3);
+    enumKey('layout_mode', {for (final l in LayoutMode.values) l.name});
+    enumKey('nav_placement', {for (final n in NavPlacement.values) n.name});
+    if (input.containsKey('visible_tabs')) {
+      final raw = input['visible_tabs'];
+      out['visible_tabs'] = [
+        for (final t in AppTab.values)
+          if (sanitizeVisibleTabs(raw is List ? raw : const []).contains(t))
+            t.name,
+      ];
+    }
+    enumKey('source_mode', {'sequential', 'simultaneous'});
+    boolKey('auto_play_episode');
+    final qualities = strList('source_qualities');
+    if (qualities != null) {
+      out['source_qualities'] = [
+        for (final q in SourceQuality.values)
+          if (qualities.contains(q.name)) q.name,
+      ];
+    }
+    enumKey('source_priority', {'quality', 'signal'});
+    final catalogs = strList('home_catalogs');
+    if (catalogs != null) out['home_catalogs'] = catalogs;
+    final rows = strList('home_rows');
+    if (rows != null) {
+      final rowPattern = RegExp(
+        r'^(simkl:(history|anime|movies|tv|calendar)|ext:.+)$',
+      );
+      out['home_rows'] = [
+        for (final r in rows)
+          if (rowPattern.hasMatch(r)) r,
+      ];
+    }
+    boolKey('hwdec');
+    enumKey('decoder', {for (final d in DecoderMode.values) d.name});
+    final cache = input['cache_secs'];
+    if (cache is num && const {30, 120, 300}.contains(cache.toInt())) {
+      out['cache_secs'] = cache.toInt();
+    }
+    numKey('sub_size', 30, 90);
+    enumKey('sub_font', {'sans-serif', 'serif', 'monospace'});
+    final color = input['sub_color'];
+    if (color is String && RegExp(r'^#[0-9A-Fa-f]{6}$').hasMatch(color)) {
+      out['sub_color'] = color.toUpperCase();
+    }
+    boolKey('sub_background');
+    void langKey(String key, {bool primary = false}) {
+      if (!input.containsKey(key)) return;
+      final v = input[key];
+      if (v == null) {
+        // Secundário nulo = nenhum; primário nulo vira a
+        // sentinela 'none' (escolha explícita, não padrão).
+        out[key] = primary ? _noLang : null;
+      } else if (v is String && v == _noLang && primary) {
+        out[key] = _noLang;
+      } else if (v is String) {
+        final lang = languageByCode(v.trim().toLowerCase());
+        if (lang != null) out[key] = lang.code;
+      }
+    }
+
+    langKey('audio_primary', primary: true);
+    langKey('audio_secondary');
+    langKey('sub_primary', primary: true);
+    langKey('sub_secondary');
+    enumKey('skip_mode', {for (final s in SkipMode.values) s.name});
+    boolKey('resume');
+    enumKey('video_quality', {for (final q in VideoQuality.values) q.name});
+    enumKey('player_engine', {for (final e in PlayerEngine.values) e.name});
+    boolKey('playback_diagnostic');
+    enumKey('video_sync', {'audio', 'display-resample', 'display-adrop'});
+    final tracks = input['series_track_prefs_v1'];
+    if (tracks is Map) {
+      final clean = <String, dynamic>{};
+      for (final e in tracks.entries) {
+        final key = '${e.key}'.trim();
+        if (key.isEmpty || key.length > 200) continue;
+        final pref = SeriesTrackPreference.fromJson(e.value);
+        if (pref != null) clean[key] = pref.toJson();
+        if (clean.length >= maxSeriesTrackPrefs) break;
+      }
+      out['series_track_prefs_v1'] = clean;
+    }
+    return out;
+  }
+
+  /// Grava um mapa já sanitizado nas chaves de um perfil.
+  static Future<void> writeTransferSettings(
+    SharedPreferences prefs,
+    String prefix,
+    Map<String, dynamic> sanitized,
+  ) async {
+    for (final e in sanitized.entries) {
+      final key = '$prefix${e.key}';
+      switch (e.value) {
+        case null:
+          await prefs.remove(key);
+        case String v:
+          await prefs.setString(key, v);
+        case bool v:
+          await prefs.setBool(key, v);
+        case int v:
+          await prefs.setInt(key, v);
+        case double v:
+          await prefs.setDouble(key, v);
+        case List v:
+          await prefs.setStringList(key, v.cast<String>());
+        case Map v:
+          await prefs.setString(key, jsonEncode(v));
+      }
+    }
+  }
+
+  /// Lê as configurações de um perfil direto das preferências
+  /// (perfil que não está ativo), já sanitizadas pra exportar.
+  static Map<String, dynamic> readTransferSettings(
+    SharedPreferences prefs,
+    String prefix,
+  ) {
+    final raw = <String, dynamic>{};
+    for (final key in profileSettingKeys) {
+      final value = prefs.get('$prefix$key');
+      if (value == null) continue;
+      if (key == 'series_track_prefs_v1' && value is String) {
+        try {
+          final decoded = jsonDecode(value);
+          if (decoded is Map) raw[key] = decoded.cast<String, dynamic>();
+        } catch (_) {}
+      } else {
+        raw[key] = value;
+      }
+    }
+    return sanitizeTransferSettings(raw);
+  }
+
+  /// Aplica configurações importadas neste perfil (valida,
+  /// persiste e recarrega os campos). Chaves ausentes ou
+  /// inválidas mantêm o valor atual.
+  Future<void> applyTransferSettings(Map<String, dynamic> input) async {
+    final prefix = keyPrefix;
+    final prefs = await SharedPreferences.getInstance();
+    await writeTransferSettings(prefs, prefix, sanitizeTransferSettings(input));
+    if (keyPrefix == prefix) await load();
   }
 
   /// Diagnóstico completo pra copiar e colar onde for pedir ajuda

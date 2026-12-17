@@ -125,12 +125,7 @@ https://exemplo/bola.m3u8
         name: 'Pluto',
         sourceUrl: 'https://exemplo/pluto_br.m3u',
         channels: [
-          Channel(
-            name: 'Cine',
-            url: vencido,
-            tvgId: 'abc',
-            playlistId: 'pl1',
-          ),
+          Channel(name: 'Cine', url: vencido, tvgId: 'abc', playlistId: 'pl1'),
         ],
       );
       store.playlists.add(playlist);
@@ -197,12 +192,7 @@ https://exemplo/bola.m3u8
         name: 'Pluto',
         sourceUrl: 'https://exemplo/pluto_br.m3u',
         channels: [
-          Channel(
-            name: 'Cine',
-            url: vencido,
-            tvgId: 'abc',
-            playlistId: 'pl1',
-          ),
+          Channel(name: 'Cine', url: vencido, tvgId: 'abc', playlistId: 'pl1'),
         ],
       );
       store.playlists.add(playlist);
@@ -313,7 +303,6 @@ https://exemplo/bola.m3u8
     final settings = AppSettings();
     await settings.loadForProfile('padrao');
     expect(settings.homeCatalogs, isEmpty);
-    expect(settings.channelPreview, isFalse);
     await settings.setCatalogOnHome('addon1', 'movie', 'top', true);
     expect(settings.catalogOnHome('addon1', 'movie', 'top'), isTrue);
     final other = AppSettings();
@@ -428,8 +417,9 @@ https://exemplo/pipe.m3u8|User-Agent=Agente%20X&Referer=https://ref.tv/
       addonId: 'a',
       addonName: 'A',
     );
-    expect(source.httpHeaders['User-Agent'], 'Agente Y');
-    expect(source.httpHeaders['Referer'], 'https://r.tv/');
+    // Chaves normalizadas em minúsculas na entrada.
+    expect(source.httpHeaders['user-agent'], 'Agente Y');
+    expect(source.httpHeaders['referer'], 'https://r.tv/');
   });
 }
 

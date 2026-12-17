@@ -901,3 +901,87 @@ quando tudo estiver pronto, incluindo APK.**
   com chave por perfil (trocar de perfil recria, dados do
   anterior não vazam) e UA de navegador também no player
   externo.
+
+## 0.0.47 (17/12/2026)
+
+Auditoria ampla de fluxos (pedido do Leandro: testes severos)
++ todas as recomendações da comparação Nuvio/Arvio/Stremio
+aprovadas por ele, aplicadas em loop (aplicar → bateria de
+testes → corrigir → nova bateria) até convergir: 388/388
+testes, analyze limpo, app rodando validado (HOME limpo/Xvfb,
+Home com catálogo real), AppImage com smoke OK.
+
+- Auditoria corrigida: navegação TV (abas escondidas focáveis,
+  Ctrl+K/`/` atrás de rota ou digitando, Esc furando o voltar
+  em dois passos, foco invisível do split button), Detalhe/
+  Descobrir (setState após dispose, cancelar trailer ignorado,
+  rascunho de filtro vazando, vazio com mais páginas sem saída,
+  dedupe colidindo ID TMDB entre filme/série), PIN contornável
+  pela edição de perfil (agora exige PIN, valida 4–8 dígitos),
+  player (progresso apagado em abertura lenta/falha, `_open`
+  sem geração trocando fonte errada, erro VOD engolido, live
+  reconectando em loop, painel de episódios rolando sozinho,
+  próximo episódio não lançado), fontes/extensões (legendas
+  externas da fonte entram no player, stream malformado não
+  derruba a extensão, teto de bytes, query do manifesto
+  preservada, diagnóstico sem token, progresso por perfil),
+  player externo (pipe drenado, exit code), auth (refresh
+  transitório não desloga), fila pendente (sessão expirada não
+  descarta edições), cache em disco/base local (texto offline
+  protegido, dados pessoais fora do "limpar cache", match por
+  id sem vazar status entre perfis), canais (EPG limpar/TTL
+  Xtream/token Stalker + paginação, XMLTV sem fuso +3h, M3U
+  vírgula/gz), Simkl (calendário fim exclusivo, force sem
+  gastar cota, CDN coalescido, cota por escopo/dia).
+- Pular abertura/recap/encerramento por base de dados
+  (`lib/skip_segments.dart`): AniSkip (anime, via MAL) +
+  IntroDB (via IMDb), modo botão com marcas na timeline;
+  capítulo do arquivo vence a base; busca atrás, player não
+  espera a rede; falha = sem botão.
+- Próximo episódio preferindo mesmo bingeGroup/extensão/
+  qualidade; mesmo episódio reusa o último link fresco (2 h)
+  sem buscar; link morto cai no erro com Fontes.
+- Legendas das extensões buscáveis dentro do painel do player
+  (ordenadas por idioma preferido, sub-add + seleção, erro por
+  extensão sem derrubar o resto). Áudio/legenda lembrados por
+  série e por perfil (LRU 200, inclui "legenda desligada").
+- Exportar/importar configuração JSON sem segredos
+  (`lib/config_transfer.dart`): PIN (nem hash), token Simkl,
+  chave TMDB e senha de lista nunca viajam; URL com segredo é
+  cortada e marcada pra reconfigurar; Xtream/Stalker pedem
+  reautenticação; import não sobrescreve existente nem
+  PIN/login. Clonar perfil sem PIN/login.
+- QR pra URLs (`lib/qr_text.dart`, encoder próprio sem
+  dependência, validado contra python-qrcode): extensão,
+  loja/repositório, lista M3U e config exportada; texto acima
+  de 213 bytes cai pra texto selecionável.
+- Canais: categoria Recentes (teto 20, ordem assistida),
+  limite de conexões local 1–4 (sessão adquirida/liberada,
+  avisa em vez de derrubar), catch-up em bloco de EPG passado
+  quando a fonte declara (template M3U/flussonic/append/
+  Xtream timeshift; Stalker = null honesto).
+- Player: relógio + hora que termina no HUD (respeitando a
+  velocidade), velocidade 0,5–2x persistida por perfil,
+  downmix 5.1/7.1→estéreo persistido, auto-sync leve de
+  legenda ("alinhar pela fala atual" + ajuste fino ±0,5/±0,1
+  com reset; diferença >10 s avisa e não mexe).
+- Episódio novo: banner local na Home a partir do calendário
+  pessoal (`lib/episode_alerts.dart`, sem notificação do
+  sistema, não repete). Abas visíveis por perfil
+  (Configurações sempre, mínimo uma). Busca também nos
+  catálogos das extensões (seção "Nas extensões" no Descobrir;
+  manifesto antigo sem `extra` atualizado 1×/sessão).
+- Download offline só celular (`lib/local_media.dart`):
+  Android fora da TV, fonte HTTP, progresso/cancelar/retomar
+  via Range, headers da fonte, fora do cache; arquivos locais
+  de uma pasta do aparelho.
+- Fora de propósito (não vale): Jellyfin/Plex/Trakt, plugins
+  JS locais, torrent embutido, debrid nativo, preview de
+  trailer ao focar card, Chromecast/iOS.
+- Limites honestos: catch-up/download/QR/legenda de
+  extensão/pular por base/downmix ao vivo dependem das
+  fontes/listas/aparelho reais — confirmação é o teste do
+  Leandro (junto do canal Pluto e do trailer, pendentes).
+  Limite de conexões é local do aparelho; alerta de episódio
+  é banner no app, sem notificação do sistema; import
+  Xtream/Stalker chega vazio até reautenticar.

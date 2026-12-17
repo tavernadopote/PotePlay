@@ -30,6 +30,9 @@ class Channel {
     this.cmd,
     this.streamId,
     this.httpHeaders = const {},
+    this.catchupSource,
+    this.catchupDays,
+    this.catchupType,
   });
   final String name;
   final String url;
@@ -51,6 +54,17 @@ class Channel {
   /// na URL, comuns em listas IPTV): User-Agent, Referer etc.
   final Map<String, String> httpHeaders;
 
+  /// Catch-up (voltar no tempo) declarado pela fonte, quando
+  /// declara: template de URL do M3U (catchup-source, com
+  /// placeholders tipo ${start}), janela em dias
+  /// (catchup-days / tv_archive_duration do Xtream) e tipo
+  /// (catchup/catchup-type: default, append, flussonic,
+  /// xtream...). Tudo null = fonte não declarou arquivo; a
+  /// URL de catch-up é montada por [catchupUrlFor].
+  final String? catchupSource;
+  final int? catchupDays;
+  final String? catchupType;
+
   Channel withUrl(String newUrl) => Channel(
     name: name,
     url: newUrl,
@@ -62,6 +76,9 @@ class Channel {
     cmd: cmd,
     streamId: streamId,
     httpHeaders: httpHeaders,
+    catchupSource: catchupSource,
+    catchupDays: catchupDays,
+    catchupType: catchupType,
   );
 
   Channel withPlaylistId(String id) => Channel(
@@ -75,6 +92,9 @@ class Channel {
     cmd: cmd,
     streamId: streamId,
     httpHeaders: httpHeaders,
+    catchupSource: catchupSource,
+    catchupDays: catchupDays,
+    catchupType: catchupType,
   );
 
   /// Identidade estável do canal: a URL NÃO serve — listas
@@ -109,6 +129,9 @@ class Channel {
     if (cmd != null) 'cmd': cmd,
     if (streamId != null) 'streamId': streamId,
     if (httpHeaders.isNotEmpty) 'httpHeaders': httpHeaders,
+    if (catchupSource != null) 'catchupSource': catchupSource,
+    if (catchupDays != null) 'catchupDays': catchupDays,
+    if (catchupType != null) 'catchupType': catchupType,
   };
 
   factory Channel.fromJson(Map<String, dynamic> j) => Channel(
@@ -124,6 +147,9 @@ class Channel {
     httpHeaders: ((j['httpHeaders'] as Map?) ?? const {}).map(
       (k, v) => MapEntry('$k', '$v'),
     ),
+    catchupSource: j['catchupSource']?.toString(),
+    catchupDays: (j['catchupDays'] as num?)?.toInt(),
+    catchupType: j['catchupType']?.toString(),
   );
 }
 
@@ -202,6 +228,14 @@ bool channelLooksSports(Channel c) {
   return words.any((w) => text.contains(' $w ') || text.contains(' $w'));
 }
 
+Channel? _channelOrNull(Map<dynamic, dynamic> e) {
+  try {
+    return Channel.fromJson(e.cast<String, dynamic>());
+  } catch (_) {
+    return null;
+  }
+}
+
 class ChannelPlaylist {
   const ChannelPlaylist({
     required this.id,
@@ -261,10 +295,11 @@ class ChannelPlaylist {
     username: j['username']?.toString(),
     password: j['password']?.toString(),
     mac: j['mac']?.toString(),
-    channels: ((j['channels'] as List?) ?? const [])
-        .whereType<Map>()
-        .map((e) => Channel.fromJson(e.cast<String, dynamic>()))
-        .toList(),
+    // Item a item: um canal malformado não derruba a lista toda.
+    channels: [
+      for (final e in ((j['channels'] as List?) ?? const []).whereType<Map>())
+        ?_channelOrNull(e),
+    ],
   );
 }
 
@@ -290,15 +325,18 @@ String? parseM3uEpgUrl(String body) {
   return null;
 }
 
-/// Bytes do EPG -> texto: XMLTV do GitHub costuma vir
-/// .xml.gz; decodificar gzip como UTF-8 gerava lixo e grade
-/// vazia sem erro nenhum. Detecta pela assinatura 1f 8b.
-String decodeEpgBytes(List<int> bytes) {
-  final gzipped =
-      bytes.length > 2 && bytes[0] == 0x1f && bytes[1] == 0x8b;
+/// Bytes -> texto, descompactando gzip quando é o caso: XMLTV
+/// do GitHub costuma vir .xml.gz e lista M3U também aparece
+/// como .m3u.gz; decodificar gzip como UTF-8 gerava lixo e
+/// grade/lista vazia sem erro nenhum. Detecta pela assinatura
+/// 1f 8b (não confia na extensão da URL).
+String decodeGzipTextBytes(List<int> bytes) {
+  final gzipped = bytes.length > 2 && bytes[0] == 0x1f && bytes[1] == 0x8b;
   final raw = gzipped ? GZipCodec().decode(bytes) : bytes;
   return utf8.decode(raw, allowMalformed: true);
 }
+
+String decodeEpgBytes(List<int> bytes) => decodeGzipTextBytes(bytes);
 
 /// Validade do token embutido na URL do canal (listas geradas
 /// tipo Pluto: `...master.m3u8?...&jwt=...`, JWT com `exp` de
@@ -331,6 +369,59 @@ bool channelTokenExpired(String url, {DateTime? now}) {
   );
 }
 
+int _firstCommaOutsideQuotes(String line) {
+  String? quote;
+  for (var i = 0; i < line.length; i++) {
+    final ch = line[i];
+    if (quote != null) {
+      if (ch == quote) quote = null;
+    } else if (ch == '"' || ch == "'") {
+      quote = ch;
+    } else if (ch == ',') {
+      return i;
+    }
+  }
+  return -1;
+}
+
+/// Atributos de catch-up do #EXTINF, nos nomes que as listas
+/// usam de verdade: catchup-source (template), catchup-days
+/// (janela), catchup-type e o catchup= do Kodi — que ora é o
+/// tipo ("default", "append", "flussonic", "xtream"), ora é o
+/// número de dias ("7"). Apelidos defensivos: catchup_source/
+/// catchup_days com underline, archive-days e tvg-rec (dias).
+({String? source, int? days, String? type}) _catchupAttrs(
+  Map<String, String> attrs,
+) {
+  String? text(String key) {
+    final v = attrs[key]?.trim();
+    return (v == null || v.isEmpty) ? null : v;
+  }
+
+  var days = int.tryParse(
+    text('catchup-days') ??
+        text('catchup_days') ??
+        text('archive-days') ??
+        text('tvg-rec') ??
+        '',
+  );
+  var type = text('catchup-type') ?? text('catchup_type');
+  final catchup = text('catchup');
+  if (catchup != null) {
+    final asDays = int.tryParse(catchup);
+    if (asDays != null) {
+      days ??= asDays;
+    } else {
+      type ??= catchup;
+    }
+  }
+  return (
+    source: text('catchup-source') ?? text('catchup_source'),
+    days: (days != null && days > 0) ? days : null,
+    type: type?.toLowerCase(),
+  );
+}
+
 /// Parse M3U/M3U8: #EXTINF com tvg-id, tvg-logo, group-title,
 /// tvg-chno; nome depois da vírgula; URL na linha seguinte.
 List<Channel> parseM3u(String body) {
@@ -342,11 +433,18 @@ List<Channel> parseM3u(String body) {
     final line = raw.trim();
     if (line.isEmpty) continue;
     if (line.startsWith('#EXTINF')) {
+      // Atributos com aspas duplas ou simples.
       attrs = {
-        for (final m in RegExp(r'([\w-]+)="([^"]*)"').allMatches(line))
-          m.group(1)!.toLowerCase(): m.group(2)!,
+        for (final m in RegExp(
+          r"""([\w-]+)\s*=\s*"([^"]*)"|([\w-]+)\s*=\s*'([^']*)'""",
+        ).allMatches(line))
+          (m.group(1) ?? m.group(3))!.toLowerCase():
+              m.group(2) ?? m.group(4) ?? '',
       };
-      final comma = line.lastIndexOf(',');
+      // Nome = depois da PRIMEIRA vírgula fora de aspas: vírgula
+      // dentro de atributo não separa, e nome com vírgula
+      // ("Filme, Parte 2") não é cortado.
+      final comma = _firstCommaOutsideQuotes(line);
       name = comma >= 0 ? line.substring(comma + 1).trim() : '';
       if (name.isEmpty) name = attrs['tvg-name'] ?? 'Canal';
     } else if (line.startsWith('#EXTVLCOPT:')) {
@@ -373,12 +471,19 @@ List<Channel> parseM3u(String body) {
         for (final part in line.substring(pipe + 1).split('&')) {
           final eq = part.indexOf('=');
           if (eq > 0) {
-            headers[part.substring(0, eq).trim()] = Uri.decodeComponent(
-              part.substring(eq + 1).trim(),
-            );
+            final rawValue = part.substring(eq + 1).trim();
+            try {
+              headers[part.substring(0, eq).trim()] = Uri.decodeComponent(
+                rawValue,
+              );
+            } catch (_) {
+              // % inválido num canal não aborta a lista inteira.
+              headers[part.substring(0, eq).trim()] = rawValue;
+            }
           }
         }
       }
+      final catchup = _catchupAttrs(attrs);
       channels.add(
         Channel(
           name: name.isEmpty ? 'Canal ${channels.length + 1}' : name,
@@ -390,6 +495,9 @@ List<Channel> parseM3u(String body) {
             attrs['tvg-chno'] ?? attrs['channel-number'] ?? '',
           ),
           httpHeaders: headers,
+          catchupSource: catchup.source,
+          catchupDays: catchup.days,
+          catchupType: catchup.type,
         ),
       );
       attrs = {};
@@ -420,29 +528,43 @@ class Epg {
   final Map<String, List<EpgProgramme>> byChannel;
 
   static DateTime? _date(String raw) {
-    // 20261214203000 -0300
+    // 20261214203000 -0300 | 202612142030 (HHMM, sem segundos)
+    // | sem fuso = horário LOCAL de quem gerou o arquivo (não
+    // UTC: tratar como UTC deslocava a grade inteira).
     final m = RegExp(
-      r'^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})\s*([+-]\d{4})?',
+      r'^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})?'
+      r'\s*([+-]\d{2}:?\d{2})?',
     ).firstMatch(raw.trim());
     if (m == null) return null;
-    var dt = DateTime.utc(
-      int.parse(m.group(1)!),
-      int.parse(m.group(2)!),
-      int.parse(m.group(3)!),
-      int.parse(m.group(4)!),
-      int.parse(m.group(5)!),
-      int.parse(m.group(6)!),
-    );
+    final parts = [
+      for (var i = 1; i <= 5; i++) int.parse(m.group(i)!),
+      int.parse(m.group(6) ?? '0'),
+    ];
     final tz = m.group(7);
-    if (tz != null) {
-      final sign = tz.startsWith('-') ? -1 : 1;
-      final off = Duration(
-        hours: int.parse(tz.substring(1, 3)),
-        minutes: int.parse(tz.substring(3, 5)),
+    if (tz == null) {
+      return DateTime(
+        parts[0],
+        parts[1],
+        parts[2],
+        parts[3],
+        parts[4],
+        parts[5],
       );
-      dt = dt.subtract(off * sign);
     }
-    return dt.toLocal();
+    final digits = tz.replaceAll(':', '');
+    final sign = digits.startsWith('-') ? -1 : 1;
+    final off = Duration(
+      hours: int.parse(digits.substring(1, 3)),
+      minutes: int.parse(digits.substring(3, 5)),
+    );
+    return DateTime.utc(
+      parts[0],
+      parts[1],
+      parts[2],
+      parts[3],
+      parts[4],
+      parts[5],
+    ).subtract(off * sign).toLocal();
   }
 
   static String _unescape(String s) => s
@@ -457,12 +579,30 @@ class Epg {
   /// "Pluto TV Ação!" casa com "pluto tv acao".
   static String matchKey(String s) {
     const accents = {
-      'á': 'a', 'à': 'a', 'â': 'a', 'ã': 'a', 'ä': 'a',
-      'é': 'e', 'è': 'e', 'ê': 'e', 'ë': 'e',
-      'í': 'i', 'ì': 'i', 'î': 'i', 'ï': 'i',
-      'ó': 'o', 'ò': 'o', 'ô': 'o', 'õ': 'o', 'ö': 'o',
-      'ú': 'u', 'ù': 'u', 'û': 'u', 'ü': 'u',
-      'ç': 'c', 'ñ': 'n',
+      'á': 'a',
+      'à': 'a',
+      'â': 'a',
+      'ã': 'a',
+      'ä': 'a',
+      'é': 'e',
+      'è': 'e',
+      'ê': 'e',
+      'ë': 'e',
+      'í': 'i',
+      'ì': 'i',
+      'î': 'i',
+      'ï': 'i',
+      'ó': 'o',
+      'ò': 'o',
+      'ô': 'o',
+      'õ': 'o',
+      'ö': 'o',
+      'ú': 'u',
+      'ù': 'u',
+      'û': 'u',
+      'ü': 'u',
+      'ç': 'c',
+      'ñ': 'n',
     };
     final lower = s.toLowerCase();
     final buf = StringBuffer();
@@ -565,6 +705,296 @@ class Epg {
     }
     return (now: current, next: next);
   }
+
+  /// Programas que já começaram (o de agora incluso, pra
+  /// "voltar ao início"), do mais recente pro mais antigo —
+  /// é a lista que alimenta o catch-up. [now] injetável pra
+  /// teste; a janela de dias quem filtra é o catch-up.
+  List<EpgProgramme> pastProgrammesFor(
+    Channel channel, {
+    int limit = 30,
+    DateTime? now,
+  }) {
+    final list = _listFor(channel);
+    if (list == null) return const [];
+    final at = now ?? DateTime.now();
+    return [
+      for (final p in list.reversed)
+        if (p.start.isBefore(at)) p,
+    ].take(limit).toList();
+  }
+}
+
+/// ---------- Catch-up (voltar no tempo num programa passado) ----------
+///
+/// API pura, sem rede: monta a URL do arquivo a partir do que
+/// a fonte declarou no canal. Sem declaração (catchup-source/
+/// catchup-days/catchup-type no M3U, tv_archive no Xtream),
+/// devolve null — URL com cara de Xtream sozinha não é promessa
+/// de arquivo, e botão que sempre falha é pior que botão nenhum.
+///
+/// Formatos montados:
+/// - Template M3U (catchup-source): substitui ${start}/${end}/
+///   ${duration}/${timestamp} e as variantes {utc}/{utcend}/
+///   {lutc}/{start}/{end}/{duration} por epoch em segundos
+///   (lutc/now = agora; duration = segundos do programa, com
+///   o fim cortado no agora se ainda está no ar). Também
+///   ${start:FORMATO}/${end:FORMATO} com tokens Y m d H i s
+///   (ou %Y %m %d %H %M %S) no horário LOCAL do programa.
+/// - Xtream timeshift, o formato usual dos painéis:
+///   {servidor}/timeshift/{usuário}/{senha}/{duraçãoMin}/
+///   {início}/{streamId}.ts, com início "AAAA-MM-DD:HH-MM" no
+///   horário local da grade e duração em minutos (arredondada
+///   pra cima). Servidor em outro fuso desloca o início —
+///   limitação conhecida, não há como saber o fuso do painel.
+///   Usuário/senha/base saem da própria URL ao vivo
+///   (.../live/{u}/{p}/{id}.m3u8 ou .../{u}/{p}/{id}.ts).
+/// - flussonic: troca o nome do .m3u8 por nome-{inícioEpoch}-
+///   {duraçãoSeg}.m3u8 (index.m3u8 vira index-...-....m3u8).
+/// - append/shift/default/sem tipo mas com dias declarados:
+///   tentativa genérica mais comum, ?utc={início}&lutc={agora}
+///   na URL ao vivo.
+/// - vod e Stalker: sem URL pura confiável (Stalker depende de
+///   create_link do portal com cmd de arquivo) — null, honesto.
+bool _catchupDeclared(Channel c) =>
+    (c.catchupSource?.trim().isNotEmpty ?? false) ||
+    (c.catchupType?.trim().isNotEmpty ?? false) ||
+    (c.catchupDays ?? 0) > 0;
+
+/// O canal declara catch-up utilizável? Com [program], também
+/// confere se aquele programa cabe (já começou, dentro da
+/// janela de dias quando ela é conhecida).
+bool supportsCatchup(Channel channel, {EpgProgramme? program, DateTime? now}) {
+  if (program != null) return catchupUrlFor(channel, program, now: now) != null;
+  if (!_catchupDeclared(channel)) return false;
+  final type = channel.catchupType?.trim().toLowerCase();
+  if (type == 'vod') return false;
+  // Xtream sem template precisa da URL ao vivo derivável.
+  if (type == 'xtream' &&
+      (channel.catchupSource?.trim().isEmpty ?? true) &&
+      _xtreamParts(channel.url) == null) {
+    return false;
+  }
+  return true;
+}
+
+/// URL de catch-up do [program] neste canal, ou null quando a
+/// fonte não suporta, o programa ainda não começou ou caiu
+/// fora da janela de dias declarada. Programa no ar vale
+/// (voltar ao início): o fim é cortado no agora.
+String? catchupUrlFor(Channel channel, EpgProgramme program, {DateTime? now}) {
+  if (!_catchupDeclared(channel)) return null;
+  final at = now ?? DateTime.now();
+  if (!program.start.isBefore(at) || !program.stop.isAfter(program.start)) {
+    return null;
+  }
+  final days = channel.catchupDays;
+  if (days != null &&
+      days > 0 &&
+      program.start.isBefore(at.subtract(Duration(days: days)))) {
+    return null;
+  }
+  final end = program.stop.isBefore(at) ? program.stop : at;
+  final durationSec = end.difference(program.start).inSeconds;
+  if (durationSec <= 0) return null;
+  final source = channel.catchupSource?.trim();
+  if (source != null && source.isNotEmpty) {
+    return _fillCatchupTemplate(
+      source,
+      start: program.start,
+      end: end,
+      now: at,
+      durationSec: durationSec,
+    );
+  }
+  final type = channel.catchupType?.trim().toLowerCase();
+  if (type == 'vod') return null;
+  if (type == 'flussonic') {
+    return _flussonicCatchupUrl(channel.url, program.start, durationSec);
+  }
+  // Xtream: tipo declarado ou URL ao vivo derivável (com
+  // declaração de arquivo, senão nem chegava aqui).
+  final parts = _xtreamParts(channel.url);
+  if (parts != null &&
+      (type == null || type == 'xtream' || type == 'default')) {
+    return _xtreamTimeshiftUrl(
+      base: parts.base,
+      username: parts.username,
+      password: parts.password,
+      streamId: (channel.streamId?.isNotEmpty ?? false)
+          ? channel.streamId!
+          : parts.streamId,
+      start: program.start,
+      durationSec: durationSec,
+    );
+  }
+  if (type == 'xtream') return null;
+  // append/shift/default/tipo desconhecido/só dias: genérico.
+  return _appendCatchupUrl(channel.url, program.start, at);
+}
+
+int _epochSec(DateTime d) => d.millisecondsSinceEpoch ~/ 1000;
+
+String _formatCatchupDate(String format, DateTime d) {
+  String p(int v) => v.toString().padLeft(2, '0');
+  final values = {
+    'Y': '${d.year}',
+    'm': p(d.month),
+    'd': p(d.day),
+    'H': p(d.hour),
+    'i': p(d.minute),
+    'M': p(d.minute),
+    's': p(d.second),
+    'S': p(d.second),
+  };
+  final buf = StringBuffer();
+  for (var i = 0; i < format.length; i++) {
+    final ch = format[i];
+    if (ch == '%' &&
+        i + 1 < format.length &&
+        values.containsKey(format[i + 1])) {
+      buf.write(values[format[i + 1]]);
+      i++;
+    } else if (values.containsKey(ch)) {
+      buf.write(values[ch]);
+    } else {
+      buf.write(ch);
+    }
+  }
+  return buf.toString();
+}
+
+String _fillCatchupTemplate(
+  String template, {
+  required DateTime start,
+  required DateTime end,
+  required DateTime now,
+  required int durationSec,
+}) {
+  var out = template.replaceAllMapped(
+    RegExp(r'\$\{(start|end):([^}]*)\}'),
+    (m) => _formatCatchupDate(m.group(2)!, m.group(1) == 'start' ? start : end),
+  );
+  final values = <String, String>{
+    'start': '${_epochSec(start)}',
+    'timestamp': '${_epochSec(start)}',
+    'utc': '${_epochSec(start)}',
+    'end': '${_epochSec(end)}',
+    'utcend': '${_epochSec(end)}',
+    'lutc': '${_epochSec(now)}',
+    'now': '${_epochSec(now)}',
+    'duration': '$durationSec',
+    'duration_minutes': '${(durationSec + 59) ~/ 60}',
+  };
+  // ${nome} e {nome}, sem tocar em placeholder desconhecido.
+  out = out.replaceAllMapped(
+    RegExp(r'\$\{(\w+)\}|\{(\w+)\}'),
+    (m) => values[m.group(1) ?? m.group(2)] ?? m.group(0)!,
+  );
+  return out;
+}
+
+/// Base/usuário/senha/id de uma URL ao vivo Xtream:
+/// .../live/{u}/{p}/{id}.m3u8 ou .../{u}/{p}/{id}.ts (a
+/// segunda só com 3 segmentos e id numérico, pra não confundir
+/// URL qualquer com credencial).
+({String base, String username, String password, String streamId})?
+_xtreamParts(String url) {
+  final uri = Uri.tryParse(url);
+  if (uri == null || !uri.hasScheme || uri.host.isEmpty) return null;
+  final segments = uri.pathSegments.where((s) => s.isNotEmpty).toList();
+  String stripExt(String s) => s.replaceAll(RegExp(r'\.(m3u8|ts)$'), '');
+  bool numericId(String s) => RegExp(r'^\d+$').hasMatch(stripExt(s));
+  final liveAt = segments.indexOf('live');
+  if (liveAt >= 0 && segments.length >= liveAt + 4) {
+    final prefix = segments.sublist(0, liveAt);
+    final base =
+        '${uri.scheme}://${uri.authority}'
+        '${prefix.isEmpty ? '' : '/${prefix.map(Uri.encodeComponent).join('/')}'}';
+    return (
+      base: base,
+      username: segments[liveAt + 1],
+      password: segments[liveAt + 2],
+      streamId: stripExt(segments[liveAt + 3]),
+    );
+  }
+  if (segments.length == 3 && numericId(segments[2])) {
+    return (
+      base: '${uri.scheme}://${uri.authority}',
+      username: segments[0],
+      password: segments[1],
+      streamId: stripExt(segments[2]),
+    );
+  }
+  return null;
+}
+
+String _xtreamTimeshiftUrl({
+  required String base,
+  required String username,
+  required String password,
+  required String streamId,
+  required DateTime start,
+  required int durationSec,
+}) {
+  String p(int v) => v.toString().padLeft(2, '0');
+  final minutes = (durationSec + 59) ~/ 60;
+  final startText =
+      '${start.year}-${p(start.month)}-${p(start.day)}:'
+      '${p(start.hour)}-${p(start.minute)}';
+  final cleanBase = base.endsWith('/')
+      ? base.substring(0, base.length - 1)
+      : base;
+  return '$cleanBase/timeshift/${Uri.encodeComponent(username)}/'
+      '${Uri.encodeComponent(password)}/$minutes/$startText/'
+      '${Uri.encodeComponent(streamId)}.ts';
+}
+
+String? _flussonicCatchupUrl(String url, DateTime start, int durationSec) {
+  final uri = Uri.tryParse(url);
+  if (uri == null || uri.pathSegments.isEmpty) return null;
+  final segments = [...uri.pathSegments];
+  final last = segments.last;
+  final dot = last.lastIndexOf('.');
+  final name = dot > 0 ? last.substring(0, dot) : last;
+  final ext = dot > 0 ? last.substring(dot) : '.m3u8';
+  segments[segments.length - 1] = '$name-${_epochSec(start)}-$durationSec$ext';
+  return uri.replace(pathSegments: segments).toString();
+}
+
+String _appendCatchupUrl(String url, DateTime start, DateTime now) {
+  final uri = Uri.tryParse(url);
+  if (uri == null || !uri.hasScheme) {
+    final sep = url.contains('?') ? '&' : '?';
+    return '$url${sep}utc=${_epochSec(start)}&lutc=${_epochSec(now)}';
+  }
+  return uri
+      .replace(
+        queryParameters: {
+          ...uri.queryParameters,
+          'utc': '${_epochSec(start)}',
+          'lutc': '${_epochSec(now)}',
+        },
+      )
+      .toString();
+}
+
+/// Uma sessão de canal aberta, pega em
+/// [ChannelStore.tryAcquireChannelSession]. [release] é
+/// idempotente: chamar duas vezes não rouba a vaga de outra
+/// sessão nem deixa o contador negativo.
+class ChannelSession {
+  ChannelSession._(this._onRelease);
+  final void Function() _onRelease;
+  bool _released = false;
+
+  bool get isActive => !_released;
+
+  void release() {
+    if (_released) return;
+    _released = true;
+    _onRelease();
+  }
 }
 
 /// Listas, favoritos, numeração editável e EPG — tudo local/global.
@@ -579,6 +1009,162 @@ class ChannelStore extends ChangeNotifier {
 
   List<Channel> get allChannels => [for (final p in playlists) ...p.channels];
 
+  // ----- Canais recentes -----
+  /// Teto de recentes guardados (chave estável, mais novo
+  /// primeiro): lista curta pra TV fraca e pra categoria não
+  /// virar outra lista infinita.
+  static const maxRecentChannels = 20;
+  final List<String> _recentKeys = [];
+
+  /// Chaves estáveis dos recentes, do mais novo pro mais antigo.
+  List<String> get recentChannelKeys => List.unmodifiable(_recentKeys);
+
+  /// Recentes resolvidos nas listas atuais, na ordem assistida.
+  /// Canal de lista removida/atualizada sem ele some daqui
+  /// (a chave fica guardada até sair pelo teto ou pela remoção
+  /// da lista).
+  List<Channel> get recentChannels {
+    if (_recentKeys.isEmpty) return const [];
+    final byKey = <String, Channel>{};
+    for (final c in allChannels) {
+      byKey.putIfAbsent(c.key, () => c);
+    }
+    return [
+      for (final k in _recentKeys)
+        if (byKey[k] != null) byKey[k]!,
+    ];
+  }
+
+  /// Registra o canal como assistido agora (sobe pro topo,
+  /// sem duplicar, teto de [maxRecentChannels]). A página de
+  /// canais já chama ao abrir/trocar; main/player podem chamar
+  /// de novo sem efeito colateral. Persistência é best-effort:
+  /// falhar ao gravar nunca impede abrir o canal.
+  Future<void> recordRecentChannel(Channel channel) async {
+    if (_recentKeys.isNotEmpty && _recentKeys.first == channel.key) return;
+    _recentKeys
+      ..remove(channel.key)
+      ..insert(0, channel.key);
+    if (_recentKeys.length > maxRecentChannels) {
+      _recentKeys.removeRange(maxRecentChannels, _recentKeys.length);
+    }
+    notifyListeners();
+    await _saveRecents();
+  }
+
+  Future<void> clearRecentChannels() async {
+    if (_recentKeys.isEmpty) return;
+    _recentKeys.clear();
+    notifyListeners();
+    await _saveRecents();
+  }
+
+  Future<void> _saveRecents() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList('channel_recents_v1', _recentKeys);
+    } catch (_) {}
+  }
+
+  // ----- Limite de conexões (local do app) -----
+  /// Quantas sessões de canal o app deixa abertas ao mesmo
+  /// tempo NESTE aparelho (1–4, padrão 1: conta IPTV comum é
+  /// de 1 conexão e estourar pode derrubar/banir). É limite
+  /// local do app — não muda o plano do provedor nem conta
+  /// outros aparelhos/apps.
+  int connectionLimit = 1;
+  int _activeChannelSessions = 0;
+
+  int get activeChannelSessions => _activeChannelSessions;
+  bool get hasFreeChannelSession => _activeChannelSessions < connectionLimit;
+
+  Future<void> setConnectionLimit(int value) async {
+    final clamped = value.clamp(1, 4);
+    if (clamped == connectionLimit) return;
+    connectionLimit = clamped;
+    notifyListeners();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt('channel_connection_limit_v1', clamped);
+    } catch (_) {}
+  }
+
+  /// Pega uma vaga de sessão de canal, ou null se já bateu o
+  /// [connectionLimit]. Quem pega devolve com
+  /// [ChannelSession.release] ao fechar o player. Chamar fora
+  /// do build (notifica ouvintes). Baixar o limite com sessões
+  /// abertas não fecha ninguém: só bloqueia as próximas até o
+  /// contador cair abaixo do novo limite.
+  ChannelSession? tryAcquireChannelSession() {
+    if (!hasFreeChannelSession) return null;
+    _activeChannelSessions++;
+    notifyListeners();
+    return ChannelSession._(() {
+      if (_activeChannelSessions > 0) _activeChannelSessions--;
+      notifyListeners();
+    });
+  }
+
+  // ----- Catch-up com a lista dona -----
+  /// Como [catchupUrlFor], mas com a lista dona na mão: canal
+  /// Xtream cuja URL ao vivo não é derivável ainda monta o
+  /// timeshift pelo servidor/usuário/senha da lista. Stalker
+  /// continua null (depende de create_link do portal).
+  String? catchupUrlForChannel(
+    Channel channel,
+    EpgProgramme program, {
+    DateTime? now,
+  }) {
+    final pure = catchupUrlFor(channel, program, now: now);
+    if (pure != null) return pure;
+    final p = _playlistOf(channel);
+    if (p == null ||
+        p.kind != 'xtream' ||
+        !_catchupDeclared(channel) ||
+        channel.catchupType?.trim().toLowerCase() == 'vod') {
+      return null;
+    }
+    final at = now ?? DateTime.now();
+    final streamId = channel.streamId ?? '';
+    if (streamId.isEmpty ||
+        !program.start.isBefore(at) ||
+        !program.stop.isAfter(program.start)) {
+      return null;
+    }
+    final days = channel.catchupDays;
+    if (days != null &&
+        days > 0 &&
+        program.start.isBefore(at.subtract(Duration(days: days)))) {
+      return null;
+    }
+    final end = program.stop.isBefore(at) ? program.stop : at;
+    final durationSec = end.difference(program.start).inSeconds;
+    if (durationSec <= 0) return null;
+    return _xtreamTimeshiftUrl(
+      base: p.server ?? '',
+      username: p.username ?? '',
+      password: p.password ?? '',
+      streamId: streamId,
+      start: program.start,
+      durationSec: durationSec,
+    );
+  }
+
+  bool supportsCatchupForChannel(
+    Channel channel, {
+    EpgProgramme? program,
+    DateTime? now,
+  }) {
+    if (program != null) {
+      return catchupUrlForChannel(channel, program, now: now) != null;
+    }
+    if (supportsCatchup(channel)) return true;
+    final p = _playlistOf(channel);
+    return p?.kind == 'xtream' &&
+        _catchupDeclared(channel) &&
+        (channel.streamId?.isNotEmpty ?? false);
+  }
+
   int numberOf(Channel c, int index) =>
       customNumbers[c.key] ?? c.number ?? index + 1;
 
@@ -588,10 +1174,13 @@ class ChannelStore extends ChangeNotifier {
     try {
       final raw = prefs.getString('channel_playlists_v1');
       if (raw != null && raw.isNotEmpty) {
+        // Lista a lista: uma malformada não derruba as outras.
         for (final e in jsonDecode(raw) as List) {
-          playlists.add(
-            ChannelPlaylist.fromJson((e as Map).cast<String, dynamic>()),
-          );
+          try {
+            playlists.add(
+              ChannelPlaylist.fromJson((e as Map).cast<String, dynamic>()),
+            );
+          } catch (_) {}
         }
       }
     } catch (_) {}
@@ -628,11 +1217,22 @@ class ChannelStore extends ChangeNotifier {
       final raw = prefs.getString('channel_numbers');
       if (raw != null) {
         (jsonDecode(raw) as Map).forEach(
-          (k, v) =>
-              customNumbers[byOldKey['$k'] ?? '$k'] = (v as num).toInt(),
+          (k, v) => customNumbers[byOldKey['$k'] ?? '$k'] = (v as num).toInt(),
         );
       }
     } catch (_) {}
+    _recentKeys
+      ..clear()
+      ..addAll(
+        (prefs.getStringList('channel_recents_v1') ?? const [])
+            .where((k) => k.isNotEmpty)
+            .toSet()
+            .take(maxRecentChannels),
+      );
+    connectionLimit = (prefs.getInt('channel_connection_limit_v1') ?? 1).clamp(
+      1,
+      4,
+    );
     epgUrl = prefs.getString('epg_url') ?? '';
     notifyListeners();
     if (epgUrl.isNotEmpty) unawaited(refreshEpg());
@@ -699,11 +1299,12 @@ class ChannelStore extends ChangeNotifier {
     if (res.statusCode != 200) {
       throw Exception('A lista respondeu ${res.statusCode}.');
     }
-    return _add(name, utf8.decode(res.bodyBytes, allowMalformed: true), url);
+    return _add(name, decodeGzipTextBytes(res.bodyBytes), url);
   }
 
   Future<ChannelPlaylist> addFromFile(String name, String path) async {
-    final body = await File(path.trim()).readAsString();
+    // .m3u.gz local também: lê bytes e descompacta se for gzip.
+    final body = decodeGzipTextBytes(await File(path.trim()).readAsBytes());
     return _add(name, body, null);
   }
 
@@ -712,6 +1313,18 @@ class ChannelStore extends ChangeNotifier {
 
   Future<void> removePlaylist(ChannelPlaylist playlist) async {
     playlists.remove(playlist);
+    // Favoritos/numeração/EPG curto da lista saem junto: órfãos
+    // acumulavam pra sempre e ressuscitariam numa lista nova
+    // que reusasse o id.
+    final prefix = '${playlist.id}|';
+    favorites.removeWhere((k) => k.startsWith(prefix));
+    customNumbers.removeWhere((k, _) => k.startsWith(prefix));
+    final recentsBefore = _recentKeys.length;
+    _recentKeys.removeWhere((k) => k.startsWith(prefix));
+    if (_recentKeys.length != recentsBefore) await _saveRecents();
+    shortEpg.removeWhere((k, _) => k.startsWith(prefix));
+    _shortEpgAt.removeWhere((k, _) => k.startsWith(prefix));
+    _stalkerTokens.remove(playlist.id);
     await _save();
   }
 
@@ -758,12 +1371,20 @@ class ChannelStore extends ChangeNotifier {
 
   Future<void> setEpgUrl(String url) async {
     epgUrl = url.trim();
+    // Apagar a URL apaga a grade carregada junto (senão o EPG
+    // velho continuava aparecendo sem fonte configurada).
+    if (epgUrl.isEmpty) epg = null;
     await _save();
     if (epgUrl.isNotEmpty) await refreshEpg();
   }
 
   // ----- Xtream / Stalker -----
   final Map<String, ({String? now, String? next})> shortEpg = {};
+  final Map<String, DateTime> _shortEpgAt = {};
+
+  /// Validade do EPG curto: agora/a seguir muda com o relógio —
+  /// sem TTL, a grade da manhã ficava até fechar o app.
+  static const shortEpgTtl = Duration(minutes: 10);
   final Map<String, String> _stalkerTokens = {};
 
   Future<dynamic> _getJson(Uri uri, {Map<String, String>? headers}) async {
@@ -886,14 +1507,89 @@ class ChannelStore extends ChangeNotifier {
     return token;
   }
 
-  Future<List<Channel>> _fetchStalker(ChannelPlaylist p) async {
+  /// Erro de autenticação do portal: HTTP 401/403 ou js.error
+  /// falando de auth/token (o token guardado venceu).
+  static bool _isStalkerAuthError(Object e) {
+    final msg = '$e'.toLowerCase();
+    return msg.contains('respondeu 401') ||
+        msg.contains('respondeu 403') ||
+        msg.contains('authorization failed') ||
+        msg.contains('auth failed') ||
+        msg.contains('invalid token') ||
+        msg.contains('token expired');
+  }
+
+  static void _throwIfStalkerAuthFailed(dynamic res) {
+    final js = (res as Map?)?['js'];
+    final error = js is Map ? js['error']?.toString() : null;
+    if (error != null && error.isNotEmpty && _isStalkerAuthError(error)) {
+      throw Exception(error);
+    }
+  }
+
+  /// Chamada Stalker com token: erro de auth invalida o token
+  /// guardado, refaz o handshake e tenta UMA vez de novo (antes,
+  /// token vencido = lista eternamente quebrada até fechar o app).
+  Future<dynamic> _stalkerCall(
+    ChannelPlaylist p,
+    Map<String, String> params,
+  ) async {
     final token = await _stalkerToken(p);
-    final genres = <String, String>{};
     try {
-      final g = await _getJson(
-        _stalkerUri(p, {'type': 'itv', 'action': 'get_genres'}),
+      final res = await _getJson(
+        _stalkerUri(p, params),
         headers: _stalkerHeaders(p, token),
       );
+      _throwIfStalkerAuthFailed(res);
+      return res;
+    } catch (e) {
+      if (!_isStalkerAuthError(e)) rethrow;
+      _stalkerTokens.remove(p.id);
+      final fresh = await _stalkerToken(p);
+      final res = await _getJson(
+        _stalkerUri(p, params),
+        headers: _stalkerHeaders(p, fresh),
+      );
+      _throwIfStalkerAuthFailed(res);
+      return res;
+    }
+  }
+
+  /// get_ordered_list paginado: portal grande devolve 14 por
+  /// página — ler só a página 1 cortava a lista sem aviso.
+  Future<List<dynamic>> _stalkerOrderedList(ChannelPlaylist p) async {
+    final data = <dynamic>[];
+    for (var page = 1; page <= 100; page++) {
+      final res = await _stalkerCall(p, {
+        'type': 'itv',
+        'action': 'get_ordered_list',
+        'genre': '*',
+        'force_ch_link_check': '',
+        'fav': '0',
+        'sortby': 'number',
+        'hd': '0',
+        'p': '$page',
+      });
+      final js = (res as Map?)?['js'] as Map?;
+      final items = (js?['data'] as List?) ?? const [];
+      data.addAll(items);
+      if (items.isEmpty) break;
+      final total = int.tryParse('${js?['total_items'] ?? ''}');
+      if (total != null) {
+        if (data.length >= total) break;
+        continue;
+      }
+      final maxPage = int.tryParse('${js?['max_page_items'] ?? ''}');
+      // Sem metadado de paginação: uma página só (como antes).
+      if (maxPage == null || items.length < maxPage) break;
+    }
+    return data;
+  }
+
+  Future<List<Channel>> _fetchStalker(ChannelPlaylist p) async {
+    final genres = <String, String>{};
+    try {
+      final g = await _stalkerCall(p, {'type': 'itv', 'action': 'get_genres'});
       for (final e
           in (((g as Map?)?['js'] as List?) ?? const []).whereType<Map>()) {
         genres['${e['id']}'] = '${e['title'] ?? ''}';
@@ -901,27 +1597,14 @@ class ChannelStore extends ChangeNotifier {
     } catch (_) {}
     var data = const <dynamic>[];
     try {
-      final all = await _getJson(
-        _stalkerUri(p, {'type': 'itv', 'action': 'get_all_channels'}),
-        headers: _stalkerHeaders(p, token),
-      );
+      final all = await _stalkerCall(p, {
+        'type': 'itv',
+        'action': 'get_all_channels',
+      });
       data = (((all as Map?)?['js'] as Map?)?['data'] as List?) ?? const [];
     } catch (_) {}
     if (data.isEmpty) {
-      final ordered = await _getJson(
-        _stalkerUri(p, {
-          'type': 'itv',
-          'action': 'get_ordered_list',
-          'genre': '*',
-          'force_ch_link_check': '',
-          'fav': '0',
-          'sortby': 'number',
-          'hd': '0',
-          'p': '1',
-        }),
-        headers: _stalkerHeaders(p, token),
-      );
-      data = (((ordered as Map?)?['js'] as Map?)?['data'] as List?) ?? const [];
+      data = await _stalkerOrderedList(p);
     }
     return parseStalkerChannels(data, playlistId: p.id, genres: genres);
   }
@@ -978,10 +1661,8 @@ class ChannelStore extends ChangeNotifier {
         if (res.statusCode != 200) {
           throw Exception('A lista respondeu ${res.statusCode}.');
         }
-        final body = utf8.decode(res.bodyBytes, allowMalformed: true);
-        channels = [
-          for (final c in parseM3u(body)) c.withPlaylistId(p.id),
-        ];
+        final body = decodeGzipTextBytes(res.bodyBytes);
+        channels = [for (final c in parseM3u(body)) c.withPlaylistId(p.id)];
         final declared = parseM3uEpgUrl(body);
         if (epgUrl.isEmpty && declared != null && declared.isNotEmpty) {
           epgUrl = declared;
@@ -1026,9 +1707,8 @@ class ChannelStore extends ChangeNotifier {
         channelTokenExpired(channel.url)) {
       try {
         await refreshPlaylist(p);
-        final fresh = _playlistOf(channel)?.channels.where(
-          (c) => c.key == channel.key,
-        );
+        final fresh = _playlistOf(channel)?.channels
+            .where((c) => c.key == channel.key);
         if (fresh != null && fresh.isNotEmpty) return fresh.first.url;
       } catch (_) {}
       return channel.url;
@@ -1036,20 +1716,16 @@ class ChannelStore extends ChangeNotifier {
     if (p == null || p.kind != 'stalker' || channel.cmd == null) {
       return channel.url;
     }
-    final token = await _stalkerToken(p);
-    final res = await _getJson(
-      _stalkerUri(p, {
-        'type': 'itv',
-        'action': 'create_link',
-        'cmd': channel.cmd!,
-        'series': '0',
-        'forced_storage': '0',
-        'disable_ad': '0',
-        'download': '0',
-        'force_ch_link_check': '0',
-      }),
-      headers: _stalkerHeaders(p, token),
-    );
+    final res = await _stalkerCall(p, {
+      'type': 'itv',
+      'action': 'create_link',
+      'cmd': channel.cmd!,
+      'series': '0',
+      'forced_storage': '0',
+      'disable_ad': '0',
+      'download': '0',
+      'force_ch_link_check': '0',
+    });
     final cmd = stripStalkerCmd(
       '${(((res as Map?)?['js'] as Map?)?['cmd'] ?? '')}',
     );
@@ -1060,7 +1736,12 @@ class ChannelStore extends ChangeNotifier {
   Future<void> loadShortEpg(Channel channel) async {
     final p = _playlistOf(channel);
     if (p == null || p.kind != 'xtream' || channel.streamId == null) return;
-    if (shortEpg.containsKey(channel.key)) return;
+    final at = _shortEpgAt[channel.key];
+    if (shortEpg.containsKey(channel.key) &&
+        at != null &&
+        DateTime.now().difference(at) < shortEpgTtl) {
+      return;
+    }
     try {
       final j = await _getJson(
         _xtreamUri(p, 'get_short_epg', {
@@ -1071,6 +1752,7 @@ class ChannelStore extends ChangeNotifier {
       shortEpg[channel.key] = parseXtreamShortEpg(
         (j as Map).cast<String, dynamic>(),
       );
+      _shortEpgAt[channel.key] = DateTime.now();
       notifyListeners();
     } catch (_) {}
   }
@@ -1102,7 +1784,13 @@ String normalizeServer(String raw) {
 String _b64(String? raw) {
   if (raw == null || raw.isEmpty) return '';
   try {
-    return utf8.decode(base64.decode(raw));
+    // Título do Xtream vem em base64 muitas vezes SEM o padding
+    // final (e às vezes url-safe): normaliza antes de decodificar,
+    // senão o título cru em base64 ia pra tela.
+    var normalized = raw.trim().replaceAll('-', '+').replaceAll('_', '/');
+    final remainder = normalized.length % 4;
+    if (remainder != 0) normalized += '=' * (4 - remainder);
+    return utf8.decode(base64.decode(normalized));
   } catch (_) {
     return raw;
   }
@@ -1119,25 +1807,39 @@ List<Channel> parseXtreamStreams(
 }) {
   final out = <Channel>[];
   for (final e in streams.whereType<Map>()) {
-    final j = e.cast<String, dynamic>();
-    final id = '${j['stream_id'] ?? ''}';
-    if (id.isEmpty) continue;
-    out.add(
-      Channel(
-        name: '${j['name'] ?? 'Canal'}',
-        url: '$server/live/$username/$password/$id.m3u8',
-        logo: (j['stream_icon'] as String?)?.isEmpty ?? true
-            ? null
-            : j['stream_icon'] as String,
-        group: categories['${j['category_id']}'],
-        tvgId: (j['epg_channel_id'] as String?)?.isEmpty ?? true
-            ? null
-            : j['epg_channel_id'] as String,
-        number: int.tryParse('${j['num'] ?? ''}'),
-        playlistId: playlistId,
-        streamId: id,
-      ),
-    );
+    // Item a item: stream malformado não derruba a lista toda.
+    try {
+      final j = e.cast<String, dynamic>();
+      final id = '${j['stream_id'] ?? ''}';
+      if (id.isEmpty) continue;
+      String? text(dynamic v) {
+        final t = v?.toString() ?? '';
+        return t.isEmpty ? null : t;
+      }
+
+      // Arquivo do painel: tv_archive=1 liga o catch-up e
+      // tv_archive_duration é a janela em dias (pode vir 0/
+      // ausente com arquivo ligado — aí o tipo marca e a
+      // janela fica desconhecida).
+      final hasArchive = '${j['tv_archive'] ?? ''}' == '1';
+      final archiveDays = int.tryParse('${j['tv_archive_duration'] ?? ''}');
+      out.add(
+        Channel(
+          name: '${j['name'] ?? 'Canal'}',
+          url: '$server/live/$username/$password/$id.m3u8',
+          logo: text(j['stream_icon']),
+          group: categories['${j['category_id']}'],
+          tvgId: text(j['epg_channel_id']),
+          number: int.tryParse('${j['num'] ?? ''}'),
+          playlistId: playlistId,
+          streamId: id,
+          catchupDays: hasArchive && (archiveDays ?? 0) > 0
+              ? archiveDays
+              : null,
+          catchupType: hasArchive ? 'xtream' : null,
+        ),
+      );
+    } catch (_) {}
   }
   return out;
 }
@@ -1181,26 +1883,32 @@ List<Channel> parseStalkerChannels(
 }) {
   final out = <Channel>[];
   for (final e in data.whereType<Map>()) {
-    final j = e.cast<String, dynamic>();
-    final cmd = stripStalkerCmd('${j['cmd'] ?? ''}');
-    if (cmd.isEmpty) continue;
-    out.add(
-      Channel(
-        name: '${j['name'] ?? 'Canal'}',
-        url: cmd,
-        logo: (j['logo'] as String?)?.isEmpty ?? true
-            ? null
-            : j['logo'] as String,
-        group:
-            genres['${j['tv_genre_id']}'] ??
-            (j['genre'] as String?) ??
-            (j['tv_genre'] as String?),
-        number: int.tryParse('${j['number'] ?? ''}'),
-        playlistId: playlistId,
-        cmd: cmd,
-        streamId: '${j['id'] ?? ''}',
-      ),
-    );
+    // Item a item: canal malformado não derruba a lista toda.
+    try {
+      final j = e.cast<String, dynamic>();
+      final cmd = stripStalkerCmd('${j['cmd'] ?? ''}');
+      if (cmd.isEmpty) continue;
+      String? text(dynamic v) {
+        final t = v?.toString() ?? '';
+        return t.isEmpty ? null : t;
+      }
+
+      out.add(
+        Channel(
+          name: '${j['name'] ?? 'Canal'}',
+          url: cmd,
+          logo: text(j['logo']),
+          group:
+              genres['${j['tv_genre_id']}'] ??
+              text(j['genre']) ??
+              text(j['tv_genre']),
+          number: int.tryParse('${j['number'] ?? ''}'),
+          playlistId: playlistId,
+          cmd: cmd,
+          streamId: '${j['id'] ?? ''}',
+        ),
+      );
+    } catch (_) {}
   }
   return out;
 }
@@ -1235,6 +1943,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
   String? _group;
   bool _onlyFavorites = false;
   bool _onlySports = false;
+  bool _onlyRecents = false;
   Channel? _selected;
   final _searchController = TextEditingController();
 
@@ -1253,11 +1962,13 @@ class _ChannelsPageState extends State<ChannelsPage> {
     String? group,
     bool favorites = false,
     bool sports = false,
+    bool recents = false,
   }) {
     setState(() {
       _group = group;
       _onlyFavorites = favorites;
       _onlySports = sports;
+      _onlyRecents = recents;
       _query = '';
       _searchController.clear();
     });
@@ -1310,15 +2021,37 @@ class _ChannelsPageState extends State<ChannelsPage> {
             for (final c in all)
               if (c.group != null && c.group!.isNotEmpty) c.group!,
           }.toList()..sort();
-          final filtered = [
-            for (var i = 0; i < all.length; i++)
-              if ((_group == null || all[i].group == _group) &&
-                  (!_onlyFavorites || store.favorites.contains(all[i].key)) &&
-                  (!_onlySports || channelLooksSports(all[i])) &&
-                  (_query.isEmpty ||
-                      all[i].name.toLowerCase().contains(_query.toLowerCase())))
-                (index: i, channel: all[i]),
-          ];
+          // Índice de cada chave na lista inteira, só pros
+          // recentes (a chave monta regex: nada de indexWhere
+          // por canal numa lista grande de TV fraca).
+          final indexByKey = <String, int>{};
+          if (_onlyRecents) {
+            for (var i = 0; i < all.length; i++) {
+              indexByKey.putIfAbsent(all[i].key, () => i);
+            }
+          }
+          final filtered = _onlyRecents
+              ? [
+                  // Recentes na ordem assistida (mais novo
+                  // primeiro); o índice segue sendo o da lista
+                  // inteira, pra numeração não mudar.
+                  for (final c in store.recentChannels)
+                    if (_query.isEmpty ||
+                        c.name.toLowerCase().contains(_query.toLowerCase()))
+                      (index: indexByKey[c.key] ?? 0, channel: c),
+                ]
+              : [
+                  for (var i = 0; i < all.length; i++)
+                    if ((_group == null || all[i].group == _group) &&
+                        (!_onlyFavorites ||
+                            store.favorites.contains(all[i].key)) &&
+                        (!_onlySports || channelLooksSports(all[i])) &&
+                        (_query.isEmpty ||
+                            all[i].name.toLowerCase().contains(
+                              _query.toLowerCase(),
+                            )))
+                      (index: i, channel: all[i]),
+                ];
           // Tela inteira em colunas: categorias | canais | grade.
           // Sem reprodução na lista: vídeo só no player.
           return LayoutBuilder(
@@ -1456,12 +2189,20 @@ class _ChannelsPageState extends State<ChannelsPage> {
                       Icons.live_tv_outlined,
                       () => openCategory('Todos', all),
                     ),
+                    if (widget.store.recentChannels.isNotEmpty)
+                      row(
+                        'Recentes',
+                        widget.store.recentChannels.length,
+                        Icons.history,
+                        () => openCategory(
+                          'Recentes',
+                          widget.store.recentChannels,
+                        ),
+                      ),
                     row(
                       'Favoritos',
                       all
-                          .where(
-                            (c) => widget.store.favorites.contains(c.key),
-                          )
+                          .where((c) => widget.store.favorites.contains(c.key))
                           .length,
                       Icons.star_border,
                       () => openCategory('Favoritos', [
@@ -1537,10 +2278,20 @@ class _ChannelsPageState extends State<ChannelsPage> {
         row(
           'Todos',
           all.length,
-          _group == null && !_onlyFavorites && !_onlySports,
+          _group == null && !_onlyFavorites && !_onlySports && !_onlyRecents,
           _selectCategory,
           icon: Icons.live_tv_outlined,
         ),
+        if (widget.store.recentChannels.isNotEmpty)
+          row(
+            'Recentes',
+            widget.store.recentChannels.length,
+            _onlyRecents,
+            () => _onlyRecents
+                ? _selectCategory()
+                : _selectCategory(recents: true),
+            icon: Icons.history,
+          ),
         row(
           'Favoritos',
           // Contagem = canais que a lista mostra (favorito de
@@ -1557,9 +2308,8 @@ class _ChannelsPageState extends State<ChannelsPage> {
             'Esportes',
             all.where(channelLooksSports).length,
             _onlySports,
-            () => _onlySports
-                ? _selectCategory()
-                : _selectCategory(sports: true),
+            () =>
+                _onlySports ? _selectCategory() : _selectCategory(sports: true),
             icon: Icons.sports_soccer_outlined,
           ),
         const Divider(height: 16),
@@ -1568,9 +2318,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
             g,
             counts[g] ?? 0,
             _group == g,
-            () => _group == g
-                ? _selectCategory()
-                : _selectCategory(group: g),
+            () => _group == g ? _selectCategory() : _selectCategory(group: g),
           ),
       ],
     );
@@ -1807,7 +2555,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
                     width - x(p.start),
                   ),
                   height: height,
-                  child: _epgBlock(p, now, hhmm),
+                  child: _epgBlock(channel, p, now, hhmm),
                 ),
               Positioned(
                 left: x(now) - 1,
@@ -1823,6 +2571,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
   }
 
   Widget _epgBlock(
+    Channel channel,
     EpgProgramme p,
     DateTime now,
     String Function(DateTime) hhmm,
@@ -1833,7 +2582,10 @@ class _ChannelsPageState extends State<ChannelsPage> {
         ? now.difference(p.start).inSeconds /
               p.stop.difference(p.start).inSeconds.clamp(1, 1 << 31)
         : 0.0;
-    return Container(
+    final catchupUrl = p.stop.isBefore(now)
+        ? widget.store.catchupUrlForChannel(channel, p, now: now)
+        : null;
+    final block = Container(
       padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
       decoration: BoxDecoration(
         color: isNow
@@ -1879,7 +2631,32 @@ class _ChannelsPageState extends State<ChannelsPage> {
               minHeight: 3,
               backgroundColor: scheme.primary.withValues(alpha: 0.25),
             ),
+          if (catchupUrl != null)
+            Text(
+              '↩ voltar no tempo',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                color: scheme.primary,
+              ),
+            ),
         ],
+      ),
+    );
+    if (catchupUrl == null) return block;
+    return Semantics(
+      button: true,
+      label: 'Voltar no tempo: ${p.title}',
+      child: InkWell(
+        borderRadius: BorderRadius.circular(appSettings.geoRadius(8)),
+        onTap: () => openChannelPlayer(
+          context,
+          channel.withUrl(catchupUrl),
+          store: widget.store,
+        ),
+        child: block,
       ),
     );
   }
@@ -2031,7 +2808,9 @@ class _ChannelsPageState extends State<ChannelsPage> {
   Future<void> _open(Channel channel) async {
     try {
       final url = await widget.store.resolveUrl(channel);
-      if (mounted) widget.openChannel(context, channel.withUrl(url));
+      if (!mounted) return;
+      unawaited(widget.store.recordRecentChannel(channel));
+      widget.openChannel(context, channel.withUrl(url));
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context)
@@ -2055,6 +2834,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
     try {
       final url = await widget.store.resolveUrl(channel);
       if (!mounted) return;
+      unawaited(widget.store.recordRecentChannel(channel));
       final resolved = channel.withUrl(url);
       await Navigator.of(context).push(
         MaterialPageRoute<void>(
@@ -2375,6 +3155,40 @@ class _ChannelsPageState extends State<ChannelsPage> {
                   child: const Text('Salvar e atualizar EPG'),
                 ),
               ),
+              const Divider(height: 28),
+              const Text('Limite de conexões'),
+              const SizedBox(height: 4),
+              Text(
+                'Quantas sessões de canal o PotePlay deixa abertas '
+                'ao mesmo tempo neste aparelho. É um limite local '
+                'do app: não muda o plano do provedor nem conta '
+                'outros aparelhos. Conta comum é de 1 conexão.',
+                style: TextStyle(
+                  fontSize: 11,
+                  color: Theme.of(context).colorScheme.onSurface
+                      .withValues(alpha: 0.62),
+                ),
+              ),
+              const SizedBox(height: 8),
+              SegmentedButton<int>(
+                segments: const [
+                  ButtonSegment(value: 1, label: Text('1')),
+                  ButtonSegment(value: 2, label: Text('2')),
+                  ButtonSegment(value: 3, label: Text('3')),
+                  ButtonSegment(value: 4, label: Text('4')),
+                ],
+                selected: {widget.store.connectionLimit},
+                onSelectionChanged: (v) =>
+                    widget.store.setConnectionLimit(v.first),
+              ),
+              if (widget.store.activeChannelSessions > 0) ...[
+                const SizedBox(height: 6),
+                Text(
+                  'Sessões de canal abertas agora: '
+                  '${widget.store.activeChannelSessions}',
+                  style: const TextStyle(fontSize: 11),
+                ),
+              ],
             ],
           ),
         ),
@@ -2445,6 +3259,9 @@ class _ChannelWatchPageState extends State<ChannelWatchPage> {
     widget.store.loadShortEpg(_current);
     // Lista já nasce rolada até o canal tocando.
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      // Pós-frame: registrar notifica ouvintes e initState é
+      // durante o build da rota.
+      unawaited(widget.store.recordRecentChannel(_current));
       final i = widget.channels.indexWhere((c) => c.key == _current.key);
       if (i > 2 && _scroll.hasClients) {
         _scroll.jumpTo((i * 72.0).clamp(0, _scroll.position.maxScrollExtent));
@@ -2465,6 +3282,7 @@ class _ChannelWatchPageState extends State<ChannelWatchPage> {
       final url = await widget.store.resolveUrl(channel);
       if (!mounted) return;
       setState(() => _current = channel.withUrl(url));
+      unawaited(widget.store.recordRecentChannel(channel));
       widget.store.loadShortEpg(_current);
     } catch (e) {
       if (mounted) {
@@ -2708,11 +3526,35 @@ class _ChannelWatchPageState extends State<ChannelWatchPage> {
   }
 }
 
-Future<void> openChannelPlayer(BuildContext context, Channel channel) async {
+Future<void> openChannelPlayer(
+  BuildContext context,
+  Channel channel, {
+  ChannelStore? store,
+}) async {
   if (!PlayerGate.tryEnter()) return;
+  // Limite de conexões (local, honesto): sem sessão livre, avisa
+  // em vez de abrir outra e derrubar a primeira no provedor.
+  final session = store?.tryAcquireChannelSession();
+  if (store != null && session == null) {
+    PlayerGate.leave();
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Limite de ${store.connectionLimit} '
+            '${store.connectionLimit == 1 ? 'conexão' : 'conexões'} '
+            'de canal atingido neste aparelho. Feche o canal '
+            'aberto ou aumente o limite em Listas e EPG.',
+          ),
+        ),
+      );
+    }
+    return;
+  }
   try {
     await _openChannelPlayerInner(context, channel);
   } finally {
+    session?.release();
     PlayerGate.leave();
   }
 }

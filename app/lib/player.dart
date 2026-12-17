@@ -12,13 +12,21 @@ import 'extensions.dart';
 import 'languages.dart';
 import 'settings.dart';
 import 'simkl.dart';
+import 'skip_segments.dart';
+
+export 'skip_segments.dart' show SkipSegment, SkipSegmentKind;
 
 /// Progresso local de reprodução (continuar de onde parou).
-/// Chave: título/episódio; valor: segundos assistidos + duração.
+/// Chave: perfil ativo + título/episódio; valor: segundos.
+/// O perfil vem do prefixo das configurações (appSettings já
+/// carregado pro perfil ativo — sem importar o main): perfil
+/// padrão mantém a chave legada sem prefixo, os outros ganham
+/// 'profile_ID_' e não misturam "continuar assistindo".
 class PlaybackProgress {
   static String keyFor(MediaItem item, EpisodeItem? episode) {
     final id = item.simklId?.toString() ?? item.title;
-    return 'progress_${item.endpointType}_${id}_${episode?.key ?? 'filme'}';
+    return '${appSettings.keyPrefix}progress_${item.endpointType}_'
+        '${id}_${episode?.key ?? 'filme'}';
   }
 
   static Future<Duration?> load(MediaItem item, EpisodeItem? episode) async {
@@ -34,6 +42,10 @@ class PlaybackProgress {
     Duration position,
     Duration duration,
   ) async {
+    // Posição curta demais não salva NEM limpa: abertura lenta/
+    // que falhou deixava a posição em ~0 e o save periódico (ou
+    // o do dispose) apagava o progresso bom de antes.
+    if (position < const Duration(seconds: 30)) return;
     final p = await SharedPreferences.getInstance();
     // Perto do fim: limpa, pra próxima vez começar do zero.
     if (duration > Duration.zero &&
@@ -45,13 +57,161 @@ class PlaybackProgress {
   }
 }
 
-/// Segmento de abertura/encerramento detectado dos capítulos do arquivo.
-class SkipSegment {
-  const SkipSegment(this.start, this.end, {required this.isEnding});
-  final Duration start;
-  final Duration end;
-  final bool isEnding;
+/// Faixas lembradas por série/filme: o que o usuário escolheu
+/// manualmente da última vez (idioma + título da faixa — título
+/// desempata quando há duas do mesmo idioma, ex.: "Forçada" ×
+/// "Completa"). Quem persiste é o main (chave por título); o
+/// player só aplica ao abrir e avisa via onTracksChosen quando
+/// a escolha manual muda.
+class PlayerTrackPreference {
+  const PlayerTrackPreference({
+    this.audioLanguage,
+    this.audioTitle,
+    this.subtitleLanguage,
+    this.subtitleTitle,
+    this.subtitlesOff = false,
+  });
+
+  final String? audioLanguage;
+  final String? audioTitle;
+  final String? subtitleLanguage;
+  final String? subtitleTitle;
+
+  /// Legenda desligada de propósito (diferente de "sem
+  /// preferência": reaplica desligada no próximo episódio).
+  final bool subtitlesOff;
+
+  Map<String, Object?> toMap() => {
+    'audioLanguage': audioLanguage,
+    'audioTitle': audioTitle,
+    'subtitleLanguage': subtitleLanguage,
+    'subtitleTitle': subtitleTitle,
+    'subtitlesOff': subtitlesOff,
+  };
+
+  factory PlayerTrackPreference.fromMap(Map<dynamic, dynamic> map) {
+    String? s(Object? v) {
+      final t = v?.toString().trim();
+      return (t == null || t.isEmpty) ? null : t;
+    }
+
+    return PlayerTrackPreference(
+      audioLanguage: s(map['audioLanguage']),
+      audioTitle: s(map['audioTitle']),
+      subtitleLanguage: s(map['subtitleLanguage']),
+      subtitleTitle: s(map['subtitleTitle']),
+      subtitlesOff: map['subtitlesOff'] == true,
+    );
+  }
+
+  PlayerTrackPreference copyWith({
+    String? audioLanguage,
+    String? audioTitle,
+    String? subtitleLanguage,
+    String? subtitleTitle,
+    bool? subtitlesOff,
+  }) => PlayerTrackPreference(
+    audioLanguage: audioLanguage ?? this.audioLanguage,
+    audioTitle: audioTitle ?? this.audioTitle,
+    subtitleLanguage: subtitleLanguage ?? this.subtitleLanguage,
+    subtitleTitle: subtitleTitle ?? this.subtitleTitle,
+    subtitlesOff: subtitlesOff ?? this.subtitlesOff,
+  );
 }
+
+/// Índice da faixa que casa com a preferência lembrada: título
+/// exato (sem caixa/espaços) primeiro, depois idioma (com os
+/// aliases pt/por/pob etc.). -1 = nenhuma casa (cai na
+/// preferência global de idioma).
+int pickPreferredTrackIndex(
+  List<({String? language, String? title})> tracks, {
+  String? language,
+  String? title,
+}) {
+  final wantedTitle = title?.trim().toLowerCase();
+  if (wantedTitle != null && wantedTitle.isNotEmpty) {
+    for (var i = 0; i < tracks.length; i++) {
+      if (tracks[i].title?.trim().toLowerCase() == wantedTitle) return i;
+    }
+  }
+  final wanted = languageByCode(language);
+  if (wanted != null) {
+    for (var i = 0; i < tracks.length; i++) {
+      final t = tracks[i].language?.toLowerCase();
+      if (t != null && wanted.aliases.contains(t)) return i;
+    }
+  } else if (language != null && language.trim().isNotEmpty) {
+    // Idioma fora da lista conhecida: casa pelo código cru.
+    final code = language.trim().toLowerCase();
+    for (var i = 0; i < tracks.length; i++) {
+      if (tracks[i].language?.toLowerCase() == code) return i;
+    }
+  }
+  return -1;
+}
+
+/// Velocidades oferecidas no painel (0,5–2x).
+const playerSpeeds = <double>[0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
+
+double clampPlayerSpeed(double speed) =>
+    speed.isFinite ? speed.clamp(0.5, 2.0) : 1.0;
+
+/// "1x", "1,25x", "0,5x".
+String playerSpeedLabel(double speed) {
+  final v = clampPlayerSpeed(speed);
+  var text = v.toStringAsFixed(2).replaceAll('.', ',');
+  while (text.endsWith('0')) {
+    text = text.substring(0, text.length - 1);
+  }
+  if (text.endsWith(',')) text = text.substring(0, text.length - 1);
+  return '${text}x';
+}
+
+/// Hora em que o vídeo termina, respeitando a velocidade:
+/// falta (duração − posição) / velocidade de relógio. Null sem
+/// duração conhecida, já no fim, ou live (quem chama decide).
+DateTime? playbackEndsAt({
+  required DateTime now,
+  required Duration position,
+  required Duration duration,
+  required double speed,
+}) {
+  if (duration <= Duration.zero || position >= duration) return null;
+  final rate = clampPlayerSpeed(speed);
+  final remainingMs = (duration - position).inMilliseconds / rate;
+  return now.add(Duration(milliseconds: remainingMs.round()));
+}
+
+/// Legendas das extensões ordenadas pelo idioma preferido
+/// (primário, secundário, português, resto), estável dentro do
+/// mesmo idioma — a lista pode ser grande e a boa tem que estar
+/// no topo, principalmente na TV.
+List<ExternalSubtitle> sortExternalSubtitles(
+  List<ExternalSubtitle> subtitles, {
+  String? primary,
+  String? secondary,
+}) {
+  int rank(ExternalSubtitle sub) {
+    final lang = languageByCode(sub.lang);
+    if (lang == null) return 3;
+    if (lang.code == languageByCode(primary)?.code) return 0;
+    if (lang.code == languageByCode(secondary)?.code) return 1;
+    if (lang.code == 'pt') return 2;
+    return 3;
+  }
+
+  final indexed = subtitles.indexed.toList()
+    ..sort((a, b) {
+      final byRank = rank(a.$2).compareTo(rank(b.$2));
+      return byRank != 0 ? byRank : a.$1.compareTo(b.$1);
+    });
+  return [for (final e in indexed) e.$2];
+}
+
+/// "21:47" (24h, pt-BR).
+String formatClock(DateTime time) =>
+    '${time.hour.toString().padLeft(2, '0')}:'
+    '${time.minute.toString().padLeft(2, '0')}';
 
 /// Headers de reprodução. Live (Pluto e afins) barra
 /// User-Agent desconhecido — o stream fica carregando pra
@@ -63,9 +223,7 @@ Map<String, String> playbackHeaders(
   Map<String, String> sourceHeaders, {
   required bool isLive,
 }) {
-  final hasUa = sourceHeaders.keys.any(
-    (k) => k.toLowerCase() == 'user-agent',
-  );
+  final hasUa = sourceHeaders.keys.any((k) => k.toLowerCase() == 'user-agent');
   return {
     if (!hasUa)
       'User-Agent': isLive
@@ -110,12 +268,61 @@ playbackIdentity(Map<String, String> sourceHeaders, {required bool isLive}) {
   );
 }
 
-/// Linha de log do motor sem vazar token: corta a query
-/// string de qualquer URL (jwt/sid moram nela).
-String sanitizePlayerLog(String line) => line.replaceAllMapped(
-  RegExp(r'(https?://[^\s?]+)\?[^\s]*'),
-  (m) => '${m.group(1)}?…',
-);
+/// Linha de log/erro/diagnóstico sem vazar token: corta a
+/// query de qualquer URL (jwt/sid moram nela), a senha de
+/// userinfo (https://user:senha@host) e pares chave=valor
+/// sensíveis soltos no texto. Vale pra contexto e detalhe —
+/// diagnóstico copiável não pode carregar credencial.
+String sanitizePlayerLog(String line) {
+  var out = line.replaceAllMapped(
+    RegExp(r'(https?://)[^\s/@:]+:[^\s/@]+@'),
+    (m) => '${m.group(1)}…@',
+  );
+  out = out.replaceAllMapped(
+    RegExp(r'(https?://[^\s?#]+)[?#][^\s]*'),
+    (m) => '${m.group(1)}?…',
+  );
+  out = out.replaceAllMapped(
+    RegExp(
+      r'\b(token|jwt|sid|api[_-]?key|auth|authorization|password|secret)'
+      r'(\s*[:=]\s*)(?:Bearer\s+)?[^\s&,;]+',
+      caseSensitive: false,
+    ),
+    (m) => '${m.group(1)}${m.group(2)}…',
+  );
+  return out;
+}
+
+/// Duas fontes são a MESMA pra efeito de troca? Identidade
+/// completa: endereço, torrent/arquivo, áudio separado,
+/// headers exigidos e legendas externas. Antes só URL+extensão
+/// contavam — trocar pra mesma URL com outro Referer/áudio
+/// (que era justamente o conserto) não reiniciava nada.
+bool sameSourceIdentity(StreamSource a, StreamSource b) {
+  if (a.addonId != b.addonId ||
+      a.url != b.url ||
+      a.infoHash != b.infoHash ||
+      a.fileIdx != b.fileIdx ||
+      a.audioUrl != b.audioUrl) {
+    return false;
+  }
+  Map<String, String> norm(Map<String, String> h) => {
+    for (final e in h.entries) e.key.toLowerCase(): e.value,
+  };
+  final ha = norm(a.httpHeaders);
+  final hb = norm(b.httpHeaders);
+  if (ha.length != hb.length) return false;
+  for (final e in ha.entries) {
+    if (hb[e.key] != e.value) return false;
+  }
+  if (a.externalSubtitles.length != b.externalSubtitles.length) {
+    return false;
+  }
+  for (var i = 0; i < a.externalSubtitles.length; i++) {
+    if (a.externalSubtitles[i] != b.externalSubtitles[i]) return false;
+  }
+  return true;
+}
 
 /// Faixa de verdade ou pseudo-faixa do mpv ('auto'/'no')?
 /// As pseudo nunca aparecem na lista: eram o "faixa auto / faixa
@@ -208,7 +415,7 @@ String _channelsLabel(String? channels, int? count) {
 /// compatível com a GPL-3.0 do PotePlay). Android depois: Media3 ou
 /// libmpv, mesma interface.
 /// Painel compacto aberto sobre o canto da barra do player.
-enum _PlayerPanel { none, sources, audio, subtitles, episodes }
+enum _PlayerPanel { none, sources, audio, subtitles, episodes, speed }
 
 /// Um player por vez, no app inteiro (bug 16/12/2026: abrir um
 /// episódio empilhou ~5 players tocando ao mesmo tempo). Quem vai
@@ -342,15 +549,20 @@ PlayerShortcut? playerShortcutFor(
 }
 
 /// Próximo episódio depois do atual (na ordem da lista, que já
-/// vem por temporada/número). Null no último ou sem lista.
+/// vem por temporada/número), pulando os ainda não lançados —
+/// o botão Próximo apontava pra episódio futuro sem fonte.
+/// Null sem lançado depois, no último ou sem lista.
 EpisodeItem? nextEpisodeAfter(
   List<EpisodeItem> episodes,
   EpisodeItem? current,
 ) {
   if (current == null || episodes.isEmpty) return null;
   final i = episodes.indexWhere((e) => e.key == current.key);
-  if (i < 0 || i + 1 >= episodes.length) return null;
-  return episodes[i + 1];
+  if (i < 0) return null;
+  for (var j = i + 1; j < episodes.length; j++) {
+    if (episodes[j].aired) return episodes[j];
+  }
+  return null;
 }
 
 class PlayerPage extends StatefulWidget {
@@ -366,6 +578,15 @@ class PlayerPage extends StatefulWidget {
     this.embedded = false,
     this.ephemeral = false,
     this.titleOverride,
+    this.skipSegments = const [],
+    this.skipSegmentsFuture,
+    this.trackPreference,
+    this.onTracksChosen,
+    this.initialSpeed,
+    this.onSpeedChanged,
+    this.initialDownmixStereo,
+    this.onDownmixChanged,
+    this.subtitlesSearch,
   });
 
   final MediaItem item;
@@ -407,6 +628,44 @@ class PlayerPage extends StatefulWidget {
   /// Título mostrado no player (nome do trailer).
   final String? titleOverride;
 
+  /// Segmentos puláveis de base externa (AniSkip/IntroDB, ver
+  /// skip_segments.dart). Somam-se aos capítulos do arquivo —
+  /// capítulo do mesmo tipo vence o da base. Respeitam o modo
+  /// de pular das configurações (botão/automático/desligado).
+  final List<SkipSegment> skipSegments;
+
+  /// Mesma coisa, mas chegando depois da abertura: o main
+  /// dispara a busca e abre o player sem esperar a rede; quando
+  /// o futuro resolve, os segmentos entram (erro = nenhum).
+  final Future<List<SkipSegment>>? skipSegmentsFuture;
+
+  /// Áudio/legenda lembrados desta série/filme (ver
+  /// [PlayerTrackPreference]). Aplicados ao abrir, antes da
+  /// preferência global de idioma. Null = só a global.
+  final PlayerTrackPreference? trackPreference;
+
+  /// Chamado quando o usuário escolhe faixa manualmente no
+  /// painel — o main persiste por título pra lembrar depois.
+  final void Function(PlayerTrackPreference preference)? onTracksChosen;
+
+  /// Velocidade inicial (0,5–2x). Null = a última usada neste
+  /// perfil (persistida pelo próprio player) ou 1x.
+  final double? initialSpeed;
+  final void Function(double speed)? onSpeedChanged;
+
+  /// Reduzir 5.1/7.1 pra estéreo (mpv audio-channels=stereo;
+  /// desligado = auto). Null = último estado deste perfil.
+  final bool? initialDownmixStereo;
+  final void Function(bool downmixStereo)? onDownmixChanged;
+
+  /// Busca de legendas nas extensões (recurso `subtitles` do
+  /// protocolo Stremio) pra este título/episódio. O painel de
+  /// legendas ganha "Buscar nas extensões"; tocar numa adiciona
+  /// via sub-add e já seleciona. Null = sem o botão (live,
+  /// trailer). Quem sabe os IDs/extensões é o main:
+  /// `subtitlesSearch: () => addonStore.fetchSubtitles(item, episode)`.
+  final Future<SubtitlesResult> Function()? subtitlesSearch;
+
   @override
   State<PlayerPage> createState() => _PlayerPageState();
 }
@@ -426,8 +685,36 @@ class _PlayerPageState extends State<PlayerPage> {
   Duration _buffer = Duration.zero;
   double _volume = 100;
   Tracks _tracks = const Tracks();
+
+  /// Segmentos dos capítulos do arquivo (detectados ao abrir).
   List<SkipSegment> _segments = const [];
-  final Set<Duration> _autoSkipped = {};
+
+  /// Segmentos da base externa que chegaram pelo futuro.
+  List<SkipSegment> _futureSegments = const [];
+  final Set<String> _autoSkipped = {};
+
+  /// Velocidade atual (0,5–2x) e downmix pra estéreo. Começam
+  /// do parâmetro ou do último estado do perfil (carregado em
+  /// _loadPlayerPrefs) e persistem a cada mudança manual.
+  double _speed = 1.0;
+  bool _downmixStereo = false;
+  bool _speedTouched = false;
+  bool _downmixTouched = false;
+  Timer? _clockTimer;
+
+  /// Último recado do sincronizar legenda (painel de legendas).
+  String? _subSyncMessage;
+
+  /// Busca de legendas nas extensões (painel de legendas):
+  /// resultado guardado pra reabrir o painel sem buscar de novo.
+  SubtitlesResult? _extSubsResult;
+  bool _extSubsLoading = false;
+  String? _extSubsError;
+
+  /// URLs já adicionadas via sub-add nesta abertura (loadfile
+  /// novo derruba as faixas externas) e a selecionada agora.
+  final Set<String> _addedExtSubUrls = {};
+  String? _selectedExtSubUrl;
   Timer? _hideTimer;
   Timer? _saveTimer;
   Timer? _watchdog;
@@ -438,6 +725,24 @@ class _PlayerPageState extends State<PlayerPage> {
   DateTime _lastAdvance = DateTime.now();
   bool _reopening = false;
   bool _opened = false;
+
+  /// Geração da abertura atual: cada _open incrementa e só a
+  /// geração vigente pode mexer no estado depois dos awaits —
+  /// abertura antiga terminando tarde não sobrescreve a nova
+  /// (troca de fonte/retry/reconexão em sequência rápida).
+  int _openGeneration = 0;
+
+  /// Posição preservada quando dá erro (pós-abertura ou na
+  /// abertura): o "Tentar de novo" retoma daqui, não do zero.
+  Duration? _errorResumeAt;
+
+  /// Legendas externas da fonte já adicionadas nesta abertura
+  /// (a seleção preferida de legenda espera por elas).
+  bool _externalSubsAdded = false;
+
+  /// Painel Episódios já rolou até o atual nesta abertura dele
+  /// (ensureVisible uma vez, não a cada build).
+  bool _episodesScrolled = false;
   bool _seeking = false;
   double _seekValue = 0;
   DateTime _lastHudUpdate = DateTime.fromMillisecondsSinceEpoch(0);
@@ -452,10 +757,13 @@ class _PlayerPageState extends State<PlayerPage> {
 
   void _saveEngineLogDiagnostic(String context) {
     if (_engineLog.isEmpty) return;
+    // Contexto também passa pelo saneamento: ele carrega o erro
+    // cru ('Erro ao abrir: ...url?token=...').
     appSettings.saveLastDiagnostic(
-      '$context\n${_engineLog.join('\n')}',
+      sanitizePlayerLog('$context\n${_engineLog.join('\n')}'),
     );
   }
+
   late StreamSource _source;
   Track _selected = const Track();
   _PlayerPanel _panel = _PlayerPanel.none;
@@ -521,6 +829,21 @@ class _PlayerPageState extends State<PlayerPage> {
   void initState() {
     super.initState();
     _source = widget.source;
+    if (widget.initialSpeed != null) {
+      _speed = clampPlayerSpeed(widget.initialSpeed!);
+      _speedTouched = true;
+    }
+    if (widget.initialDownmixStereo != null) {
+      _downmixStereo = widget.initialDownmixStereo!;
+      _downmixTouched = true;
+    }
+    unawaited(_loadPlayerPrefs());
+    _watchSkipSegmentsFuture(widget.skipSegmentsFuture);
+    // Relógio do HUD: sem evento de posição (pausado), a hora
+    // ainda anda. 20s é leve e suficiente pra minuto virar.
+    _clockTimer = Timer.periodic(const Duration(seconds: 20), (_) {
+      if (mounted && _controlsVisible) setState(() {});
+    });
     _player = Player();
     _controller = VideoController(
       _player,
@@ -555,6 +878,113 @@ class _PlayerPageState extends State<PlayerPage> {
     _scheduleHide();
   }
 
+  @override
+  void didUpdateWidget(PlayerPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.skipSegmentsFuture != oldWidget.skipSegmentsFuture) {
+      _futureSegments = const [];
+      _watchSkipSegmentsFuture(widget.skipSegmentsFuture);
+    }
+  }
+
+  void _watchSkipSegmentsFuture(Future<List<SkipSegment>>? future) {
+    if (future == null) return;
+    unawaited(
+      future
+          .then((segments) {
+            if (mounted) setState(() => _futureSegments = segments);
+          })
+          .catchError((_) {
+            // Base fora do ar: segue só com capítulos.
+          }),
+    );
+  }
+
+  /// Todos os segmentos valendo agora: capítulos do arquivo +
+  /// base externa (parâmetro e futuro). Trailer/live: nenhum.
+  List<SkipSegment> get _allSegments {
+    if (widget.ephemeral || widget.item.isLive) return const [];
+    return mergeSkipSegments(_segments, [
+      ...widget.skipSegments,
+      ..._futureSegments,
+    ]);
+  }
+
+  /// Velocidade/downmix do último uso neste perfil. Parâmetro
+  /// explícito do main vence; mudança manual antes da leitura
+  /// terminar também (flags _*Touched).
+  Future<void> _loadPlayerPrefs() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      if (!mounted) return;
+      var changed = false;
+      if (!_speedTouched) {
+        final saved = p.getDouble('${appSettings.keyPrefix}player_speed');
+        if (saved != null) {
+          _speed = clampPlayerSpeed(saved);
+          changed = true;
+        }
+      }
+      if (!_downmixTouched) {
+        final saved = p.getBool(
+          '${appSettings.keyPrefix}player_downmix_stereo',
+        );
+        if (saved != null) {
+          _downmixStereo = saved;
+          changed = true;
+        }
+      }
+      if (changed && mounted) {
+        setState(() {});
+        _applySpeed();
+        _applyDownmix();
+      }
+    } catch (_) {
+      // Sem prefs: 1x e canais automáticos, como sempre foi.
+    }
+  }
+
+  void _applySpeed() {
+    _guard(() => _player.setRate(_speed));
+    _setMpvProperty('speed', _speed.toStringAsFixed(2));
+  }
+
+  void _setSpeed(double speed, {bool persist = true}) {
+    final next = clampPlayerSpeed(speed);
+    _speedTouched = true;
+    if (next != _speed) setState(() => _speed = next);
+    _applySpeed();
+    // Arrastar o slider chama sem persistir (só no fim do
+    // arrasto): gravar preferência a cada tick é desperdício.
+    if (persist) {
+      widget.onSpeedChanged?.call(next);
+      unawaited(
+        SharedPreferences.getInstance().then(
+          (p) => p.setDouble('${appSettings.keyPrefix}player_speed', next),
+        ),
+      );
+    }
+    _poke();
+  }
+
+  void _applyDownmix() {
+    _setMpvProperty('audio-channels', _downmixStereo ? 'stereo' : 'auto');
+  }
+
+  void _setDownmix(bool downmix) {
+    _downmixTouched = true;
+    if (downmix != _downmixStereo) setState(() => _downmixStereo = downmix);
+    _applyDownmix();
+    widget.onDownmixChanged?.call(downmix);
+    unawaited(
+      SharedPreferences.getInstance().then(
+        (p) =>
+            p.setBool('${appSettings.keyPrefix}player_downmix_stereo', downmix),
+      ),
+    );
+    _poke();
+  }
+
   void _listen() {
     _subs.addAll([
       _player.stream.playing.listen((v) {
@@ -584,8 +1014,9 @@ class _PlayerPageState extends State<PlayerPage> {
         // pulado sozinho, uma vez por segmento.
         if (appSettings.skipMode == SkipMode.auto) {
           final seg = _activeSegment;
-          if (seg != null && !_autoSkipped.contains(seg.start)) {
-            _autoSkipped.add(seg.start);
+          final key = seg == null ? null : '${seg.kind.name}:${seg.start}';
+          if (seg != null && key != null && !_autoSkipped.contains(key)) {
+            _autoSkipped.add(key);
             _guard(() => _player.seek(seg.end));
           }
         }
@@ -612,20 +1043,32 @@ class _PlayerPageState extends State<PlayerPage> {
       _player.stream.log.listen((log) {
         final text = log.text.trim();
         if (text.isEmpty) return;
-        _engineLog.add(
-          sanitizePlayerLog('[${log.prefix}] $text'),
-        );
+        _engineLog.add(sanitizePlayerLog('[${log.prefix}] $text'));
         if (_engineLog.length > 30) _engineLog.removeAt(0);
       }, onError: (_) {}),
       _player.stream.error.listen((e) {
         // Erro de stream nunca derruba o app: live tenta
         // reconectar; senão vira tela amigável com tentar de novo.
-        if (!mounted) return;
-        if (widget.item.isLive && _opened && _error == null) {
+        if (!mounted || _error != null) return;
+        if (widget.item.isLive && _opened) {
           _reconnectLive();
-        } else if (!_opened) {
-          _saveEngineLogDiagnostic('Erro ao abrir: $e');
-          setState(() => _error = _friendlyError(e));
+        } else {
+          // VOD que já tinha aberto também: erro no meio do
+          // filme era engolido e a tela congelava sem saída.
+          // Preserva a posição pro retry e marca não-aberto pra
+          // o save não gravar a posição resetada por cima.
+          if (_position >= const Duration(seconds: 30)) {
+            _errorResumeAt = _position;
+          }
+          if (_opened) {
+            unawaited(_player.stop().catchError((_) {}));
+          }
+          _saveEngineLogDiagnostic('Erro de reprodução: $e');
+          setState(() {
+            _error = _friendlyError(e);
+            _opened = false;
+            _buffering = false;
+          });
         }
       }, onError: (_) {}),
       _player.stream.completed.listen((done) {
@@ -638,32 +1081,106 @@ class _PlayerPageState extends State<PlayerPage> {
     ]);
   }
 
-  bool _preferredApplied = false;
+  // Flags separadas: áudio e legenda chegam em listas (e
+  // momentos) diferentes — flag única fazia a primeira lista
+  // consumir a vez da outra, que nunca era selecionada.
+  bool _audioPreferredApplied = false;
+  bool _subtitlePreferredApplied = false;
 
-  /// Seleção de faixas pela prioridade: primário, secundário,
-  /// senão a primeira. Só na primeira lista de faixas — depois
-  /// quem manda é a escolha manual do usuário.
+  /// Seleção de faixas pela prioridade: primeiro o lembrado
+  /// desta série (trackPreference, por título/idioma), depois
+  /// primário, secundário, senão a primeira. Uma vez por tipo
+  /// de faixa — depois quem manda é a escolha manual do usuário.
   void _applyPreferredTracks(Tracks tracks) {
-    if (_preferredApplied) return;
-    if (tracks.audio.isEmpty && tracks.subtitle.isEmpty) return;
-    _preferredApplied = true;
-    final ai = pickTrackIndex(
-      [for (final t in tracks.audio) t.language],
-      appSettings.audioPrimary,
-      appSettings.audioSecondary,
-    );
-    if (ai >= 0) {
-      _guard(() => _player.setAudioTrack(tracks.audio[ai]));
+    final remembered = widget.trackPreference;
+    if (!_audioPreferredApplied && tracks.audio.isNotEmpty) {
+      _audioPreferredApplied = true;
+      var ai = remembered == null
+          ? -1
+          : pickPreferredTrackIndex(
+              [
+                for (final t in tracks.audio)
+                  (language: t.language, title: t.title),
+              ],
+              language: remembered.audioLanguage,
+              title: remembered.audioTitle,
+            );
+      if (ai < 0) {
+        ai = pickTrackIndex(
+          [for (final t in tracks.audio) t.language],
+          appSettings.audioPrimary,
+          appSettings.audioSecondary,
+        );
+      }
+      if (ai >= 0) {
+        _guard(() => _player.setAudioTrack(tracks.audio[ai]));
+      }
     }
-    final si = pickTrackIndex(
-      [for (final t in tracks.subtitle) t.language],
-      appSettings.subPrimary,
-      appSettings.subSecondary,
-    );
-    if (si >= 0 &&
-        (appSettings.subPrimary != null || appSettings.subSecondary != null)) {
-      _guard(() => _player.setSubtitleTrack(tracks.subtitle[si]));
+    // Legenda externa da fonte ainda entrando: espera ela ser
+    // adicionada pra preferência poder escolhê-la também.
+    final waitingExternal =
+        _source.externalSubtitles.isNotEmpty && !_externalSubsAdded;
+    if (!_subtitlePreferredApplied &&
+        tracks.subtitle.isNotEmpty &&
+        !waitingExternal) {
+      _subtitlePreferredApplied = true;
+      if (remembered?.subtitlesOff == true) {
+        // Desligou de propósito da última vez: respeita.
+        _guard(() => _player.setSubtitleTrack(SubtitleTrack.no()));
+        return;
+      }
+      var si = remembered == null
+          ? -1
+          : pickPreferredTrackIndex(
+              [
+                for (final t in tracks.subtitle)
+                  (language: t.language, title: t.title),
+              ],
+              language: remembered.subtitleLanguage,
+              title: remembered.subtitleTitle,
+            );
+      if (si < 0 &&
+          (appSettings.subPrimary != null ||
+              appSettings.subSecondary != null)) {
+        si = pickTrackIndex(
+          [for (final t in tracks.subtitle) t.language],
+          appSettings.subPrimary,
+          appSettings.subSecondary,
+        );
+      }
+      if (si >= 0) {
+        _guard(() => _player.setSubtitleTrack(tracks.subtitle[si]));
+      }
     }
+  }
+
+  /// Escolha manual de faixa: avisa o main pra lembrar por
+  /// série. O outro lado (áudio × legenda) vai como está —
+  /// do lembrado ou da faixa selecionada agora.
+  void _notifyTracksChosen({
+    String? audioLanguage,
+    String? audioTitle,
+    String? subtitleLanguage,
+    String? subtitleTitle,
+    bool? subtitlesOff,
+  }) {
+    final callback = widget.onTracksChosen;
+    if (callback == null) return;
+    final base = widget.trackPreference ?? const PlayerTrackPreference();
+    callback(
+      PlayerTrackPreference(
+        audioLanguage:
+            audioLanguage ?? base.audioLanguage ?? _selected.audio.language,
+        audioTitle: audioTitle ?? base.audioTitle ?? _selected.audio.title,
+        subtitleLanguage:
+            subtitleLanguage ??
+            base.subtitleLanguage ??
+            _selected.subtitle.language,
+        subtitleTitle:
+            subtitleTitle ?? base.subtitleTitle ?? _selected.subtitle.title,
+        subtitlesOff: subtitlesOff ?? base.subtitlesOff,
+      ),
+    );
   }
 
   /// Erro do motor traduzido pra gente: o detalhe técnico fica
@@ -690,17 +1207,39 @@ class _PlayerPageState extends State<PlayerPage> {
     } else {
       msg = 'Não consegui tocar esta fonte.';
     }
-    return '$msg\n$raw';
+    return '$msg\n${sanitizePlayerLog(raw)}';
   }
 
   Future<void> _open({Duration? resumeAt}) async {
+    // Nova geração: qualquer _open anterior ainda esperando um
+    // await vira obsoleto e não mexe mais no estado.
+    final gen = ++_openGeneration;
+    bool stale() => gen != _openGeneration || !mounted;
     final url = _source.url;
     if (url == null || url.isEmpty) {
       if (mounted) {
-        setState(() => _error = 'Esta fonte não tem endereço de vídeo.');
+        setState(() {
+          _error = 'Esta fonte não tem endereço de vídeo.';
+          _opened = false;
+          _buffering = false;
+        });
       }
       return;
     }
+    if (resumeAt != null) _errorResumeAt = resumeAt;
+    // Live (e qualquer reabertura): vigia de travamento parte
+    // do zero — posição/avanço da sessão anterior faziam o
+    // stall disparar na hora ou nunca.
+    _lastPosition = Duration.zero;
+    _lastAdvance = DateTime.now();
+    _externalSubsAdded = false;
+    // Arquivo novo derruba legendas externas adicionadas antes.
+    _addedExtSubUrls.clear();
+    _selectedExtSubUrl = null;
+    // Arquivo novo = seleção de faixas nova: preferência reaplica
+    // (retry/reconexão também, não só troca de fonte).
+    _audioPreferredApplied = false;
+    _subtitlePreferredApplied = false;
     if (mounted) {
       setState(() {
         _error = null;
@@ -710,9 +1249,11 @@ class _PlayerPageState extends State<PlayerPage> {
     }
     // Watchdog: se em 25s nada tocou, erro amigável em vez de
     // spinner eterno (live da Pluto e cia. que travam na abertura).
+    // Só a geração dele pode disparar.
     _watchdog?.cancel();
     _watchdog = Timer(const Duration(seconds: 25), () {
-      if (mounted && !_opened && _error == null) {
+      if (gen != _openGeneration || !mounted) return;
+      if (!_opened && _error == null) {
         _saveEngineLogDiagnostic('Timeout de abertura (25s)');
         setState(
           () => _error =
@@ -724,6 +1265,7 @@ class _PlayerPageState extends State<PlayerPage> {
     });
     try {
       await _applyMpvTuning();
+      if (stale()) return;
       // Áudio separado (trailer): o libmpv junta via audio-file.
       // Sem áudio separado, limpa pra não herdar da fonte anterior.
       final identity = playbackIdentity(
@@ -735,38 +1277,116 @@ class _PlayerPageState extends State<PlayerPage> {
         try {
           await platform.setProperty('audio-file', _source.audioUrl ?? '');
         } catch (_) {}
+        if (stale()) return;
         // UA/Referer nas propriedades próprias do mpv (ver
         // playbackIdentity); referrer vazio limpa o da fonte
         // anterior no mesmo player.
         try {
           await platform.setProperty('user-agent', identity.userAgent);
         } catch (_) {}
+        if (stale()) return;
         try {
           await platform.setProperty('referrer', identity.referrer ?? '');
         } catch (_) {}
+        if (stale()) return;
       }
+      // Legendas externas da fonte anterior caem com o loadfile
+      // do arquivo novo; as da fonte nova entram depois do open
+      // (_addExternalSubtitles) — nada atravessa a troca.
       await _player
-          .open(
-            Media(url, httpHeaders: identity.headers),
-            play: false,
-          )
+          .open(Media(url, httpHeaders: identity.headers), play: false)
           .timeout(const Duration(seconds: 20));
+      if (stale()) return;
+      await _addExternalSubtitles(gen);
+      if (stale()) return;
       final resume =
           resumeAt ??
           (widget.item.isLive || widget.ephemeral || !appSettings.resumePlayback
               ? null
               : await PlaybackProgress.load(widget.item, widget.episode));
+      if (stale()) return;
       if (resume != null) await _player.seek(resume);
+      if (stale()) return;
       await _player.play().timeout(const Duration(seconds: 10));
-      _opened = true;
+      if (stale()) return;
+      // loadfile pode resetar a velocidade: reaplica a escolhida.
+      _applySpeed();
       _watchdog?.cancel();
       _lastAdvance = DateTime.now();
-      if (!widget.item.isLive && !widget.ephemeral) _detectSegments();
+      if (mounted) {
+        setState(() {
+          _opened = true;
+          _error = null;
+          _errorResumeAt = null;
+        });
+      }
+      if (!widget.item.isLive && !widget.ephemeral) {
+        unawaited(_detectSegments(gen));
+      }
     } catch (e) {
+      if (stale()) return;
       _watchdog?.cancel();
       _saveEngineLogDiagnostic('Erro ao abrir: $e');
-      if (mounted) setState(() => _error = _friendlyError(e));
+      if (mounted) {
+        setState(() {
+          _error = _friendlyError(e);
+          _opened = false;
+          _buffering = false;
+        });
+      }
     }
+  }
+
+  /// Legendas externas da fonte (campo subtitles): adiciona
+  /// cada uma ao motor com sub-add em modo 'auto' (entra na
+  /// lista sem roubar a seleção — quem escolhe é a preferência
+  /// de idioma ou o usuário no painel). Sem motor nativo, cai
+  /// pra SubtitleTrack.uri na preferida. Falha numa legenda
+  /// não derruba o vídeo.
+  Future<void> _addExternalSubtitles(int gen) async {
+    final subs = _source.externalSubtitles;
+    if (subs.isEmpty) {
+      _externalSubsAdded = true;
+      return;
+    }
+    final platform = _player.platform;
+    if (platform is NativePlayer) {
+      for (final sub in subs) {
+        if (gen != _openGeneration || !mounted) return;
+        try {
+          await platform.command([
+            'sub-add',
+            sub.url,
+            'auto',
+            sub.lang.isEmpty ? 'Legenda da fonte' : sub.lang,
+            sub.lang.isEmpty ? 'auto' : sub.lang,
+          ]);
+        } catch (_) {
+          // Legenda que o motor recusou: segue sem ela.
+        }
+      }
+    } else {
+      final i = pickTrackIndex(
+        [for (final s in subs) s.lang],
+        appSettings.subPrimary,
+        appSettings.subSecondary,
+      );
+      final chosen = subs[i >= 0 ? i : 0];
+      try {
+        await _player.setSubtitleTrack(
+          SubtitleTrack.uri(
+            chosen.url,
+            title: chosen.lang.isEmpty ? null : chosen.lang,
+            language: chosen.lang.isEmpty ? null : chosen.lang,
+          ),
+        );
+      } catch (_) {}
+    }
+    if (gen != _openGeneration || !mounted) return;
+    _externalSubsAdded = true;
+    // A lista de faixas pode já ter chegado antes das externas:
+    // reaplica a preferência de legenda agora que elas existem.
+    _applyPreferredTracks(_tracks);
   }
 
   /// Ajustes do libmpv pra rede e hardware modesto (APU sem GPU
@@ -864,6 +1484,10 @@ class _PlayerPageState extends State<PlayerPage> {
       'slang': appSettings.subLang,
       'audio-delay': _audioDelay.toStringAsFixed(2),
       'sub-delay': _subDelay.toStringAsFixed(2),
+      // Velocidade e downmix sobrevivem à troca de fonte/retry
+      // (o tuning roda a cada abertura).
+      'speed': _speed.toStringAsFixed(2),
+      'audio-channels': _downmixStereo ? 'stereo' : 'auto',
     };
     for (final e in props.entries) {
       try {
@@ -889,11 +1513,14 @@ class _PlayerPageState extends State<PlayerPage> {
     }
     _liveRetries++;
     _reopening = true;
+    final gen = _openGeneration;
     final wait = Duration(seconds: _liveRetries * 2);
     unawaited(
       Future<void>.delayed(wait).then((_) async {
         _reopening = false;
-        if (!mounted || _error != null) return;
+        // Troca de fonte/retry no meio da espera: a reconexão
+        // antiga não reabre por cima da abertura nova.
+        if (!mounted || _error != null || gen != _openGeneration) return;
         try {
           await _player.stop().timeout(const Duration(seconds: 5));
         } catch (_) {}
@@ -918,9 +1545,10 @@ class _PlayerPageState extends State<PlayerPage> {
   /// Toda chamada ao motor passa por aqui: exceção do media_kit
   /// nunca escapa pra derrubar o app.
   void _guard(Future<void> Function() action) {
+    final gen = _openGeneration;
     unawaited(
       Future.sync(action).catchError((Object e) {
-        if (mounted && !_opened) {
+        if (mounted && gen == _openGeneration && !_opened && _error == null) {
           setState(() => _error = _friendlyError(e));
         }
       }),
@@ -929,7 +1557,7 @@ class _PlayerPageState extends State<PlayerPage> {
 
   /// Abertura/encerramento a partir dos capítulos do arquivo
   /// (títulos tipo OP/ED/Opening/Ending), quando existirem.
-  Future<void> _detectSegments() async {
+  Future<void> _detectSegments(int gen) async {
     try {
       final native = _player.platform as dynamic;
       final chapters = await native.getProperty('chapter-list/count');
@@ -946,19 +1574,29 @@ class _PlayerPageState extends State<PlayerPage> {
       }
       for (var i = 0; i < starts.length; i++) {
         final (start, title) = starts[i];
-        final t = title.toLowerCase();
-        final isOpening =
-            t.contains('opening') || t == 'op' || t.contains('abertura');
-        final isEnding =
-            t.contains('ending') || t == 'ed' || t.contains('encerramento');
-        if (!isOpening && !isEnding) continue;
+        final t = title.toLowerCase().trim();
+        final kind = switch (t) {
+          _ when t.contains('recap') || t.contains('resumo') =>
+            SkipSegmentKind.recap,
+          _ when t.contains('opening') || t == 'op' || t.contains('abertura') =>
+            SkipSegmentKind.intro,
+          _
+              when t.contains('ending') ||
+                  t == 'ed' ||
+                  t.contains('encerramento') =>
+            SkipSegmentKind.outro,
+          _ => null,
+        };
+        if (kind == null) continue;
         // Fim real: próximo capítulo, ou o fim do arquivo.
         // Sem fim conhecido, não inventa (nada de chute de 90s).
         final end = i + 1 < starts.length ? starts[i + 1].$1 : _duration;
         if (end <= start) continue;
-        found.add(SkipSegment(start, end, isEnding: isEnding));
+        found.add(SkipSegment(kind: kind, start: start, end: end));
       }
-      if (mounted && found.isNotEmpty) setState(() => _segments = found);
+      if (mounted && gen == _openGeneration && found.isNotEmpty) {
+        setState(() => _segments = found);
+      }
     } catch (_) {
       // Sem capítulos com tempos: nenhum botão de pular.
     }
@@ -974,6 +1612,10 @@ class _PlayerPageState extends State<PlayerPage> {
 
   Future<void> _save() async {
     if (widget.ephemeral) return;
+    // Não abriu (lento/falhou) ou posição curta: salvar aqui
+    // apagava o progresso bom com ~0. PlaybackProgress.save
+    // tem a mesma trava por baixo.
+    if (!_opened || _position < const Duration(seconds: 30)) return;
     await PlaybackProgress.save(
       widget.item,
       widget.episode,
@@ -1018,7 +1660,7 @@ class _PlayerPageState extends State<PlayerPage> {
         'codec $codec · hwdec ${hwdec.isEmpty ? 'nenhum (CPU)' : hwdec} · '
         'fps $fps · descartados vo $dropVo/dec $dropDec · avsync $avsync · '
         'textura ${_textureWidth ?? '?'}x${_textureHeight ?? '?'}';
-    appSettings.saveLastDiagnostic(text);
+    appSettings.saveLastDiagnostic(sanitizePlayerLog(text));
     if (mounted && appSettings.playbackDiagnostic) {
       setState(() => _diagnostic = text);
     }
@@ -1026,12 +1668,14 @@ class _PlayerPageState extends State<PlayerPage> {
 
   @override
   void dispose() {
+    _openGeneration++;
     if (_fullscreen) unawaited(WindowFullscreen.set(false));
     _feedbackTimer?.cancel();
     _playerFocusNode.dispose();
     _diagTimer?.cancel();
     if (!widget.item.isLive) _save();
     _hideTimer?.cancel();
+    _clockTimer?.cancel();
     _saveTimer?.cancel();
     _watchdog?.cancel();
     _stallTimer?.cancel();
@@ -1050,12 +1694,7 @@ class _PlayerPageState extends State<PlayerPage> {
     super.dispose();
   }
 
-  SkipSegment? get _activeSegment {
-    for (final s in _segments) {
-      if (_position >= s.start && _position < s.end) return s;
-    }
-    return null;
-  }
+  SkipSegment? get _activeSegment => activeSkipSegment(_allSegments, _position);
 
   String _fmt(Duration d) {
     final h = d.inHours;
@@ -1384,7 +2023,8 @@ class _PlayerPageState extends State<PlayerPage> {
               alignment: WrapAlignment.center,
               children: [
                 FilledButton.icon(
-                  onPressed: _open,
+                  // Retoma de onde o erro interrompeu, não do zero.
+                  onPressed: () => _open(resumeAt: _errorResumeAt),
                   icon: const Icon(Icons.refresh, size: 16),
                   label: const Text('Tentar de novo'),
                 ),
@@ -1463,9 +2103,36 @@ class _PlayerPageState extends State<PlayerPage> {
             _source.addonName,
             style: const TextStyle(color: Colors.white54, fontSize: 11),
           ),
+          const SizedBox(width: 10),
+          // Relógio atual + hora que termina (na velocidade
+          // atual). Live não termina: só o relógio.
+          Text(
+            _clockLabel(),
+            style: const TextStyle(
+              color: Colors.white70,
+              fontSize: 11,
+              shadows: [Shadow(blurRadius: 6, color: Colors.black)],
+            ),
+          ),
         ],
       ),
     );
+  }
+
+  String _clockLabel() {
+    final now = DateTime.now();
+    final ends = widget.item.isLive
+        ? null
+        : playbackEndsAt(
+            now: now,
+            position: _position,
+            duration: _duration,
+            // Pausado, a estimativa vale pra quando retomar
+            // nesta velocidade.
+            speed: _speed,
+          );
+    final clock = formatClock(now);
+    return ends == null ? clock : '$clock · termina ${formatClock(ends)}';
   }
 
   /// Botão flutuante translúcido de pular abertura/encerramento,
@@ -1483,9 +2150,7 @@ class _PlayerPageState extends State<PlayerPage> {
           textStyle: const TextStyle(fontSize: 12),
         ),
         icon: const Icon(Icons.skip_next, size: 16),
-        label: Text(
-          segment?.isEnding == true ? 'Pular encerramento' : 'Pular abertura',
-        ),
+        label: Text(segment?.kind.skipLabel ?? 'Pular abertura'),
         onPressed: segment == null
             ? null
             : () {
@@ -1571,30 +2236,55 @@ class _PlayerPageState extends State<PlayerPage> {
                 () => _togglePanel(_PlayerPanel.subtitles),
                 active: _panel == _PlayerPanel.subtitles,
               ),
-              Icon(
-                _volume == 0 ? Icons.volume_off : Icons.volume_up,
-                color: Colors.white70,
-                size: 18,
-              ),
-              SizedBox(
-                width: 90,
-                child: SliderTheme(
-                  data: SliderTheme.of(context).copyWith(
-                    trackHeight: 2,
-                    thumbShape: const RoundSliderThumbShape(
-                      enabledThumbRadius: 6,
-                    ),
-                    activeTrackColor: accent,
-                    inactiveTrackColor: Colors.white24,
-                    thumbColor: accent,
+              if (!widget.item.isLive)
+                TextButton(
+                  onPressed: () => _togglePanel(_PlayerPanel.speed),
+                  style: TextButton.styleFrom(
+                    foregroundColor: _panel == _PlayerPanel.speed
+                        ? accent
+                        : Colors.white,
+                    backgroundColor: _panel == _PlayerPanel.speed
+                        ? Colors.white12
+                        : null,
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   ),
-                  child: Slider(
-                    value: _volume.clamp(0.0, 100.0),
-                    max: 100,
-                    onChanged: (v) => _guard(() => _player.setVolume(v)),
+                  child: Text(
+                    playerSpeedLabel(_speed),
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                    ),
                   ),
                 ),
+              // Tela estreita: sem slider de volume (o ícone
+              // vira mudo/som) pra barra não estourar.
+              _smallButton(
+                _volume == 0 ? Icons.volume_off : Icons.volume_up,
+                _volume == 0 ? 'Som' : 'Mudo',
+                _toggleMute,
               ),
+              if (MediaQuery.sizeOf(context).width >= 600)
+                SizedBox(
+                  width: 90,
+                  child: SliderTheme(
+                    data: SliderTheme.of(context).copyWith(
+                      trackHeight: 2,
+                      thumbShape: const RoundSliderThumbShape(
+                        enabledThumbRadius: 6,
+                      ),
+                      activeTrackColor: accent,
+                      inactiveTrackColor: Colors.white24,
+                      thumbColor: accent,
+                    ),
+                    child: Slider(
+                      value: _volume.clamp(0.0, 100.0),
+                      max: 100,
+                      onChanged: (v) => _guard(() => _player.setVolume(v)),
+                    ),
+                  ),
+                ),
               _smallButton(
                 _fullscreen ? Icons.fullscreen_exit : Icons.fullscreen,
                 _fullscreen ? 'Sair da tela cheia' : 'Tela cheia',
@@ -1671,8 +2361,8 @@ class _PlayerPageState extends State<PlayerPage> {
                 valueColor: const AlwaysStoppedAnimation(Colors.white24),
               ),
             ),
-            // Marcas de abertura/encerramento
-            for (final s in _segments)
+            // Marcas de abertura/recap/encerramento
+            for (final s in _allSegments)
               Positioned(
                 left: 24 + x(s.start) * ((width - 48) / width),
                 width: (x(s.end) - x(s.start)) * ((width - 48) / width),
@@ -1714,6 +2404,9 @@ class _PlayerPageState extends State<PlayerPage> {
   void _togglePanel(_PlayerPanel panel) {
     setState(() {
       _panel = _panel == panel ? _PlayerPanel.none : panel;
+      // Cada abertura do painel Episódios rola até o atual uma
+      // vez só (ver _episodesPanel).
+      if (_panel == _PlayerPanel.episodes) _episodesScrolled = false;
       _controlsVisible = true;
     });
     _poke();
@@ -1746,6 +2439,7 @@ class _PlayerPageState extends State<PlayerPage> {
       _PlayerPanel.audio => _trackPanel(audio: true, accent: accent),
       _PlayerPanel.subtitles => _trackPanel(audio: false, accent: accent),
       _PlayerPanel.episodes => _episodesPanel(accent),
+      _PlayerPanel.speed => _speedPanel(accent),
       _PlayerPanel.none => const SizedBox.shrink(),
     };
     return Align(
@@ -1787,13 +2481,18 @@ class _PlayerPageState extends State<PlayerPage> {
   /// marcado. Tocar noutro fecha o player devolvendo o
   /// episódio pra quem abriu tocar.
   Widget _episodesPanel(Color accent) {
-    // Abre rolado até o episódio atual.
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      final ctx = _currentEpisodeKey.currentContext;
-      if (ctx != null && _panel == _PlayerPanel.episodes) {
-        Scrollable.ensureVisible(ctx, alignment: 0.3);
-      }
-    });
+    // Abre rolado até o episódio atual — uma vez por abertura.
+    // Antes era a cada build: qualquer rebuild (posição 4x/s)
+    // puxava a lista de volta e lutava com a rolagem do usuário.
+    if (!_episodesScrolled) {
+      _episodesScrolled = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final ctx = _currentEpisodeKey.currentContext;
+        if (mounted && ctx != null && _panel == _PlayerPanel.episodes) {
+          Scrollable.ensureVisible(ctx, alignment: 0.3);
+        }
+      });
+    }
     final seasons = <String, List<EpisodeItem>>{};
     for (final ep in widget.episodes) {
       final label = ep.isSpecial
@@ -1900,22 +2599,110 @@ class _PlayerPageState extends State<PlayerPage> {
     );
   }
 
+  /// Painel de velocidade: atalhos 0,5–2x + ajuste fino.
+  /// Vale na hora, fica lembrada pro próximo vídeo do perfil.
+  Widget _speedPanel(Color accent) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Expanded(
+                child: Text(
+                  'Velocidade',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              Text(
+                playerSpeedLabel(_speed),
+                style: TextStyle(
+                  color: accent,
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              IconButton(
+                icon: const Icon(Icons.close, color: Colors.white70, size: 18),
+                tooltip: 'Fechar',
+                visualDensity: VisualDensity.compact,
+                onPressed: _closePanel,
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final speed in playerSpeeds)
+                ChoiceChip(
+                  label: Text(playerSpeedLabel(speed)),
+                  selected: (_speed - speed).abs() < 0.001,
+                  onSelected: (_) => _setSpeed(speed),
+                ),
+            ],
+          ),
+          SliderTheme(
+            data: SliderTheme.of(context).copyWith(
+              activeTrackColor: accent,
+              thumbColor: accent,
+              inactiveTrackColor: Colors.white24,
+            ),
+            child: Slider(
+              value: _speed,
+              min: 0.5,
+              max: 2.0,
+              divisions: 30,
+              label: playerSpeedLabel(_speed),
+              onChanged: (v) => _setSpeed(v, persist: false),
+              onChangeEnd: _setSpeed,
+            ),
+          ),
+          const Text(
+            'A hora que termina, no topo, já conta a velocidade.',
+            style: TextStyle(color: Colors.white38, fontSize: 11),
+          ),
+        ],
+      ),
+    );
+  }
+
   /// Troca de fonte sem sair do vídeo, na mesma posição.
   Future<void> _switchSource(StreamSource chosen) async {
     _closePanel();
-    if (chosen.url == _source.url && chosen.addonId == _source.addonId) {
-      return; // mesma fonte: não reinicia nada
+    if (sameSourceIdentity(chosen, _source)) {
+      return; // mesma fonte de verdade: não reinicia nada
     }
     final at = _position;
     await _save();
+    if (!mounted) return;
     setState(() {
       _source = chosen;
       _tracks = const Tracks();
       _selected = const Track();
       _segments = const [];
       _autoSkipped.clear();
-      _preferredApplied = false;
+      _audioPreferredApplied = false;
+      _subtitlePreferredApplied = false;
+      _externalSubsAdded = false;
+      // Duração/posição/buffer da fonte velha não vazam pra
+      // nova (barra e "restante" errados até o motor responder);
+      // a posição de retomada já está guardada em [at].
+      _duration = Duration.zero;
+      _position = Duration.zero;
+      _buffer = Duration.zero;
+      _lastPosition = Duration.zero;
+      _lastAdvance = DateTime.now();
+      _opened = false;
       _error = null;
+      _errorResumeAt = null;
       _buffering = true;
       _controlsVisible = true;
     });
@@ -2115,8 +2902,10 @@ class _PlayerPageState extends State<PlayerPage> {
               id: 'no',
               icon: Icons.subtitles_off_outlined,
               title: 'Desligadas',
-              onTap: () =>
-                  _guard(() => _player.setSubtitleTrack(SubtitleTrack.no())),
+              onTap: () {
+                _guard(() => _player.setSubtitleTrack(SubtitleTrack.no()));
+                _notifyTracksChosen(subtitlesOff: true);
+              },
             ),
             if (subTracks.isEmpty)
               const ListTile(
@@ -2157,21 +2946,332 @@ class _PlayerPageState extends State<PlayerPage> {
                   onTap: () {
                     if (audio) {
                       _guard(() => _player.setAudioTrack(t as AudioTrack));
+                      _notifyTracksChosen(
+                        audioLanguage: t.language,
+                        audioTitle: t.title,
+                      );
                     } else {
                       _guard(
                         () => _player.setSubtitleTrack(t as SubtitleTrack),
+                      );
+                      _notifyTracksChosen(
+                        subtitleLanguage: t.language,
+                        subtitleTitle: t.title,
+                        subtitlesOff: false,
                       );
                     }
                   },
                 );
               },
             ),
+          if (audio) ...[
+            const Divider(color: Colors.white12),
+            SwitchListTile(
+              dense: true,
+              contentPadding: const EdgeInsets.symmetric(horizontal: 16),
+              title: const Text(
+                'Reduzir 5.1/7.1 para estéreo',
+                style: TextStyle(color: Colors.white, fontSize: 13),
+              ),
+              subtitle: const Text(
+                'Em TV ou caixa estéreo, mistura os canais pra '
+                'voz do centro não sumir.',
+                style: TextStyle(color: Colors.white54, fontSize: 11),
+              ),
+              value: _downmixStereo,
+              onChanged: (v) => panelSetState(() => _setDownmix(v)),
+            ),
+          ],
           const Divider(color: Colors.white12),
           // Atraso sempre aqui, áudio ou legenda, com ou sem
           // escolha de faixa.
           _delayRow(audio: audio, sheetSetState: panelSetState),
+          if (!audio && widget.subtitlesSearch != null)
+            _extensionSubtitlesSection(panelSetState, accent),
+          if (!audio) _subtitleSyncRow(panelSetState),
           if (!audio) _subtitleQuickSettings(panelSetState, accent),
           const SizedBox(height: 8),
+        ],
+      ),
+    );
+  }
+
+  /// Sincronizar legenda pelo toque: o mpv expõe o texto e o
+  /// início da fala de legenda atual (sub-text/sub-start), mas
+  /// NÃO detecta a fala no áudio — quem marca a fala é o
+  /// usuário, tocando quando ouve a frase que está na tela.
+  /// Atraso novo = posição agora − início daquela legenda
+  /// (a legenda de tempo T aparece em T + atraso). Sem legenda
+  /// na tela ou motor sem a propriedade, avisa e não mexe.
+  /// O ajuste fino ±0,5/±0,1 e o zerar ficam na linha de atraso
+  /// logo acima.
+  Future<void> _alignSubtitleToSpeech(StateSetter sheetSetState) async {
+    void say(String message) {
+      if (mounted) sheetSetState(() => _subSyncMessage = message);
+    }
+
+    final platform = _player.platform;
+    if (platform is! NativePlayer) {
+      say('Este motor não expõe a legenda atual pra alinhar.');
+      return;
+    }
+    try {
+      final text = await platform.getProperty('sub-text');
+      final startRaw = await platform.getProperty('sub-start');
+      final start = double.tryParse(startRaw);
+      if (text.trim().isEmpty || start == null || start < 0) {
+        say(
+          'Nenhuma legenda na tela agora. Toque de novo quando '
+          'ouvir a fala que está escrita.',
+        );
+        return;
+      }
+      final positionSecs = _position.inMilliseconds / 1000;
+      final next = ((positionSecs - start) * 100).round() / 100;
+      if (next.abs() > 10) {
+        say(
+          'Diferença grande demais pra ser só atraso — confira '
+          'se a legenda é desta cena.',
+        );
+        return;
+      }
+      sheetSetState(() => _subDelay = next.clamp(-10, 10));
+      _applyDelay(audio: false);
+      say('Legenda alinhada: atraso agora é ${_delayLabel(_subDelay)}.');
+    } catch (_) {
+      say('Não consegui ler a legenda atual do motor.');
+    }
+    _poke();
+  }
+
+  /// Busca legendas nas extensões (callback do main). Erro da
+  /// busca inteira vira recado no painel; erro por extensão vem
+  /// dentro do resultado e é mostrado sem esconder as outras.
+  Future<void> _searchExtensionSubtitles(StateSetter sheetSetState) async {
+    final search = widget.subtitlesSearch;
+    if (search == null || _extSubsLoading) return;
+    sheetSetState(() {
+      _extSubsLoading = true;
+      _extSubsError = null;
+    });
+    try {
+      final result = await search();
+      if (!mounted) return;
+      sheetSetState(() {
+        _extSubsResult = result;
+        _extSubsLoading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      sheetSetState(() {
+        _extSubsLoading = false;
+        _extSubsError = sanitizePlayerLog('$e');
+      });
+    }
+    _poke();
+  }
+
+  /// Tocar numa legenda da extensão: sub-add já selecionando
+  /// (motor nativo) ou SubtitleTrack.uri (sem motor nativo).
+  /// Vira também a escolha lembrada da série.
+  Future<void> _chooseExtensionSubtitle(
+    ExternalSubtitle sub,
+    StateSetter sheetSetState,
+  ) async {
+    final title = [
+      languageName(sub.lang),
+      if (sub.addonName != null && sub.addonName!.isNotEmpty) sub.addonName!,
+    ].join(' · ');
+    final platform = _player.platform;
+    try {
+      if (platform is NativePlayer) {
+        await platform.command([
+          'sub-add',
+          sub.url,
+          'select',
+          title,
+          sub.lang.isEmpty ? 'auto' : sub.lang,
+        ]);
+      } else {
+        await _player.setSubtitleTrack(
+          SubtitleTrack.uri(
+            sub.url,
+            title: title,
+            language: sub.lang.isEmpty ? null : sub.lang,
+          ),
+        );
+      }
+      if (!mounted) return;
+      sheetSetState(() {
+        _addedExtSubUrls.add(sub.url);
+        _selectedExtSubUrl = sub.url;
+      });
+      // Escolha manual: a preferência automática não sobrescreve.
+      _subtitlePreferredApplied = true;
+      _notifyTracksChosen(
+        subtitleLanguage: sub.lang,
+        subtitleTitle: title,
+        subtitlesOff: false,
+      );
+    } catch (_) {
+      if (mounted) {
+        sheetSetState(
+          () => _extSubsError =
+              'Não consegui adicionar esta legenda — tente outra.',
+        );
+      }
+    }
+    _poke();
+  }
+
+  /// Seção "Legendas das extensões" do painel: botão de busca,
+  /// lista ordenada pelo idioma preferido (teto de 60 itens
+  /// desenhados — TV leve), erros por extensão sem esconder o
+  /// resto. Legenda que a própria fonte já traz não repete aqui
+  /// (já está na lista de faixas acima).
+  Widget _extensionSubtitlesSection(StateSetter sheetSetState, Color accent) {
+    final result = _extSubsResult;
+    final sourceUrls = {for (final s in _source.externalSubtitles) s.url};
+    final found = result == null
+        ? const <ExternalSubtitle>[]
+        : sortExternalSubtitles(
+            result.subtitles.where((s) => !sourceUrls.contains(s.url)).toList(),
+            primary: appSettings.subPrimary,
+            secondary: appSettings.subSecondary,
+          );
+    const cap = 60;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Legendas das extensões',
+            style: TextStyle(color: Colors.white70, fontSize: 12),
+          ),
+          const SizedBox(height: 6),
+          OutlinedButton.icon(
+            onPressed: _extSubsLoading
+                ? null
+                : () => _searchExtensionSubtitles(sheetSetState),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: Colors.white,
+              side: const BorderSide(color: Colors.white24),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            icon: _extSubsLoading
+                ? const SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.search, size: 14),
+            label: Text(
+              _extSubsLoading
+                  ? 'Buscando…'
+                  : result == null
+                  ? 'Buscar nas extensões'
+                  : 'Buscar de novo',
+              style: const TextStyle(fontSize: 12),
+            ),
+          ),
+          if (_extSubsError != null) ...[
+            const SizedBox(height: 6),
+            Text(
+              _extSubsError!,
+              style: const TextStyle(color: Colors.white54, fontSize: 11),
+            ),
+          ],
+          if (result != null && found.isEmpty && !_extSubsLoading) ...[
+            const SizedBox(height: 6),
+            const Text(
+              'Nenhuma legenda encontrada nas extensões.',
+              style: TextStyle(color: Colors.white54, fontSize: 11),
+            ),
+          ],
+          for (final sub in found.take(cap))
+            ListTile(
+              dense: true,
+              visualDensity: VisualDensity.compact,
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(
+                Icons.subtitles_outlined,
+                color: sub.url == _selectedExtSubUrl ? accent : Colors.white70,
+                size: 18,
+              ),
+              title: Text(
+                languageName(sub.lang),
+                style: const TextStyle(color: Colors.white, fontSize: 13),
+              ),
+              subtitle: Text(
+                [
+                  if (sub.addonName != null && sub.addonName!.isNotEmpty)
+                    sub.addonName!,
+                  if (_addedExtSubUrls.contains(sub.url)) 'adicionada',
+                ].join(' · '),
+                style: const TextStyle(color: Colors.white54, fontSize: 11),
+              ),
+              trailing: sub.url == _selectedExtSubUrl
+                  ? Icon(Icons.check, color: accent, size: 18)
+                  : null,
+              onTap: () => _chooseExtensionSubtitle(sub, sheetSetState),
+            ),
+          if (found.length > cap)
+            Text(
+              'Mostrando $cap de ${found.length}, ordenadas pelo '
+              'seu idioma preferido.',
+              style: const TextStyle(color: Colors.white38, fontSize: 11),
+            ),
+          if (result != null && result.errors.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            for (final e in result.errors.entries)
+              Text(
+                '${e.key}: ${sanitizePlayerLog(e.value)}',
+                style: const TextStyle(color: Colors.white38, fontSize: 11),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _subtitleSyncRow(StateSetter sheetSetState) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Sincronizar legenda',
+            style: TextStyle(color: Colors.white70, fontSize: 12),
+          ),
+          const SizedBox(height: 6),
+          OutlinedButton.icon(
+            onPressed: () => _alignSubtitleToSpeech(sheetSetState),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: Colors.white,
+              side: const BorderSide(color: Colors.white24),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            icon: const Icon(Icons.sync, size: 14),
+            label: const Text(
+              'Alinhar pela fala atual',
+              style: TextStyle(fontSize: 12),
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            _subSyncMessage ??
+                'Toque no botão no momento em que ouvir a fala '
+                    'que está escrita na legenda.',
+            style: const TextStyle(color: Colors.white38, fontSize: 11),
+          ),
         ],
       ),
     );

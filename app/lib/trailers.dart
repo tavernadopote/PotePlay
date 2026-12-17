@@ -13,36 +13,42 @@ import 'simkl.dart';
 /// Se só houver o stream muxado (áudio+vídeo juntos, até 360p),
 /// usa ele. Sem stream nenhum: null — quem chama avisa, sem
 /// fingir que tocou.
+///
+/// Altura escolhida entre as disponíveis: a maior até 720p;
+/// se TODAS passarem de 720p (trailer só em 1080p+), a menor
+/// delas — tocar pesado é melhor que não tocar. Null sem
+/// nenhuma altura válida.
+int? pickTrailerHeight(List<int> heights) {
+  final valid = heights.where((h) => h > 0).toList()..sort();
+  if (valid.isEmpty) return null;
+  final within = valid.where((h) => h <= 720).toList();
+  return within.isNotEmpty ? within.last : valid.first;
+}
+
 Future<StreamSource?> resolveTrailerSource(TrailerInfo trailer) async {
   final yt = YoutubeExplode();
   try {
     final manifest = await yt.videos.streamsClient
         .getManifest(trailer.youtubeId)
         .timeout(const Duration(seconds: 20));
-    final videos =
-        manifest.videoOnly
-            .where((s) => s.videoResolution.height <= 720)
-            .toList()
-          ..sort(
-            (a, b) =>
-                a.videoResolution.height.compareTo(b.videoResolution.height),
-          );
+    final chosenHeight = pickTrailerHeight([
+      for (final s in manifest.videoOnly) s.videoResolution.height,
+    ]);
+    final videos = chosenHeight == null
+        ? const []
+        : manifest.videoOnly
+              .where((s) => s.videoResolution.height == chosenHeight)
+              .toList();
     final audios = [...manifest.audioOnly]
       ..sort(
         (a, b) => a.bitrate.bitsPerSecond.compareTo(b.bitrate.bitsPerSecond),
       );
     if (videos.isNotEmpty && audios.isNotEmpty) {
-      // Na maior altura, prefere codec leve (AV1 pesa na TV
+      // Na altura escolhida, prefere codec leve (AV1 pesa na TV
       // fraca/APU sem GPU; H.264/VP9 decodificam fácil).
-      final top = videos
-          .where(
-            (v) =>
-                v.videoResolution.height == videos.last.videoResolution.height,
-          )
-          .toList();
-      final video = top.firstWhere(
+      final video = videos.firstWhere(
         (v) => !v.videoCodec.startsWith('av01'),
-        orElse: () => top.last,
+        orElse: () => videos.last,
       );
       return StreamSource(
         addonId: 'youtube-trailer',
@@ -53,10 +59,14 @@ Future<StreamSource?> resolveTrailerSource(TrailerInfo trailer) async {
         audioUrl: audios.last.url.toString(),
       );
     }
-    final muxed = [...manifest.muxed]
-      ..sort(
-        (a, b) => a.videoResolution.height.compareTo(b.videoResolution.height),
-      );
+    final muxedHeight = pickTrailerHeight([
+      for (final s in manifest.muxed) s.videoResolution.height,
+    ]);
+    final muxed = muxedHeight == null
+        ? const []
+        : manifest.muxed
+              .where((s) => s.videoResolution.height == muxedHeight)
+              .toList();
     if (muxed.isNotEmpty) {
       final best = muxed.last;
       return StreamSource(

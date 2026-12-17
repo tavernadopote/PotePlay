@@ -305,7 +305,13 @@ void main() {
     expect(paths, ['/sync/activities', '/sync/all-items', '/sync/activities']);
     await Future<void>.delayed(Duration.zero);
     final prefs = await SharedPreferences.getInstance();
-    expect(prefs.getInt('simkl_quota_remaining'), 431);
+    // Persistido na chave do escopo (perfil+conta), não global.
+    final quotaKeys = prefs
+        .getKeys()
+        .where((k) => k.startsWith('simkl_quota_') && k.endsWith('_remaining'))
+        .toList();
+    expect(quotaKeys, hasLength(1));
+    expect(prefs.getInt(quotaKeys.single), 431);
   });
 
   test('remoção: removed_from_list dispara ids-only e some da cópia', () async {
