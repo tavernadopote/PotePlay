@@ -23,6 +23,36 @@ void main() {
       final h = playbackHeaders(const {}, isLive: false);
       expect(h['User-Agent'], startsWith('PotePlay/'));
     });
+
+    test('identidade: UA/Referer fora dos headers comuns', () {
+      // UA em http-header-fields vira segundo cabeçalho ao
+      // lado do padrão do libmpv — ele vai na propriedade
+      // user-agent do mpv, e o resto continua header.
+      final id = playbackIdentity(
+        const {
+          'User-Agent': 'Agente X',
+          'Referer': 'https://exemplo/',
+          'X-Extra': '1',
+        },
+        isLive: true,
+      );
+      expect(id.userAgent, 'Agente X');
+      expect(id.referrer, 'https://exemplo/');
+      expect(id.headers, {'X-Extra': '1'});
+      final live = playbackIdentity(const {}, isLive: true);
+      expect(live.userAgent, startsWith('Mozilla/5.0'));
+      expect(live.referrer, isNull);
+      expect(live.headers, isEmpty);
+    });
+
+    test('log do motor sem token na query', () {
+      expect(
+        sanitizePlayerLog(
+          'Opening https://ipv4.pluto.tv/master.m3u8?jwt=segredo&sid=x',
+        ),
+        'Opening https://ipv4.pluto.tv/master.m3u8?…',
+      );
+    });
   });
 
   group('faixas do player', () {

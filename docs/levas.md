@@ -8,7 +8,7 @@ com o motivo.
 
 ## Leva aberta
 
-(vazia — próxima leva começa com o teste da 0.0.45)
+(vazia — próxima leva começa com o teste da 0.0.46)
 
 ## Fila (próximas levas, sem ordem fechada)
 
@@ -40,6 +40,28 @@ com o motivo.
   fila de pendências não cobre nota).
 
 ## Fechadas
+
+### 0.0.46 (17/12/2026)
+
+- **Canal Pluto tela preta com spinner** (EPG e mídia errada
+  confirmados resolvidos pelo Leandro): lista M3U por URL
+  nunca era rebuscada e o JWT da URL de cada canal (~24 h)
+  vencia na cópia salva. Rebusca automática na abertura,
+  token vencido detectado ao tocar (rebusca e devolve URL
+  fresca), botão Atualizar pra M3U por URL, chave estável
+  do canal (favorito/numeração sobrevivem à troca de token,
+  migração das chaves por URL), UA/Referer nas propriedades
+  próprias do mpv, log do motor sem token no diagnóstico
+  copiável. Confirmação é o canal dele tocando.
+- **Esportes contagem × lista vazia**: filtros compunham em
+  E (pasta + Esportes = vazio). Categoria é escolha única;
+  contagem de Favoritos só do que a lista mostra.
+- **Delay trocando de aba / Descobrir recarregando**:
+  `IndexedStack` com `ValueKey(_index)` recriava todas as
+  páginas a cada troca. Sem a chave, abas mantêm estado e
+  trocam na hora; Início/Lista/Calendário atualizam atrás
+  do dado já na tela, sem spinner. Teste severo: chave por
+  perfil nas páginas e UA de navegador no player externo.
 
 ### 0.0.45 (17/12/2026)
 

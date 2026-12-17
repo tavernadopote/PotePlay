@@ -76,6 +76,47 @@ Map<String, String> playbackHeaders(
   };
 }
 
+/// Identidade HTTP separada do jeito que o mpv espera:
+/// User-Agent e Referer vão nas propriedades próprias
+/// (`user-agent`/`referrer`), NÃO em `http-header-fields` —
+/// lá dentro eles viram um segundo cabeçalho ao lado do UA
+/// padrão do libmpv, e o servidor pode barrar pelo primeiro
+/// que lê (foi o que manteve o Pluto sem abrir mesmo com UA
+/// de navegador nos headers). O resto continua header comum.
+({String userAgent, String? referrer, Map<String, String> headers})
+playbackIdentity(Map<String, String> sourceHeaders, {required bool isLive}) {
+  String? ua;
+  String? referrer;
+  final rest = <String, String>{};
+  for (final e in sourceHeaders.entries) {
+    switch (e.key.toLowerCase()) {
+      case 'user-agent':
+        ua = e.value;
+      case 'referer' || 'referrer':
+        referrer = e.value;
+      default:
+        rest[e.key] = e.value;
+    }
+  }
+  return (
+    userAgent:
+        ua ??
+        (isLive
+            ? 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 '
+                  '(KHTML, like Gecko) Chrome/124.0 Safari/537.36'
+            : appUserAgent),
+    referrer: referrer,
+    headers: rest,
+  );
+}
+
+/// Linha de log do motor sem vazar token: corta a query
+/// string de qualquer URL (jwt/sid moram nela).
+String sanitizePlayerLog(String line) => line.replaceAllMapped(
+  RegExp(r'(https?://[^\s?]+)\?[^\s]*'),
+  (m) => '${m.group(1)}?…',
+);
+
 /// Faixa de verdade ou pseudo-faixa do mpv ('auto'/'no')?
 /// As pseudo nunca aparecem na lista: eram o "faixa auto / faixa
 /// no" sem informação nenhuma que o Leandro viu.
@@ -402,6 +443,19 @@ class _PlayerPageState extends State<PlayerPage> {
   DateTime _lastHudUpdate = DateTime.fromMillisecondsSinceEpoch(0);
   Timer? _diagTimer;
   String? _diagnostic;
+
+  /// Últimas linhas de log do motor (sem query/token): é o
+  /// que separa "401 do servidor" de "variante recusada" de
+  /// "segmento fora do ar" quando um canal não abre — vai
+  /// pro diagnóstico copiável do Sobre.
+  final List<String> _engineLog = [];
+
+  void _saveEngineLogDiagnostic(String context) {
+    if (_engineLog.isEmpty) return;
+    appSettings.saveLastDiagnostic(
+      '$context\n${_engineLog.join('\n')}',
+    );
+  }
   late StreamSource _source;
   Track _selected = const Track();
   _PlayerPanel _panel = _PlayerPanel.none;
@@ -555,6 +609,14 @@ class _PlayerPageState extends State<PlayerPage> {
       _player.stream.track.listen((v) {
         if (mounted) setState(() => _selected = v);
       }),
+      _player.stream.log.listen((log) {
+        final text = log.text.trim();
+        if (text.isEmpty) return;
+        _engineLog.add(
+          sanitizePlayerLog('[${log.prefix}] $text'),
+        );
+        if (_engineLog.length > 30) _engineLog.removeAt(0);
+      }, onError: (_) {}),
       _player.stream.error.listen((e) {
         // Erro de stream nunca derruba o app: live tenta
         // reconectar; senão vira tela amigável com tentar de novo.
@@ -562,6 +624,7 @@ class _PlayerPageState extends State<PlayerPage> {
         if (widget.item.isLive && _opened && _error == null) {
           _reconnectLive();
         } else if (!_opened) {
+          _saveEngineLogDiagnostic('Erro ao abrir: $e');
           setState(() => _error = _friendlyError(e));
         }
       }, onError: (_) {}),
@@ -650,6 +713,7 @@ class _PlayerPageState extends State<PlayerPage> {
     _watchdog?.cancel();
     _watchdog = Timer(const Duration(seconds: 25), () {
       if (mounted && !_opened && _error == null) {
+        _saveEngineLogDiagnostic('Timeout de abertura (25s)');
         setState(
           () => _error =
               'A fonte demorou demais pra começar.\n'
@@ -662,21 +726,28 @@ class _PlayerPageState extends State<PlayerPage> {
       await _applyMpvTuning();
       // Áudio separado (trailer): o libmpv junta via audio-file.
       // Sem áudio separado, limpa pra não herdar da fonte anterior.
+      final identity = playbackIdentity(
+        _source.httpHeaders,
+        isLive: widget.item.isLive,
+      );
       final platform = _player.platform;
       if (platform is NativePlayer) {
         try {
           await platform.setProperty('audio-file', _source.audioUrl ?? '');
         } catch (_) {}
+        // UA/Referer nas propriedades próprias do mpv (ver
+        // playbackIdentity); referrer vazio limpa o da fonte
+        // anterior no mesmo player.
+        try {
+          await platform.setProperty('user-agent', identity.userAgent);
+        } catch (_) {}
+        try {
+          await platform.setProperty('referrer', identity.referrer ?? '');
+        } catch (_) {}
       }
       await _player
           .open(
-            Media(
-              url,
-              httpHeaders: playbackHeaders(
-                _source.httpHeaders,
-                isLive: widget.item.isLive,
-              ),
-            ),
+            Media(url, httpHeaders: identity.headers),
             play: false,
           )
           .timeout(const Duration(seconds: 20));
@@ -693,6 +764,7 @@ class _PlayerPageState extends State<PlayerPage> {
       if (!widget.item.isLive && !widget.ephemeral) _detectSegments();
     } catch (e) {
       _watchdog?.cancel();
+      _saveEngineLogDiagnostic('Erro ao abrir: $e');
       if (mounted) setState(() => _error = _friendlyError(e));
     }
   }

@@ -862,3 +862,42 @@ quando tudo estiver pronto, incluindo APK.**
   (filme de anime usa rota movie); base local descarta
   entrada envenenada (ano longe do lançamento) e dedupes
   ganharam o tipo junto do id TMDB.
+
+## 0.0.46 (17/12/2026)
+
+- Canal Pluto ainda não reproduzia (EPG e mídia errada
+  confirmados resolvidos): a lista M3U por URL **nunca era
+  rebuscada** — o token dentro da URL de cada canal (JWT de
+  ~24 h nas listas geradas do GitHub) vencia na cópia salva
+  e o canal ficava em tela preta com spinner, enquanto o
+  Arvio abria na hora por buscar a lista de novo. Agora lista
+  M3U por URL rebusca sozinha na abertura (falha mantém a
+  cópia), tocar em canal com token vencido rebusca antes e
+  devolve a URL fresca do mesmo canal, e o botão Atualizar
+  existe também pra M3U por URL. Chave do canal virou
+  estável (lista + tvg-id/nome, não a URL) pra favorito e
+  numeração sobreviverem à troca de token, com migração das
+  chaves antigas. User-Agent/Referer vão nas propriedades
+  próprias do mpv (`user-agent`/`referrer`), não em
+  `http-header-fields` (lá viravam segundo cabeçalho ao lado
+  do UA padrão do libmpv). Log do motor (últimas 30 linhas,
+  sem query/token) vai pro diagnóstico copiável do Sobre
+  quando um canal não abre.
+- Esportes mostrava contagem (12) mas lista vazia: os
+  filtros compunham em E — pasta selecionada + Esportes =
+  interseção vazia, com a contagem global ao lado do nome.
+  Categoria virou escolha única (Esportes/Favoritos/pasta
+  limpa as outras e a busca; clicar de novo volta pra
+  Todos) e a contagem de Favoritos conta só canais que a
+  lista mostra.
+- Troca de aba com delay de segundos e Descobrir carregando
+  de novo: o `IndexedStack` tinha `key: ValueKey(_index)`,
+  então cada troca destruía e recriava todas as páginas.
+  Sem a chave (e sem AnimatedSwitcher), cada aba mantém
+  estado/rolagem/dados e troca na hora; Início/Lista/
+  Calendário atualizam em segundo plano ao voltar pra aba,
+  mantendo o último dado na tela (sem spinner, sem apagar
+  se a rede falhar). Teste severo antes de fechar: páginas
+  com chave por perfil (trocar de perfil recria, dados do
+  anterior não vazam) e UA de navegador também no player
+  externo.

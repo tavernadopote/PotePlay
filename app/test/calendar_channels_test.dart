@@ -225,6 +225,17 @@ void main() {
     await tester.pump();
     expect(find.text('Premiere 1'), findsOneWidget);
     expect(find.text('Canal Anime'), findsNothing);
+    // Regressão: pasta selecionada + Esportes compunha em E e
+    // a lista vinha vazia com a contagem mostrando canais.
+    // Categoria é escolha única: Esportes limpa a pasta.
+    await tester.tap(find.text('Filmes').first);
+    await tester.pump();
+    expect(find.text('Canal Filme'), findsOneWidget);
+    expect(find.text('Premiere 1'), findsNothing);
+    await tester.tap(find.text('Esportes'));
+    await tester.pump();
+    expect(find.text('Premiere 1'), findsOneWidget);
+    expect(find.text('Canal Filme'), findsNothing);
     await tester.tap(find.text('Todos'));
     await tester.pump();
     expect(find.text('Canal Anime'), findsOneWidget);

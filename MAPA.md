@@ -2,7 +2,7 @@
 
 Documento enxuto para qualquer IA/pessoa pegar o projeto sem reler tudo.
 Atualizar a cada mudança estrutural. Última atualização: 16/12/2026,
-versão **0.0.45** (`app/pubspec.yaml`, ver fim de `docs/passos.md`).
+versão **0.0.46** (`app/pubspec.yaml`, ver fim de `docs/passos.md`).
 
 ## O que é
 
@@ -378,3 +378,15 @@ envenenado abandonado); extras/título TMDB sem queda pra
 outra rota (`TmdbApi.kindOf`, filme de anime = movie);
 base local descarta entrada envenenada (ano ≠ lançamento
 por >2, `LocalBase.looksPoisoned`).
+
+0.0.46 (17/12/2026): lista M3U por URL rebuscada sozinha
+(token/JWT da URL do canal vence em ~24 h — Pluto em tela
+preta com spinner; tocar com token vencido rebusca e devolve
+URL fresca, `channelTokenExpired`), chave estável do canal
+(lista+tvg-id/nome) com migração, UA/Referer nas propriedades
+`user-agent`/`referrer` do mpv (`playbackIdentity`), log do
+motor sem token no diagnóstico. Categoria de canais é
+escolha única (pasta+Esportes compunha em E = lista vazia com
+contagem). Shell: `IndexedStack` sem `ValueKey(_index)` —
+abas mantêm estado, troca instantânea, atualização em
+segundo plano mantendo o último dado (sem spinner).

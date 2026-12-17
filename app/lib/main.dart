@@ -466,32 +466,34 @@ class _ShellState extends State<Shell> {
 
   @override
   Widget build(BuildContext context) {
+    // Chave por perfil: trocar de perfil recria as páginas
+    // (dados/filtros do anterior não vazam pro novo); trocar
+    // de aba mantém tudo. Canais são globais, sem chave.
+    final profileKey = profileStore.activeId;
     final pages = [
-      const HomePage(),
-      const DiscoverPage(embedded: true),
-      const LibraryPage(),
-      const CalendarPage(embedded: true),
+      HomePage(key: ValueKey('home-$profileKey')),
+      DiscoverPage(key: ValueKey('discover-$profileKey'), embedded: true),
+      LibraryPage(key: ValueKey('library-$profileKey')),
+      CalendarPage(key: ValueKey('calendar-$profileKey'), embedded: true),
       ChannelsPage(
         store: channelStore,
         settings: appSettings,
         openChannel: openChannelPlayer,
       ),
-      const SettingsPage(),
+      SettingsPage(key: ValueKey('settings-$profileKey')),
     ];
     final wide = switch (appSettings.layout) {
       LayoutMode.pc || LayoutMode.tv => true,
       LayoutMode.phone => false,
       LayoutMode.auto => MediaQuery.sizeOf(context).width >= 720,
     };
-    final body = AnimatedSwitcher(
-      duration: const Duration(milliseconds: 220),
-      switchInCurve: Curves.easeOut,
-      child: IndexedStack(
-        key: ValueKey(_index),
-        index: _index,
-        children: pages,
-      ),
-    );
+    // IndexedStack SEM chave pelo índice: com
+    // ValueKey(_index) cada troca de aba destruía e recriava
+    // TODAS as páginas — Descobrir/Início/Lista recarregavam
+    // com spinner e delay de segundos. Sem a chave, cada aba
+    // mantém estado/rolagem/dados e a troca é instantânea;
+    // atualização vai em segundo plano (listeners de aba).
+    final body = IndexedStack(index: _index, children: pages);
     if (!wide) {
       return Scaffold(
         body: SafeArea(child: body),
@@ -1078,6 +1080,10 @@ class HomePage extends StatefulWidget {
 class _HomePageState extends State<HomePage> {
   late Future<(HomeData, List<MediaItem>)> _future = _load();
 
+  /// Último dado bom: atualização em segundo plano nunca
+  /// volta pro spinner nem apaga a tela se a rede falhar.
+  (HomeData, List<MediaItem>)? _lastData;
+
   Future<(HomeData, List<MediaItem>)> _load({bool force = false}) async {
     final home = await api.home(force: force);
     var history = const <MediaItem>[];
@@ -1103,9 +1109,9 @@ class _HomePageState extends State<HomePage> {
     return (home, history);
   }
 
-  void _reload() {
+  void _reload({bool force = true}) {
     setState(() {
-      _future = _load(force: true);
+      _future = _load(force: force);
     });
     // Erro aparece no FutureBuilder; ignore() só evita o
     // "unhandled" se a rede responder antes do próximo frame.
@@ -1116,12 +1122,22 @@ class _HomePageState extends State<HomePage> {
   void initState() {
     super.initState();
     homeRefreshTick.addListener(_onRefreshTick);
+    shellTabNotifier.addListener(_onTab);
   }
 
   @override
   void dispose() {
     homeRefreshTick.removeListener(_onRefreshTick);
+    shellTabNotifier.removeListener(_onTab);
     super.dispose();
+  }
+
+  /// Voltou pra aba: atualiza atrás do que já está na tela
+  /// (cache/portão de cota decidem o custo; sem spinner).
+  void _onTab() {
+    if (mounted && shellTabNotifier.value == 0 && _lastData != null) {
+      _reload(force: false);
+    }
   }
 
   void _onRefreshTick() {
@@ -1139,17 +1155,20 @@ class _HomePageState extends State<HomePage> {
         builder: (context, _) => FutureBuilder<(HomeData, List<MediaItem>)>(
           future: _future,
           builder: (context, snap) {
-            if (snap.connectionState != ConnectionState.done) {
+            if (snap.hasData) _lastData = snap.data;
+            final data = snap.data ?? _lastData;
+            if (data == null &&
+                snap.connectionState != ConnectionState.done) {
               return const Center(child: CircularProgressIndicator());
             }
-            if (snap.hasError || snap.data == null || snap.data!.$1.isEmpty) {
+            if (data == null || data.$1.isEmpty) {
               // Simkl fora do ar não esconde o resto: catálogos
               // de extensão e histórico continuam aparecendo,
               // com aviso e tentar de novo no topo.
               final extRows = appSettings.homeRows
                   .where((r) => r.startsWith('ext:'))
                   .toList();
-              final history = snap.data?.$2 ?? const <MediaItem>[];
+              final history = data?.$2 ?? const <MediaItem>[];
               if (extRows.isEmpty && history.isEmpty) {
                 return _HomeMessage(
                   icon: Icons.cloud_off_outlined,
@@ -1192,7 +1211,7 @@ class _HomePageState extends State<HomePage> {
                 ],
               );
             }
-            final (home, history) = snap.data!;
+            final (home, history) = data;
             // Filtro adulto/idade do perfil só nas recomendações.
             List<MediaItem> rec(List<MediaItem> items) => items
                 .where(profileStore.active.allowsInRecommendations)
@@ -3919,19 +3938,35 @@ class _LibraryPageState extends State<LibraryPage> {
   String _status = 'watching';
   String _type = 'all';
   Future<List<MediaItem>>? _future;
+
+  /// Última lista boa (mesmo filtro): atualizar atrás sem
+  /// spinner; trocar filtro limpa pra não mostrar lista errada.
+  List<MediaItem>? _lastItems;
+  String _lastItemsFor = '';
   bool _wasLoggedIn = simklAuth.isLoggedIn;
 
   @override
   void initState() {
     super.initState();
     simklAuth.addListener(_onAuth);
+    shellTabNotifier.addListener(_onTab);
     if (_wasLoggedIn) _load();
   }
 
   @override
   void dispose() {
     simklAuth.removeListener(_onAuth);
+    shellTabNotifier.removeListener(_onTab);
     super.dispose();
+  }
+
+  void _onTab() {
+    if (mounted &&
+        shellTabNotifier.value == 2 &&
+        simklAuth.isLoggedIn &&
+        _lastItems != null) {
+      _load();
+    }
   }
 
   void _onAuth() {
@@ -4022,18 +4057,27 @@ class _LibraryPageState extends State<LibraryPage> {
                 child: FutureBuilder<List<MediaItem>>(
                   future: _future,
                   builder: (context, snap) {
-                    if (snap.connectionState != ConnectionState.done) {
+                    final filterKey = '$_status|$_type';
+                    if (snap.hasData) {
+                      _lastItems = snap.data;
+                      _lastItemsFor = filterKey;
+                    }
+                    final items =
+                        snap.data ??
+                        (_lastItemsFor == filterKey ? _lastItems : null);
+                    if (items == null &&
+                        snap.connectionState != ConnectionState.done) {
                       return const Center(child: CircularProgressIndicator());
                     }
-                    if (snap.hasError) {
+                    if (items == null && snap.hasError) {
                       return _HomeMessage(
                         icon: Icons.cloud_off_outlined,
                         text: '${snap.error}',
                         onRetry: _load,
                       );
                     }
-                    final items = snap.data ?? const <MediaItem>[];
-                    if (items.isEmpty) {
+                    final list = items ?? const <MediaItem>[];
+                    if (list.isEmpty) {
                       return const _HomeMessage(
                         icon: Icons.bookmark_border,
                         text: 'Nada nesta lista ainda.',
@@ -4045,15 +4089,15 @@ class _LibraryPageState extends State<LibraryPage> {
                         Padding(
                           padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
                           child: Text(
-                            '${items.length} '
-                            '${items.length == 1 ? 'título' : 'títulos'}',
+                            '${list.length} '
+                            '${list.length == 1 ? 'título' : 'títulos'}',
                             style: TextStyle(
                               color: Theme.of(context).colorScheme.onSurface
                                   .withValues(alpha: 0.6),
                             ),
                           ),
                         ),
-                        Expanded(child: PosterGrid(items: items)),
+                        Expanded(child: PosterGrid(items: list)),
                       ],
                     );
                   },
@@ -4219,6 +4263,8 @@ class _CalendarPageState extends State<CalendarPage> {
   bool _month = false;
   Future<List<MediaItem>>? _weekFuture;
   Future<List<MediaItem>>? _monthFuture; // só carrega ao abrir o mês
+  List<MediaItem>? _lastWeekItems;
+  List<MediaItem>? _lastMonthItems;
   DateTime? _selectedDay;
   bool _activated = false;
 
@@ -4251,12 +4297,22 @@ class _CalendarPageState extends State<CalendarPage> {
   }
 
   void _onTab() {
-    if (widget.embedded && shellTabNotifier.value == 3 && !_activated) {
+    if (!widget.embedded || shellTabNotifier.value != 3) return;
+    if (!_activated) {
       _activated = true;
       setState(() {
         _weekFuture = api.personalCalendar();
       });
       _weekFuture?.ignore();
+    } else if (mounted && widget.initialItems == null) {
+      // Voltou pra aba: atualiza atrás do que já está na
+      // tela (sem spinner; re-clicar força com _reload).
+      setState(() {
+        _weekFuture = api.personalCalendar();
+        if (_month) _monthFuture = api.personalCalendar(month: true);
+      });
+      _weekFuture?.ignore();
+      _monthFuture?.ignore();
     }
   }
 
@@ -4606,18 +4662,28 @@ class _CalendarPageState extends State<CalendarPage> {
       body: FutureBuilder<List<MediaItem>>(
         future: _month ? _monthFuture : _weekFuture,
         builder: (context, snap) {
-          if (snap.connectionState != ConnectionState.done) {
+          if (snap.hasData) {
+            if (_month) {
+              _lastMonthItems = snap.data;
+            } else {
+              _lastWeekItems = snap.data;
+            }
+          }
+          final items =
+              snap.data ?? (_month ? _lastMonthItems : _lastWeekItems);
+          if (items == null &&
+              snap.connectionState != ConnectionState.done) {
             return const Center(child: CircularProgressIndicator());
           }
-          if (snap.hasError) {
+          if (items == null && snap.hasError) {
             return _HomeMessage(
               icon: Icons.cloud_off_outlined,
               text: 'Não deu para carregar o calendário agora.',
               onRetry: _reload,
             );
           }
-          final items = snap.data ?? const <MediaItem>[];
-          if (items.isEmpty && widget.initialItems == null) {
+          final list = items ?? const <MediaItem>[];
+          if (list.isEmpty && widget.initialItems == null) {
             return _HomeMessage(
               icon: Icons.calendar_month_outlined,
               text: simklAuth.isLoggedIn
@@ -4630,7 +4696,7 @@ class _CalendarPageState extends State<CalendarPage> {
               onRetry: _reload,
             );
           }
-          return _month ? _monthView(items) : _weekView(items);
+          return _month ? _monthView(list) : _weekView(list);
         },
       ),
     );

@@ -64,7 +64,39 @@ class Channel {
     httpHeaders: httpHeaders,
   );
 
-  String get key => url;
+  Channel withPlaylistId(String id) => Channel(
+    name: name,
+    url: url,
+    logo: logo,
+    group: group,
+    tvgId: tvgId,
+    number: number,
+    playlistId: id,
+    cmd: cmd,
+    streamId: streamId,
+    httpHeaders: httpHeaders,
+  );
+
+  /// Identidade estável do canal: a URL NÃO serve — listas
+  /// geradas (Pluto e afins) trocam o token da URL a cada
+  /// atualização, e favorito/numeração sumiriam junto.
+  String get key {
+    // Id do canal no caminho da URL (Pluto: /channel/<id>/)
+    // desambigua tvg-id repetido na mesma lista.
+    final pathId = RegExp(r'/channel/([^/]+)/').firstMatch(url)?.group(1);
+    // Uma identidade só, por prioridade: compor tudo quebra o
+    // casamento quando a lista muda grupo/nome entre gerações.
+    final id = (streamId != null && streamId!.isNotEmpty)
+        ? 'stream:$streamId'
+        : (cmd != null && cmd!.isNotEmpty)
+        ? 'cmd:$cmd'
+        : pathId != null
+        ? 'path:$pathId'
+        : (tvgId != null && tvgId!.isNotEmpty)
+        ? 'id:$tvgId'
+        : 'nome:${group ?? ''}|$name';
+    return '${playlistId ?? ''}|$id';
+  }
 
   Map<String, dynamic> toJson() => {
     'name': name,
@@ -266,6 +298,37 @@ String decodeEpgBytes(List<int> bytes) {
       bytes.length > 2 && bytes[0] == 0x1f && bytes[1] == 0x8b;
   final raw = gzipped ? GZipCodec().decode(bytes) : bytes;
   return utf8.decode(raw, allowMalformed: true);
+}
+
+/// Validade do token embutido na URL do canal (listas geradas
+/// tipo Pluto: `...master.m3u8?...&jwt=...`, JWT com `exp` de
+/// ~24 h). Sem token ou sem `exp` legível: null (não dá pra
+/// saber — quem decide é a tentativa de tocar).
+DateTime? channelTokenExpiry(String url) {
+  final jwt = Uri.tryParse(url)?.queryParameters['jwt'];
+  if (jwt == null) return null;
+  final parts = jwt.split('.');
+  if (parts.length < 2) return null;
+  try {
+    final payload = utf8.decode(
+      base64Url.decode(base64Url.normalize(parts[1])),
+    );
+    final exp = (jsonDecode(payload) as Map)['exp'];
+    if (exp is num) {
+      return DateTime.fromMillisecondsSinceEpoch(exp.toInt() * 1000);
+    }
+  } catch (_) {}
+  return null;
+}
+
+/// Token vencido ou vencendo (margem de 2 min): tocar assim é
+/// 401 na certa — a lista precisa ser rebuscada antes.
+bool channelTokenExpired(String url, {DateTime? now}) {
+  final expiry = channelTokenExpiry(url);
+  if (expiry == null) return false;
+  return expiry.isBefore(
+    (now ?? DateTime.now()).add(const Duration(minutes: 2)),
+  );
 }
 
 /// Parse M3U/M3U8: #EXTINF com tvg-id, tvg-logo, group-title,
@@ -532,21 +595,61 @@ class ChannelStore extends ChangeNotifier {
         }
       }
     } catch (_) {}
+    // Canal salvo antigo pode não ter playlistId: amarra na
+    // lista dona (a chave estável depende disso).
+    for (var i = 0; i < playlists.length; i++) {
+      final p = playlists[i];
+      if (p.channels.any((c) => c.playlistId == null)) {
+        playlists[i] = ChannelPlaylist(
+          id: p.id,
+          name: p.name,
+          channels: [for (final c in p.channels) c.withPlaylistId(p.id)],
+          sourceUrl: p.sourceUrl,
+          kind: p.kind,
+          server: p.server,
+          username: p.username,
+          password: p.password,
+          mac: p.mac,
+        );
+      }
+    }
+    // Favoritos/numeração antigos eram chaveados pela URL:
+    // migra pra chave estável casando pela URL salva.
+    final byOldKey = {for (final c in allChannels) c.url: c.key};
     favorites
       ..clear()
-      ..addAll(prefs.getStringList('channel_favorites') ?? const []);
+      ..addAll(
+        (prefs.getStringList('channel_favorites') ?? const []).map(
+          (k) => byOldKey[k] ?? k,
+        ),
+      );
     customNumbers.clear();
     try {
       final raw = prefs.getString('channel_numbers');
       if (raw != null) {
         (jsonDecode(raw) as Map).forEach(
-          (k, v) => customNumbers['$k'] = (v as num).toInt(),
+          (k, v) =>
+              customNumbers[byOldKey['$k'] ?? '$k'] = (v as num).toInt(),
         );
       }
     } catch (_) {}
     epgUrl = prefs.getString('epg_url') ?? '';
     notifyListeners();
     if (epgUrl.isNotEmpty) unawaited(refreshEpg());
+    // Lista M3U por URL é rebuscada sozinha: o token dentro
+    // da URL de cada canal (Pluto e afins) vence em ~24 h e a
+    // cópia salva vira 401 — o Arvio abre porque busca de
+    // novo. Falha mantém a cópia salva, sem erro na tela.
+    unawaited(_refreshUrlPlaylists());
+  }
+
+  Future<void> _refreshUrlPlaylists() async {
+    for (final p in List.of(playlists)) {
+      if (p.kind != 'm3u' || (p.sourceUrl ?? '').isEmpty) continue;
+      try {
+        await refreshPlaylist(p);
+      } catch (_) {}
+    }
   }
 
   Future<void> _save() async {
@@ -568,10 +671,11 @@ class ChannelStore extends ChangeNotifier {
         'Nenhum canal encontrado — isso parece uma lista M3U?',
       );
     }
+    final id = 'pl${DateTime.now().millisecondsSinceEpoch}';
     final playlist = ChannelPlaylist(
-      id: 'pl${DateTime.now().millisecondsSinceEpoch}',
+      id: id,
       name: name.trim().isEmpty ? 'Minha lista' : name.trim(),
-      channels: channels,
+      channels: [for (final c in channels) c.withPlaylistId(id)],
       sourceUrl: url,
     );
     playlists.add(playlist);
@@ -852,13 +956,38 @@ class ChannelStore extends ChangeNotifier {
     return full;
   }
 
-  /// Rebusca os canais de uma lista Xtream/Stalker (credenciais locais).
+  /// Rebusca os canais da lista na origem. M3U por URL também:
+  /// antes ela nunca era rebuscada e o token da URL de cada
+  /// canal (Pluto: JWT de ~24 h) vencia na cópia salva —
+  /// canal eternamente carregando/401, enquanto o EPG (que
+  /// era rebuscado) aparecia normal. M3U de arquivo/texto não
+  /// tem origem pra rebuscar: mantém como está.
   Future<void> refreshPlaylist(ChannelPlaylist p) async {
-    final channels = switch (p.kind) {
-      'xtream' => await _fetchXtream(p),
-      'stalker' => await _fetchStalker(p),
-      _ => p.channels,
-    };
+    final List<Channel> channels;
+    switch (p.kind) {
+      case 'xtream':
+        channels = await _fetchXtream(p);
+      case 'stalker':
+        channels = await _fetchStalker(p);
+      default:
+        final source = p.sourceUrl ?? '';
+        if (source.isEmpty) return;
+        final res = await _client
+            .get(Uri.parse(source), headers: {'User-Agent': appUserAgent})
+            .timeout(const Duration(seconds: 20));
+        if (res.statusCode != 200) {
+          throw Exception('A lista respondeu ${res.statusCode}.');
+        }
+        final body = utf8.decode(res.bodyBytes, allowMalformed: true);
+        channels = [
+          for (final c in parseM3u(body)) c.withPlaylistId(p.id),
+        ];
+        final declared = parseM3uEpgUrl(body);
+        if (epgUrl.isEmpty && declared != null && declared.isNotEmpty) {
+          epgUrl = declared;
+          unawaited(refreshEpg().catchError((_) {}));
+        }
+    }
     if (channels.isEmpty) return;
     final i = playlists.indexWhere((e) => e.id == p.id);
     if (i < 0) return;
@@ -883,9 +1012,27 @@ class ChannelStore extends ChangeNotifier {
     return null;
   }
 
-  /// URL final pra tocar: Stalker resolve o cmd via create_link.
+  /// URL final pra tocar: Stalker resolve o cmd via create_link;
+  /// M3U com token vencido rebusca a lista e devolve a URL
+  /// fresca do mesmo canal (app aberto por dias, token de
+  /// ~24 h — sem isso é 401 mesmo com a lista atualizada na
+  /// abertura). Rebusca falhou: devolve a salva e o player
+  /// mostra o erro de verdade.
   Future<String> resolveUrl(Channel channel) async {
     final p = _playlistOf(channel);
+    if (p != null &&
+        p.kind == 'm3u' &&
+        (p.sourceUrl ?? '').isNotEmpty &&
+        channelTokenExpired(channel.url)) {
+      try {
+        await refreshPlaylist(p);
+        final fresh = _playlistOf(channel)?.channels.where(
+          (c) => c.key == channel.key,
+        );
+        if (fresh != null && fresh.isNotEmpty) return fresh.first.url;
+      } catch (_) {}
+      return channel.url;
+    }
     if (p == null || p.kind != 'stalker' || channel.cmd == null) {
       return channel.url;
     }
@@ -1089,6 +1236,32 @@ class _ChannelsPageState extends State<ChannelsPage> {
   bool _onlyFavorites = false;
   bool _onlySports = false;
   Channel? _selected;
+  final _searchController = TextEditingController();
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  /// Categoria é escolha única: selecionar Esportes/Favoritos/
+  /// uma pasta limpa as outras (e a busca). Antes os filtros
+  /// compunham em E — pasta "Filmes" selecionada + Esportes
+  /// dava interseção vazia, mas a contagem ao lado do nome é
+  /// global: "Esportes 12" com lista vazia ao clicar.
+  void _selectCategory({
+    String? group,
+    bool favorites = false,
+    bool sports = false,
+  }) {
+    setState(() {
+      _group = group;
+      _onlyFavorites = favorites;
+      _onlySports = sports;
+      _query = '';
+      _searchController.clear();
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1157,6 +1330,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
                   Padding(
                     padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
                     child: TextField(
+                      controller: _searchController,
                       decoration: const InputDecoration(
                         labelText: 'Buscar canal',
                         prefixIcon: Icon(Icons.search, size: 18),
@@ -1250,6 +1424,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
         Padding(
           padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
           child: TextField(
+            controller: _searchController,
             decoration: const InputDecoration(
               labelText: 'Buscar canal',
               prefixIcon: Icon(Icons.search, size: 18),
@@ -1283,7 +1458,11 @@ class _ChannelsPageState extends State<ChannelsPage> {
                     ),
                     row(
                       'Favoritos',
-                      widget.store.favorites.length,
+                      all
+                          .where(
+                            (c) => widget.store.favorites.contains(c.key),
+                          )
+                          .length,
                       Icons.star_border,
                       () => openCategory('Favoritos', [
                         for (final c in all)
@@ -1359,20 +1538,18 @@ class _ChannelsPageState extends State<ChannelsPage> {
           'Todos',
           all.length,
           _group == null && !_onlyFavorites && !_onlySports,
-          () {
-            setState(() {
-              _group = null;
-              _onlyFavorites = false;
-              _onlySports = false;
-            });
-          },
+          _selectCategory,
           icon: Icons.live_tv_outlined,
         ),
         row(
           'Favoritos',
-          widget.store.favorites.length,
+          // Contagem = canais que a lista mostra (favorito de
+          // lista removida não conta).
+          all.where((c) => widget.store.favorites.contains(c.key)).length,
           _onlyFavorites,
-          () => setState(() => _onlyFavorites = !_onlyFavorites),
+          () => _onlyFavorites
+              ? _selectCategory()
+              : _selectCategory(favorites: true),
           icon: Icons.star_border,
         ),
         if (all.any(channelLooksSports))
@@ -1380,14 +1557,21 @@ class _ChannelsPageState extends State<ChannelsPage> {
             'Esportes',
             all.where(channelLooksSports).length,
             _onlySports,
-            () => setState(() => _onlySports = !_onlySports),
+            () => _onlySports
+                ? _selectCategory()
+                : _selectCategory(sports: true),
             icon: Icons.sports_soccer_outlined,
           ),
         const Divider(height: 16),
         for (final g in groups)
-          row(g, counts[g] ?? 0, _group == g, () {
-            setState(() => _group = _group == g ? null : g);
-          }),
+          row(
+            g,
+            counts[g] ?? 0,
+            _group == g,
+            () => _group == g
+                ? _selectCategory()
+                : _selectCategory(group: g),
+          ),
       ],
     );
   }
@@ -1407,6 +1591,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
         Padding(
           padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
           child: TextField(
+            controller: _searchController,
             decoration: const InputDecoration(
               labelText: 'Buscar canal',
               prefixIcon: Icon(Icons.search, size: 18),
@@ -2132,7 +2317,8 @@ class _ChannelsPageState extends State<ChannelsPage> {
                   trailing: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      if (playlist.kind != 'm3u')
+                      if (playlist.kind != 'm3u' ||
+                          (playlist.sourceUrl ?? '').isNotEmpty)
                         IconButton(
                           icon: const Icon(Icons.refresh),
                           tooltip: 'Atualizar canais',
@@ -2213,7 +2399,9 @@ Widget _livePlayer(Channel channel, {bool embedded = false}) {
       addonName: channel.group ?? 'Canais',
       name: channel.name,
       url: channel.url,
-      httpHeaders: channel.httpHeaders,
+      // UA de navegador já na fonte: vale pro player interno
+      // (extrai pra propriedade do mpv) e pro externo.
+      httpHeaders: playbackHeaders(channel.httpHeaders, isLive: true),
     ),
     embedded: embedded,
   );
@@ -2538,7 +2726,7 @@ Future<void> _openChannelPlayerInner(
     addonName: channel.group ?? 'Canais',
     name: channel.name,
     url: channel.url,
-    httpHeaders: channel.httpHeaders,
+    httpHeaders: playbackHeaders(channel.httpHeaders, isLive: true),
   );
   // Player externo também vale pra live (sem progresso pra salvar).
   if (appSettings.playerEngine != PlayerEngine.internal) {

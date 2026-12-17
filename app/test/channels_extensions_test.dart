@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'dart:io' show GZipCodec;
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:poteplay/channels.dart';
 import 'package:poteplay/extensions.dart';
@@ -74,6 +76,139 @@ https://exemplo/bola.m3u8
     // que importa aqui — título CDATA lido sem quebrar.
     expect(epg.byChannel['acao.br']!.single.title, 'Filme & Ação');
     expect(list, isA<List<EpgProgramme>>());
+  });
+
+  group('lista M3U gerada (Pluto): token vence, lista rebusca', () {
+    String jwt(int exp) {
+      String b64(Object o) =>
+          base64Url.encode(utf8.encode(jsonEncode(o))).replaceAll('=', '');
+      return '${b64({'alg': 'none'})}.${b64({'exp': exp})}.assinatura';
+    }
+
+    final vencido =
+        'https://ipv4.pluto.tv/v2/stitch/hls/channel/abc/master.m3u8'
+        '?sid=x&jwt=${jwt(1000000000)}';
+    final fresco =
+        'https://ipv4.pluto.tv/v2/stitch/hls/channel/abc/master.m3u8'
+        '?sid=y&jwt=${jwt(4102444800)}';
+
+    test('validade do token lida da URL', () {
+      expect(channelTokenExpired(vencido), isTrue);
+      expect(channelTokenExpired(fresco), isFalse);
+      expect(channelTokenExpired('https://x/canal.m3u8'), isFalse);
+      expect(channelTokenExpiry('https://x/canal.m3u8?jwt=lixo'), isNull);
+    });
+
+    test('chave do canal não muda quando o token muda', () {
+      const a = Channel(
+        name: 'Cine',
+        url: 'https://x/master.m3u8?jwt=velho',
+        tvgId: 'abc',
+        playlistId: 'pl1',
+      );
+      final b = a.withUrl('https://x/master.m3u8?jwt=novo');
+      expect(b.key, a.key);
+    });
+
+    test('refresh M3U rebusca a URL e troca o token dos canais', () async {
+      final store = ChannelStore(
+        MockClient(
+          (_) async => http.Response(
+            '#EXTM3U\n#EXTINF:-1 tvg-id="abc" group-title="Filmes",Cine\n'
+            '$fresco\n',
+            200,
+          ),
+        ),
+      );
+      final playlist = ChannelPlaylist(
+        id: 'pl1',
+        name: 'Pluto',
+        sourceUrl: 'https://exemplo/pluto_br.m3u',
+        channels: [
+          Channel(
+            name: 'Cine',
+            url: vencido,
+            tvgId: 'abc',
+            playlistId: 'pl1',
+          ),
+        ],
+      );
+      store.playlists.add(playlist);
+      // Tocar com token vencido: resolveUrl rebusca e devolve
+      // a URL fresca do mesmo canal.
+      final url = await store.resolveUrl(playlist.channels.single);
+      expect(url, fresco);
+      expect(store.playlists.single.channels.single.url, fresco);
+    });
+
+    test('load migra favorito/numeração e rebusca lista por URL', () async {
+      SharedPreferences.setMockInitialValues({
+        'channel_playlists_v1': jsonEncode([
+          {
+            'id': 'pl1',
+            'name': 'Pluto',
+            'sourceUrl': 'https://exemplo/pluto_br.m3u',
+            'kind': 'm3u',
+            'channels': [
+              {
+                'name': 'Cine',
+                'url': vencido,
+                'group': 'Filmes',
+                'tvgId': 'abc',
+              },
+            ],
+          },
+        ]),
+        // Chaves antigas: a própria URL (com token vencido).
+        'channel_favorites': [vencido],
+        'channel_numbers': jsonEncode({vencido: 42}),
+      });
+      var requests = 0;
+      final store = ChannelStore(
+        MockClient((_) async {
+          requests++;
+          return http.Response(
+            '#EXTM3U\n#EXTINF:-1 tvg-id="abc" group-title="Filmes",Cine\n'
+            '$fresco\n',
+            200,
+          );
+        }),
+      );
+      await store.load();
+      // Rebusca automática roda atrás; espera ela pousar.
+      for (var i = 0; i < 50 && requests == 0; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      final channel = store.allChannels.single;
+      expect(requests, 1);
+      expect(channel.url, fresco);
+      expect(channel.playlistId, 'pl1');
+      expect(store.favorites, contains(channel.key));
+      expect(store.numberOf(channel, 0), 42);
+    });
+
+    test('refresh que falha mantém a cópia salva', () async {
+      final store = ChannelStore(
+        MockClient((_) async => http.Response('fora do ar', 503)),
+      );
+      final playlist = ChannelPlaylist(
+        id: 'pl1',
+        name: 'Pluto',
+        sourceUrl: 'https://exemplo/pluto_br.m3u',
+        channels: [
+          Channel(
+            name: 'Cine',
+            url: vencido,
+            tvgId: 'abc',
+            playlistId: 'pl1',
+          ),
+        ],
+      );
+      store.playlists.add(playlist);
+      await expectLater(store.refreshPlaylist(playlist), throwsException);
+      expect(store.playlists.single.channels.single.url, vencido);
+    });
   });
 
   test('repositório: formatos lista, objeto e texto', () {

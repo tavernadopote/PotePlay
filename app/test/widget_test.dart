@@ -1086,6 +1086,28 @@ void main() {
     expect(config.dy, greaterThan(700));
   });
 
+  testWidgets('troca de aba mantém o estado (sem recarregar a página)', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(const MaterialApp(home: Shell()));
+    await tester.pump();
+    await tester.tap(find.byTooltip('Descobrir'));
+    await tester.pump();
+    await tester.enterText(find.byType(TextField).first, 'yumi');
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.tap(find.byTooltip('Canais'));
+    await tester.pump();
+    await tester.tap(find.byTooltip('Descobrir'));
+    await tester.pump();
+    // IndexedStack com ValueKey(_index) recriava a página e
+    // apagava busca/filtros/rolagem a cada troca (delay +
+    // spinner de novo). O estado tem que sobreviver.
+    expect(find.text('yumi'), findsOneWidget);
+  });
+
   test('preto AMOLED: fundo preto puro, destaque da paleta intacto', () {
     final s = AppSettings()..paletteId = 'dracula';
     final normal = s.theme(Brightness.dark);
