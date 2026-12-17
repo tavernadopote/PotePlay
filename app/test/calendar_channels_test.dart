@@ -199,7 +199,7 @@ void main() {
         home: ChannelsPage(
           store: store,
           settings: AppSettings(),
-          openChannel: (_, c) => opened = c,
+          openChannel: (_, c) async => opened = c,
         ),
       ),
     );
@@ -293,7 +293,7 @@ void main() {
         home: ChannelsPage(
           store: store,
           settings: AppSettings(),
-          openChannel: (_, _) {},
+          openChannel: (_, _) async {},
           embeddedPlayerBuilder: (_, ch) => ColoredBox(
             color: Colors.black,
             child: Center(child: Text('Tocando ${ch.name}')),

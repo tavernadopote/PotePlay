@@ -8,7 +8,74 @@ com o motivo.
 
 ## Leva aberta
 
-(nenhuma — 0.0.48 fechada em 17/12/2026)
+(nenhuma — 0.0.49 fechada em 17/12/2026; IPTV/Pluto de lado a pedido do Leandro.)
+
+### 0.0.49 (17/12/2026)
+
+- **Configurações reorganizadas** (feedback do Leandro,
+  17/12/2026): categorias agrupadas (Conta e perfis,
+  Aparência, Reprodução, Canais, Sistema) com cabeçalho de
+  grupo na lista; cada categoria com ícone em caixa tonal,
+  descrição do que tem dentro (config escondida aparece:
+  legendas/downloads/pular abertura em Player e fontes,
+  clonar/exportar em Perfis etc.) e estado atual em destaque.
+  Subpágina abre com cabeçalho (ícone+título+descrição+estado)
+  e largura máxima centrada (820) no largo; dentro, seções
+  com cabeçalho visual (ícone+rótulo+resumo) e rótulos de
+  campo menores — nada de texto solto, nenhuma opção removida
+  nem decorativa. Busca interna casa título, grupo, descrição
+  e palavras do miolo ("legenda" → Player e fontes, "cache" →
+  Armazenamento; vazio explica com exemplos). Extensões saiu
+  de depois de Canais pra junto de Player (grupo Reprodução).
+  Testes/goldens novos em `app/test/visual_settings_test.dart`
+  (1920/1280/400 + Contas 400 + Tela inicial 1280, olhados;
+  ícones viram tofu no golden, fonte de ícones não carregada
+  no teste) e goldens de Aparência/Contas/navegação TV
+  atualizados e conferidos.
+
+- **Home fixada + ocultar biblioteca no Descobrir** (feedback do
+  Leandro, 17/12/2026): Continuar assistindo e Minha Lista são
+  SEMPRE os dois primeiros carrosséis da Home, nessa ordem —
+  acima de esporte ao vivo e da ordenação adaptativa, mesmo se
+  reordenados/removidos no gerenciador (`pinnedHomeRows` em
+  `effectiveHomeRows`; sem conteúdo o carrossel não aparece).
+  Minha Lista é carrossel novo (união local+Simkl, recentes,
+  título leva pra aba); os dois funcionam sem login pela
+  biblioteca local. Banner/alerta de episódio continuam acima
+  dos carrosséis. Descobrir/busca ganham o toggle "Ocultar o
+  que já está na minha biblioteca" no painel de filtros
+  (rascunho/aplicar/limpar como os demais, conta no badge e no
+  resumo, persistido por perfil e no exportar/importar): corte
+  local na exibição pela união local+Simkl (mesmo selo da capa,
+  agora também casando id TMDB com tipo), vale Simkl/TMDB/base
+  local e seção "Nas extensões", sem consulta nova ao ligar
+  sozinho; página inteira ocultada mostra saída (Carregar
+  mais). No gerenciador (Configurações → Tela inicial) as
+  duas aparecem como fixas no topo (alfinete + selo "Fixa",
+  sem subir/descer/remover; "Continuar assistindo"/"Minha
+  Lista"; esporte = depois das fixas). Testes novos em
+  `app/test/home_pinned_hide_library_test.dart` (9) + goldens
+  do painel de filtros atualizados (1920/1280/400, conferidos).
+
+- **Canal: gate + carregamento, logo sem corte, 24h ao vivo**
+  (feedback do Leandro, 17/12/2026; IPTV/Pluto de lado a pedido
+  dele — investigação parada, nada meio-caminho no código):
+  abrir canal (lista, Esportes, recentes, extensão, celular)
+  usa o MESMO PlayerGate + PlayLoadingPage do Assistir
+  ("Abrindo o canal…", Cancelar/voltar descarta a resolução);
+  a resolução da URL agora roda DENTRO do gate (antes rodava
+  antes e clique repetido resolvia várias vezes/empilhava
+  player), com trava de reentrada na aba Canais; troca de
+  canal dentro do player inalterada. PlayLoadingPage mudou do
+  main pro player.dart (reexportada no main). Logo de canal ao
+  vivo no card respeita o formato original (contain + respiro
+  sobre fundo neutro, sem recorte 2:3; card de esportes sem
+  fanart idem; lista de canais já era contain). Canal 24h/
+  personalizado de extensão é identificado como ao vivo e toca
+  direto: tipo channel/tv/live do protocolo, contexto de
+  catálogo live (Home/busca) e nome 24h/24-7/ao vivo/canal no
+  `mediaItemFromMeta`. Testes novos em
+  `app/test/channel_open_gate_test.dart` (3).
 
 ## Fila (próximas levas, sem ordem fechada)
 

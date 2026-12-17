@@ -438,6 +438,166 @@ class PlayerGate {
   static void leave() => _open = false;
 }
 
+/// Tela de carregamento ao clicar em episódio/Assistir/canal
+/// (Leandro, 16/12/2026): o clique pula pra cá na hora, com o
+/// logo pulsando, enquanto a fonte/canal resolve; ao achar, o
+/// player substitui esta tela. Voltar/Cancelar desiste da
+/// abertura (quem abriu descarta o resultado). Mora aqui (não
+/// no main) pra aba Canais usar a MESMA tela sem importar o
+/// main — clique repetido em canal empilhava player igual ao
+/// bug antigo dos episódios.
+class PlayLoadingPage extends StatefulWidget {
+  const PlayLoadingPage({
+    super.key,
+    required this.item,
+    this.episode,
+    this.message = 'Procurando a melhor fonte…',
+  });
+  final MediaItem item;
+  final EpisodeItem? episode;
+
+  /// Estado mostrado sob a barra (canal: 'Abrindo o canal…').
+  final String message;
+  @override
+  State<PlayLoadingPage> createState() => _PlayLoadingPageState();
+}
+
+class _PlayLoadingPageState extends State<PlayLoadingPage>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _pulse = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 900),
+  );
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Respeita "reduzir animações" do sistema: logo parado,
+    // a barra de progresso continua contando a história.
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _pulse.stop();
+      _pulse.value = 0.5;
+    } else if (!_pulse.isAnimating) {
+      _pulse.repeat(reverse: true);
+    }
+  }
+
+  @override
+  void dispose() {
+    _pulse.dispose();
+    super.dispose();
+  }
+
+  String? get _episodeLabel {
+    final ep = widget.episode;
+    if (ep == null) return null;
+    final season = ep.season;
+    final head = ep.isSpecial || season == 0
+        ? 'Especial · Episódio ${ep.number}'
+        : season != null
+        ? 'Temporada $season · Episódio ${ep.number}'
+        : 'Episódio ${ep.number}';
+    final title = ep.title?.trim();
+    return (title == null || title.isEmpty) ? head : '$head · $title';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final episodeLabel = _episodeLabel;
+    return Scaffold(
+      body: SafeArea(
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 480),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Semantics(
+                    liveRegion: true,
+                    label:
+                        'Carregando ${widget.item.title}'
+                        '${episodeLabel != null ? ', $episodeLabel' : ''}. '
+                        '${widget.message}',
+                    child: AnimatedBuilder(
+                      animation: _pulse,
+                      builder: (context, child) {
+                        final t = Curves.easeInOut.transform(_pulse.value);
+                        return Opacity(
+                          opacity: 0.55 + 0.45 * t,
+                          child: Transform.scale(
+                            scale: 0.94 + 0.06 * t,
+                            child: child,
+                          ),
+                        );
+                      },
+                      child: Image.asset(
+                        'assets/logo-mark.png',
+                        width: 104,
+                        height: 104,
+                        excludeFromSemantics: true,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 24),
+                  Text(
+                    widget.item.title,
+                    textAlign: TextAlign.center,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.headlineSmall,
+                  ),
+                  if (episodeLabel != null) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      episodeLabel,
+                      textAlign: TextAlign.center,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 32),
+                  SizedBox(
+                    width: 240,
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(
+                        appSettings.geoRadius(4),
+                      ),
+                      child: const LinearProgressIndicator(minHeight: 4),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  Text(
+                    widget.message,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(height: 32),
+                  // Sem foco inicial de propósito: OK repetido
+                  // no controle (o gesto que empilhava players)
+                  // não pode cancelar a abertura sem querer.
+                  // Cancelar é alcançável pelas setas; voltar
+                  // também desiste.
+                  OutlinedButton(
+                    onPressed: () => Navigator.of(context).maybePop(),
+                    child: const Text('Cancelar'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// Tela cheia da janela (Linux via canal próprio no runner GTK;
 /// Android/TV via modo imersivo do sistema). Falha em silêncio
 /// onde não há suporte — o botão nunca quebra o player.

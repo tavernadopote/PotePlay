@@ -1032,3 +1032,17 @@ rodando (HOME limpo/Xvfb, `home-validacao-0048.png`), AppImage
 - **Capas padronizadas**: pôster sempre 2:3 com recorte
   uniforme e textos de altura fixa (carrosséis desalinhados).
 
+
+## 0.0.49 (17/12/2026)
+
+- Home: Continuar assistindo e Minha Lista sempre os dois
+  primeiros carrosséis (fixos, nessa ordem); inteligentes depois.
+- Descobrir: filtro "Ocultar o que já está na minha biblioteca".
+- Configurações reorganizadas visualmente (grupos, ícones,
+  descrições, estado; busca interna por conteúdo).
+- Canal ao vivo com gate único + tela de carregamento do
+  Assistir (clique repetido não empilha players); logo de canal
+  sem corte (formato original); canal 24h de extensão
+  identificado como ao vivo e tocando direto.
+- IPTV/Pluto de lado a pedido do Leandro (tela preta persiste
+  no PC dele; retomar quando ele pedir).

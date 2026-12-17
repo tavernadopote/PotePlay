@@ -1002,6 +1002,7 @@ class DiscoverFilters {
     this.tvType = 'all', // all|series|mini-series|specials
     this.sort = 'popular-this-month',
     this.minRating, // filtro local: a API de navegação não filtra nota
+    this.hideInLibrary = false, // filtro local: oculta a biblioteca
   });
   final String type;
   final String genre;
@@ -1013,6 +1014,13 @@ class DiscoverFilters {
   final String tvType;
   final String sort;
   final double? minRating;
+
+  /// Ocultar o que já está na biblioteca do perfil (união
+  /// local+Simkl, o mesmo selo da capa). Filtro LOCAL aplicado
+  /// na exibição (busca, Descobrir e base local): não entra no
+  /// caminho da API nem na chave de cache, então ligar/desligar
+  /// não repaga consulta nem gasta cota.
+  final bool hideInLibrary;
 
   @override
   bool operator ==(Object other) =>
@@ -1026,7 +1034,8 @@ class DiscoverFilters {
       other.animeType == animeType &&
       other.tvType == tvType &&
       other.sort == sort &&
-      other.minRating == minRating;
+      other.minRating == minRating &&
+      other.hideInLibrary == hideInLibrary;
 
   @override
   int get hashCode => Object.hash(
@@ -1040,6 +1049,7 @@ class DiscoverFilters {
     tvType,
     sort,
     minRating,
+    hideInLibrary,
   );
 
   bool get isDefault =>
@@ -1050,7 +1060,8 @@ class DiscoverFilters {
       animeType == 'all' &&
       tvType == 'all' &&
       sort == 'popular-this-month' &&
-      minRating == null;
+      minRating == null &&
+      !hideInLibrary;
 
   DiscoverFilters copyWith({
     String? type,
@@ -1065,6 +1076,7 @@ class DiscoverFilters {
     String? sort,
     double? minRating,
     bool clearRating = false,
+    bool? hideInLibrary,
   }) => DiscoverFilters(
     type: type ?? this.type,
     genre: genre ?? this.genre,
@@ -1076,6 +1088,7 @@ class DiscoverFilters {
     tvType: tvType ?? this.tvType,
     sort: sort ?? this.sort,
     minRating: clearRating ? null : (minRating ?? this.minRating),
+    hideInLibrary: hideInLibrary ?? this.hideInLibrary,
   );
 
   /// O ano do título casa com o filtro (ano exato ou década)?
@@ -1389,6 +1402,30 @@ class SimklApi {
 
   static String libraryKeyOf(MediaItem item) =>
       '${item.endpointType}|${item.simklId}';
+
+  /// Chave TMDB da biblioteca: resultado da busca híbrida vem do
+  /// TMDB sem simklId, mas a obra na biblioteca guarda o id TMDB
+  /// — sem esta chave o selo/filtro "ocultar biblioteca" vazava
+  /// justamente nos resultados TMDB. Tipo junto: filme e série
+  /// repetem número no TMDB.
+  static String? libraryTmdbKeyOf(MediaItem item) =>
+      item.tmdbId == null ? null : 'tmdb|${item.endpointType}|${item.tmdbId}';
+
+  /// Está na biblioteca (união local+Simkl)? Mesma fonte do selo
+  /// redondo da capa ([libraryKeysNotifier]).
+  static bool isInLibrary(MediaItem item, Set<String> keys) =>
+      (item.simklId != null && keys.contains(libraryKeyOf(item))) ||
+      (libraryTmdbKeyOf(item) != null && keys.contains(libraryTmdbKeyOf(item)));
+
+  /// Remove da lista o que já está na biblioteca (filtro do
+  /// Descobrir/busca). Pura: quem chama decide quando aplicar.
+  static List<MediaItem> withoutLibraryItems(
+    List<MediaItem> items,
+    Set<String> keys,
+  ) => [
+    for (final item in items)
+      if (!isInLibrary(item, keys)) item,
+  ];
   static const _activitiesGateFor = Duration(minutes: 15);
 
   static final _episodesCache = <String, (DateTime, List<EpisodeItem>)>{};
@@ -2661,9 +2698,15 @@ class SimklApi {
           in (_localLibraries[_profilePrefix] ??
                   const <String, LocalLibraryEntry>{})
               .values)
-        if (e.status != null || e.watched.isNotEmpty) e.key,
+        if (e.status != null || e.watched.isNotEmpty) ...[
+          e.key,
+          ?libraryTmdbKeyOf(e.item),
+        ],
       for (final e in simklEntries ?? _libraries[_scope]?.entries ?? const [])
-        if (e.$2.simklId != null) libraryKeyOf(e.$2),
+        if (e.$2.simklId != null) ...[
+          libraryKeyOf(e.$2),
+          ?libraryTmdbKeyOf(e.$2),
+        ],
     };
     libraryKeysNotifier.value = keys;
   }
@@ -3086,6 +3129,21 @@ class SimklApi {
             (e.$2.endpointType == 'movies' && e.$2.status == 'completed'))
           e.$2,
     ].take(20).toList();
+  }
+
+  /// Minha Lista da Home (carrossel fixo, segundo do topo):
+  /// união local+Simkl inteira, mais recentes primeiro — mesma
+  /// fonte da aba Minha Lista, sem filtro de status e sem
+  /// chamada extra (lê da cópia local; [force] só sincroniza
+  /// quando logado, igual ao histórico).
+  Future<List<MediaItem>> homeLibrary({bool force = false}) async {
+    if (_loggedIn && force) {
+      try {
+        await _ensureLibrary(force: true);
+      } catch (_) {}
+    }
+    final entries = await _unionEntries();
+    return [for (final e in entries) e.$2].take(20).toList();
   }
 
   /// Escrita própria refletida na cópia local na hora: abrir Minha

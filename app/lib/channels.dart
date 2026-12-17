@@ -2152,7 +2152,7 @@ class ChannelsPage extends StatefulWidget {
   final AppSettings settings;
 
   /// Abre o canal no player (injetado pra não acoplar navegação).
-  final void Function(BuildContext, Channel) openChannel;
+  final Future<void> Function(BuildContext, Channel) openChannel;
 
   /// Player embutido da página de assistir no celular (vídeo no
   /// topo, EPG embaixo). Null = PlayerPage ao vivo de verdade;
@@ -2171,6 +2171,14 @@ class _ChannelsPageState extends State<ChannelsPage> {
   bool _onlyRecents = false;
   Channel? _selected;
   final _searchController = TextEditingController();
+
+  /// Abertura de canal em andamento (resolvendo/tocando):
+  /// clique repetido em canal — lista, Esportes, recentes,
+  /// extensão — não dispara outra resolução nem empilha
+  /// player, igual ao _busyPlay do Assistir (bug dos episódios
+  /// de 16/12/2026, agora no canal). Solta quando o player
+  /// fecha; a troca de canal DENTRO do player não passa aqui.
+  bool _openingChannel = false;
 
   @override
   void initState() {
@@ -3039,16 +3047,15 @@ class _ChannelsPageState extends State<ChannelsPage> {
   }
 
   Future<void> _open(Channel channel) async {
+    if (_openingChannel) return;
+    _openingChannel = true;
     try {
-      final url = await widget.store.resolveUrl(channel);
-      if (!mounted) return;
-      unawaited(widget.store.recordRecentChannel(channel));
-      widget.openChannel(context, channel.withUrl(url));
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(e.toString())));
-      }
+      // Gate + tela de carregamento + resolução moram no
+      // openChannelPlayer: aqui só a trava de reentrada, pra
+      // clique repetido nem começar outra abertura.
+      await widget.openChannel(context, channel);
+    } finally {
+      _openingChannel = false;
     }
   }
 
@@ -3059,16 +3066,21 @@ class _ChannelsPageState extends State<ChannelsPage> {
     required List<Channel> channels,
     required String title,
   }) async {
+    if (_openingChannel) return;
     if (appSettings.playerEngine != PlayerEngine.internal) {
       await _open(channel);
       return;
     }
     if (!PlayerGate.tryEnter()) return;
+    _openingChannel = true;
     try {
-      final url = await widget.store.resolveUrl(channel);
-      if (!mounted) return;
+      final resolved = await resolveChannelWithLoading(
+        context,
+        channel,
+        widget.store,
+      );
+      if (!mounted || resolved == null) return;
       unawaited(widget.store.recordRecentChannel(channel));
-      final resolved = channel.withUrl(url);
       await Navigator.of(context).push(
         MaterialPageRoute<void>(
           builder: (_) => ChannelWatchPage(
@@ -3087,12 +3099,8 @@ class _ChannelsPageState extends State<ChannelsPage> {
           ),
         ),
       );
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(e.toString())));
-      }
     } finally {
+      _openingChannel = false;
       PlayerGate.leave();
     }
   }
@@ -3769,6 +3777,58 @@ class _ChannelWatchPageState extends State<ChannelWatchPage> {
   }
 }
 
+/// Resolve a URL do canal atrás da MESMA tela de carregamento
+/// do Assistir (PlayLoadingPage), com o PlayerGate já pego por
+/// quem chamou: clique repetido não resolve de novo, e
+/// Voltar/Cancelar desiste — a resolução termina atrás, mas o
+/// resultado é descartado e nenhum player abre depois. Null =
+/// cancelado ou erro (erro já avisado). Sem store, o canal já
+/// vem resolvido e passa direto, sem piscar a tela.
+Future<Channel?> resolveChannelWithLoading(
+  BuildContext context,
+  Channel channel,
+  ChannelStore? store,
+) async {
+  if (store == null) return channel;
+  final navigator = Navigator.of(context);
+  final loadingRoute = MaterialPageRoute<void>(
+    builder: (_) => PlayLoadingPage(
+      item: MediaItem(
+        title: channel.name,
+        endpointType: 'tv',
+        externalPosterUrl: channel.logo,
+        isLive: true,
+      ),
+      message: 'Abrindo o canal…',
+    ),
+  );
+  var userCancelled = false;
+  var settledByUs = false;
+  unawaited(
+    navigator.push(loadingRoute).then((_) {
+      if (!settledByUs) userCancelled = true;
+    }),
+  );
+  void closeLoading() {
+    settledByUs = true;
+    if (loadingRoute.isActive) navigator.removeRoute(loadingRoute);
+  }
+
+  try {
+    final url = await store.resolveUrl(channel);
+    closeLoading();
+    if (userCancelled || !context.mounted) return null;
+    return channel.withUrl(url);
+  } catch (e) {
+    closeLoading();
+    if (!userCancelled && context.mounted) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(e.toString())));
+    }
+    return null;
+  }
+}
+
 Future<void> openChannelPlayer(
   BuildContext context,
   Channel channel, {
@@ -3795,7 +3855,14 @@ Future<void> openChannelPlayer(
     return;
   }
   try {
-    await _openChannelPlayerInner(context, channel, store: store);
+    // Resolução DENTRO do gate e atrás da tela de carregamento:
+    // antes ela rodava antes do gate, então clique repetido
+    // resolvia várias vezes e a resolução atrasada abria player
+    // depois que o primeiro fechava (empilhando).
+    final resolved = await resolveChannelWithLoading(context, channel, store);
+    if (resolved == null || !context.mounted) return;
+    if (store != null) unawaited(store.recordRecentChannel(channel));
+    await _openChannelPlayerInner(context, resolved, store: store);
   } finally {
     session?.release();
     PlayerGate.leave();

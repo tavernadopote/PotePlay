@@ -898,23 +898,42 @@ void main() {
     addTearDown(tester.view.reset);
     await tester.pumpWidget(const MaterialApp(home: SettingsPage()));
     await tester.pump();
-    // Lista de categorias com resumo; duas colunas na janela larga.
-    for (final title in [
-      'Perfis',
-      'Contas',
-      'Aparência',
-      'Player e fontes',
-      'Canais',
-      'Extensões',
-      'Sobre',
-    ]) {
+    // Lista de categorias agrupada com descrição+estado; duas
+    // colunas na janela larga. A lista rola: confere o topo e
+    // rola até o fim conferindo o resto.
+    expect(find.text('CONTA E PERFIS'), findsOneWidget);
+    for (final title in ['Perfis', 'Contas', 'Aparência']) {
       expect(find.text(title), findsWidgets, reason: title);
     }
+    await tester.scrollUntilVisible(
+      find.text('Sobre'),
+      200,
+      scrollable: find.descendant(
+        of: find.byType(ListView).first,
+        matching: find.byType(Scrollable),
+      ),
+    );
+    for (final title in ['Player e fontes', 'Canais', 'Extensões', 'Sobre']) {
+      expect(find.text(title), findsWidgets, reason: title);
+    }
+    await tester.scrollUntilVisible(
+      find.text('Contas'),
+      -200,
+      scrollable: find.descendant(
+        of: find.byType(ListView).first,
+        matching: find.byType(Scrollable),
+      ),
+    );
     expect(find.textContaining('Principal'), findsWidgets);
     // Contas: seções Conta do app / Simkl / TMDB; sem
     // Avançado/client_id editável (fixo embutido, decisão
     // do Leandro 15/12/2026).
     expect(find.text('Sinopse e elenco'), findsNothing);
+    await Scrollable.ensureVisible(
+      tester.element(find.text('Contas').first),
+      alignment: 0.5,
+    );
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Contas').first);
     await tester.pumpAndSettle();
     expect(find.text('Conta do app'), findsOneWidget);
@@ -938,6 +957,14 @@ void main() {
     addTearDown(tester.view.reset);
     await tester.pumpWidget(const MaterialApp(home: SettingsPage()));
     await tester.pump();
+    await tester.scrollUntilVisible(
+      find.text('Extensões'),
+      200,
+      scrollable: find.descendant(
+        of: find.byType(ListView).first,
+        matching: find.byType(Scrollable),
+      ),
+    );
     await tester.tap(find.text('Extensões').first);
     await tester.pumpAndSettle();
     // Sem camada intermediária: nada de botão Gerenciar, o

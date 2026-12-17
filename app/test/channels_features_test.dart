@@ -422,7 +422,12 @@ http://h/d.m3u8
         home: ChannelsPage(
           store: store,
           settings: AppSettings(),
-          openChannel: (_, c) => opened = c,
+          // Contrato do abridor real (openChannelPlayer):
+          // resolve atrás do gate/loading e registra recente.
+          openChannel: (_, c) async {
+            opened = c;
+            await store.recordRecentChannel(c);
+          },
         ),
       ),
     );

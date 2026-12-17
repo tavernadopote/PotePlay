@@ -1900,7 +1900,11 @@ class AddonStore extends ChangeNotifier {
                   .isNotEmpty;
               final hasId = '${meta['id'] ?? ''}'.trim().isNotEmpty;
               if (!hasName && !hasId) continue;
-              final item = mediaItemFromMeta(meta, sports: sports);
+              final item = mediaItemFromMeta(
+                meta,
+                sports: sports,
+                liveCatalog: isLiveCatalog(catalog),
+              );
               final key = '${item.sourceType}|${item.sourceId}';
               if (item.sourceId != null && !seen.add(key)) continue;
               items.add(item);
@@ -2082,7 +2086,11 @@ int? _colorOf(Object? v) {
 
 /// Meta de catálogo de extensão vira item do app. O Simkl continua o
 /// centro; isto só existe pros carrosséis opt-in e esportes ao vivo.
-MediaItem mediaItemFromMeta(Map<String, dynamic> meta, {bool sports = false}) {
+MediaItem mediaItemFromMeta(
+  Map<String, dynamic> meta, {
+  bool sports = false,
+  bool liveCatalog = false,
+}) {
   final id = '${meta['id'] ?? ''}';
   final type = '${meta['type'] ?? 'movie'}';
   final hints =
@@ -2104,12 +2112,29 @@ MediaItem mediaItemFromMeta(Map<String, dynamic> meta, {bool sports = false}) {
     if (id.startsWith('kitsu:')) 'kitsu': id.split(':')[1],
     if (id.startsWith('mal:')) 'mal': id.split(':')[1],
   };
+  // Canal ao vivo de extensão (17/12/2026): além do catálogo
+  // live/esporte, o próprio meta denuncia — tipo do protocolo
+  // (channel/tv/live = canal, não série), hint e nome de canal
+  // 24h ("Desenhos 24h", "24/7"), que abria como episódio de
+  // série no Detalhe. Nome com 24h/ao vivo/canal é canal mesmo
+  // vindo de catálogo comum de série.
+  final nameLower = '${meta['name'] ?? meta['title'] ?? ''}'.toLowerCase();
   final live =
       sports ||
-      type == 'sports' ||
+      liveCatalog ||
+      const {
+        'tv',
+        'channel',
+        'channels',
+        'live',
+        'livetv',
+        'iptv',
+        'sports',
+      }.contains(type.toLowerCase()) ||
       hints['live'] == true ||
       meta['isLive'] == true ||
-      '${meta['name'] ?? ''}'.toLowerCase().contains('ao vivo');
+      RegExp(r'ao vivo|24\s*h\b|24/7|24 horas|\bcanal\b|\blive\b')
+          .hasMatch(nameLower);
   return MediaItem(
     title: str([meta['name'], meta['title']]) ?? 'Sem título',
     year: yearText == null

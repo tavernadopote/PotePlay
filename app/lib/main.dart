@@ -21,6 +21,10 @@ import 'languages.dart';
 import 'local_base.dart';
 import 'local_media.dart';
 import 'player.dart';
+
+// PlayLoadingPage mora no player.dart (aba Canais usa a mesma
+// tela); reexportada aqui pra quem já importava do main.
+export 'player.dart' show PlayLoadingPage;
 import 'profiles.dart';
 import 'qr_text.dart';
 import 'settings.dart';
@@ -383,6 +387,11 @@ class _BackShortcutAction extends Action<_BackShortcutIntent> {
 /// Lista e Canais), não página solta.
 void goToCalendar() {
   shellTabNotifier.value = 3;
+}
+
+/// Minha Lista é destino da navegação (índice 2).
+void goToLibrary() {
+  shellTabNotifier.value = 2;
 }
 
 /// Transição suave padrão: desliza e esmaece.
@@ -1105,6 +1114,22 @@ class _PosterCardState extends State<PosterCard> {
                                       ),
                                     ),
                                   )
+                                : item.isLive
+                                // Logo de canal: formato original
+                                // (vertical/horizontal/quadrado)
+                                // inteiro sobre fundo neutro, sem
+                                // recorte de pôster 2:3.
+                                ? Padding(
+                                    padding: const EdgeInsets.all(14),
+                                    child: LocalPoster(
+                                      url: url,
+                                      width: double.infinity,
+                                      height: double.infinity,
+                                      cacheWidth: 342,
+                                      expand: true,
+                                      fit: BoxFit.contain,
+                                    ),
+                                  )
                                 : LocalPoster(
                                     url: url,
                                     width: double.infinity,
@@ -1117,14 +1142,14 @@ class _PosterCardState extends State<PosterCard> {
                       ),
                       // Selo redondo: já está na biblioteca
                       // (local ou Simkl — união).
-                      if (item.simklId != null)
+                      if (item.simklId != null || item.tmdbId != null)
                         Positioned(
                           top: 6,
                           right: 6,
                           child: ValueListenableBuilder<Set<String>>(
                             valueListenable: SimklApi.libraryKeysNotifier,
                             builder: (context, keys, _) =>
-                                keys.contains(SimklApi.libraryKeyOf(item))
+                                SimklApi.isInLibrary(item, keys)
                                 ? Container(
                                     key: const ValueKey('poster-library-badge'),
                                     width: 26,
@@ -1267,25 +1292,34 @@ class HomePage extends StatefulWidget {
 }
 
 class _HomePageState extends State<HomePage> {
-  late Future<(HomeData, List<MediaItem>)> _future = _load();
+  late Future<(HomeData, List<MediaItem>, List<MediaItem>)> _future = _load();
 
   /// Último dado bom: atualização em segundo plano nunca
   /// volta pro spinner nem apaga a tela se a rede falhar.
-  (HomeData, List<MediaItem>)? _lastData;
+  (HomeData, List<MediaItem>, List<MediaItem>)? _lastData;
 
   /// Episódios novos das séries acompanhadas (banner local,
   /// sem notificação do sistema). Some ao fechar; não repete.
   List<EpisodeAlert> _episodeAlerts = const [];
 
-  Future<(HomeData, List<MediaItem>)> _load({bool force = false}) async {
+  Future<(HomeData, List<MediaItem>, List<MediaItem>)> _load({
+    bool force = false,
+  }) async {
     final home = await api.home(force: force);
+    // Continuar/Minha Lista leem da união local+Simkl: funcionam
+    // sem login (biblioteca local) e não gastam chamada própria
+    // (a sincronização, quando logado, é a do histórico).
     var history = const <MediaItem>[];
-    if (simklAuth.isLoggedIn) {
-      try {
-        history = await api.history(force: force);
-      } catch (_) {
-        history = const [];
-      }
+    var library = const <MediaItem>[];
+    try {
+      history = await api.history(force: force);
+    } catch (_) {
+      history = const [];
+    }
+    try {
+      library = await api.homeLibrary();
+    } catch (_) {
+      library = const [];
     }
     // Base local: o que a Home viu fica pesquisável sem rede;
     // pré-carga TMDB roda atrás, sem travar a tela.
@@ -1296,13 +1330,14 @@ class _HomePageState extends State<HomePage> {
         ...home.trendingAnime,
         ...home.calendarAnime,
         ...history,
+        ...library,
       ]),
     );
     unawaited(preloadLocalBase());
     if (simklAuth.isLoggedIn) {
       unawaited(_checkEpisodeAlerts());
     }
-    return (home, history);
+    return (home, history, library);
   }
 
   Future<void> _checkEpisodeAlerts() async {
@@ -1369,165 +1404,203 @@ class _HomePageState extends State<HomePage> {
     return Scaffold(
       body: ListenableBuilder(
         listenable: simklAuth,
-        builder: (context, _) => FutureBuilder<(HomeData, List<MediaItem>)>(
-          future: _future,
-          builder: (context, snap) {
-            if (snap.hasData) _lastData = snap.data;
-            final data = snap.data ?? _lastData;
-            if (data == null && snap.connectionState != ConnectionState.done) {
-              return const Center(child: CircularProgressIndicator());
-            }
-            if (data == null || data.$1.isEmpty) {
-              // Simkl fora do ar não esconde o resto: catálogos
-              // de extensão e histórico continuam aparecendo,
-              // com aviso e tentar de novo no topo.
-              final extRows = effectiveHomeRows()
-                  .where((r) => r.startsWith('ext:'))
-                  .toList();
-              final history = data?.$2 ?? const <MediaItem>[];
-              if (extRows.isEmpty && history.isEmpty) {
-                return _HomeMessage(
-                  icon: Icons.cloud_off_outlined,
-                  text: snap.hasError
-                      ? 'Não deu para carregar o catálogo agora.'
-                      : 'Nada por aqui ainda.',
-                  detail: snap.hasError
-                      ? (SimklApi.lastHomeError ?? '${snap.error}')
-                      : null,
-                  onRetry: _reload,
+        builder: (context, _) =>
+            FutureBuilder<(HomeData, List<MediaItem>, List<MediaItem>)>(
+              future: _future,
+              builder: (context, snap) {
+                if (snap.hasData) _lastData = snap.data;
+                final data = snap.data ?? _lastData;
+                if (data == null &&
+                    snap.connectionState != ConnectionState.done) {
+                  return const Center(child: CircularProgressIndicator());
+                }
+                if (data == null || data.$1.isEmpty) {
+                  // Simkl fora do ar não esconde o resto: catálogos
+                  // de extensão e histórico continuam aparecendo,
+                  // com aviso e tentar de novo no topo.
+                  final extRows = effectiveHomeRows()
+                      .where((r) => r.startsWith('ext:'))
+                      .toList();
+                  final history = data?.$2 ?? const <MediaItem>[];
+                  final library = data?.$3 ?? const <MediaItem>[];
+                  if (extRows.isEmpty && history.isEmpty && library.isEmpty) {
+                    return _HomeMessage(
+                      icon: Icons.cloud_off_outlined,
+                      text: snap.hasError
+                          ? 'Não deu para carregar o catálogo agora.'
+                          : 'Nada por aqui ainda.',
+                      detail: snap.hasError
+                          ? (SimklApi.lastHomeError ?? '${snap.error}')
+                          : null,
+                      onRetry: _reload,
+                    );
+                  }
+                  return ListView(
+                    padding: const EdgeInsets.only(bottom: 24),
+                    children: [
+                      Card(
+                        margin: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+                        child: ListTile(
+                          leading: const Icon(Icons.cloud_off_outlined),
+                          title: const Text(
+                            'Não deu para carregar o catálogo do Simkl agora.',
+                          ),
+                          subtitle: Text(
+                            'O resto da tela inicial continua funcionando.'
+                            '${SimklApi.lastHomeError == null ? '' : '\nDetalhe: ${SimklApi.lastHomeError}'}',
+                          ),
+                          trailing: FilledButton.tonal(
+                            onPressed: _reload,
+                            child: const Text('Tentar de novo'),
+                          ),
+                        ),
+                      ),
+                      // Fixos no topo também sem catálogo Simkl:
+                      // Continuar, depois Minha Lista, depois o resto.
+                      if (history.isNotEmpty)
+                        _Carousel(
+                          title: 'Continuar assistindo',
+                          items: history,
+                        ),
+                      if (library.isNotEmpty)
+                        _Carousel(
+                          title: 'Minha Lista',
+                          items: library,
+                          onTitleTap: goToLibrary,
+                        ),
+                      for (final row in extRows)
+                        _ExtensionCatalogRow(rowKey: row.substring(4)),
+                    ],
+                  );
+                }
+                final (home, history, library) = data;
+                // Filtro adulto/idade do perfil só nas recomendações.
+                List<MediaItem> rec(List<MediaItem> items) => items
+                    .where(profileStore.active.allowsInRecommendations)
+                    .toList();
+                final trendingAnime = rec(home.trendingAnime);
+                final trendingMovies = rec(home.trendingMovies);
+                final trendingTv = rec(home.trendingTv);
+                final calendarAnime = rec(home.calendarAnime);
+                final banner = [
+                  ...trendingAnime,
+                  ...trendingMovies,
+                  ...trendingTv,
+                ].where((e) => e.fanartUrl != null).firstOrNull;
+                return ListView(
+                  padding: const EdgeInsets.only(bottom: 24),
+                  children: [
+                    if (banner != null) HomeBanner(item: banner),
+                    if (!simklAuth.isLoggedIn)
+                      const LoginInvite(
+                        text:
+                            'O catálogo em alta e o calendário são abertos, '
+                            'sem conta. Seu histórico e favoritos ficam '
+                            'guardados na sua conta do Simkl.',
+                      ),
+                    if (_episodeAlerts.isNotEmpty)
+                      Card(
+                        margin: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+                        child: ListTile(
+                          leading: const Icon(
+                            Icons.notifications_active_outlined,
+                          ),
+                          title: Text(
+                            _episodeAlerts.length == 1
+                                ? 'Episódio novo'
+                                : '${_episodeAlerts.length} episódios novos',
+                          ),
+                          subtitle: Text(
+                            _episodeAlerts
+                                .take(3)
+                                .map((a) => a.message)
+                                .join('\n'),
+                          ),
+                          trailing: IconButton(
+                            tooltip: 'Fechar aviso',
+                            icon: const Icon(Icons.close),
+                            onPressed: () =>
+                                setState(() => _episodeAlerts = const []),
+                          ),
+                          onTap: goToCalendar,
+                        ),
+                      ),
+                    // Carrosséis: Continuar assistindo e Minha Lista
+                    // SEMPRE os dois primeiros, nessa ordem (fixos em
+                    // effectiveHomeRows, acima de esporte/adaptativa);
+                    // o resto segue o gerenciador da tela inicial.
+                    for (final row in effectiveHomeRows())
+                      switch (row) {
+                        'simkl:history' when history.isNotEmpty => _Carousel(
+                          title: 'Continuar assistindo',
+                          items: history,
+                        ),
+                        'simkl:library' when library.isNotEmpty => _Carousel(
+                          title: 'Minha Lista',
+                          items: library,
+                          onTitleTap: goToLibrary,
+                        ),
+                        'simkl:anime' => _Carousel(
+                          title: 'Em alta · Anime',
+                          rowKey: 'simkl:anime',
+                          items: trendingAnime,
+                        ),
+                        'simkl:movies' => _Carousel(
+                          title: 'Em alta · Filmes',
+                          rowKey: 'simkl:movies',
+                          items: trendingMovies,
+                        ),
+                        'simkl:tv' => _Carousel(
+                          title: 'Em alta · Séries',
+                          rowKey: 'simkl:tv',
+                          items: trendingTv,
+                        ),
+                        'simkl:calendar' => _Carousel(
+                          title: 'Calendário · Anime da semana',
+                          rowKey: 'simkl:calendar',
+                          items: calendarAnime,
+                          onTitleTap: goToCalendar,
+                        ),
+                        _ when row.startsWith('ext:') => _ExtensionCatalogRow(
+                          rowKey: row.substring(4),
+                        ),
+                        _ => const SizedBox.shrink(),
+                      },
+                  ],
                 );
-              }
-              return ListView(
-                padding: const EdgeInsets.only(bottom: 24),
-                children: [
-                  Card(
-                    margin: const EdgeInsets.fromLTRB(12, 12, 12, 4),
-                    child: ListTile(
-                      leading: const Icon(Icons.cloud_off_outlined),
-                      title: const Text(
-                        'Não deu para carregar o catálogo do Simkl agora.',
-                      ),
-                      subtitle: Text(
-                        'O resto da tela inicial continua funcionando.'
-                        '${SimklApi.lastHomeError == null ? '' : '\nDetalhe: ${SimklApi.lastHomeError}'}',
-                      ),
-                      trailing: FilledButton.tonal(
-                        onPressed: _reload,
-                        child: const Text('Tentar de novo'),
-                      ),
-                    ),
-                  ),
-                  if (history.isNotEmpty)
-                    _Carousel(
-                      title: 'Continuar / últimos assistidos',
-                      rowKey: 'simkl:history',
-                      items: history,
-                    ),
-                  for (final row in extRows)
-                    _ExtensionCatalogRow(rowKey: row.substring(4)),
-                ],
-              );
-            }
-            final (home, history) = data;
-            // Filtro adulto/idade do perfil só nas recomendações.
-            List<MediaItem> rec(List<MediaItem> items) => items
-                .where(profileStore.active.allowsInRecommendations)
-                .toList();
-            final trendingAnime = rec(home.trendingAnime);
-            final trendingMovies = rec(home.trendingMovies);
-            final trendingTv = rec(home.trendingTv);
-            final calendarAnime = rec(home.calendarAnime);
-            final banner = [
-              ...trendingAnime,
-              ...trendingMovies,
-              ...trendingTv,
-            ].where((e) => e.fanartUrl != null).firstOrNull;
-            return ListView(
-              padding: const EdgeInsets.only(bottom: 24),
-              children: [
-                if (banner != null) HomeBanner(item: banner),
-                if (!simklAuth.isLoggedIn)
-                  const LoginInvite(
-                    text:
-                        'O catálogo em alta e o calendário são abertos, '
-                        'sem conta. Seu histórico e favoritos ficam '
-                        'guardados na sua conta do Simkl.',
-                  ),
-                if (_episodeAlerts.isNotEmpty)
-                  Card(
-                    margin: const EdgeInsets.fromLTRB(12, 12, 12, 4),
-                    child: ListTile(
-                      leading: const Icon(Icons.notifications_active_outlined),
-                      title: Text(
-                        _episodeAlerts.length == 1
-                            ? 'Episódio novo'
-                            : '${_episodeAlerts.length} episódios novos',
-                      ),
-                      subtitle: Text(
-                        _episodeAlerts.take(3).map((a) => a.message).join('\n'),
-                      ),
-                      trailing: IconButton(
-                        tooltip: 'Fechar aviso',
-                        icon: const Icon(Icons.close),
-                        onPressed: () =>
-                            setState(() => _episodeAlerts = const []),
-                      ),
-                      onTap: goToCalendar,
-                    ),
-                  ),
-                // Carrosséis na ordem do gerenciador da tela inicial
-                // (Configurações → Tela inicial), por perfil.
-                for (final row in effectiveHomeRows())
-                  switch (row) {
-                    'simkl:history' when history.isNotEmpty => _Carousel(
-                      title: 'Continuar / últimos assistidos',
-                      items: history,
-                    ),
-                    'simkl:anime' => _Carousel(
-                      title: 'Em alta · Anime',
-                      rowKey: 'simkl:anime',
-                      items: trendingAnime,
-                    ),
-                    'simkl:movies' => _Carousel(
-                      title: 'Em alta · Filmes',
-                      rowKey: 'simkl:movies',
-                      items: trendingMovies,
-                    ),
-                    'simkl:tv' => _Carousel(
-                      title: 'Em alta · Séries',
-                      rowKey: 'simkl:tv',
-                      items: trendingTv,
-                    ),
-                    'simkl:calendar' => _Carousel(
-                      title: 'Calendário · Anime da semana',
-                      rowKey: 'simkl:calendar',
-                      items: calendarAnime,
-                      onTitleTap: goToCalendar,
-                    ),
-                    _ when row.startsWith('ext:') => _ExtensionCatalogRow(
-                      rowKey: row.substring(4),
-                    ),
-                    _ => const SizedBox.shrink(),
-                  },
-              ],
-            );
-          },
-        ),
+              },
+            ),
       ),
     );
   }
 }
 
-/// Fileiras efetivas da Home: as escolhidas pelo usuário +
-/// catálogos de extensão automáticos deduplicados por sinônimo
-/// (conceito já coberto por fileira padrão do Simkl ou por
-/// outra extensão anterior é descartado). Esporte primeiro se
-/// o usuário priorizou.
+/// Carrosséis FIXOS da Home (Leandro, 17/12/2026): Continuar
+/// assistindo e Minha Lista são sempre os dois primeiros, nessa
+/// ordem, acima de esporte ao vivo e da ordenação adaptativa —
+/// mesmo se o usuário reordenou ou removeu as fileiras no
+/// gerenciador. Sem conteúdo, o carrossel simplesmente não
+/// aparece (a ordem dos demais não muda).
+const pinnedHomeRows = ['simkl:history', 'simkl:library'];
+
+/// Fileiras efetivas da Home: as fixas no topo + as escolhidas
+/// pelo usuário + catálogos de extensão automáticos
+/// deduplicados por sinônimo (conceito já coberto por fileira
+/// padrão do Simkl ou por outra extensão anterior é
+/// descartado). Esporte primeiro entre as NÃO fixas, se o
+/// usuário priorizou.
 List<String> effectiveHomeRows() {
-  final rows = [...appSettings.homeRows];
+  // Fixas fora da lista ordenável: entram no fim, na frente de
+  // tudo, na ordem de pinnedHomeRows.
+  final rows = [
+    for (final r in appSettings.homeRows)
+      if (!pinnedHomeRows.contains(r)) r,
+  ];
   if (appSettings.homeAutoExtensionRows) {
     final covered = <String>{
-      for (final r in rows)
+      // As fixas cobrem o conceito delas (ex.: catálogo
+      // "continuar assistindo" de extensão não duplica o fixo).
+      for (final r in [...pinnedHomeRows, ...rows])
         if (simklRowConcepts[r] != null) simklRowConcepts[r]!,
     };
     // Conceitos das extensões já escolhidas manualmente também
@@ -1556,13 +1629,11 @@ List<String> effectiveHomeRows() {
     }
   }
   // Ordenação adaptativa por uso (perfil): relevância em
-  // degraus sobe a fileira aos poucos; histórico fica onde
-  // está e a ordem manual desempata (sort estável por índice).
+  // degraus sobe a fileira aos poucos e a ordem manual
+  // desempata (sort estável por índice). As fixas não estão
+  // aqui: uso nenhum passa por cima delas.
   final indexed = rows.indexed.toList();
   indexed.sort((a, b) {
-    if (a.$2 == 'simkl:history' || b.$2 == 'simkl:history') {
-      return a.$1.compareTo(b.$1);
-    }
     final byRelevance = appSettings
         .homeRowRelevance(b.$2)
         .compareTo(appSettings.homeRowRelevance(a.$2));
@@ -1598,10 +1669,11 @@ List<String> effectiveHomeRows() {
 
       sports.sort((a, b) => modalityOf(a).compareTo(modalityOf(b)));
       rows.removeWhere(isSportsRow);
+      // Primeiro entre as não fixas: as fixas continuam acima.
       rows.insertAll(0, sports);
     }
   }
-  return rows;
+  return [...pinnedHomeRows, ...rows];
 }
 
 class _HomeMessage extends StatelessWidget {
@@ -2194,7 +2266,11 @@ class DiscoverPage extends StatefulWidget {
 }
 
 class _DiscoverPageState extends State<DiscoverPage> {
-  late DiscoverFilters _f = widget.initialFilters ?? const DiscoverFilters();
+  // Sem filtro inicial (aba Descobrir): o "ocultar biblioteca"
+  // volta como o perfil deixou (persistido); o resto é padrão.
+  late DiscoverFilters _f =
+      widget.initialFilters ??
+      DiscoverFilters(hideInLibrary: appSettings.discoverHideInLibrary);
   late final _controller = TextEditingController(
     text: widget.initialQuery ?? '',
   );
@@ -2713,6 +2789,14 @@ class _DiscoverPageState extends State<DiscoverPage> {
         draft.type != _f.type ||
         draftAll != _searchAll ||
         draftMode != _effectiveMode;
+    // "Ocultar biblioteca" é filtro local de exibição: persistido
+    // por perfil e aplicado na hora sobre o que já carregou —
+    // sozinho, não dispara consulta nova (nem gasta cota).
+    final onlyHideChanged =
+        changed &&
+        !scopeChanged &&
+        draft.copyWith(hideInLibrary: _f.hideInLibrary) == _f;
+    appSettings.setDiscoverHideInLibrary(draft.hideInLibrary);
     setState(() {
       _f = draft;
       _searchAll = draftAll;
@@ -2734,7 +2818,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
         if (scopeChanged) _search();
       } else if (draftMode != 'titles') {
         // Modo TMDB sem texto: só o convite de busca.
-      } else {
+      } else if (!onlyHideChanged) {
         _loadDiscover();
       }
     }
@@ -2760,7 +2844,11 @@ class _DiscoverPageState extends State<DiscoverPage> {
         _draftSearchAll = false;
         // Trocar o tipo zera o refinamento (vocabulário muda),
         // mantendo a ordenação — como era antes do rascunho.
-        _draft = DiscoverFilters(type: t, sort: _panelFilters.sort);
+        _draft = DiscoverFilters(
+          type: t,
+          sort: _panelFilters.sort,
+          hideInLibrary: _panelFilters.hideInLibrary,
+        );
       }
     });
   }
@@ -2965,6 +3053,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
     if (_f.minRating != null) {
       parts.add('Nota ${_f.minRating!.toStringAsFixed(0)}+');
     }
+    if (_f.hideInLibrary) parts.add('Ocultando minha biblioteca');
     if (!_searching) {
       for (final s in _sorts) {
         if (s.$1 == _f.sort) parts.add(s.$2);
@@ -3209,6 +3298,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
   /// Limpar filtros da barra do topo: vale na hora (fora do
   /// painel não há rascunho) e zera tudo, inclusive ordenação.
   void _clearAppliedFilters() {
+    appSettings.setDiscoverHideInLibrary(false);
     setState(() {
       _f = const DiscoverFilters();
       _searchAll = true;
@@ -3307,6 +3397,22 @@ class _DiscoverPageState extends State<DiscoverPage> {
       );
     }
     if (result == null || result.isEmpty) return const SizedBox.shrink();
+    // "Ocultar biblioteca" também aqui: item de extensão que já
+    // está na biblioteca (por id Simkl/TMDB) some; grupo vazio
+    // não aparece.
+    final groups = [
+      for (final group in result.groups)
+        (
+          title: group.title,
+          items: _f.hideInLibrary
+              ? SimklApi.withoutLibraryItems(
+                  group.items,
+                  SimklApi.libraryKeysNotifier.value,
+                )
+              : group.items,
+        ),
+    ].where((g) => g.items.isNotEmpty).toList();
+    if (groups.isEmpty) return const SizedBox.shrink();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -3318,7 +3424,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
             style: Theme.of(context).textTheme.titleMedium,
           ),
         ),
-        for (final group in result.groups) ...[
+        for (final group in groups) ...[
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
             child: Text(
@@ -3586,7 +3692,19 @@ class _DiscoverPageState extends State<DiscoverPage> {
     return (names[c] ?? c) == _f.country;
   }
 
+  /// Descobrir visível: com "ocultar biblioteca" ligado, some o
+  /// que já está na biblioteca (união local+Simkl, mesmo selo da
+  /// capa) — vale pra fonte que for (Simkl, TMDB ou base local),
+  /// porque o corte é na exibição, sobre o já carregado.
+  List<MediaItem> get _visibleDiscoverItems => _f.hideInLibrary
+      ? SimklApi.withoutLibraryItems(_items, SimklApi.libraryKeysNotifier.value)
+      : _items;
+
   List<MediaItem> get _filteredSearchItems => _searchItems.where((item) {
+    if (_f.hideInLibrary &&
+        SimklApi.isInLibrary(item, SimklApi.libraryKeysNotifier.value)) {
+      return false;
+    }
     if (!_f.yearMatches(item.year)) return false;
     if (_f.minRating != null && (item.rating ?? 0) < _f.minRating!) {
       return false;
@@ -3692,6 +3810,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
     _f.tvType != 'all',
     _f.sort != 'popular-this-month',
     _f.minRating != null,
+    _f.hideInLibrary,
   ].where((active) => active).length;
 
   /// Contagem de resultados, discreta na linha do topo (antes
@@ -3705,11 +3824,13 @@ class _DiscoverPageState extends State<DiscoverPage> {
           'para “$_activeQuery”'
           '${items.length != _searchItems.length ? ' (filtros aplicados)' : ''}';
     }
-    if (_items.isEmpty) return null;
+    final visible = _visibleDiscoverItems;
+    if (visible.isEmpty) return null;
     return _total == null
-        ? '${_items.length} títulos'
-        : '${_items.length} de $_total títulos'
-              '${_f.minRating != null ? ' (nota filtrada nos carregados)' : ''}';
+        ? '${visible.length} títulos'
+        : '${visible.length} de $_total títulos'
+              '${_f.minRating != null ? ' (nota filtrada nos carregados)' : ''}'
+              '${_f.hideInLibrary ? ' (sem minha biblioteca)' : ''}';
   }
 
   /// Aviso/erro discreto na linha do topo: ícone (e rótulo
@@ -3842,6 +3963,22 @@ class _DiscoverPageState extends State<DiscoverPage> {
                         if (mode == 'titles') ...[
                           const Divider(height: 28),
                           _panelLabel(context, 'Refinar'),
+                          // Toggle primeiro: visível sem rolar no estreito.
+                          SwitchListTile(
+                            key: const ValueKey('hide-in-library-toggle'),
+                            contentPadding: EdgeInsets.zero,
+                            dense: true,
+                            title: const Text(
+                              'Ocultar o que já está na minha biblioteca',
+                            ),
+                            subtitle: const Text(
+                              'Vale na busca e no Descobrir, com a '
+                              'biblioteca local e do Simkl.',
+                            ),
+                            value: f.hideInLibrary,
+                            onChanged: (v) =>
+                                _updateDraft(f.copyWith(hideInLibrary: v)),
+                          ),
                           wrap([
                             _dropdown<String>(
                               value: genreOptions.any((g) => g.$1 == f.genre)
@@ -4007,6 +4144,9 @@ class _DiscoverPageState extends State<DiscoverPage> {
         discoverSourceNotifier,
         TmdbApi.lastStatus,
         SimklApi.rateLimitNotifier,
+        // Biblioteca mudou (marcou/removeu): grade re-filtra na
+        // hora com "ocultar biblioteca" ligado.
+        SimklApi.libraryKeysNotifier,
         simklAuth,
       ]),
       builder: (context, _) {
@@ -4354,9 +4494,13 @@ class _DiscoverPageState extends State<DiscoverPage> {
       );
     }
 
-    if (_items.isEmpty) {
+    final visible = _visibleDiscoverItems;
+    if (visible.isEmpty) {
       return _empty(
-        !simklAuth.isLoggedIn && !_tmdbSearch
+        _items.isNotEmpty && _f.hideInLibrary
+            ? 'Tudo que carregou já está na sua biblioteca. '
+                  'Carregue mais ou desligue o filtro nos Filtros.'
+            : !simklAuth.isLoggedIn && !_tmdbSearch
             ? 'Entre com sua conta do Simkl para descobrir.'
             : _loading || !_started
             ? 'Carregando…'
@@ -4365,7 +4509,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
       );
     }
     return PosterGrid(
-      items: _items,
+      items: visible,
       firstFocusNode: _firstResultFocusNode,
       onNearEnd: _discoverHasMore && !_loading
           ? () => _loadDiscover(more: true)
@@ -4600,6 +4744,7 @@ class LocalPoster extends StatefulWidget {
     required this.height,
     this.cacheWidth = 90,
     this.expand = false,
+    this.fit = BoxFit.cover,
   });
   final String? url;
   final double width;
@@ -4608,6 +4753,10 @@ class LocalPoster extends StatefulWidget {
 
   /// Preenche o pai (card da grade) em vez de tamanho fixo.
   final bool expand;
+
+  /// Capa recorta (cover, padrão); logo de canal ao vivo usa
+  /// contain — formato original inteiro, sem cortar as pontas.
+  final BoxFit fit;
 
   /// Memória da sessão com teto (TV de 1 GB): ~120 capas
   /// otimizadas; o resto vive no cache em disco.
@@ -4709,7 +4858,7 @@ class _LocalPosterState extends State<LocalPoster> {
           : _bytes != null
           ? Image.memory(
               _bytes!,
-              fit: BoxFit.cover,
+              fit: widget.fit,
               cacheWidth: widget.cacheWidth,
               errorBuilder: (_, _, _) => placeholder,
             )
@@ -5178,19 +5327,29 @@ class _CalendarPageState extends State<CalendarPage> {
   }
 }
 
-/// Uma categoria de Configurações: ícone, título, resumo do valor
-/// atual e o conteúdo da subpágina.
+/// Uma categoria de Configurações: grupo, ícone, título, o que tem
+/// dentro (descrição), resumo do valor atual e a subpágina. A
+/// descrição existe pra config importante não ficar escondida atrás
+/// de um nome curto — ela aparece na lista e entra na busca.
 class _SettingsCategory {
   const _SettingsCategory({
+    required this.group,
     required this.icon,
     required this.title,
+    required this.description,
     required this.keywords,
     required this.summary,
     required this.builder,
   });
 
+  /// Agrupamento da lista (Conta e perfis, Aparência, Reprodução,
+  /// Canais, Sistema).
+  final String group;
   final IconData icon;
   final String title;
+
+  /// O que mora dentro, em linguagem simples.
+  final String description;
 
   /// Termos extras pra busca nas configurações.
   final String keywords;
@@ -5233,64 +5392,95 @@ class _SettingsPageState extends State<SettingsPage> {
 
   List<_SettingsCategory> get _categories => [
     _SettingsCategory(
+      group: 'Conta e perfis',
       icon: Icons.people_outline,
       title: 'Perfis',
-      keywords: 'perfil família criança infantil pin avatar quem assiste',
+      description: 'Quem assiste, idade e PIN; clonar, exportar e importar.',
+      keywords:
+          'perfil família criança infantil pin avatar quem assiste '
+          'clonar exportar importar cópia backup',
       summary: () =>
           '${profileStore.active.emoji} ${profileStore.active.name} · '
           '${profileStore.active.ageLabel}',
       builder: _profilesContent,
     ),
     _SettingsCategory(
+      group: 'Conta e perfis',
       icon: Icons.account_circle_outlined,
       title: 'Contas',
-      keywords: 'login entrar sair conta contas simkl tmdb sinopse elenco chave português idioma atores app',
+      description:
+          'Login do Simkl, sincronização, chave do TMDB e idioma '
+          'da sinopse.',
+      keywords:
+          'login entrar sair conta contas simkl tmdb sinopse elenco '
+          'chave português idioma atores app sincronizar biblioteca '
+          'local pareado cota',
       summary: () =>
           'Simkl ${simklAuth.isLoggedIn ? 'conectado' : 'não conectado'}'
           '${tmdbKeyNotifier.value.isEmpty ? '' : ' · TMDB ligado'}',
       builder: _accountContent,
     ),
     _SettingsCategory(
+      group: 'Aparência',
       icon: Icons.palette_outlined,
       title: 'Aparência',
-      keywords: 'tema cor paleta material escuro claro destaque amoled preto geometria quadrado arredondado redondo fonte tamanho escala layout pc celular tv controle janela barra texto navegação coluna cabeçalho topo esquerda menu',
+      description: 'Tema, cor, geometria, texto, layout, navegação e abas.',
+      keywords:
+          'tema cor paleta material escuro claro destaque amoled '
+          'preto geometria quadrado arredondado redondo fonte '
+          'tamanho escala layout pc celular tv controle janela '
+          'barra texto navegação coluna cabeçalho topo esquerda '
+          'menu abas visíveis',
       summary: () =>
-          'Material · $_themeLabel · ${appSettings.palette.name}'
+          '$_themeLabel · ${appSettings.palette.name}'
           '${appSettings.amoledBlack ? ' · AMOLED' : ''}'
           ' · ${appSettings.geometry.label}'
           '${appSettings.navPlacement == NavPlacement.top ? ' · cabeçalho' : ''}',
       builder: _appearanceContent,
     ),
     _SettingsCategory(
+      group: 'Aparência',
       icon: Icons.home_outlined,
       title: 'Tela inicial',
-      keywords: 'tela inicial home catálogos carrosséis ordem simkl extensão',
-      summary: () => '${appSettings.homeRows.length} carrossel(éis)',
+      description:
+          'Continuar e Minha Lista fixos; ordem dos demais '
+          'carrosséis e esporte.',
+      keywords:
+          'tela inicial home catálogos carrosséis ordem simkl '
+          'extensão esporte ao vivo duplicado fileira',
+      summary: () =>
+          '${pinnedHomeRows.length + appSettings.homeRows.where((r) => !pinnedHomeRows.contains(r)).length} '
+          'carrosséis (2 fixos)',
       builder: _homeContent,
     ),
     _SettingsCategory(
+      group: 'Reprodução',
       icon: Icons.play_circle_outline,
       title: 'Player e fontes',
-      keywords: 'player fontes busca extensões uma por vez simultânea vídeo hardware hwdec qualidade fps travando 4k 1080p cam filtro prioridade seeders',
+      description:
+          'Fontes, player, legendas, idiomas, downloads e pular '
+          'abertura.',
+      keywords:
+          'player fontes busca extensões uma por vez simultânea '
+          'vídeo hardware hwdec qualidade fps travando 4k 1080p '
+          'cam filtro prioridade seeders legenda subtitle áudio '
+          'dublado legendado idioma pular abertura encerramento '
+          'continuar retomar assistir automático download offline '
+          'arquivo local mpv vlc cache rede sincronia diagnóstico '
+          'decodificador placa processador',
       summary: () =>
-          'Fontes: ${appSettings.sourceMode == SourceSearchMode.sequential ? 'uma por vez' : 'simultânea'}'
+          '${appSettings.sourceMode == SourceSearchMode.sequential ? 'Uma por vez' : 'Simultânea'}'
           ' · ${appSettings.sourcePriority == SourcePriority.quality ? 'melhor qualidade' : 'melhor sinal'}',
       builder: _playerContent,
     ),
     _SettingsCategory(
-      icon: Icons.live_tv_outlined,
-      title: 'Canais',
-      keywords: 'canais tv iptv m3u prévia lista grade',
-      summary: () => channelStore.playlists.isEmpty
-          ? 'Nenhuma lista ainda'
-          : '${channelStore.playlists.length} lista(s) · '
-                '${channelStore.allChannels.length} canais',
-      builder: _channelsContent,
-    ),
-    _SettingsCategory(
+      group: 'Reprodução',
       icon: Icons.extension_outlined,
       title: 'Extensões',
-      keywords: 'extensões addons stremio loja repositório instalar',
+      description: 'Instalar, ligar e ordenar extensões; loja e repositórios.',
+      keywords:
+          'extensões addons stremio loja repositório instalar '
+          'manifest prioridade catálogos fontes',
       summary: () => addonStore.addons.isEmpty
           ? 'Nenhuma instalada'
           : '${addonStore.addons.length} instalada(s), '
@@ -5298,9 +5488,29 @@ class _SettingsPageState extends State<SettingsPage> {
       builder: _extensionsContent,
     ),
     _SettingsCategory(
+      group: 'Canais',
+      icon: Icons.live_tv_outlined,
+      title: 'Canais',
+      description:
+          'Listas M3U ao vivo: adicionar, renomear, ordenar, '
+          'remover.',
+      keywords:
+          'canais tv iptv m3u prévia lista grade xtream stalker '
+          'epg playlist ao vivo',
+      summary: () => channelStore.playlists.isEmpty
+          ? 'Nenhuma lista ainda'
+          : '${channelStore.playlists.length} lista(s) · '
+                '${channelStore.allChannels.length} canais',
+      builder: _channelsContent,
+    ),
+    _SettingsCategory(
+      group: 'Sistema',
       icon: Icons.storage_outlined,
       title: 'Armazenamento',
-      keywords: 'armazenamento cache disco espaço livre limite limpar memória',
+      description: 'Cache em disco: espaço usado, teto máximo e limpar.',
+      keywords:
+          'armazenamento cache disco espaço livre limite limpar '
+          'memória mb percentual teto',
       summary: () => diskCacheConfigNotifier.value.enabled
           ? 'Cache em disco: ${diskCacheConfigNotifier.value.percent}% '
                 'do livre, até ${diskCacheConfigNotifier.value.capMb} MB'
@@ -5308,9 +5518,13 @@ class _SettingsPageState extends State<SettingsPage> {
       builder: _storageContent,
     ),
     _SettingsCategory(
+      group: 'Sistema',
       icon: Icons.info_outlined,
       title: 'Sobre',
-      keywords: 'sobre versão licença gpl github codec libmpv diagnóstico',
+      description: 'Versão, diagnóstico, licença e código-fonte.',
+      keywords:
+          'sobre versão licença gpl github codec libmpv '
+          'diagnóstico cota copiar',
       summary: () => 'PotePlay $appVersion (beta)',
       builder: _aboutContent,
     ),
@@ -5322,6 +5536,8 @@ class _SettingsPageState extends State<SettingsPage> {
       for (var i = 0; i < _categories.length; i++)
         if (q.isEmpty ||
             _categories[i].title.toLowerCase().contains(q) ||
+            _categories[i].group.toLowerCase().contains(q) ||
+            _categories[i].description.toLowerCase().contains(q) ||
             _categories[i].keywords.contains(q))
           i,
     ];
@@ -5333,7 +5549,7 @@ class _SettingsPageState extends State<SettingsPage> {
       child: TextField(
         controller: _searchController,
         decoration: InputDecoration(
-          hintText: 'Buscar nas configurações',
+          hintText: 'Buscar (legenda, cache)',
           prefixIcon: const Icon(Icons.search, size: 20),
           suffixIcon: _query.isEmpty
               ? null
@@ -5360,65 +5576,246 @@ class _SettingsPageState extends State<SettingsPage> {
     required VoidCallback onTap,
   }) {
     final c = _categories[i];
-    final scheme = Theme.of(context).colorScheme;
-    return ListTile(
-      dense: true,
-      selected: selected,
-      selectedTileColor: scheme.primary.withValues(alpha: 0.12),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: ListTile(
+        selected: selected,
+        selectedTileColor: scheme.primary.withValues(alpha: 0.12),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
+        ),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+        leading: Container(
+          width: 40,
+          height: 40,
+          decoration: BoxDecoration(
+            color: selected
+                ? scheme.primaryContainer
+                : scheme.surfaceContainerHighest,
+            borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
+          ),
+          child: Icon(
+            c.icon,
+            size: 22,
+            color: selected
+                ? scheme.onPrimaryContainer
+                : scheme.onSurfaceVariant,
+          ),
+        ),
+        title: Text(
+          c.title,
+          style: theme.textTheme.titleMedium?.copyWith(
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+        subtitle: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const SizedBox(height: 2),
+            Text(
+              c.description,
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              c.summary(),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: scheme.primary,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        ),
+        trailing: const Icon(Icons.chevron_right, size: 18),
+        onTap: onTap,
       ),
-      leading: Icon(
-        c.icon,
-        size: 22,
-        color: selected ? scheme.primary : scheme.onSurfaceVariant,
+    );
+  }
+
+  /// Cabeçalho de grupo da lista (não focável: é só orientação).
+  Widget _groupHeader(String group) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
+      child: Row(
+        children: [
+          Text(
+            group.toUpperCase(),
+            style: theme.textTheme.labelLarge?.copyWith(
+              color: theme.colorScheme.primary,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.8,
+            ),
+          ),
+          const SizedBox(width: 12),
+          const Expanded(child: Divider(height: 1)),
+        ],
       ),
-      title: Text(c.title, style: const TextStyle(fontWeight: FontWeight.w600)),
-      subtitle: Text(
-        c.summary(),
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
-      ),
-      trailing: const Icon(Icons.chevron_right, size: 18),
-      onTap: onTap,
     );
   }
 
   Widget _categoryList({required bool wide}) {
     final visible = _visible;
+    final children = <Widget>[];
+    String? lastGroup;
+    for (final i in visible) {
+      if (_categories[i].group != lastGroup) {
+        lastGroup = _categories[i].group;
+        children.add(_groupHeader(lastGroup));
+      }
+      children.add(
+        _categoryTile(
+          i,
+          selected: wide && i == _selected,
+          onTap: () => setState(() {
+            _selected = i;
+            if (!wide) _openNarrow = i;
+          }),
+        ),
+      );
+    }
     return Column(
       children: [
         _searchField(),
         Expanded(
           child: visible.isEmpty
-              ? const Center(child: Text('Nada encontrado por aqui.'))
+              ? Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(
+                        Icons.search_off_outlined,
+                        size: 40,
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                      const SizedBox(height: 12),
+                      const Text(
+                        'Nada encontrado por aqui.',
+                        textAlign: TextAlign.center,
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        'Tenta uma palavra do que você quer mexer: '
+                        '“legenda”, “cache”, “login”, “tema”…',
+                        textAlign: TextAlign.center,
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                )
               : ListView(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 8,
                     vertical: 4,
                   ),
-                  children: [
-                    for (final i in visible)
-                      _categoryTile(
-                        i,
-                        selected: wide && i == _selected,
-                        onTap: () => setState(() {
-                          _selected = i;
-                          if (!wide) _openNarrow = i;
-                        }),
-                      ),
-                  ],
+                  children: children,
                 ),
         ),
       ],
     );
   }
 
-  Widget _content(int i) {
-    return ListView(
-      padding: const EdgeInsets.all(20),
-      children: [_categories[i].builder(context)],
+  /// Subpágina: cabeçalho com ícone, título (no largo; no estreito
+  /// o título já está na barra), descrição do que tem dentro e o
+  /// estado atual — depois as seções. Largura máxima centrada pra
+  /// linha de texto não atravessar um monitor 1920 inteiro.
+  Widget _content(int i, {required bool wide}) {
+    final c = _categories[i];
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 820),
+        child: ListView(
+          padding: EdgeInsets.fromLTRB(wide ? 24 : 16, 16, wide ? 24 : 16, 32),
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  width: 48,
+                  height: 48,
+                  decoration: BoxDecoration(
+                    color: scheme.primaryContainer,
+                    borderRadius: BorderRadius.circular(
+                      appSettings.geoRadius(16),
+                    ),
+                  ),
+                  child: Icon(
+                    c.icon,
+                    size: 26,
+                    color: scheme.onPrimaryContainer,
+                  ),
+                ),
+                const SizedBox(width: 16),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (wide)
+                        Text(
+                          c.title,
+                          style: theme.textTheme.headlineSmall?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      Text(
+                        c.description,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: scheme.surfaceContainerHighest,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.info_outline,
+                              size: 14,
+                              color: scheme.onSurfaceVariant,
+                            ),
+                            const SizedBox(width: 6),
+                            Flexible(
+                              child: Text(
+                                c.summary(),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.labelMedium,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            c.builder(context),
+          ],
+        ),
+      ),
     );
   }
 
@@ -5444,23 +5841,9 @@ class _SettingsPageState extends State<SettingsPage> {
             body: Row(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                SizedBox(width: 300, child: _categoryList(wide: true)),
+                SizedBox(width: 340, child: _categoryList(wide: true)),
                 const VerticalDivider(width: 1),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
-                        child: Text(
-                          _categories[_selected].title,
-                          style: Theme.of(context).textTheme.titleLarge,
-                        ),
-                      ),
-                      Expanded(child: _content(_selected)),
-                    ],
-                  ),
-                ),
+                Expanded(child: _content(_selected, wide: true)),
               ],
             ),
           );
@@ -5475,7 +5858,7 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
               title: Text(_categories[open].title),
             ),
-            body: _content(open),
+            body: _content(open, wide: false),
           );
         }
         return Scaffold(
@@ -5492,6 +5875,13 @@ class _SettingsPageState extends State<SettingsPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        _sectionHeader(
+          Icons.person_outline,
+          'Perfil atual',
+          subtitle:
+              'Tema, cor, fonte, layout e login do Simkl são de '
+              'cada perfil; ficam neste aparelho por enquanto.',
+        ),
         ListTile(
           contentPadding: EdgeInsets.zero,
           leading: Text(
@@ -5507,12 +5897,14 @@ class _SettingsPageState extends State<SettingsPage> {
             child: const Text('Trocar / gerenciar'),
           ),
         ),
-        const SizedBox(height: 8),
-        const Text(
-          'Tema, cor, fonte, layout e login do Simkl são de cada '
-          'perfil. Perfis ficam neste aparelho por enquanto.',
-        ),
         const SizedBox(height: 16),
+        _sectionHeader(
+          Icons.content_copy_outlined,
+          'Cópia da configuração',
+          subtitle:
+              'Clonar este perfil ou levar a configuração pra '
+              'outro aparelho.',
+        ),
         Wrap(
           spacing: 8,
           runSpacing: 8,
@@ -5558,9 +5950,61 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
-  Widget _sectionHeader(String title) => Padding(
+  /// Cabeçalho visual de seção dentro da subpágina: ícone em caixa
+  /// tonal + título (+ resumo curto do que a seção faz) e uma linha
+  /// separando do resto. Não é focável — é orientação, não controle.
+  Widget _sectionHeader(IconData icon, String title, {String? subtitle}) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(top: 8, bottom: 12),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: 36,
+            height: 36,
+            decoration: BoxDecoration(
+              color: scheme.secondaryContainer,
+              borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
+            ),
+            child: Icon(icon, size: 20, color: scheme.onSecondaryContainer),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                if (subtitle != null)
+                  Text(
+                    subtitle,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Rótulo de um campo dentro da seção (menor que o cabeçalho,
+  /// pra hierarquia ficar óbvia de relance e no foco da TV).
+  Widget _fieldLabel(String title) => Padding(
     padding: const EdgeInsets.only(bottom: 8),
-    child: Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
+    child: Text(
+      title,
+      style: Theme.of(context).textTheme.titleSmall
+          ?.copyWith(fontWeight: FontWeight.w600),
+    ),
   );
 
   /// Contas: conta do app, Simkl e TMDB num lugar só — contas
@@ -5569,14 +6013,24 @@ class _SettingsPageState extends State<SettingsPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _sectionHeader('Conta do app'),
+        _sectionHeader(
+          Icons.apps_outlined,
+          'Conta do app',
+          subtitle: 'Perfis e configurações neste aparelho.',
+        ),
         const Text(
           'Ainda não há conta do PotePlay: perfis e configurações '
           'ficam neste aparelho. Quando a conta do app chegar '
           '(sincronizar perfis e configurações), ela mora aqui.',
         ),
         const SizedBox(height: 24),
-        _sectionHeader('Conta Simkl'),
+        _sectionHeader(
+          Icons.cloud_done_outlined,
+          'Conta Simkl',
+          subtitle:
+              'Catálogo, biblioteca e sincronização do que você '
+              'assiste.',
+        ),
         Text(
           simklAuth.isLoggedIn
               ? 'Você está conectado ao Simkl.'
@@ -5606,7 +6060,13 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
           ),
         const SizedBox(height: 24),
-        _sectionHeader('Conta TMDB'),
+        _sectionHeader(
+          Icons.movie_outlined,
+          'Conta TMDB',
+          subtitle:
+              'Sinopses, elenco e imagens em português (chave '
+              'grátis, opcional).',
+        ),
         _tmdbSection(context),
       ],
     );
@@ -5866,8 +6326,12 @@ class _SettingsPageState extends State<SettingsPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Text('Tema'),
-        const SizedBox(height: 8),
+        _sectionHeader(
+          Icons.palette_outlined,
+          'Tema e cor',
+          subtitle: 'Claro, escuro ou do sistema — e a cor de destaque.',
+        ),
+        _fieldLabel('Tema'),
         SegmentedButton<ThemeMode>(
           segments: const [
             ButtonSegment(
@@ -5903,8 +6367,7 @@ class _SettingsPageState extends State<SettingsPage> {
           onChanged: appSettings.setAmoledBlack,
         ),
         const SizedBox(height: 12),
-        const Text('Cor de destaque'),
-        const SizedBox(height: 8),
+        _fieldLabel('Cor de destaque'),
         Wrap(
           spacing: 8,
           runSpacing: 8,
@@ -5919,8 +6382,7 @@ class _SettingsPageState extends State<SettingsPage> {
           ],
         ),
         const SizedBox(height: 20),
-        const Text('Geometria', style: TextStyle(fontWeight: FontWeight.w600)),
-        const SizedBox(height: 4),
+        _sectionHeader(Icons.rounded_corner_outlined, 'Geometria'),
         const Text(
           'O quanto o app é quadrado ou arredondado — vale pra '
           'botões, chips, cards, campos e painéis.',
@@ -5935,11 +6397,13 @@ class _SettingsPageState extends State<SettingsPage> {
           ],
         ),
         const SizedBox(height: 24),
-        const Text(
+        _sectionHeader(
+          Icons.text_fields_outlined,
           'Texto e layout',
-          style: TextStyle(fontWeight: FontWeight.w600),
+          subtitle:
+              'Escala do texto e da interface, e o jeito de '
+              'navegar em cada aparelho.',
         ),
-        const SizedBox(height: 12),
         Text('Tamanho da fonte: ${(appSettings.fontScale * 100).round()}%'),
         Slider(
           value: appSettings.fontScale,
@@ -5958,8 +6422,7 @@ class _SettingsPageState extends State<SettingsPage> {
           onChanged: appSettings.setUiScale,
         ),
         const SizedBox(height: 20),
-        const Text('Layout'),
-        const SizedBox(height: 8),
+        _fieldLabel('Layout'),
         SegmentedButton<LayoutMode>(
           segments: const [
             ButtonSegment(
@@ -5994,11 +6457,7 @@ class _SettingsPageState extends State<SettingsPage> {
           'OK num episódio abre o menu de assistido.',
         ),
         const SizedBox(height: 20),
-        const Text(
-          'Navegação na TV',
-          style: TextStyle(fontWeight: FontWeight.w600),
-        ),
-        const SizedBox(height: 4),
+        _sectionHeader(Icons.tv_outlined, 'Navegação na TV'),
         const Text(
           'No modo TV, onde ficam Início, Descobrir, Minha '
           'Lista, Calendário e Canais: coluna à esquerda ou '
@@ -6018,11 +6477,7 @@ class _SettingsPageState extends State<SettingsPage> {
           ],
         ),
         const SizedBox(height: 24),
-        const Text(
-          'Abas visíveis',
-          style: TextStyle(fontWeight: FontWeight.w600),
-        ),
-        const SizedBox(height: 4),
+        _sectionHeader(Icons.tab_outlined, 'Abas visíveis'),
         const Text(
           'Quais abas aparecem na navegação deste perfil. '
           'Configurações sempre aparece; pelo menos uma aba '
@@ -6053,6 +6508,13 @@ class _SettingsPageState extends State<SettingsPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        _sectionHeader(
+          Icons.travel_explore_outlined,
+          'Fontes',
+          subtitle:
+              'De onde o vídeo vem: arquivos do aparelho, busca nas '
+              'extensões e quais qualidades aparecem.',
+        ),
         ListTile(
           contentPadding: EdgeInsets.zero,
           leading: const Icon(Icons.folder_outlined),
@@ -6107,11 +6569,7 @@ class _SettingsPageState extends State<SettingsPage> {
           onChanged: appSettings.setAutoPlayEpisode,
         ),
         const SizedBox(height: 12),
-        const Text(
-          'Qualidades das fontes',
-          style: TextStyle(fontWeight: FontWeight.w600),
-        ),
-        const SizedBox(height: 4),
+        _fieldLabel('Qualidades das fontes'),
         const Text(
           'Cada qualidade liga e desliga sozinha — o app não impõe '
           'teto nenhum. TV 1080p? Desmarca 4K e ela nem aparece. '
@@ -6147,8 +6605,7 @@ class _SettingsPageState extends State<SettingsPage> {
           ],
         ),
         const SizedBox(height: 8),
-        const Text('Prioridade das fontes'),
-        const SizedBox(height: 8),
+        _fieldLabel('Prioridade das fontes'),
         SegmentedButton<SourcePriority>(
           segments: const [
             ButtonSegment(
@@ -6173,10 +6630,14 @@ class _SettingsPageState extends State<SettingsPage> {
           style: TextStyle(fontSize: 12),
         ),
         const SizedBox(height: 20),
-        const Text('Reprodução', style: TextStyle(fontWeight: FontWeight.w600)),
-        const SizedBox(height: 8),
-        const Text('Player'),
-        const SizedBox(height: 8),
+        _sectionHeader(
+          Icons.play_circle_outline,
+          'Reprodução',
+          subtitle:
+              'Player, decodificador, qualidade, cache de rede e '
+              'sincronia do vídeo.',
+        ),
+        _fieldLabel('Player'),
         SegmentedButton<PlayerEngine>(
           segments: const [
             ButtonSegment(
@@ -6213,8 +6674,7 @@ class _SettingsPageState extends State<SettingsPage> {
         ),
         _ExternalPlayerStatus(),
         const SizedBox(height: 16),
-        const Text('Decodificador de vídeo'),
-        const SizedBox(height: 8),
+        _fieldLabel('Decodificador de vídeo'),
         SegmentedButton<DecoderMode>(
           segments: const [
             ButtonSegment(
@@ -6244,8 +6704,7 @@ class _SettingsPageState extends State<SettingsPage> {
           'vídeo der artefato ou tela preta.',
         ),
         const SizedBox(height: 16),
-        const Text('Qualidade de reprodução'),
-        const SizedBox(height: 8),
+        _fieldLabel('Qualidade de reprodução'),
         SegmentedButton<VideoQuality>(
           segments: const [
             ButtonSegment(
@@ -6272,8 +6731,7 @@ class _SettingsPageState extends State<SettingsPage> {
           'Leve reduz escala e filtros — use se travar mesmo na placa de vídeo.',
         ),
         const SizedBox(height: 16),
-        const Text('Cache de rede'),
-        const SizedBox(height: 8),
+        _fieldLabel('Cache de rede'),
         SegmentedButton<int>(
           segments: const [
             ButtonSegment(value: 30, label: Text('30s')),
@@ -6288,8 +6746,7 @@ class _SettingsPageState extends State<SettingsPage> {
           'Cache maior segura travadas de rede, mas demora mais pra começar e usa mais memória.',
         ),
         const SizedBox(height: 16),
-        const Text('Sincronia de vídeo'),
-        const SizedBox(height: 8),
+        _fieldLabel('Sincronia de vídeo'),
         SegmentedButton<String>(
           segments: const [
             ButtonSegment(value: 'audio', label: Text('Áudio (padrão)')),
@@ -6316,7 +6773,13 @@ class _SettingsPageState extends State<SettingsPage> {
           onChanged: appSettings.setPlaybackDiagnostic,
         ),
         const SizedBox(height: 20),
-        const Text('Legendas', style: TextStyle(fontWeight: FontWeight.w600)),
+        _sectionHeader(
+          Icons.subtitles_outlined,
+          'Legendas e idiomas',
+          subtitle:
+              'Tamanho, fonte e cor da legenda; áudio e legenda '
+              'preferidos.',
+        ),
         ListTile(
           contentPadding: EdgeInsets.zero,
           title: const Text('Tamanho da legenda'),
@@ -6330,8 +6793,7 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
           trailing: Text('${appSettings.subSize.round()}'),
         ),
-        const Text('Fonte da legenda'),
-        const SizedBox(height: 8),
+        _fieldLabel('Fonte da legenda'),
         SegmentedButton<String>(
           segments: const [
             ButtonSegment(value: 'sans-serif', label: Text('Sem serifa')),
@@ -6342,8 +6804,7 @@ class _SettingsPageState extends State<SettingsPage> {
           onSelectionChanged: (v) => appSettings.setSubFont(v.first),
         ),
         const SizedBox(height: 12),
-        const Text('Cor da legenda'),
-        const SizedBox(height: 8),
+        _fieldLabel('Cor da legenda'),
         Wrap(
           spacing: 8,
           children: [
@@ -6367,11 +6828,7 @@ class _SettingsPageState extends State<SettingsPage> {
           onChanged: appSettings.setSubBackground,
         ),
         const SizedBox(height: 12),
-        const Text(
-          'Idiomas preferidos',
-          style: TextStyle(fontWeight: FontWeight.w600),
-        ),
-        const SizedBox(height: 4),
+        _fieldLabel('Idiomas preferidos'),
         const Text(
           'O player tenta o primário; se não houver essa faixa, '
           'tenta o secundário. Sem nenhum marcado, usa a primeira.',
@@ -6399,13 +6856,14 @@ class _SettingsPageState extends State<SettingsPage> {
           onChanged: appSettings.setSubSecondary,
         ),
         const SizedBox(height: 20),
-        const Text(
+        _sectionHeader(
+          Icons.skip_next_outlined,
           'Comportamento',
-          style: TextStyle(fontWeight: FontWeight.w600),
+          subtitle:
+              'Pular abertura/encerramento e continuar de onde '
+              'parou.',
         ),
-        const SizedBox(height: 8),
-        const Text('Pular abertura e encerramento'),
-        const SizedBox(height: 8),
+        _fieldLabel('Pular abertura e encerramento'),
         SegmentedButton<SkipMode>(
           segments: const [
             ButtonSegment(
@@ -6444,11 +6902,11 @@ class _SettingsPageState extends State<SettingsPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Text(
+        _sectionHeader(
+          Icons.playlist_play_outlined,
           'Listas de canais',
-          style: TextStyle(fontWeight: FontWeight.w600),
+          subtitle: 'Ordem aqui é a ordem na aba Canais.',
         ),
-        const SizedBox(height: 8),
         if (channelStore.playlists.isEmpty)
           const Text('Nenhuma lista ainda. Adicione uma playlist M3U abaixo.'),
         for (var i = 0; i < channelStore.playlists.length; i++)
@@ -6524,11 +6982,11 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
           ),
         const SizedBox(height: 16),
-        const Text(
+        _sectionHeader(
+          Icons.add_circle_outline,
           'Adicionar playlist M3U',
-          style: TextStyle(fontWeight: FontWeight.w600),
+          subtitle: 'Nome e endereço (.m3u/.m3u8) da lista.',
         ),
-        const SizedBox(height: 8),
         TextField(
           controller: nameController,
           decoration: const InputDecoration(
@@ -6586,7 +7044,8 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   static const _simklRowLabels = {
-    'simkl:history': 'Simkl · Continuar / últimos assistidos',
+    'simkl:history': 'Continuar assistindo',
+    'simkl:library': 'Minha Lista',
     'simkl:anime': 'Simkl · Em alta Anime',
     'simkl:movies': 'Simkl · Em alta Filmes',
     'simkl:tv': 'Simkl · Em alta Séries',
@@ -6637,9 +7096,17 @@ class _SettingsPageState extends State<SettingsPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        _sectionHeader(
+          Icons.auto_awesome_outlined,
+          'Regras automáticas',
+          subtitle:
+              'Catálogos de extensão entrando sozinhos e esporte '
+              'ao vivo depois das fixas.',
+        ),
         const Text(
-          'Carrosséis da tela inicial deste perfil, na ordem em '
-          'que aparecem. Os do Simkl já vêm; catálogos de '
+          'Continuar assistindo e Minha Lista são sempre os dois '
+          'primeiros carrosséis. Os demais aparecem na ordem '
+          'abaixo; catálogos de '
           'extensão entram sozinhos sem repetir o que o Simkl já '
           'mostra (em alta, novas séries e afins).',
         ),
@@ -6657,43 +7124,77 @@ class _SettingsPageState extends State<SettingsPage> {
           contentPadding: EdgeInsets.zero,
           title: const Text('Esporte/ao vivo primeiro'),
           subtitle: const Text(
-            'Fileira de esporte das extensões no topo da tela inicial.',
+            'Fileira de esporte das extensões logo depois das '
+            'fixas (Continuar assistindo e Minha Lista).',
           ),
           value: appSettings.homeSportsFirst,
           onChanged: appSettings.setHomeSportsFirst,
         ),
-        const SizedBox(height: 12),
-        for (var i = 0; i < appSettings.homeRows.length; i++)
+        const SizedBox(height: 16),
+        _sectionHeader(
+          Icons.view_carousel_outlined,
+          'Ordem dos carrosséis',
+          subtitle:
+              'As duas primeiras são fixas; as demais dá pra '
+              'subir, descer, remover ou adicionar.',
+        ),
+        // Fixas (pinnedHomeRows): sempre os dois primeiros da
+        // Home, nesta ordem — aqui só aparecem, sem reordenar
+        // nem remover (antes o histórico parecia removível, sem
+        // efeito, e Minha Lista nem aparecia).
+        for (final row in pinnedHomeRows)
           ListTile(
             contentPadding: EdgeInsets.zero,
-            leading: const Icon(Icons.view_carousel_outlined),
-            title: Text(_homeRowLabel(appSettings.homeRows[i])),
-            trailing: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                IconButton(
-                  icon: const Icon(Icons.arrow_upward, size: 18),
-                  tooltip: 'Subir',
-                  onPressed: i == 0
-                      ? null
-                      : () => appSettings.moveHomeRow(i, -1),
+            leading: const Icon(Icons.push_pin_outlined),
+            title: Text(_homeRowLabel(row)),
+            subtitle: const Text('Fixa no topo da tela inicial.'),
+            // Selo só visual (não focável na TV).
+            trailing: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              decoration: BoxDecoration(
+                border: Border.all(
+                  color: Theme.of(context).colorScheme.outlineVariant,
                 ),
-                IconButton(
-                  icon: const Icon(Icons.arrow_downward, size: 18),
-                  tooltip: 'Descer',
-                  onPressed: i == appSettings.homeRows.length - 1
-                      ? null
-                      : () => appSettings.moveHomeRow(i, 1),
-                ),
-                IconButton(
-                  icon: const Icon(Icons.delete_outline, size: 18),
-                  tooltip: 'Remover da tela inicial',
-                  onPressed: () =>
-                      appSettings.removeHomeRow(appSettings.homeRows[i]),
-                ),
-              ],
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: Text(
+                'Fixa',
+                style: Theme.of(context).textTheme.labelMedium,
+              ),
             ),
           ),
+        for (var i = 0; i < appSettings.homeRows.length; i++)
+          if (!pinnedHomeRows.contains(appSettings.homeRows[i]))
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.view_carousel_outlined),
+              title: Text(_homeRowLabel(appSettings.homeRows[i])),
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IconButton(
+                    icon: const Icon(Icons.arrow_upward, size: 18),
+                    tooltip: 'Subir',
+                    onPressed: i == 0
+                        ? null
+                        : () => appSettings.moveHomeRow(i, -1),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.arrow_downward, size: 18),
+                    tooltip: 'Descer',
+                    onPressed: i == appSettings.homeRows.length - 1
+                        ? null
+                        : () => appSettings.moveHomeRow(i, 1),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.delete_outline, size: 18),
+                    tooltip: 'Remover da tela inicial',
+                    onPressed: () =>
+                        appSettings.removeHomeRow(appSettings.homeRows[i]),
+                  ),
+                ],
+              ),
+            ),
         // Duplicadas por sinônimo: desativadas por padrão, mas
         // ativáveis (junto) ou trocáveis pela padrão do Simkl.
         for (final dup in _duplicateExtensionRows())
@@ -6730,7 +7231,9 @@ class _SettingsPageState extends State<SettingsPage> {
             onPressed: () async {
               final available = <(String, String)>[
                 for (final e in _simklRowLabels.entries)
-                  if (!appSettings.homeRows.contains(e.key)) (e.key, e.value),
+                  if (!pinnedHomeRows.contains(e.key) &&
+                      !appSettings.homeRows.contains(e.key))
+                    (e.key, e.value),
                 for (final addon in addonStore.enabled)
                   for (final catalog in addon.manifest.catalogs)
                     if (!catalogIsAddonStore(catalog) &&
@@ -6840,7 +7343,7 @@ class _SettingsPageState extends State<SettingsPage> {
           'salva no aparelho.',
         ),
         const SizedBox(height: 16),
-        const Text('Idioma da sinopse'),
+        _fieldLabel('Idioma da sinopse'),
         const SizedBox(height: 8),
         SegmentedButton<String>(
           segments: const [
@@ -6884,7 +7387,7 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
         ),
         const SizedBox(height: 16),
-        Text('Usar do TMDB', style: theme.textTheme.titleSmall),
+        _fieldLabel('Usar do TMDB'),
         if (!hasKey)
           const Padding(
             padding: EdgeInsets.only(top: 4),
@@ -6947,7 +7450,11 @@ class _SettingsPageState extends State<SettingsPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _sectionHeader('Cache em disco'),
+        _sectionHeader(
+          Icons.storage_outlined,
+          'Cache em disco',
+          subtitle: 'Busca e Descobrir guardados no aparelho.',
+        ),
         const Text(
           'Resultados de busca e do Descobrir ficam guardados no '
           'aparelho: repetir a consulta não volta ao Simkl (menos '
@@ -6957,8 +7464,7 @@ class _SettingsPageState extends State<SettingsPage> {
           'menos usado sai primeiro.',
         ),
         const SizedBox(height: 16),
-        const Text('Percentual do espaço livre'),
-        const SizedBox(height: 8),
+        _fieldLabel('Percentual do espaço livre'),
         SegmentedButton<int>(
           segments: const [
             ButtonSegment(value: 0, label: Text('Desligado')),
@@ -6971,8 +7477,7 @@ class _SettingsPageState extends State<SettingsPage> {
               _setDiskCache(config.copyWith(percent: v.first)),
         ),
         const SizedBox(height: 16),
-        const Text('Teto máximo'),
-        const SizedBox(height: 8),
+        _fieldLabel('Teto máximo'),
         SegmentedButton<int>(
           segments: const [
             ButtonSegment(value: 10, label: Text('10 MB')),
@@ -7023,9 +7528,17 @@ class _SettingsPageState extends State<SettingsPage> {
           'pôsteres pequenos e cache limitado, '
           'pensando numa TV com 1 GB de RAM.',
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: 16),
+        _sectionHeader(
+          Icons.monitor_heart_outlined,
+          'Diagnóstico',
+          subtitle:
+              'Motor de vídeo, última reprodução e cota do Simkl '
+              '— pra relatar problema colando isso.',
+        ),
         const _DiagnosticSection(),
-        const SizedBox(height: 12),
+        const SizedBox(height: 16),
+        _sectionHeader(Icons.code_outlined, 'Licença e código-fonte'),
         const Text('Licença: GNU GPL v3 (código aberto).'),
         const SizedBox(height: 4),
         const SelectableText('github.com/tavernadopote/PotePlay'),
@@ -12264,155 +12777,6 @@ class _SourcesPanelState extends State<SourcesPanel> {
   }
 }
 
-/// Tela de carregamento ao clicar em episódio/Assistir
-/// (Leandro, 16/12/2026): o clique pula pra cá na hora, com o
-/// logo pulsando, enquanto as extensões procuram a fonte; ao
-/// achar, o player substitui esta tela. Voltar/Cancelar
-/// desiste da abertura (o _play descarta o resultado).
-class PlayLoadingPage extends StatefulWidget {
-  const PlayLoadingPage({super.key, required this.item, this.episode});
-  final MediaItem item;
-  final EpisodeItem? episode;
-  @override
-  State<PlayLoadingPage> createState() => _PlayLoadingPageState();
-}
-
-class _PlayLoadingPageState extends State<PlayLoadingPage>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _pulse = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 900),
-  );
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    // Respeita "reduzir animações" do sistema: logo parado,
-    // a barra de progresso continua contando a história.
-    if (MediaQuery.disableAnimationsOf(context)) {
-      _pulse.stop();
-      _pulse.value = 0.5;
-    } else if (!_pulse.isAnimating) {
-      _pulse.repeat(reverse: true);
-    }
-  }
-
-  @override
-  void dispose() {
-    _pulse.dispose();
-    super.dispose();
-  }
-
-  String? get _episodeLabel {
-    final ep = widget.episode;
-    if (ep == null) return null;
-    final season = ep.season;
-    final head = ep.isSpecial || season == 0
-        ? 'Especial · Episódio ${ep.number}'
-        : season != null
-        ? 'Temporada $season · Episódio ${ep.number}'
-        : 'Episódio ${ep.number}';
-    final title = ep.title?.trim();
-    return (title == null || title.isEmpty) ? head : '$head · $title';
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final episodeLabel = _episodeLabel;
-    return Scaffold(
-      body: SafeArea(
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 480),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 24),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Semantics(
-                    liveRegion: true,
-                    label:
-                        'Carregando ${widget.item.title}'
-                        '${episodeLabel != null ? ', $episodeLabel' : ''}. '
-                        'Procurando a melhor fonte.',
-                    child: AnimatedBuilder(
-                      animation: _pulse,
-                      builder: (context, child) {
-                        final t = Curves.easeInOut.transform(_pulse.value);
-                        return Opacity(
-                          opacity: 0.55 + 0.45 * t,
-                          child: Transform.scale(
-                            scale: 0.94 + 0.06 * t,
-                            child: child,
-                          ),
-                        );
-                      },
-                      child: Image.asset(
-                        'assets/logo-mark.png',
-                        width: 104,
-                        height: 104,
-                        excludeFromSemantics: true,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 24),
-                  Text(
-                    widget.item.title,
-                    textAlign: TextAlign.center,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.headlineSmall,
-                  ),
-                  if (episodeLabel != null) ...[
-                    const SizedBox(height: 8),
-                    Text(
-                      episodeLabel,
-                      textAlign: TextAlign.center,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
-                  const SizedBox(height: 32),
-                  SizedBox(
-                    width: 240,
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(
-                        appSettings.geoRadius(4),
-                      ),
-                      child: const LinearProgressIndicator(minHeight: 4),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  Text(
-                    'Procurando a melhor fonte…',
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                  const SizedBox(height: 32),
-                  // Sem foco inicial de propósito: OK repetido
-                  // no controle (o gesto que empilhava players)
-                  // não pode cancelar a abertura sem querer.
-                  // Cancelar é alcançável pelas setas; voltar
-                  // também desiste.
-                  OutlinedButton(
-                    onPressed: () => Navigator.of(context).maybePop(),
-                    child: const Text('Cancelar'),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 /// Abre o player numa fonte HTTP. Ao passar de ~90%, marca
 /// assistido no Simkl se estiver logado. Um player por vez:
 /// com um já aberto/abrindo, a chamada é ignorada (PlayerGate).
@@ -12426,8 +12790,14 @@ Future<EpisodeItem?> openPlayer(
   bool replaceCurrent = false,
   List<EpisodeItem> episodes = const [],
   Set<String> watchedEpisodes = const {},
+
+  /// Quem chamou já pegou o PlayerGate (resolveu a fonte atrás
+  /// da tela de carregamento, ex.: canal de extensão): não pega
+  /// nem devolve aqui — a trava é de quem chamou, do clique ao
+  /// fechamento do player.
+  bool gateAlreadyHeld = false,
 }) async {
-  if (!PlayerGate.tryEnter()) return null;
+  if (!gateAlreadyHeld && !PlayerGate.tryEnter()) return null;
   try {
     return await _openPlayerInner(
       context,
@@ -12439,7 +12809,7 @@ Future<EpisodeItem?> openPlayer(
       watchedEpisodes: watchedEpisodes,
     );
   } finally {
-    PlayerGate.leave();
+    if (!gateAlreadyHeld) PlayerGate.leave();
   }
 }
 
@@ -12603,31 +12973,59 @@ Future<EpisodeItem?> _openPlayerInner(
 /// Busca as fontes nas extensões ligadas pelo tipo/id do item e
 /// abre a primeira HTTP; sem fonte, avisa sem fingir.
 Future<void> openLiveExtensionItem(BuildContext context, MediaItem item) async {
-  final type = item.sourceType ?? 'tv';
-  final id = item.sourceId ?? '';
-  StreamSource? chosen;
-  for (final addon in addonStore.enabled) {
-    try {
-      final sources = await addonStore.client.streams(addon, type, id);
-      for (final s in sources) {
-        if (s.url != null && s.url!.isNotEmpty) {
-          chosen = s;
-          break;
+  // Mesmo gate + tela de carregamento do Assistir/canal: a
+  // busca da fonte leva segundos e clique repetido (Home,
+  // Esportes) disparava várias buscas e empilhava player — a
+  // trava só existia no fim, no openPlayer. Agora vale do
+  // clique ao fechamento; Voltar/Cancelar descarta o resultado.
+  if (!PlayerGate.tryEnter()) return;
+  final navigator = Navigator.of(context);
+  final loadingRoute = fadeSlideRoute<void>(
+    builder: (_) => PlayLoadingPage(item: item, message: 'Abrindo o canal…'),
+  );
+  var userCancelled = false;
+  var settledByUs = false;
+  unawaited(
+    navigator.push(loadingRoute).then((_) {
+      if (!settledByUs) userCancelled = true;
+    }),
+  );
+  void closeLoading() {
+    settledByUs = true;
+    if (loadingRoute.isActive) navigator.removeRoute(loadingRoute);
+  }
+
+  try {
+    final type = item.sourceType ?? 'tv';
+    final id = item.sourceId ?? '';
+    StreamSource? chosen;
+    for (final addon in addonStore.enabled) {
+      try {
+        final sources = await addonStore.client.streams(addon, type, id);
+        for (final s in sources) {
+          if (s.url != null && s.url!.isNotEmpty) {
+            chosen = s;
+            break;
+          }
         }
-      }
-    } catch (_) {}
-    if (chosen != null) break;
+      } catch (_) {}
+      if (chosen != null) break;
+    }
+    closeLoading();
+    if (!context.mounted || userCancelled) return;
+    if (chosen == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('A extensão não entregou fonte pra este canal agora.'),
+        ),
+      );
+      return;
+    }
+    await openPlayer(context, item, chosen, null, gateAlreadyHeld: true);
+  } finally {
+    closeLoading();
+    PlayerGate.leave();
   }
-  if (!context.mounted) return;
-  if (chosen == null) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('A extensão não entregou fonte pra este canal agora.'),
-      ),
-    );
-    return;
-  }
-  await openPlayer(context, item, chosen, null);
 }
 
 /// Todos os dados que a extensão entregou sobre a fonte (botão de
@@ -13136,7 +13534,13 @@ class _ExtensionCatalogRowState extends State<_ExtensionCatalogRow> {
           );
           final sports = isSportsCatalog(catalog);
           final items = metas
-              .map((m) => mediaItemFromMeta(m, sports: sports))
+              .map(
+                (m) => mediaItemFromMeta(
+                  m,
+                  sports: sports,
+                  liveCatalog: isLiveCatalog(catalog),
+                ),
+              )
               .where((i) => i.title.isNotEmpty)
               .take(30)
               .toList();
@@ -13256,14 +13660,25 @@ class _SportsCard extends StatelessWidget {
                         ),
                       )
                     else if (cover != null)
-                      Image.network(
-                        cover,
-                        fit: BoxFit.cover,
-                        cacheWidth: 520,
-                        errorBuilder: (_, _, _) => ColoredBox(
-                          color: Theme.of(context)
-                              .colorScheme
-                              .surfaceContainerHighest,
+                      // Sem fanart, a "capa" é o logo do canal:
+                      // formato original contido sobre fundo
+                      // neutro, sem cortar. Fanart recorta.
+                      ColoredBox(
+                        color: Theme.of(context)
+                            .colorScheme
+                            .surfaceContainerHighest,
+                        child: Padding(
+                          padding: EdgeInsets.all(
+                            item.fanartUrl == null ? 12 : 0,
+                          ),
+                          child: Image.network(
+                            cover,
+                            fit: item.fanartUrl == null
+                                ? BoxFit.contain
+                                : BoxFit.cover,
+                            cacheWidth: 520,
+                            errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                          ),
                         ),
                       )
                     else

@@ -2,7 +2,7 @@
 
 Documento enxuto para qualquer IA/pessoa pegar o projeto sem reler tudo.
 Atualizar a cada mudança estrutural. Última atualização: 17/12/2026,
-versão **0.0.48** (`app/pubspec.yaml`, ver fim de `docs/passos.md`).
+versão **0.0.49** (`app/pubspec.yaml`, ver fim de `docs/passos.md`).
 
 ## O que é
 

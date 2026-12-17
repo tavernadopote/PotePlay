@@ -312,6 +312,14 @@ void main() {
     addTearDown(tester.view.reset);
     await tester.pumpWidget(const MaterialApp(home: SettingsPage()));
     await tester.pump();
+    await tester.scrollUntilVisible(
+      find.text('Player e fontes'),
+      200,
+      scrollable: find.descendant(
+        of: find.byType(ListView).first,
+        matching: find.byType(Scrollable),
+      ),
+    );
     await tester.tap(find.text('Player e fontes').first);
     await tester.pumpAndSettle();
     // Chips compactos lado a lado, um por qualidade, todos ligados.
@@ -331,7 +339,11 @@ void main() {
     expect(find.text('Melhor qualidade'), findsOneWidget);
     expect(find.text('Melhor sinal'), findsOneWidget);
     // Desliga só o CAM; o resto continua ligado.
-    await tester.ensureVisible(find.text('CAM/TS'));
+    await Scrollable.ensureVisible(
+      tester.element(find.text('CAM/TS')),
+      alignment: 0.5,
+    );
+    await tester.pumpAndSettle();
     await tester.tap(find.text('CAM/TS'));
     await tester.pumpAndSettle();
     expect(appSettings.allowedQualities, isNot(contains(SourceQuality.cam)));
@@ -362,6 +374,14 @@ void main() {
     );
     await tester.pumpWidget(const MaterialApp(home: SettingsPage()));
     await tester.pump();
+    await tester.scrollUntilVisible(
+      find.text('Sobre'),
+      200,
+      scrollable: find.descendant(
+        of: find.byType(ListView).first,
+        matching: find.byType(Scrollable),
+      ),
+    );
     await tester.tap(find.text('Sobre').first);
     await tester.pumpAndSettle();
     expect(find.text('Copiar diagnóstico'), findsOneWidget);

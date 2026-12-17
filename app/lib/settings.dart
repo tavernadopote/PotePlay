@@ -336,8 +336,17 @@ class AppSettings extends ChangeNotifier {
 
   /// Ordem dos carrosséis da tela inicial (deste perfil).
   /// Chaves: simkl:history/anime/movies/tv/calendar ou
-  /// ext:ID.
+  /// ext:ID. Continuar assistindo (simkl:history) e Minha
+  /// Lista (simkl:library) são FIXOS no topo nessa ordem
+  /// (effectiveHomeRows no main.dart): reordenar/remover aqui
+  /// não tira os dois dos dois primeiros lugares.
   List<String> homeRows = [...defaultHomeRows];
+
+  /// Descobrir/busca: ocultar o que já está na biblioteca do
+  /// perfil (toggle no painel de filtros). Persistido por
+  /// perfil: quem já assistiu muito não quer rever a própria
+  /// lista a cada descoberta.
+  bool discoverHideInLibrary = false;
 
   /// Home inteligente: catálogos de extensão entram sozinhos
   /// (deduplicados por sinônimo contra as fileiras padrão).
@@ -449,6 +458,7 @@ class AppSettings extends ChangeNotifier {
     homeRows = [...defaultHomeRows];
     homeAutoExtensionRows = true;
     homeSportsFirst = true;
+    discoverHideInLibrary = false;
     hwdec = true;
     decoder = DecoderMode.gpuSafe;
     cacheSecs = 120;
@@ -517,6 +527,8 @@ class AppSettings extends ChangeNotifier {
         [...defaultHomeRows, for (final k in homeCatalogs) 'ext:$k'];
     homeAutoExtensionRows = p.getBool('${keyPrefix}home_auto_ext') ?? true;
     homeSportsFirst = p.getBool('${keyPrefix}home_sports_first') ?? true;
+    discoverHideInLibrary =
+        p.getBool('${keyPrefix}discover_hide_in_library') ?? false;
     try {
       final rawUsage = p.getString('${keyPrefix}home_row_usage');
       homeRowUsage = rawUsage == null
@@ -742,6 +754,13 @@ class AppSettings extends ChangeNotifier {
   void setHomeSportsFirst(bool v) {
     homeSportsFirst = v;
     _save('home_sports_first', v);
+    notifyListeners();
+  }
+
+  void setDiscoverHideInLibrary(bool v) {
+    if (discoverHideInLibrary == v) return;
+    discoverHideInLibrary = v;
+    _save('discover_hide_in_library', v);
     notifyListeners();
   }
 
@@ -1077,6 +1096,7 @@ class AppSettings extends ChangeNotifier {
     'source_priority',
     'home_catalogs',
     'home_rows',
+    'discover_hide_in_library',
     'hwdec',
     'decoder',
     'cache_secs',
@@ -1118,6 +1138,7 @@ class AppSettings extends ChangeNotifier {
     'source_priority': sourcePriority.name,
     'home_catalogs': homeCatalogs.toList(),
     'home_rows': [...homeRows],
+    'discover_hide_in_library': discoverHideInLibrary,
     'hwdec': hwdec,
     'decoder': decoder.name,
     'cache_secs': cacheSecs,
@@ -1208,13 +1229,14 @@ class AppSettings extends ChangeNotifier {
     final rows = strList('home_rows');
     if (rows != null) {
       final rowPattern = RegExp(
-        r'^(simkl:(history|anime|movies|tv|calendar)|ext:.+)$',
+        r'^(simkl:(history|library|anime|movies|tv|calendar)|ext:.+)$',
       );
       out['home_rows'] = [
         for (final r in rows)
           if (rowPattern.hasMatch(r)) r,
       ];
     }
+    boolKey('discover_hide_in_library');
     boolKey('hwdec');
     enumKey('decoder', {for (final d in DecoderMode.values) d.name});
     final cache = input['cache_secs'];
