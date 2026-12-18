@@ -2370,7 +2370,7 @@ Future<void> showPlaylistForm(
                   selected: {kind},
                   onSelectionChanged: (v) => setLocal(() => kind = v.first),
                 ),
-                const SizedBox(height: 10),
+                const SizedBox(height: 12),
                 TextField(
                   controller: name,
                   decoration: const InputDecoration(
@@ -2378,7 +2378,7 @@ Future<void> showPlaylistForm(
                     isDense: true,
                   ),
                 ),
-                const SizedBox(height: 10),
+                const SizedBox(height: 12),
                 if (kind == 'm3u') ...[
                   SegmentedButton<String>(
                     segments: const [
@@ -2389,7 +2389,7 @@ Future<void> showPlaylistForm(
                     selected: {mode},
                     onSelectionChanged: (v) => setLocal(() => mode = v.first),
                   ),
-                  const SizedBox(height: 10),
+                  const SizedBox(height: 12),
                   TextField(
                     controller: source,
                     minLines: mode == 'text' ? 5 : 1,
@@ -2411,7 +2411,7 @@ Future<void> showPlaylistForm(
                       isDense: true,
                     ),
                   ),
-                  const SizedBox(height: 10),
+                  const SizedBox(height: 12),
                   TextField(
                     controller: user,
                     decoration: const InputDecoration(
@@ -2419,7 +2419,7 @@ Future<void> showPlaylistForm(
                       isDense: true,
                     ),
                   ),
-                  const SizedBox(height: 10),
+                  const SizedBox(height: 12),
                   TextField(
                     controller: pass,
                     obscureText: true,
@@ -2436,7 +2436,7 @@ Future<void> showPlaylistForm(
                       isDense: true,
                     ),
                   ),
-                  const SizedBox(height: 10),
+                  const SizedBox(height: 12),
                   TextField(
                     controller: user,
                     decoration: const InputDecoration(
@@ -2777,7 +2777,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
                         ChannelsViewMode.compact => Icons.view_list_outlined,
                         ChannelsViewMode.list => Icons.view_agenda_outlined,
                       }, size: 18),
-                      const SizedBox(width: 10),
+                      const SizedBox(width: 12),
                       Text(m.label),
                       if (m == mode) ...[
                         const SizedBox(width: 8),
@@ -2924,7 +2924,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
                   ],
                 ),
               ),
-              const SizedBox(height: 6),
+              const SizedBox(height: 8),
               Text(
                 '${store.numberOf(channel, index)} · ${channel.name}',
                 maxLines: 2,
@@ -3526,7 +3526,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
                   : scheme.onSurfaceVariant,
             ),
           ),
-          const SizedBox(height: 2),
+          const SizedBox(height: 4),
           Expanded(
             child: Text(
               p.title.isEmpty ? 'Sem título' : p.title,
@@ -3589,7 +3589,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
           ),
           const SizedBox(height: 12),
           Text(text, textAlign: TextAlign.center),
-          if (action != null) ...[const SizedBox(height: 14), action],
+          if (action != null) ...[const SizedBox(height: 16), action],
         ],
       ),
     ),
@@ -3627,7 +3627,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
               ),
             ),
           ),
-          const SizedBox(width: 10),
+          const SizedBox(width: 12),
           SmartLogo(
             url: channel.logo,
             width: 46,
@@ -3929,7 +3929,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
                     widget.store.setConnectionLimit(v.first),
               ),
               if (widget.store.activeChannelSessions > 0) ...[
-                const SizedBox(height: 6),
+                const SizedBox(height: 8),
                 Text(
                   'Sessões de canal abertas agora: '
                   '${widget.store.activeChannelSessions}',
@@ -4225,7 +4225,7 @@ class _ChannelWatchPageState extends State<ChannelWatchPage> {
               ),
             ),
           ),
-          const SizedBox(width: 10),
+          const SizedBox(width: 12),
           SmartLogo(
             url: channel.logo,
             width: 52,
@@ -4483,14 +4483,14 @@ class _OpenTvPageState extends State<OpenTvPage> {
                   color: Theme.of(context).colorScheme.onSurface
                       .withValues(alpha: 0.38),
                 ),
-                const SizedBox(height: 14),
+                const SizedBox(height: 16),
                 const Text(
                   'Os canais abertos da antena vivem no app de TV do '
                   'sistema: o Android não permite que outro app use o '
                   'sintonizador embutido nem leia a grade dele.',
                   textAlign: TextAlign.center,
                 ),
-                const SizedBox(height: 10),
+                const SizedBox(height: 12),
                 Text(
                   isAndroid
                       ? 'Toque abaixo pra abrir o app de TV daqui. '
@@ -4513,7 +4513,7 @@ class _OpenTvPageState extends State<OpenTvPage> {
                   ),
                 ],
                 if (isAndroid) ...[
-                  const SizedBox(height: 18),
+                  const SizedBox(height: 16),
                   FilledButton.icon(
                     onPressed: _openSystemTv,
                     icon: const Icon(Icons.live_tv_outlined, size: 18),

@@ -1121,7 +1121,7 @@ class LoginInvite extends StatelessWidget {
                         .withValues(alpha: 0.7),
                   ),
                 ),
-                const SizedBox(height: 10),
+                const SizedBox(height: 12),
                 FilledButton.icon(
                   onPressed: simklAuth.busy ? null : () => loginSimkl(context),
                   icon: const Icon(Icons.key_outlined, size: 18),
@@ -1484,7 +1484,7 @@ class _PosterCardState extends State<PosterCard> {
                       ],
                     ),
                   ),
-                  const SizedBox(height: 6),
+                  const SizedBox(height: 8),
                   SizedBox(
                     height: 40,
                     child: Text(
@@ -2341,7 +2341,7 @@ class HomeBanner extends StatelessWidget {
                       shadows: [Shadow(color: Colors.black87, blurRadius: 6)],
                     ),
                   ),
-                  const SizedBox(height: 10),
+                  const SizedBox(height: 12),
                   Wrap(
                     spacing: 8,
                     runSpacing: 8,
@@ -2497,7 +2497,7 @@ class CarouselSideHeader extends StatelessWidget {
                       Icon(Icons.push_pin, size: 14, color: scheme.primary),
                   ],
                 ),
-                const SizedBox(height: 6),
+                const SizedBox(height: 8),
                 Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -2940,7 +2940,7 @@ class _PersonPageState extends State<PersonPage> {
                           const Icon(Icons.person_outline, size: 64),
                     ),
                   ),
-                const SizedBox(width: 14),
+                const SizedBox(width: 16),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -3728,7 +3728,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
               height: 8,
               decoration: BoxDecoration(color: dot, shape: BoxShape.circle),
             ),
-            const SizedBox(width: 6),
+            const SizedBox(width: 8),
             Text(label),
           ],
         ),
@@ -5507,7 +5507,7 @@ class _LibraryPageState extends State<LibraryPage> {
             children: [
               const SizedBox(height: 8),
               _chips(_statuses, _status, (v) => _status = v),
-              const SizedBox(height: 6),
+              const SizedBox(height: 8),
               _chips(_types, _type, (v) => _type = v),
               Expanded(
                 child: FutureBuilder<List<MediaItem>>(
@@ -5834,7 +5834,7 @@ class _CalendarPageState extends State<CalendarPage> {
               borderRadius: BorderRadius.circular(appSettings.geoRadius(4)),
               child: LocalPoster(url: item.posterUrl, width: 30, height: 42),
             ),
-            const SizedBox(width: 6),
+            const SizedBox(width: 8),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -5931,7 +5931,7 @@ class _CalendarPageState extends State<CalendarPage> {
                                   .onSurfaceVariant,
                             ),
                           ),
-                          const SizedBox(height: 6),
+                          const SizedBox(height: 8),
                           Expanded(
                             child: dayItems.isEmpty
                                 ? const Text('—')
@@ -5969,7 +5969,7 @@ class _CalendarPageState extends State<CalendarPage> {
           '${_months[now.month - 1]} de ${now.year}',
           style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
         ),
-        const SizedBox(height: 10),
+        const SizedBox(height: 12),
         Row(
           children: [
             for (final n in _names)
@@ -5986,7 +5986,7 @@ class _CalendarPageState extends State<CalendarPage> {
               ),
           ],
         ),
-        const SizedBox(height: 6),
+        const SizedBox(height: 8),
         GridView.builder(
           shrinkWrap: true,
           physics: const NeverScrollableScrollPhysics(),
@@ -6034,7 +6034,7 @@ class _CalendarPageState extends State<CalendarPage> {
                             : null,
                       ),
                     ),
-                    const SizedBox(height: 2),
+                    const SizedBox(height: 4),
                     for (final item in dayItems.take(3))
                       Padding(
                         padding: const EdgeInsets.only(bottom: 2),
@@ -6080,7 +6080,7 @@ class _CalendarPageState extends State<CalendarPage> {
           '${selectedItems.length} episódios',
           style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
         ),
-        const SizedBox(height: 6),
+        const SizedBox(height: 8),
         if (selectedItems.isEmpty)
           const Text('Nada sai neste dia.')
         else
@@ -6469,7 +6469,7 @@ class _SettingsPageState extends State<SettingsPage> {
         subtitle: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const SizedBox(height: 2),
+            const SizedBox(height: 4),
             Text(
               c.description,
               maxLines: 3,
@@ -6650,7 +6650,7 @@ class _SettingsPageState extends State<SettingsPage> {
                               size: 14,
                               color: scheme.onSurfaceVariant,
                             ),
-                            const SizedBox(width: 6),
+                            const SizedBox(width: 8),
                             Flexible(
                               child: Text(
                                 c.summary(),
@@ -7112,9 +7112,9 @@ class _SettingsPageState extends State<SettingsPage> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               line(52),
-              const SizedBox(height: 6),
+              const SizedBox(height: 8),
               line(40),
-              const SizedBox(height: 6),
+              const SizedBox(height: 8),
               line(46),
             ],
           ),
@@ -7133,7 +7133,7 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
           const SizedBox(height: 8),
           line(52),
-          const SizedBox(height: 6),
+          const SizedBox(height: 8),
           line(40),
         ],
       ),
@@ -7237,7 +7237,7 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
           ],
         ),
-        const SizedBox(height: 20),
+        const SizedBox(height: 24),
         _sectionHeader(Icons.rounded_corner_outlined, 'Geometria'),
         const Text(
           'O quanto o app é quadrado ou arredondado — vale pra '
@@ -7277,7 +7277,7 @@ class _SettingsPageState extends State<SettingsPage> {
           divisions: 10,
           onChanged: appSettings.setUiScale,
         ),
-        const SizedBox(height: 20),
+        const SizedBox(height: 24),
         _fieldLabel('Layout'),
         SegmentedButton<LayoutMode>(
           segments: const [
@@ -7312,7 +7312,7 @@ class _SettingsPageState extends State<SettingsPage> {
           'navegação só com direcionais, OK e voltar; segurar '
           'OK num episódio abre o menu de assistido.',
         ),
-        const SizedBox(height: 20),
+        const SizedBox(height: 24),
         _sectionHeader(Icons.tv_outlined, 'Navegação no PC e na TV'),
         const Text(
           'No PC e na TV, onde ficam Início, Descobrir, Minha '
@@ -7330,7 +7330,7 @@ class _SettingsPageState extends State<SettingsPage> {
               _navPlacementButton(context, n),
           ],
         ),
-        const SizedBox(height: 20),
+        const SizedBox(height: 24),
         _sectionHeader(
           Icons.swipe_outlined,
           'Rolagem',
@@ -7532,7 +7532,7 @@ class _SettingsPageState extends State<SettingsPage> {
             );
           },
         ),
-        const SizedBox(height: 20),
+        const SizedBox(height: 24),
         _sectionHeader(
           Icons.play_circle_outline,
           'Reprodução',
@@ -7675,7 +7675,7 @@ class _SettingsPageState extends State<SettingsPage> {
           value: appSettings.playbackDiagnostic,
           onChanged: appSettings.setPlaybackDiagnostic,
         ),
-        const SizedBox(height: 20),
+        const SizedBox(height: 24),
         _sectionHeader(
           Icons.subtitles_outlined,
           'Legendas',
@@ -7730,7 +7730,7 @@ class _SettingsPageState extends State<SettingsPage> {
           value: appSettings.subBackground,
           onChanged: appSettings.setSubBackground,
         ),
-        const SizedBox(height: 20),
+        const SizedBox(height: 24),
         _sectionHeader(
           Icons.skip_next_outlined,
           'Comportamento',
@@ -7945,7 +7945,7 @@ class _SettingsPageState extends State<SettingsPage> {
           'mesmo exibindo outro idioma.',
           style: TextStyle(fontSize: 12),
         ),
-        const SizedBox(height: 20),
+        const SizedBox(height: 24),
         _sectionHeader(
           Icons.public_outlined,
           'País/idioma de localização',
@@ -7966,7 +7966,7 @@ class _SettingsPageState extends State<SettingsPage> {
           'de dublagem nem de legenda.',
           style: TextStyle(fontSize: 12),
         ),
-        const SizedBox(height: 20),
+        const SizedBox(height: 24),
         _sectionHeader(
           Icons.record_voice_over_outlined,
           'Dublagem/áudio e legendas',
@@ -8696,7 +8696,7 @@ class _ExternalPlayerStatus extends StatelessWidget {
                 size: 16,
                 color: found ? Colors.green : Colors.redAccent,
               ),
-              const SizedBox(width: 6),
+              const SizedBox(width: 8),
               Expanded(
                 child: Text(
                   found
@@ -8964,8 +8964,8 @@ class _CollapsibleChipsState extends State<_CollapsibleChips> {
         ? widget.chips
         : widget.chips.take(_CollapsibleChips.limit).toList();
     return Wrap(
-      spacing: 6,
-      runSpacing: 6,
+      spacing: 8,
+      runSpacing: 8,
       children: [
         ...shown,
         if (hidden > 0)
@@ -9027,6 +9027,49 @@ class _DetailPageState extends State<DetailPage> {
   Map<String, double> _episodeFractions = const {};
   int _playGeneration = 0;
 
+  /// Nós de foco dos carrosséis de baixo (relacionados/
+  /// recomendados/similares) por seção: subir de Similares/
+  /// Recomendados passa SEMPRE pela linha de Relacionados
+  /// antes do elenco, mesmo num item afastado — a travessia
+  /// direcional sozinha pulava a linha quando o relacionado
+  /// era um só, lá na esquerda (Leandro, 18/12/2026).
+  final Map<String, List<FocusNode>> _belowCarouselNodes = {};
+
+  List<FocusNode> _nodesFor(String section, int count) {
+    final nodes = _belowCarouselNodes.putIfAbsent(section, () => []);
+    while (nodes.length < count) {
+      nodes.add(FocusNode(debugLabel: 'detail-$section-${nodes.length}'));
+    }
+    return nodes;
+  }
+
+  /// Sobe pra linha de Relacionados (item mais perto na
+  /// horizontal). True se havia pra onde subir.
+  bool _focusRelatedRow(double fromX) {
+    final nodes = _belowCarouselNodes['relacionados'] ?? const [];
+    FocusNode? best;
+    var bestDist = double.infinity;
+    for (final n in nodes) {
+      final ctx = n.context;
+      if (ctx == null || !n.canRequestFocus) continue;
+      final box = ctx.findRenderObject();
+      if (box is! RenderBox || !box.hasSize) continue;
+      final center = box.localToGlobal(box.size.center(Offset.zero)).dx;
+      final dist = (center - fromX).abs();
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = n;
+      }
+    }
+    if (best == null) return false;
+    best.requestFocus();
+    final ctx = best.context;
+    if (ctx != null) {
+      Scrollable.ensureVisible(ctx, alignment: 0.5, duration: Duration.zero);
+    }
+    return true;
+  }
+
   /// Campo de episódios assistidos: setas pra cima/baixo saem
   /// do campo no controle (mesma armadilha da barra de busca).
   late final _countFocusNode = FocusNode(
@@ -9055,6 +9098,11 @@ class _DetailPageState extends State<DetailPage> {
   void dispose() {
     _countController.dispose();
     _countFocusNode.dispose();
+    for (final nodes in _belowCarouselNodes.values) {
+      for (final n in nodes) {
+        n.dispose();
+      }
+    }
     super.dispose();
   }
 
@@ -9931,7 +9979,7 @@ class _DetailPageState extends State<DetailPage> {
               ? Theme.of(context).textTheme.headlineSmall
               : Theme.of(context).textTheme.titleLarge,
         ),
-        const SizedBox(height: 6),
+        const SizedBox(height: 8),
         Text(
           [
             if (_item.year != null) '${_item.year}',
@@ -10073,11 +10121,11 @@ class _DetailPageState extends State<DetailPage> {
     ];
     return [
       if (networkChips.isNotEmpty) ...[
-        const SizedBox(height: 10),
+        const SizedBox(height: 8),
         _CollapsibleChips(chips: networkChips),
       ],
       if (_item.genres.isNotEmpty) ...[
-        const SizedBox(height: 10),
+        const SizedBox(height: 8),
         _CollapsibleChips(
           chips: [
             for (final g in _item.genres)
@@ -10244,7 +10292,7 @@ class _DetailPageState extends State<DetailPage> {
           if (tmdbFeaturesNotifier.value.cast &&
               _extras != null &&
               _extras!.cast.isNotEmpty) ...[
-            const SizedBox(height: 20),
+            const SizedBox(height: 24),
             _castSection(context),
           ],
           // TV: abaixo do elenco, relacionados/similares à
@@ -10354,74 +10402,82 @@ class _DetailPageState extends State<DetailPage> {
       },
       child: Stack(
         children: [
-          PopupMenuButton<String>(
-            tooltip: 'Escolher estado da lista',
-            enabled: !_busyList,
-            onSelected: (v) {
-              if (v == 'none') {
-                if (_listStatus != null) _removeFromLibrary();
-              } else {
-                _setStatus(v, _listLabel(v));
-              }
-            },
-            itemBuilder: (context) => [
-              item('none', 'Não adicionado'),
-              const PopupMenuDivider(),
-              for (final st in _listOptions) item(st.$1, st.$2),
-            ],
-            child: Semantics(
-              button: true,
-              label: 'Minha lista: $label. Abrir opções da lista',
-              child: FittedBox(
-                fit: BoxFit.scaleDown,
-                alignment: Alignment.centerLeft,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    // Esquerda: estado atual.
-                    FilledButton.tonalIcon(
-                      onPressed: null,
-                      style: FilledButton.styleFrom(
-                        minimumSize: const Size(0, 48),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.horizontal(
-                            left: Radius.circular(radius),
+          // Recorta o realce do PopupMenuButton no raio da
+          // pílula: sem isso a sombra de hover/foco sai quadrada
+          // atrás do botão arredondado (Leandro, 18/12/2026).
+          ClipRRect(
+            borderRadius: BorderRadius.circular(radius),
+            child: PopupMenuButton<String>(
+              tooltip: 'Escolher estado da lista',
+              enabled: !_busyList,
+              onSelected: (v) {
+                if (v == 'none') {
+                  if (_listStatus != null) _removeFromLibrary();
+                } else {
+                  _setStatus(v, _listLabel(v));
+                }
+              },
+              itemBuilder: (context) => [
+                item('none', 'Não adicionado'),
+                const PopupMenuDivider(),
+                for (final st in _listOptions) item(st.$1, st.$2),
+              ],
+              child: Semantics(
+                button: true,
+                label: 'Minha lista: $label. Abrir opções da lista',
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      // Esquerda: estado atual.
+                      FilledButton.tonalIcon(
+                        onPressed: null,
+                        style: FilledButton.styleFrom(
+                          minimumSize: const Size(0, 48),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.horizontal(
+                              left: Radius.circular(radius),
+                            ),
                           ),
+                          disabledBackgroundColor:
+                              theme.colorScheme.secondaryContainer,
+                          disabledForegroundColor:
+                              theme.colorScheme.onSecondaryContainer,
                         ),
-                        disabledBackgroundColor:
-                            theme.colorScheme.secondaryContainer,
-                        disabledForegroundColor:
-                            theme.colorScheme.onSecondaryContainer,
+                        icon: _busyList
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : const Icon(Icons.bookmark_outline, size: 18),
+                        label: Text(label),
                       ),
-                      icon: _busyList
-                          ? const SizedBox(
-                              width: 16,
-                              height: 16,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Icon(Icons.bookmark_outline, size: 18),
-                      label: Text(label),
-                    ),
-                    const SizedBox(width: 2),
-                    // Direita: seta pra baixo abre as opções.
-                    FilledButton.tonal(
-                      onPressed: null,
-                      style: FilledButton.styleFrom(
-                        minimumSize: const Size(0, 48),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.horizontal(
-                            right: Radius.circular(radius),
+                      const SizedBox(width: 2),
+                      // Direita: seta pra baixo abre as opções.
+                      FilledButton.tonal(
+                        onPressed: null,
+                        style: FilledButton.styleFrom(
+                          minimumSize: const Size(0, 48),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.horizontal(
+                              right: Radius.circular(radius),
+                            ),
                           ),
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          disabledBackgroundColor:
+                              theme.colorScheme.secondaryContainer,
+                          disabledForegroundColor:
+                              theme.colorScheme.onSecondaryContainer,
                         ),
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
-                        disabledBackgroundColor:
-                            theme.colorScheme.secondaryContainer,
-                        disabledForegroundColor:
-                            theme.colorScheme.onSecondaryContainer,
+                        child: const Icon(Icons.arrow_drop_down),
                       ),
-                      child: const Icon(Icons.arrow_drop_down),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -10435,7 +10491,7 @@ class _DetailPageState extends State<DetailPage> {
                     borderRadius: BorderRadius.circular(radius),
                     border: Border.all(
                       color: theme.colorScheme.primary,
-                      width: 2,
+                      width: 3,
                     ),
                   ),
                 ),
@@ -10542,8 +10598,12 @@ class _DetailPageState extends State<DetailPage> {
       _countController.text = '$watched';
     }
 
+    // Respiro padronizado (grade 4/8): sem gap, "de 10" colava
+    // no Salvar e série de 3 dígitos colidia (Leandro,
+    // 18/12/2026). Campo cresce com os dígitos do total.
     final stepper = <Widget>[
       const Text('Episódios:', style: TextStyle(fontSize: 13)),
+      const SizedBox(width: 8),
       IconButton(
         tooltip: 'Um a menos',
         visualDensity: VisualDensity.compact,
@@ -10552,8 +10612,9 @@ class _DetailPageState extends State<DetailPage> {
             : () => _applyWatchedCount(watched - 1),
         icon: const Icon(Icons.remove_circle_outline),
       ),
+      const SizedBox(width: 4),
       SizedBox(
-        width: 52,
+        width: total >= 100 ? 68 : 56,
         child: TextField(
           controller: _countController,
           focusNode: _countFocusNode,
@@ -10566,6 +10627,7 @@ class _DetailPageState extends State<DetailPage> {
           },
         ),
       ),
+      const SizedBox(width: 4),
       IconButton(
         tooltip: 'Um a mais',
         visualDensity: VisualDensity.compact,
@@ -10574,7 +10636,11 @@ class _DetailPageState extends State<DetailPage> {
             : () => _applyWatchedCount(watched + 1),
         icon: const Icon(Icons.add_circle_outline),
       ),
-      if (total > 0) Text('de $total'),
+      if (total > 0) ...[
+        const SizedBox(width: 8),
+        Text('de $total'),
+        const SizedBox(width: 12),
+      ],
       FilledButton.tonal(
         onPressed: _busyCount
             ? null
@@ -10789,7 +10855,7 @@ class _DetailPageState extends State<DetailPage> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           SizedBox(
-            width: 132,
+            width: 116,
             child: Text(
               label,
               style: theme.textTheme.bodySmall?.copyWith(
@@ -10797,7 +10863,14 @@ class _DetailPageState extends State<DetailPage> {
               ),
             ),
           ),
-          Expanded(child: Text(value, style: theme.textTheme.bodyMedium)),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              value,
+              style: theme.textTheme.bodyMedium,
+              softWrap: true,
+            ),
+          ),
         ],
       ),
     );
@@ -10825,47 +10898,39 @@ class _DetailPageState extends State<DetailPage> {
       'total': 'Total no Simkl',
     };
     final info = _infoRows();
-    return Padding(
-      // Mesmo recuo visual de antes, sem o foco.
-      padding: const EdgeInsets.symmetric(horizontal: 12),
-      child: Container(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-        decoration: BoxDecoration(
-          color: theme.colorScheme.surfaceContainerLow,
-          borderRadius: BorderRadius.circular(appSettings.geoRadius(16)),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (item.ratings.isNotEmpty ||
-                item.usersStats.isNotEmpty ||
-                item.rank != null) ...[
-              _sectionTitle(context, 'Notas e comunidade'),
-              for (final e in item.ratings.entries)
-                _panelRow(
-                  context,
-                  ratingLabels[e.key] ?? e.key.toUpperCase(),
-                  '★ ${e.value.rating.toStringAsFixed(1)}'
-                  '${e.value.votes != null ? ' · ${_fmtCount(e.value.votes!)} votos' : ''}',
-                ),
-              if (item.rank != null)
-                _panelRow(context, 'Rank Simkl', '#${item.rank}'),
-              if (item.droprate != null)
-                _panelRow(context, 'Taxa de abandono', item.droprate!),
-              for (final e in statLabels.entries)
-                if (item.usersStats[e.key] != null)
-                  _panelRow(
-                    context,
-                    e.value,
-                    _fmtCount(item.usersStats[e.key]!),
-                  ),
-            ],
-            if (info.isNotEmpty) ...[
-              _sectionTitle(context, 'Informações'),
-              for (final row in info) _panelRow(context, row.$1, row.$2),
-            ],
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(appSettings.geoRadius(16)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (item.ratings.isNotEmpty ||
+              item.usersStats.isNotEmpty ||
+              item.rank != null) ...[
+            _sectionTitle(context, 'Notas e comunidade'),
+            for (final e in item.ratings.entries)
+              _panelRow(
+                context,
+                ratingLabels[e.key] ?? e.key.toUpperCase(),
+                '★ ${e.value.rating.toStringAsFixed(1)}'
+                '${e.value.votes != null ? ' · ${_fmtCount(e.value.votes!)} votos' : ''}',
+              ),
+            if (item.rank != null)
+              _panelRow(context, 'Rank Simkl', '#${item.rank}'),
+            if (item.droprate != null)
+              _panelRow(context, 'Taxa de abandono', item.droprate!),
+            for (final e in statLabels.entries)
+              if (item.usersStats[e.key] != null)
+                _panelRow(context, e.value, _fmtCount(item.usersStats[e.key]!)),
           ],
-        ),
+          if (info.isNotEmpty) ...[
+            _sectionTitle(context, 'Informações'),
+            for (final row in info) _panelRow(context, row.$1, row.$2),
+          ],
+        ],
       ),
     );
   }
@@ -10885,45 +10950,49 @@ class _DetailPageState extends State<DetailPage> {
       infoOnly: true,
       suppressPanelData: true,
     );
-    final right = <Widget>[
-      if (_hasTvPanelData) _tvInfoPanel(context),
-      if (infoWidgets.isNotEmpty)
-        // Títulos alternativos/datas alinhados ao texto da caixa.
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: infoWidgets,
-          ),
-        ),
+    // Títulos alternativos + Mais do TMDB saem da coluna
+    // direita longa e vão pra baixo, largura cheia, em linhas
+    // horizontais (Leandro, 18/12/2026): a coluna só com o
+    // painel de informações, sem buraco à esquerda. Ordem
+    // econômica pro controle: relacionados/similares, painel
+    // ao lado, depois as linhas de chips descendo.
+    final belowRows = <Widget>[
+      if (infoWidgets.isNotEmpty) ...infoWidgets,
       ...tmdb,
     ];
-    if (related.isEmpty && right.isEmpty) return const SizedBox.shrink();
-    if (_tvInfoColumns && related.isNotEmpty && right.isNotEmpty) {
+    final panel = _hasTvPanelData ? _tvInfoPanel(context) : null;
+    if (related.isEmpty && panel == null && belowRows.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    if (_tvInfoColumns && related.isNotEmpty && panel != null) {
       final width = MediaQuery.sizeOf(context).width;
-      return Row(
+      return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: related,
-            ),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: related,
+                ),
+              ),
+              const SizedBox(width: 24),
+              SizedBox(width: width >= 1600 ? 400 : 344, child: panel),
+            ],
           ),
-          const SizedBox(width: 24),
-          SizedBox(
-            width: width >= 1600 ? 400 : 320,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: right,
-            ),
-          ),
+          ...belowRows,
         ],
       );
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
-      children: [...related, ...right],
+      children: [
+        ...related,
+        if (panel != null) ...[const SizedBox(height: 16), panel],
+        ...belowRows,
+      ],
     );
   }
 
@@ -11171,15 +11240,23 @@ class _DetailPageState extends State<DetailPage> {
     // Relacionados / recomendados / similares.
     if (!infoOnly && item.relations.isNotEmpty) {
       out.add(_sectionTitle(context, 'Relacionados'));
-      out.add(_relatedCarousel(context, item.relations));
+      out.add(
+        _relatedCarousel(context, item.relations, section: 'relacionados'),
+      );
     }
     if (!infoOnly && item.recommendations.isNotEmpty) {
       out.add(_sectionTitle(context, 'Recomendados pela comunidade'));
-      out.add(_relatedCarousel(context, item.recommendations));
+      out.add(
+        _relatedCarousel(
+          context,
+          item.recommendations,
+          section: 'recomendados',
+        ),
+      );
     }
     if (!infoOnly && item.similar.isNotEmpty) {
       out.add(_sectionTitle(context, 'Similares'));
-      out.add(_relatedCarousel(context, item.similar));
+      out.add(_relatedCarousel(context, item.similar, section: 'similares'));
     }
     return out;
   }
@@ -11221,12 +11298,20 @@ class _DetailPageState extends State<DetailPage> {
     final t => t ?? '',
   };
 
-  Widget _relatedCarousel(BuildContext context, List<MediaItem> items) {
+  Widget _relatedCarousel(
+    BuildContext context,
+    List<MediaItem> items, {
+    required String section,
+  }) {
+    final nodes = _nodesFor(section, items.length);
     return ArrowCarousel(
       height: 248,
       child: (controller) => ListView.separated(
         controller: controller,
         scrollDirection: Axis.horizontal,
+        // Respiro nas pontas: primeiro card não nasce cortado
+        // na borda nem o foco encosta no limite da lista.
+        padding: const EdgeInsets.symmetric(horizontal: 4),
         itemCount: items.length,
         separatorBuilder: (_, _) => const SizedBox(width: 12),
         itemBuilder: (context, i) {
@@ -11234,72 +11319,93 @@ class _DetailPageState extends State<DetailPage> {
           return CarouselEndStop(
             isFirst: i == 0,
             isLast: i == items.length - 1,
-            child: InkWell(
-              borderRadius: BorderRadius.circular(appSettings.geoRadius(10)),
-              onLongPress: () => showMediaOptionsMenu(
-                context,
-                m,
-                anchor: anchorRectOf(context),
-              ),
-              onSecondaryTapDown: (d) => showMediaOptionsMenu(
-                context,
-                m,
-                anchorPoint: d.globalPosition,
-              ),
-              onTap: () => Navigator.of(context)
-                  .push(fadeSlideRoute(builder: (_) => DetailPage(item: m))),
-              child: SizedBox(
-                width: 120,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(
-                        appSettings.geoRadius(10),
-                      ),
-                      child: Container(
-                        width: 120,
-                        height: 180,
-                        color: Theme.of(context)
-                            .colorScheme
-                            .surfaceContainerHighest,
-                        child: m.posterUrl == null
-                            ? const Center(
-                                child: Icon(Icons.movie_outlined, size: 36),
-                              )
-                            : Image.network(
-                                m.posterUrl!,
-                                fit: BoxFit.cover,
-                                cacheWidth: 240,
-                                errorBuilder: (_, _, _) => const Center(
+            child: Focus(
+              canRequestFocus: false,
+              onKeyEvent: (node, event) {
+                // Subir de Recomendados/Similares passa pela
+                // linha de Relacionados antes do elenco.
+                if (section == 'relacionados') {
+                  return KeyEventResult.ignored;
+                }
+                if ((event is KeyDownEvent || event is KeyRepeatEvent) &&
+                    event.logicalKey == LogicalKeyboardKey.arrowUp) {
+                  final box = node.context?.findRenderObject();
+                  final x = box is RenderBox && box.hasSize
+                      ? box.localToGlobal(box.size.center(Offset.zero)).dx
+                      : 0.0;
+                  if (_focusRelatedRow(x)) return KeyEventResult.handled;
+                }
+                return KeyEventResult.ignored;
+              },
+              child: InkWell(
+                key: ValueKey('detail-$section-$i'),
+                focusNode: nodes[i],
+                borderRadius: BorderRadius.circular(appSettings.geoRadius(10)),
+                onLongPress: () => showMediaOptionsMenu(
+                  context,
+                  m,
+                  anchor: anchorRectOf(context),
+                ),
+                onSecondaryTapDown: (d) => showMediaOptionsMenu(
+                  context,
+                  m,
+                  anchorPoint: d.globalPosition,
+                ),
+                onTap: () => Navigator.of(context)
+                    .push(fadeSlideRoute(builder: (_) => DetailPage(item: m))),
+                child: SizedBox(
+                  width: 120,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(
+                          appSettings.geoRadius(10),
+                        ),
+                        child: Container(
+                          width: 120,
+                          height: 180,
+                          color: Theme.of(context)
+                              .colorScheme
+                              .surfaceContainerHighest,
+                          child: m.posterUrl == null
+                              ? const Center(
                                   child: Icon(Icons.movie_outlined, size: 36),
+                                )
+                              : Image.network(
+                                  m.posterUrl!,
+                                  fit: BoxFit.cover,
+                                  cacheWidth: 240,
+                                  errorBuilder: (_, _, _) => const Center(
+                                    child: Icon(Icons.movie_outlined, size: 36),
+                                  ),
                                 ),
-                              ),
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      displayTitleOf(m),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
+                      const SizedBox(height: 8),
+                      Text(
+                        displayTitleOf(m),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
-                    ),
-                    Text(
-                      [
-                        if (m.year != null) '${m.year}',
-                        if (m.relationType != null)
-                          _relationLabel(m.relationType),
-                        if (m.usersPercent != null)
-                          '${m.usersPercent} recomendam',
-                      ].join(' · '),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                  ],
+                      Text(
+                        [
+                          if (m.year != null) '${m.year}',
+                          if (m.relationType != null)
+                            _relationLabel(m.relationType),
+                          if (m.usersPercent != null)
+                            '${m.usersPercent} recomendam',
+                        ].join(' · '),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -11448,7 +11554,7 @@ class _DetailPageState extends State<DetailPage> {
           'Elenco',
           style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
         ),
-        const SizedBox(height: 10),
+        const SizedBox(height: 12),
         ArrowCarousel(
           height: MediaQuery.sizeOf(context).width >= 1200 ? 196 : 148,
           child: (controller) => ListView.separated(
@@ -11502,7 +11608,7 @@ class _DetailPageState extends State<DetailPage> {
                                   ),
                           ),
                         ),
-                        const SizedBox(height: 6),
+                        const SizedBox(height: 8),
                         Text(
                           c.name,
                           maxLines: 1,
@@ -12444,7 +12550,7 @@ class _DetailEpisodeColumnState extends State<DetailEpisodeColumn> {
                             ),
                     ),
                   ),
-                  const SizedBox(width: 10),
+                  const SizedBox(width: 12),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -12462,7 +12568,7 @@ class _DetailEpisodeColumnState extends State<DetailEpisodeColumn> {
                                 : null,
                           ),
                         ),
-                        const SizedBox(height: 2),
+                        const SizedBox(height: 4),
                         Text(
                           [
                             if (!ep.aired) 'Ainda não saiu',
@@ -12478,7 +12584,7 @@ class _DetailEpisodeColumnState extends State<DetailEpisodeColumn> {
                                 .withValues(alpha: 0.62),
                           ),
                         ),
-                        const SizedBox(height: 6),
+                        const SizedBox(height: 8),
                         EpisodeProgressBar(
                           fraction:
                               widget.fractions[ep.key] ?? (watched ? 1.0 : 0),
@@ -12642,7 +12748,7 @@ class _ExtensionsManagerState extends State<ExtensionsManager> {
                         fontWeight: FontWeight.w600,
                       ),
                     ),
-                    const SizedBox(height: 2),
+                    const SizedBox(height: 4),
                     const Text(
                       'Fontes de vídeo vêm das extensões que você '
                       'instalar pelo endereço. Sem loja embutida.',
@@ -12663,7 +12769,7 @@ class _ExtensionsManagerState extends State<ExtensionsManager> {
               ),
             ],
           ),
-          const SizedBox(height: 20),
+          const SizedBox(height: 24),
           const Text(
             'Cole o endereço de uma extensão (o manifest.json dela). '
             'O PotePlay não traz nenhuma embutida: as fontes de '
@@ -12704,13 +12810,13 @@ class _ExtensionsManagerState extends State<ExtensionsManager> {
             ],
           ),
           if (_error != null) ...[
-            const SizedBox(height: 10),
+            const SizedBox(height: 12),
             Text(
               _error!,
               style: const TextStyle(color: Colors.redAccent, fontSize: 12),
             ),
           ],
-          const SizedBox(height: 20),
+          const SizedBox(height: 24),
           if (addonStore.addons.isEmpty)
             const Card(
               child: Padding(
@@ -12786,7 +12892,7 @@ class _ExtensionsManagerState extends State<ExtensionsManager> {
                       ),
                     ),
                     if (addon.manifest.description != null) ...[
-                      const SizedBox(height: 6),
+                      const SizedBox(height: 8),
                       Text(
                         addon.manifest.description!,
                         maxLines: 2,
@@ -13226,7 +13332,7 @@ class _AddonStorePageState extends State<AddonStorePage> {
                         isDense: true,
                       ),
                     ),
-                    const SizedBox(height: 10),
+                    const SizedBox(height: 12),
                     SingleChildScrollView(
                       scrollDirection: Axis.horizontal,
                       child: Row(
@@ -13237,7 +13343,7 @@ class _AddonStorePageState extends State<AddonStorePage> {
                             onSelected: (_) => setState(() => _category = null),
                           ),
                           for (final cat in _categories) ...[
-                            const SizedBox(width: 6),
+                            const SizedBox(width: 8),
                             ChoiceChip(
                               label: Text('$cat (${_categoryCounts[cat]})'),
                               selected: _category == cat,
@@ -13605,7 +13711,7 @@ class TrailersPanel extends StatelessWidget {
                               ],
                             ),
                           ),
-                          const SizedBox(height: 6),
+                          const SizedBox(height: 8),
                           Text(
                             t.name,
                             maxLines: 2,
@@ -13836,7 +13942,7 @@ class _SourcesPanelState extends State<SourcesPanel> {
                   ),
               ],
             ),
-            const SizedBox(height: 10),
+            const SizedBox(height: 12),
             if (addonStore.enabled.isEmpty) ...[
               const Text(
                 'Nenhuma extensão instalada. Instale uma para o '
@@ -14007,7 +14113,7 @@ class _SourcesPanelState extends State<SourcesPanel> {
                   child: Row(
                     children: [
                       const Icon(Icons.filter_alt_outlined, size: 16),
-                      const SizedBox(width: 6),
+                      const SizedBox(width: 8),
                       Expanded(
                         child: Text(
                           _showHidden
@@ -14064,7 +14170,7 @@ class _SourcesPanelState extends State<SourcesPanel> {
                   ),
                 ),
               if (errorsByAddon.isNotEmpty) ...[
-                const SizedBox(height: 10),
+                const SizedBox(height: 12),
                 for (final e in errorsByAddon.entries)
                   Text(
                     '${e.key}: ${e.value}',
@@ -14678,7 +14784,7 @@ class _ProfileCard extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Text(emoji, style: const TextStyle(fontSize: 56)),
-                  const SizedBox(height: 10),
+                  const SizedBox(height: 12),
                   Text(
                     name,
                     maxLines: 1,
@@ -14862,8 +14968,8 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
           const SizedBox(height: 12),
           Wrap(
             alignment: WrapAlignment.center,
-            spacing: 6,
-            runSpacing: 6,
+            spacing: 8,
+            runSpacing: 8,
             children: [
               for (final e in profileEmojis)
                 ChoiceChip(
@@ -14936,7 +15042,7 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
                 isDense: true,
               ),
             ),
-          const SizedBox(height: 20),
+          const SizedBox(height: 24),
           FilledButton(onPressed: _save, child: const Text('Salvar perfil')),
           if (editing && profileStore.profiles.length > 1) ...[
             const SizedBox(height: 12),
@@ -15312,7 +15418,7 @@ class _SportsCard extends StatelessWidget {
                 ),
               ),
             ),
-            const SizedBox(height: 6),
+            const SizedBox(height: 8),
             Text(
               displayTitleOf(item),
               maxLines: 2,

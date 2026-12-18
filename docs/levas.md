@@ -13,7 +13,37 @@ dez, 0% usado, reserva de 2,9 bi intacta).
 
 ## Leva aberta
 
-(nenhuma — 0.0.51 fechada em 18/12/2026; IPTV/Pluto de lado a pedido do Leandro.)
+(nenhuma — 0.0.52 fechada em 18/12/2026; IPTV/Pluto de lado a pedido do Leandro.)
+
+### 0.0.52 (18/12/2026)
+
+Leva fechada pelo Leandro em 18/12/2026 à noite (6 itens).
+Entrou tudo:
+
+- **Formato de tela no player**: botão na barra + painel
+  compacto (atalho R, D-pad navega): Caber, Preencher
+  (corta), Esticar, 16:9, 4:3, 21:9 e zoom 100–200%.
+  Escolha lembrada por perfil e por mídia (a da mídia vence).
+- **Espaçamentos padronizados** na grade 4/8 (gaps 6/10/14/18/20
+  normalizados no app inteiro); stepper de episódios com
+  respiro entre "de N" e Salvar e campo que cresce pra
+  3 dígitos; estreito só intencional (pílula cortada).
+- **Painel de informações sem corte**: rótulo mais estreito +
+  respiro, valor quebra de linha, coluna 344/400 sem recuo
+  interno duplicado; carrossel de relacionados/similares com
+  respiro nas pontas (primeiro card não nasce cortado).
+- **D-pad pra cima por Relacionados**: de Recomendados/
+  Similares, ↑ pousa no relacionado mais perto na horizontal
+  antes do elenco, mesmo item afastado.
+- **Títulos alternativos + Mais do TMDB embaixo**: saem da
+  coluna direita e viram linhas horizontais largura cheia
+  abaixo dos carrosséis/painel, chips quebrando; painel de
+  informações continua no topo direito; nada descartado.
+- **Destaque hover/foco forte e com geometria**: foco/hover
+  bem mais visíveis (TV principalmente), overlay forte em
+  botões/ícones recortado no raio da geometria, pílula do
+  Minha lista com realce recortado no raio (sem sombra
+  quadrada) e borda de foco 3px.
 
 ### 0.0.51 (18/12/2026)
 
@@ -229,11 +259,6 @@ continuam fora (futuro/descartado).
 
 ## Fila (próximas levas, sem ordem fechada)
 
-- **Formato de tela / ajuste de proporção** (ideia do Leandro,
-  18/12/2026, pra build seguinte à 0.0.51): ajustes de
-  proporção no player — caber, preencher/cortar, esticar e
-  proporções fixas (16:9, 4:3, 21:9), com zoom quando fizer
-  sentido; escolha lembrada por perfil/mídia.
 - **PotePlay como launcher de mídia (futuro distante, ideia do
   Leandro, 17/12/2026)**: depois da versão final planejada,
   opção de usar o app como home da TV — front-end de streaming

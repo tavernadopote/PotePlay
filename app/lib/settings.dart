@@ -1856,18 +1856,37 @@ class AppSettings extends ChangeNotifier {
         : (palette.lightBg ?? scheme.surface);
     TextStyle s(double size, [FontWeight? w]) =>
         TextStyle(fontSize: size * fontScale, fontWeight: w);
+    // Realce de hover/foco/pressionado forte em todo botão;
+    // a forma (geometria) recorta o realce no raio certo.
+    WidgetStateProperty<Color?> strongOverlay() =>
+        WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.pressed)) {
+            return scheme.primary.withValues(alpha: 0.36);
+          }
+          if (states.contains(WidgetState.focused)) {
+            return scheme.primary.withValues(
+              alpha: layout == LayoutMode.tv ? 0.45 : 0.32,
+            );
+          }
+          if (states.contains(WidgetState.hovered)) {
+            return scheme.primary.withValues(alpha: 0.20);
+          }
+          return null;
+        });
     return ThemeData(
       useMaterial3: true,
       colorScheme: scheme,
       scaffoldBackgroundColor: bg,
       visualDensity: VisualDensity.compact,
-      // TV: foco bem visível pra navegar só com direcionais.
-      focusColor: layout == LayoutMode.tv
-          ? scheme.primary.withValues(alpha: 0.35)
-          : null,
-      hoverColor: layout == LayoutMode.tv
-          ? scheme.primary.withValues(alpha: 0.18)
-          : null,
+      // Destaque forte (Leandro, 18/12/2026): o realce era
+      // sutil demais — quem tem problema de visão ou navega
+      // na TV de longe precisa ver onde o foco/mouse está.
+      focusColor: scheme.primary.withValues(
+        alpha: layout == LayoutMode.tv ? 0.45 : 0.32,
+      ),
+      hoverColor: scheme.primary.withValues(
+        alpha: layout == LayoutMode.tv ? 0.28 : 0.18,
+      ),
       appBarTheme: AppBarTheme(
         backgroundColor: bg,
         surfaceTintColor: Colors.transparent,
@@ -1878,28 +1897,41 @@ class AppSettings extends ChangeNotifier {
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(geometry.radii.button),
           ),
-        ),
+        ).copyWith(overlayColor: strongOverlay()),
       ),
       elevatedButtonTheme: ElevatedButtonThemeData(
         style: ElevatedButton.styleFrom(
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(geometry.radii.button),
           ),
-        ),
+        ).copyWith(overlayColor: strongOverlay()),
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: OutlinedButton.styleFrom(
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(geometry.radii.button),
           ),
-        ),
+        ).copyWith(overlayColor: strongOverlay()),
       ),
       textButtonTheme: TextButtonThemeData(
         style: TextButton.styleFrom(
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(geometry.radii.button),
           ),
+        ).copyWith(overlayColor: strongOverlay()),
+      ),
+      iconButtonTheme: IconButtonThemeData(
+        style: IconButton.styleFrom(
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(geometry.radii.button),
+          ),
+        ).copyWith(overlayColor: strongOverlay()),
+      ),
+      listTileTheme: ListTileThemeData(
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(geometry.radii.card),
         ),
+        selectedTileColor: scheme.primary.withValues(alpha: 0.22),
       ),
       chipTheme: ChipThemeData(
         shape: RoundedRectangleBorder(

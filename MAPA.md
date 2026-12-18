@@ -2,7 +2,7 @@
 
 Documento enxuto para qualquer IA/pessoa pegar o projeto sem reler tudo.
 Atualizar a cada mudança estrutural. Última atualização: 18/12/2026,
-versão **0.0.51** (`app/pubspec.yaml`, ver fim de `docs/passos.md`).
+versão **0.0.52** (`app/pubspec.yaml`, ver fim de `docs/passos.md`).
 
 ## O que é
 
@@ -436,3 +436,11 @@ extensões live/TV/esporte mesclados em Canais (toque direto, sem
 Detalhe vazio); Home inteligente (auto + sinônimos + duplicada
 ativável/trocável + esporte no topo agrupado por modalidade +
 ordenação adaptativa por uso); capas 2:3 uniformes. 398/398.
+
+0.0.52 (18/12/2026): formato de tela no player
+(`PlayerAspectMode` caber/preencher/esticar/16:9/4:3/21:9 +
+zoom, painel/atalho R, prefs por perfil+mídia);
+espaçamentos grade 4/8; Detalhe TV com títulos
+alternativos/TMDB em linhas embaixo e painel só informações;
+D-pad ↑ de similares por relacionados; destaque hover/foco
+forte com geometria no tema (`strongOverlay`).

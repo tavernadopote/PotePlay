@@ -498,8 +498,56 @@ String _channelsLabel(String? channels, int? count) {
 /// Motor: libmpv via media_kit (MIT; libmpv LGPL/GPL conforme build —
 /// compatível com a GPL-3.0 do PotePlay). Android depois: Media3 ou
 /// libmpv, mesma interface.
+/// Formato de tela do player (Leandro, 18/12/2026): como o
+/// vídeo ocupa a janela. Caber é o padrão de sempre (proporção
+/// original, faixas pretas); preencher corta as bordas;
+/// esticar deforma até encher; as proporções fixas forçam a
+/// exibição naquela razão (útil pra arquivo com proporção
+/// errada ou TV diferente). Zoom é ajuste fino por cima.
+enum PlayerAspectMode {
+  fit('Caber'),
+  fill('Preencher'),
+  stretch('Esticar'),
+  ratio169('16:9'),
+  ratio43('4:3'),
+  ratio219('21:9');
+
+  const PlayerAspectMode(this.label);
+  final String label;
+
+  BoxFit get boxFit => switch (this) {
+    PlayerAspectMode.fit => BoxFit.contain,
+    PlayerAspectMode.fill => BoxFit.cover,
+    PlayerAspectMode.stretch => BoxFit.fill,
+    // Proporção fixa: a caixa já nasce na razão pedida e o
+    // vídeo estica pra ela (é o ponto do ajuste).
+    _ => BoxFit.fill,
+  };
+
+  double? get aspectRatio => switch (this) {
+    PlayerAspectMode.ratio169 => 16 / 9,
+    PlayerAspectMode.ratio43 => 4 / 3,
+    PlayerAspectMode.ratio219 => 21 / 9,
+    _ => null,
+  };
+
+  static PlayerAspectMode fromName(String? name) => PlayerAspectMode.values
+      .firstWhere((m) => m.name == name, orElse: () => PlayerAspectMode.fit);
+}
+
+/// Zoom do formato de tela: 1 = sem zoom, teto 2x.
+double clampPlayerZoom(double v) => v.clamp(1.0, 2.0);
+
+/// Chave da escolha de formato DESTA mídia (perfil + título):
+/// a escolha da mídia vence o padrão do perfil.
+String playerAspectKeyFor(MediaItem item) {
+  final id = item.simklId?.toString() ?? item.title;
+  return '${appSettings.keyPrefix}player_aspect_'
+      '${item.endpointType}_$id';
+}
+
 /// Painel compacto aberto sobre o canto da barra do player.
-enum _PlayerPanel { none, sources, audio, subtitles, episodes, speed }
+enum _PlayerPanel { none, sources, audio, subtitles, episodes, speed, aspect }
 
 /// Um player por vez, no app inteiro (bug 16/12/2026: abrir um
 /// episódio empilhou ~5 players tocando ao mesmo tempo). Quem vai
@@ -767,6 +815,7 @@ enum PlayerShortcut {
   sourcesPanel,
   audioPanel,
   subtitlesPanel,
+  aspectPanel,
   seekStart,
   seekEnd,
 }
@@ -801,6 +850,7 @@ PlayerShortcut? playerShortcutFor(
   if (key == LogicalKeyboardKey.keyS) return PlayerShortcut.sourcesPanel;
   if (key == LogicalKeyboardKey.keyA) return PlayerShortcut.audioPanel;
   if (key == LogicalKeyboardKey.keyC) return PlayerShortcut.subtitlesPanel;
+  if (key == LogicalKeyboardKey.keyR) return PlayerShortcut.aspectPanel;
   if (key == LogicalKeyboardKey.keyJ) return PlayerShortcut.seekBack10;
   if (key == LogicalKeyboardKey.keyL) return PlayerShortcut.seekForward10;
   if (tvLayout) return null;
@@ -1016,6 +1066,12 @@ class _PlayerPageState extends State<PlayerPage> {
   /// _loadPlayerPrefs) e persistem a cada mudança manual.
   double _speed = 1.0;
   bool _downmixStereo = false;
+
+  /// Formato de tela + zoom (padrão do perfil, escolha da
+  /// mídia vence — carregados em _loadPlayerPrefs).
+  PlayerAspectMode _aspectMode = PlayerAspectMode.fit;
+  double _aspectZoom = 1.0;
+  bool _aspectTouched = false;
   bool _speedTouched = false;
   bool _downmixTouched = false;
   Timer? _clockTimer;
@@ -1295,6 +1351,22 @@ class _PlayerPageState extends State<PlayerPage> {
           changed = true;
         }
       }
+      if (!_aspectTouched) {
+        // Escolha desta mídia vence; sem ela, padrão do perfil.
+        final media = p.getString(playerAspectKeyFor(widget.item));
+        final profile = p.getString(
+          '${appSettings.keyPrefix}player_aspect_mode',
+        );
+        final zoomMedia = p.getDouble(
+          '${playerAspectKeyFor(widget.item)}_zoom',
+        );
+        final zoomProfile = p.getDouble(
+          '${appSettings.keyPrefix}player_aspect_zoom',
+        );
+        _aspectMode = PlayerAspectMode.fromName(media ?? profile);
+        _aspectZoom = clampPlayerZoom(zoomMedia ?? zoomProfile ?? 1.0);
+        changed = true;
+      }
       if (changed && mounted) {
         setState(() {});
         _applySpeed();
@@ -1343,6 +1415,40 @@ class _PlayerPageState extends State<PlayerPage> {
             p.setBool('${appSettings.keyPrefix}player_downmix_stereo', downmix),
       ),
     );
+    _poke();
+  }
+
+  /// Troca o formato de tela: vale na hora, vira padrão do
+  /// perfil E escolha desta mídia (reabrir o título mantém).
+  void _setAspectMode(PlayerAspectMode mode) {
+    _aspectTouched = true;
+    if (mode != _aspectMode) setState(() => _aspectMode = mode);
+    final prefix = appSettings.keyPrefix;
+    final mediaKey = playerAspectKeyFor(widget.item);
+    unawaited(
+      SharedPreferences.getInstance().then((p) async {
+        await p.setString('${prefix}player_aspect_mode', mode.name);
+        await p.setString(mediaKey, mode.name);
+      }),
+    );
+    _showFeedback(Icons.aspect_ratio, 'Formato: ${mode.label}');
+    _poke();
+  }
+
+  void _setAspectZoom(double zoom, {bool persist = true}) {
+    _aspectTouched = true;
+    final next = clampPlayerZoom(zoom);
+    if (next != _aspectZoom) setState(() => _aspectZoom = next);
+    if (persist) {
+      final prefix = appSettings.keyPrefix;
+      final mediaKey = playerAspectKeyFor(widget.item);
+      unawaited(
+        SharedPreferences.getInstance().then((p) async {
+          await p.setDouble('${prefix}player_aspect_zoom', next);
+          await p.setDouble('${mediaKey}_zoom', next);
+        }),
+      );
+    }
     _poke();
   }
 
@@ -2347,6 +2453,8 @@ class _PlayerPageState extends State<PlayerPage> {
         _togglePanel(_PlayerPanel.audio);
       case PlayerShortcut.subtitlesPanel:
         _togglePanel(_PlayerPanel.subtitles);
+      case PlayerShortcut.aspectPanel:
+        _togglePanel(_PlayerPanel.aspect);
       case PlayerShortcut.seekStart:
         if (!widget.item.isLive) {
           _guard(() => _player.seek(Duration.zero));
@@ -2391,9 +2499,16 @@ class _PlayerPageState extends State<PlayerPage> {
               fit: StackFit.expand,
               children: [
                 RepaintBoundary(
-                  child: Video(
-                    controller: _controller,
-                    controls: NoVideoControls,
+                  child: ClipRect(
+                    child: Transform.scale(
+                      scale: _aspectZoom,
+                      child: Video(
+                        controller: _controller,
+                        controls: NoVideoControls,
+                        fit: _aspectMode.boxFit,
+                        aspectRatio: _aspectMode.aspectRatio,
+                      ),
+                    ),
                   ),
                 ),
                 if (_attemptNotice != null && _error == null)
@@ -2556,7 +2671,7 @@ class _PlayerPageState extends State<PlayerPage> {
                     Row(
                       children: [
                         Icon(Icons.history, color: accent, size: 26),
-                        const SizedBox(width: 10),
+                        const SizedBox(width: 12),
                         const Expanded(
                           child: Text(
                             'Continuar de onde parou?',
@@ -2576,7 +2691,7 @@ class _PlayerPageState extends State<PlayerPage> {
                         color: Theme.of(context).colorScheme.onSurfaceVariant,
                       ),
                     ),
-                    const SizedBox(height: 18),
+                    const SizedBox(height: 16),
                     FilledButton.icon(
                       autofocus: true,
                       style: FilledButton.styleFrom(
@@ -2586,7 +2701,7 @@ class _PlayerPageState extends State<PlayerPage> {
                       icon: const Icon(Icons.play_arrow),
                       label: Text('Continuar em ${formatResumeTime(at)}'),
                     ),
-                    const SizedBox(height: 10),
+                    const SizedBox(height: 12),
                     OutlinedButton.icon(
                       style: OutlinedButton.styleFrom(
                         minimumSize: const Size(0, 52),
@@ -2619,7 +2734,7 @@ class _PlayerPageState extends State<PlayerPage> {
               textAlign: TextAlign.center,
               style: const TextStyle(color: Colors.white, fontSize: 15),
             ),
-            const SizedBox(height: 6),
+            const SizedBox(height: 8),
             Text(
               (_error ?? '').split('\n').skip(1).join('\n'),
               textAlign: TextAlign.center,
@@ -2713,7 +2828,7 @@ class _PlayerPageState extends State<PlayerPage> {
             _source.addonName,
             style: const TextStyle(color: Colors.white54, fontSize: 11),
           ),
-          const SizedBox(width: 10),
+          const SizedBox(width: 12),
           // Relógio atual + hora que termina (na velocidade
           // atual). Live não termina: só o relógio.
           Text(
@@ -2854,6 +2969,12 @@ class _PlayerPageState extends State<PlayerPage> {
                 'Legendas',
                 () => _togglePanel(_PlayerPanel.subtitles),
                 active: _panel == _PlayerPanel.subtitles,
+              ),
+              _smallButton(
+                Icons.aspect_ratio,
+                'Formato de tela',
+                () => _togglePanel(_PlayerPanel.aspect),
+                active: _panel == _PlayerPanel.aspect,
               ),
               if (!widget.item.isLive)
                 TextButton(
@@ -3059,6 +3180,7 @@ class _PlayerPageState extends State<PlayerPage> {
       _PlayerPanel.subtitles => _trackPanel(audio: false, accent: accent),
       _PlayerPanel.episodes => _episodesPanel(accent),
       _PlayerPanel.speed => _speedPanel(accent),
+      _PlayerPanel.aspect => _aspectPanel(accent),
       _PlayerPanel.none => const SizedBox.shrink(),
     };
     return Align(
@@ -3257,8 +3379,8 @@ class _PlayerPageState extends State<PlayerPage> {
           ),
           const SizedBox(height: 8),
           Wrap(
-            spacing: 6,
-            runSpacing: 6,
+            spacing: 8,
+            runSpacing: 8,
             children: [
               for (final speed in playerSpeeds)
                 ChoiceChip(
@@ -3286,6 +3408,103 @@ class _PlayerPageState extends State<PlayerPage> {
           ),
           const Text(
             'A hora que termina, no topo, já conta a velocidade.',
+            style: TextStyle(color: Colors.white38, fontSize: 11),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Painel de formato de tela: modos + zoom fino. Vale na
+  /// hora e fica lembrado (perfil e esta mídia).
+  Widget _aspectPanel(Color accent) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Expanded(
+                child: Text(
+                  'Formato de tela',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              Text(
+                _aspectMode.label,
+                style: TextStyle(
+                  color: accent,
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              IconButton(
+                icon: const Icon(Icons.close, color: Colors.white70, size: 18),
+                tooltip: 'Fechar',
+                visualDensity: VisualDensity.compact,
+                onPressed: _closePanel,
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final mode in PlayerAspectMode.values)
+                ChoiceChip(
+                  label: Text(mode.label),
+                  selected: _aspectMode == mode,
+                  onSelected: (_) => _setAspectMode(mode),
+                ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              const Text(
+                'Zoom',
+                style: TextStyle(color: Colors.white70, fontSize: 13),
+              ),
+              Expanded(
+                child: SliderTheme(
+                  data: SliderTheme.of(context).copyWith(
+                    activeTrackColor: accent,
+                    thumbColor: accent,
+                    inactiveTrackColor: Colors.white24,
+                  ),
+                  child: Slider(
+                    value: _aspectZoom,
+                    min: 1.0,
+                    max: 2.0,
+                    divisions: 20,
+                    label: '${(_aspectZoom * 100).round()}%',
+                    onChanged: (v) => _setAspectZoom(v, persist: false),
+                    onChangeEnd: _setAspectZoom,
+                  ),
+                ),
+              ),
+              Text(
+                '${(_aspectZoom * 100).round()}%',
+                style: const TextStyle(color: Colors.white70, fontSize: 13),
+              ),
+              if (_aspectZoom > 1.0)
+                TextButton(
+                  onPressed: () => _setAspectZoom(1.0),
+                  child: const Text('Zerar'),
+                ),
+            ],
+          ),
+          const Text(
+            'Caber mantém a proporção original; preencher corta '
+            'as bordas; esticar deforma. Fica lembrado neste '
+            'título e como padrão do perfil. Atalho: R.',
             style: TextStyle(color: Colors.white38, fontSize: 11),
           ),
         ],
@@ -3401,10 +3620,10 @@ class _PlayerPageState extends State<PlayerPage> {
             audio ? 'Atraso do áudio' : 'Atraso da legenda',
             style: const TextStyle(color: Colors.white70, fontSize: 12),
           ),
-          const SizedBox(height: 6),
+          const SizedBox(height: 8),
           Wrap(
-            spacing: 6,
-            runSpacing: 6,
+            spacing: 8,
+            runSpacing: 8,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               btn('−0,5', () => bump(-0.5)),
@@ -3770,7 +3989,7 @@ class _PlayerPageState extends State<PlayerPage> {
             'Legendas das extensões',
             style: TextStyle(color: Colors.white70, fontSize: 12),
           ),
-          const SizedBox(height: 6),
+          const SizedBox(height: 8),
           OutlinedButton.icon(
             onPressed: _extSubsLoading
                 ? null
@@ -3799,14 +4018,14 @@ class _PlayerPageState extends State<PlayerPage> {
             ),
           ),
           if (_extSubsError != null) ...[
-            const SizedBox(height: 6),
+            const SizedBox(height: 8),
             Text(
               _extSubsError!,
               style: const TextStyle(color: Colors.white54, fontSize: 11),
             ),
           ],
           if (result != null && found.isEmpty && !_extSubsLoading) ...[
-            const SizedBox(height: 6),
+            const SizedBox(height: 8),
             const Text(
               'Nenhuma legenda encontrada nas extensões.',
               style: TextStyle(color: Colors.white54, fontSize: 11),
@@ -3846,7 +4065,7 @@ class _PlayerPageState extends State<PlayerPage> {
               style: const TextStyle(color: Colors.white38, fontSize: 11),
             ),
           if (result != null && result.errors.isNotEmpty) ...[
-            const SizedBox(height: 6),
+            const SizedBox(height: 8),
             for (final e in result.errors.entries)
               Text(
                 '${e.key}: ${sanitizePlayerLog(e.value)}',
@@ -3870,7 +4089,7 @@ class _PlayerPageState extends State<PlayerPage> {
             'Sincronizar legenda',
             style: TextStyle(color: Colors.white70, fontSize: 12),
           ),
-          const SizedBox(height: 6),
+          const SizedBox(height: 8),
           OutlinedButton.icon(
             onPressed: () => _alignSubtitleToSpeech(sheetSetState),
             style: OutlinedButton.styleFrom(
@@ -3938,8 +4157,8 @@ class _PlayerPageState extends State<PlayerPage> {
             ],
           ),
           Wrap(
-            spacing: 6,
-            runSpacing: 6,
+            spacing: 8,
+            runSpacing: 8,
             children: [
               for (final (value, nome) in const [
                 ('sans-serif', 'Sem serifa'),

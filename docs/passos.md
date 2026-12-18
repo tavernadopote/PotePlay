@@ -1165,3 +1165,18 @@ opções ancoradas); Fontes com filtros idioma/qualidade,
 ordenação, última fonte marcada e topo numa fileira só.
 IPTV/Pluto de lado; outdoor não reintroduzido (conceito não
 rejeitado). Detalhe em `docs/levas.md`.
+
+## 0.0.52 (18/12/2026)
+
+Leva de 6 itens fechada pelo Leandro à noite: formato de
+tela no player (Caber/Preencher/Esticar/16:9/4:3/21:9 +
+zoom, botão/painel/atalho R, lembrado por perfil e mídia);
+espaçamentos na grade 4/8 com stepper respirando pra
+3 dígitos; painel de informações do Detalhe sem corte e
+carrossel com respiro nas pontas; D-pad pra cima de
+Similares/Recomendados passando por Relacionados; títulos
+alternativos + Mais do TMDB em linhas largura cheia embaixo
+(coluna direita só com o painel); destaque hover/foco forte
+recortado na geometria (pílula sem sombra quadrada).
+IPTV/Pluto de lado; outdoor não reintroduzido. Detalhe em
+`docs/levas.md`.
