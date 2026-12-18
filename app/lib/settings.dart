@@ -10,9 +10,10 @@ import 'languages.dart';
 /// Layout forçado ou automático pela largura da janela.
 enum LayoutMode { auto, pc, phone, tv }
 
-/// Onde mora a navegação principal no modo TV (Leandro, 16/12/2026):
-/// coluna estreita à esquerda ou cabeçalho no topo com os ícones
-/// no meio. PC mantém a coluna; celular, a barra inferior.
+/// Onde mora a navegação principal nos layouts largos — PC e
+/// TV (Leandro, 16 e 17/12/2026): coluna estreita à esquerda
+/// ou cabeçalho horizontal no topo. Celular mantém a barra
+/// inferior.
 enum NavPlacement { side, top }
 
 extension NavPlacementX on NavPlacement {
@@ -164,6 +165,50 @@ enum DecoderMode { gpuSafe, gpuAuto, cpu }
 /// Pular abertura/encerramento: automático, só botão ou desligado.
 enum SkipMode { auto, button, off }
 
+/// Ao reabrir algo já começado (Leandro, 17/12/2026): perguntar
+/// dentro do player, continuar direto ou começar do início.
+/// Só vale com "Continuar de onde parou" ligado e progresso real.
+enum ResumeAskMode { ask, alwaysResume, alwaysRestart }
+
+extension ResumeAskModeX on ResumeAskMode {
+  String get label => switch (this) {
+    ResumeAskMode.ask => 'Perguntar sempre',
+    ResumeAskMode.alwaysResume => 'Continuar automaticamente',
+    ResumeAskMode.alwaysRestart => 'Começar do início',
+  };
+}
+
+/// Limiar de "assistido": porcentagem assistida OU minutos
+/// restantes (o que vier primeiro), padrão 90% como era fixo.
+/// Função pura pro player e pros testes.
+bool reachedWatchedThreshold({
+  required Duration position,
+  required Duration duration,
+  required int percent,
+  required int remainingMinutes,
+}) {
+  if (duration <= Duration.zero || position <= Duration.zero) return false;
+  final pct = percent.clamp(50, 100);
+  if (position.inMilliseconds >= duration.inMilliseconds * pct / 100) {
+    return true;
+  }
+  if (remainingMinutes > 0 &&
+      duration - position <= Duration(minutes: remainingMinutes)) {
+    return true;
+  }
+  return false;
+}
+
+/// Idioma de exibição dos títulos: 'device' (idioma do
+/// aparelho, padrão), código de idioma ('pt', 'en'...),
+/// 'romaji' (só anime: título romanizado do Simkl) ou
+/// 'original' (nome original da obra).
+bool isValidTitleLanguage(String? v) =>
+    v == 'device' ||
+    v == 'romaji' ||
+    v == 'original' ||
+    (v != null && languageByCode(v) != null);
+
 /// Motor de reprodução: interno (libmpv embutido, padrão), MPV ou
 /// VLC do sistema, ou player do aparelho (Android). Externo abre
 /// em janela própria — embutir MPV/VLC na janela do Flutter no
@@ -300,7 +345,7 @@ class AppSettings extends ChangeNotifier {
   double uiScale = 1.0; // escala da interface
   LayoutMode layout = LayoutMode.auto;
 
-  /// Posição da navegação no modo TV (coluna ou cabeçalho).
+  /// Posição da barra de navegação no PC e na TV (coluna ou cabeçalho).
   NavPlacement navPlacement = NavPlacement.side;
 
   /// Abas visíveis deste perfil (Configurações sempre visível,
@@ -328,7 +373,47 @@ class AppSettings extends ChangeNotifier {
   Set<SourceQuality> allowedQualities = {...SourceQuality.values};
 
   /// Ordem das fontes ligadas: melhor qualidade ou melhor sinal.
+  /// Legado: a hierarquia abaixo manda; este fica pra migrar e
+  /// pro diagnóstico resumido.
   SourcePriority sourcePriority = SourcePriority.quality;
+
+  /// Hierarquia ordenável idioma × qualidade × sinal
+  /// (Leandro, 17/12/2026). Padrão preserva o comportamento
+  /// antigo (qualidade na frente) até a pessoa reordenar.
+  List<SourceCriterion> sourceHierarchy = const [
+    SourceCriterion.quality,
+    SourceCriterion.language,
+    SourceCriterion.signal,
+  ];
+
+  void setSourceHierarchy(List<SourceCriterion> v) {
+    sourceHierarchy = sanitizeSourceHierarchy(v.map((c) => c.name));
+    // Mantém o legado coerente: primeiro critério manda no resumo.
+    sourcePriority = sourceHierarchy.first == SourceCriterion.signal
+        ? SourcePriority.signal
+        : SourcePriority.quality;
+    final prefix = keyPrefix;
+    final saved = sourceHierarchy.map((c) => c.name).toList();
+    SharedPreferences.getInstance().then(
+      (p) => p.setStringList('${prefix}source_hierarchy', saved),
+    );
+    _save('source_priority', sourcePriority.name);
+    notifyListeners();
+  }
+
+  void moveSourceCriterion(int index, int delta) {
+    final target = index + delta;
+    if (index < 0 ||
+        index >= sourceHierarchy.length ||
+        target < 0 ||
+        target >= sourceHierarchy.length) {
+      return;
+    }
+    final next = [...sourceHierarchy];
+    final c = next.removeAt(index);
+    next.insert(target, c);
+    setSourceHierarchy(next);
+  }
 
   /// Carrosséis de catálogo de extensão na Home, opt-in por perfil:
   /// chaves 'addonId|tipo|catalogo'. Padrão vazio = só Simkl.
@@ -347,6 +432,51 @@ class AppSettings extends ChangeNotifier {
   /// perfil: quem já assistiu muito não quer rever a própria
   /// lista a cada descoberta.
   bool discoverHideInLibrary = false;
+
+  /// Descobrir: filtro "Localizado" (título localizado pro
+  /// país/idioma da pessoa — pista, não garantia de dublagem).
+  bool discoverLocalizedOnly = false;
+
+  /// Pins dos carrosséis da Home: fileira -> posição (0-based)
+  /// na lista efetiva. Continuar/Minha Lista nascem pinados
+  /// em 1º/2º; qualquer fileira pode pinar em qualquer posição
+  /// e as livres seguem a organização dinâmica ao redor.
+  Map<String, int> homeRowPins = {'simkl:history': 0, 'simkl:library': 1};
+
+  /// Cabeçalho lateral do carrossel (estilo Tanix) na Home
+  /// larga: título vira coluna à esquerda, OK abre a grade,
+  /// opções abre ocultar/mover/pin. Desligado = título em cima.
+  bool homeSideHeader = true;
+
+  /// Carrosséis ocultados na própria Home (menu do cabeçalho
+  /// lateral): some da Home mesmo se for automático de
+  /// extensão; volta em Adicionar catálogo.
+  Set<String> hiddenHomeRows = {};
+
+  /// Rolagem suave (carrosséis/listas/páginas, mouse incluso).
+  /// Ligada por padrão; desligar ajuda aparelho fraco.
+  bool smoothScroll = true;
+
+  // --- Localização (categoria própria, 17/12/2026) ---
+
+  /// Idioma dos títulos de filmes/séries e de animes,
+  /// separados (anime costuma ser romaji/inglês). 'device' =
+  /// idioma do aparelho. Ver [isValidTitleLanguage].
+  String titleLangMoviesSeries = 'device';
+  String titleLangAnime = 'device';
+
+  /// País/idioma de localização da pessoa (alvo do filtro
+  /// Localizado), independente do idioma de exibição dos
+  /// títulos: 'device' ou locale 'pt-BR', 'en-US'...
+  String localizationLocale = 'device';
+
+  /// Quando marca assistido: porcentagem e/ou minutos
+  /// restantes (0 = só porcentagem). Padrão 90% como era.
+  int watchedPercent = 90;
+  int watchedRemainingMinutes = 0;
+
+  /// Perguntar continuar/começar do início dentro do player.
+  ResumeAskMode resumeAskMode = ResumeAskMode.ask;
 
   /// Home inteligente: catálogos de extensão entram sozinhos
   /// (deduplicados por sinônimo contra as fileiras padrão).
@@ -454,11 +584,23 @@ class AppSettings extends ChangeNotifier {
     autoPlayEpisode = true;
     allowedQualities = {...SourceQuality.values};
     sourcePriority = SourcePriority.quality;
+    sourceHierarchy = hierarchyFromLegacyPriority(SourcePriority.quality);
     homeCatalogs = {};
     homeRows = [...defaultHomeRows];
     homeAutoExtensionRows = true;
     homeSportsFirst = true;
     discoverHideInLibrary = false;
+    discoverLocalizedOnly = false;
+    homeRowPins = {'simkl:history': 0, 'simkl:library': 1};
+    homeSideHeader = true;
+    hiddenHomeRows = {};
+    smoothScroll = true;
+    titleLangMoviesSeries = 'device';
+    titleLangAnime = 'device';
+    localizationLocale = 'device';
+    watchedPercent = 90;
+    watchedRemainingMinutes = 0;
+    resumeAskMode = ResumeAskMode.ask;
     hwdec = true;
     decoder = DecoderMode.gpuSafe;
     cacheSecs = 120;
@@ -520,6 +662,10 @@ class AppSettings extends ChangeNotifier {
     sourcePriority = p.getString('${keyPrefix}source_priority') == 'signal'
         ? SourcePriority.signal
         : SourcePriority.quality;
+    final savedHierarchy = p.getStringList('${keyPrefix}source_hierarchy');
+    sourceHierarchy = savedHierarchy == null
+        ? hierarchyFromLegacyPriority(sourcePriority)
+        : sanitizeSourceHierarchy(savedHierarchy);
     homeCatalogs = (p.getStringList('${keyPrefix}home_catalogs') ?? const [])
         .toSet();
     homeRows =
@@ -529,6 +675,48 @@ class AppSettings extends ChangeNotifier {
     homeSportsFirst = p.getBool('${keyPrefix}home_sports_first') ?? true;
     discoverHideInLibrary =
         p.getBool('${keyPrefix}discover_hide_in_library') ?? false;
+    discoverLocalizedOnly =
+        p.getBool('${keyPrefix}discover_localized_only') ?? false;
+    try {
+      final rawPins = p.getString('${keyPrefix}home_row_pins');
+      homeRowPins = rawPins == null
+          ? {'simkl:history': 0, 'simkl:library': 1}
+          : {
+              for (final e in (jsonDecode(rawPins) as Map).entries)
+                if (e.value is num) '${e.key}': (e.value as num).toInt(),
+            };
+    } catch (_) {
+      homeRowPins = {'simkl:history': 0, 'simkl:library': 1};
+    }
+    // Continuar/Minha Lista sempre pinados no topo, mesmo se
+    // um arquivo importado tentar tirar.
+    homeRowPins['simkl:history'] = 0;
+    homeRowPins['simkl:library'] = 1;
+    homeSideHeader = p.getBool('${keyPrefix}home_side_header') ?? true;
+    hiddenHomeRows =
+        (p.getStringList('${keyPrefix}home_hidden_rows') ?? const []).toSet();
+    smoothScroll = p.getBool('${keyPrefix}smooth_scroll') ?? true;
+    titleLangMoviesSeries =
+        isValidTitleLanguage(p.getString('${keyPrefix}title_lang_ms'))
+        ? p.getString('${keyPrefix}title_lang_ms')!
+        : 'device';
+    titleLangAnime =
+        isValidTitleLanguage(p.getString('${keyPrefix}title_lang_anime'))
+        ? p.getString('${keyPrefix}title_lang_anime')!
+        : 'device';
+    localizationLocale =
+        p.getString('${keyPrefix}localization_locale') ?? 'device';
+    watchedPercent = (p.getInt('${keyPrefix}watched_percent') ?? 90).clamp(
+      50,
+      100,
+    );
+    watchedRemainingMinutes =
+        (p.getInt('${keyPrefix}watched_remaining_min') ?? 0).clamp(0, 60);
+    resumeAskMode = switch (p.getString('${keyPrefix}resume_ask_mode')) {
+      'alwaysResume' => ResumeAskMode.alwaysResume,
+      'alwaysRestart' => ResumeAskMode.alwaysRestart,
+      _ => ResumeAskMode.ask,
+    };
     try {
       final rawUsage = p.getString('${keyPrefix}home_row_usage');
       homeRowUsage = rawUsage == null
@@ -764,13 +952,130 @@ class AppSettings extends ChangeNotifier {
     notifyListeners();
   }
 
+  void setDiscoverLocalizedOnly(bool v) {
+    if (discoverLocalizedOnly == v) return;
+    discoverLocalizedOnly = v;
+    _save('discover_localized_only', v);
+    notifyListeners();
+  }
+
+  void _persistHomeRowPins() {
+    final prefix = keyPrefix;
+    final saved = jsonEncode(homeRowPins);
+    SharedPreferences.getInstance().then(
+      (p) => p.setString('${prefix}home_row_pins', saved),
+    );
+  }
+
+  /// Pina/desfixa uma fileira na posição atual dela na lista
+  /// [effective] (a ordem que a Home mostra). Continuar/Minha
+  /// Lista não desfixam.
+  void setHomeRowPinned(String row, bool pinned, List<String> effective) {
+    if (row == 'simkl:history' || row == 'simkl:library') return;
+    if (pinned) {
+      final pos = effective.indexOf(row);
+      homeRowPins = {...homeRowPins, row: pos < 0 ? effective.length : pos};
+    } else {
+      homeRowPins = {...homeRowPins}..remove(row);
+    }
+    _persistHomeRowPins();
+    notifyListeners();
+  }
+
+  bool isHomeRowPinned(String row) => homeRowPins.containsKey(row);
+
+  void hideHomeRow(String row) {
+    if (row == 'simkl:history' || row == 'simkl:library') return;
+    hiddenHomeRows = {...hiddenHomeRows, row};
+    homeRows.remove(row);
+    if (homeRowPins.remove(row) != null) _persistHomeRowPins();
+    final prefix = keyPrefix;
+    final saved = hiddenHomeRows.toList();
+    SharedPreferences.getInstance().then(
+      (p) => p.setStringList('${prefix}home_hidden_rows', saved),
+    );
+    _saveHomeRows();
+  }
+
+  void unhideHomeRow(String row) {
+    if (hiddenHomeRows.remove(row)) {
+      final prefix = keyPrefix;
+      final saved = hiddenHomeRows.toList();
+      SharedPreferences.getInstance().then(
+        (p) => p.setStringList('${prefix}home_hidden_rows', saved),
+      );
+    }
+  }
+
+  /// Persiste uma ordem manual completa (mover na própria
+  /// Home): Continuar/Minha Lista ficam fora (fixos).
+  void setHomeRowsOrder(List<String> rows) {
+    homeRows = [
+      for (final r in rows)
+        if (r != 'simkl:history' && r != 'simkl:library') r,
+    ];
+    _saveHomeRows();
+  }
+
+  void setHomeSideHeader(bool v) {
+    homeSideHeader = v;
+    _save('home_side_header', v);
+    notifyListeners();
+  }
+
+  void setSmoothScroll(bool v) {
+    smoothScroll = v;
+    _save('smooth_scroll', v);
+    notifyListeners();
+  }
+
+  void setTitleLangMoviesSeries(String v) {
+    if (!isValidTitleLanguage(v)) return;
+    titleLangMoviesSeries = v;
+    _save('title_lang_ms', v);
+    notifyListeners();
+  }
+
+  void setTitleLangAnime(String v) {
+    if (!isValidTitleLanguage(v)) return;
+    titleLangAnime = v;
+    _save('title_lang_anime', v);
+    notifyListeners();
+  }
+
+  void setLocalizationLocale(String v) {
+    localizationLocale = v;
+    _save('localization_locale', v);
+    notifyListeners();
+  }
+
+  void setWatchedPercent(int v) {
+    watchedPercent = v.clamp(50, 100);
+    _save('watched_percent', watchedPercent);
+    notifyListeners();
+  }
+
+  void setWatchedRemainingMinutes(int v) {
+    watchedRemainingMinutes = v.clamp(0, 60);
+    _save('watched_remaining_min', watchedRemainingMinutes);
+    notifyListeners();
+  }
+
+  void setResumeAskMode(ResumeAskMode v) {
+    resumeAskMode = v;
+    _save('resume_ask_mode', v.name);
+    notifyListeners();
+  }
+
   void addHomeRow(String key) {
+    unhideHomeRow(key);
     if (!homeRows.contains(key)) homeRows.add(key);
     _saveHomeRows();
   }
 
   void removeHomeRow(String key) {
     homeRows.remove(key);
+    if (homeRowPins.remove(key) != null) _persistHomeRowPins();
     _saveHomeRows();
   }
 
@@ -1094,9 +1399,21 @@ class AppSettings extends ChangeNotifier {
     'auto_play_episode',
     'source_qualities',
     'source_priority',
+    'source_hierarchy',
     'home_catalogs',
     'home_rows',
     'discover_hide_in_library',
+    'discover_localized_only',
+    'home_row_pins',
+    'home_side_header',
+    'home_hidden_rows',
+    'smooth_scroll',
+    'title_lang_ms',
+    'title_lang_anime',
+    'localization_locale',
+    'watched_percent',
+    'watched_remaining_min',
+    'resume_ask_mode',
     'hwdec',
     'decoder',
     'cache_secs',
@@ -1136,9 +1453,21 @@ class AppSettings extends ChangeNotifier {
         if (allowedQualities.contains(q)) q.name,
     ],
     'source_priority': sourcePriority.name,
+    'source_hierarchy': [for (final c in sourceHierarchy) c.name],
     'home_catalogs': homeCatalogs.toList(),
     'home_rows': [...homeRows],
     'discover_hide_in_library': discoverHideInLibrary,
+    'discover_localized_only': discoverLocalizedOnly,
+    'home_row_pins': {...homeRowPins},
+    'home_side_header': homeSideHeader,
+    'home_hidden_rows': hiddenHomeRows.toList(),
+    'smooth_scroll': smoothScroll,
+    'title_lang_ms': titleLangMoviesSeries,
+    'title_lang_anime': titleLangAnime,
+    'localization_locale': localizationLocale,
+    'watched_percent': watchedPercent,
+    'watched_remaining_min': watchedRemainingMinutes,
+    'resume_ask_mode': resumeAskMode.name,
     'hwdec': hwdec,
     'decoder': decoder.name,
     'cache_secs': cacheSecs,
@@ -1224,6 +1553,12 @@ class AppSettings extends ChangeNotifier {
       ];
     }
     enumKey('source_priority', {'quality', 'signal'});
+    final hierarchy = strList('source_hierarchy', maxItems: 3);
+    if (hierarchy != null) {
+      out['source_hierarchy'] = [
+        for (final c in sanitizeSourceHierarchy(hierarchy)) c.name,
+      ];
+    }
     final catalogs = strList('home_catalogs');
     if (catalogs != null) out['home_catalogs'] = catalogs;
     final rows = strList('home_rows');
@@ -1237,6 +1572,35 @@ class AppSettings extends ChangeNotifier {
       ];
     }
     boolKey('discover_hide_in_library');
+    boolKey('discover_localized_only');
+    final pins = input['home_row_pins'];
+    if (pins is Map) {
+      out['home_row_pins'] = {
+        for (final e in pins.entries)
+          if (e.value is num && '${e.key}'.length <= 200)
+            '${e.key}': (e.value as num).toInt().clamp(0, 60),
+      };
+    }
+    boolKey('home_side_header');
+    final hidden = strList('home_hidden_rows');
+    if (hidden != null) out['home_hidden_rows'] = hidden;
+    boolKey('smooth_scroll');
+    for (final key in const ['title_lang_ms', 'title_lang_anime']) {
+      final v = input[key];
+      if (v is String && isValidTitleLanguage(v)) out[key] = v;
+    }
+    final loc = input['localization_locale'];
+    if (loc is String &&
+        (loc == 'device' || RegExp(r'^[a-z]{2}(-[A-Z]{2})?$').hasMatch(loc))) {
+      out['localization_locale'] = loc;
+    }
+    final wp = input['watched_percent'];
+    if (wp is num) out['watched_percent'] = wp.toInt().clamp(50, 100);
+    final wr = input['watched_remaining_min'];
+    if (wr is num) {
+      out['watched_remaining_min'] = wr.toInt().clamp(0, 60);
+    }
+    enumKey('resume_ask_mode', {for (final m in ResumeAskMode.values) m.name});
     boolKey('hwdec');
     enumKey('decoder', {for (final d in DecoderMode.values) d.name});
     final cache = input['cache_secs'];
@@ -1327,7 +1691,8 @@ class AppSettings extends ChangeNotifier {
     for (final key in profileSettingKeys) {
       final value = prefs.get('$prefix$key');
       if (value == null) continue;
-      if (key == 'series_track_prefs_v1' && value is String) {
+      if ((key == 'series_track_prefs_v1' || key == 'home_row_pins') &&
+          value is String) {
         try {
           final decoded = jsonDecode(value);
           if (decoded is Map) raw[key] = decoded.cast<String, dynamic>();
@@ -1385,8 +1750,8 @@ class AppSettings extends ChangeNotifier {
       'Sincronia de vídeo: $videoSync',
       'Cache de rede: ${cacheSecs}s',
       'Diagnóstico sobre o vídeo: ${playbackDiagnostic ? 'ligado' : 'desligado'}',
-      'Fontes: qualidades ligadas [$qualities] · prioridade '
-          '${sourcePriority == SourcePriority.quality ? 'melhor qualidade' : 'melhor sinal'}',
+      'Fontes: qualidades ligadas [$qualities] · hierarquia '
+          '${sourceHierarchy.map((c) => c.label).join(' > ')}',
       'Última reprodução: ${lastPlaybackDiagnostic ?? 'nenhuma ainda'}',
     ].join('\n');
   }

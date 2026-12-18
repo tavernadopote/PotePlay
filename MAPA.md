@@ -1,8 +1,8 @@
 # PotePlay — mapa do projeto (leia isto em vez do código inteiro)
 
 Documento enxuto para qualquer IA/pessoa pegar o projeto sem reler tudo.
-Atualizar a cada mudança estrutural. Última atualização: 17/12/2026,
-versão **0.0.49** (`app/pubspec.yaml`, ver fim de `docs/passos.md`).
+Atualizar a cada mudança estrutural. Última atualização: 18/12/2026,
+versão **0.0.50** (`app/pubspec.yaml`, ver fim de `docs/passos.md`).
 
 ## O que é
 
@@ -43,7 +43,10 @@ aprovado é fixo. Interface é só Material 3, com Geometria em Aparência
 (Quadrado/Suave/Arredondado/Bem redondo padrão de fábrica, por perfil,
 aplicada no tema + `geoRadius` nos raios fixos; Texto e
 layout é seção de Aparência, não categoria; Contas reúne
-Conta do app/Simkl/TMDB em seções) — o tema Vidro foi
+Conta do app/Simkl/TMDB em seções; Localização reúne sinopse,
+títulos filmes/séries × animes, áudio/legendas e país/idioma;
+hierarquia de fontes ordenável; Home com cabeçalho lateral
+opcional e pins em qualquer posição) — o tema Vidro foi
 descartado na 0.0.19 (nunca virou vidro de verdade; Material é
 mais leve, sem blur).
 

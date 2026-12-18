@@ -99,8 +99,9 @@ void main() {
     expect(unpaired, 0);
     expect(posted, contains('/sync/add-to-list'));
     expect(posted, contains('/sync/history'));
-    // União sem duplicar.
-    final list = await api.library('plantowatch', 'all');
+    // Marcar episódio moveu Quero assistir -> Assistindo
+    // (0.0.50); união sem duplicar nessa lista.
+    final list = await api.library('watching', 'all');
     expect(list, hasLength(1));
   });
 

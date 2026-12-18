@@ -154,15 +154,15 @@ void main() {
     );
   });
 
-  testWidgets('PC mantém coluna mesmo com cabeçalho escolhido', (tester) async {
+  testWidgets('PC usa cabeçalho horizontal quando escolhido', (tester) async {
     appSettings.layout = LayoutMode.pc;
     appSettings.navPlacement = NavPlacement.top;
     await pumpShell(tester, 1280, 800, 'shot-pc');
-    // Coluna: destinos empilhados à esquerda, sem nomes no topo.
+    // Cabeçalho: destinos lado a lado no topo também no PC.
     final inicio = tester.getCenter(find.byTooltip('Início'));
     final descobrir = tester.getCenter(find.byTooltip('Descobrir'));
-    expect(inicio.dx, lessThan(64));
-    expect(descobrir.dy, greaterThan(inicio.dy));
+    expect(descobrir.dx, greaterThan(inicio.dx));
+    expect((descobrir.dy - inicio.dy).abs(), lessThan(8));
   });
 
   testWidgets('re-clicar no Início atualiza; no Calendário também', (
@@ -204,7 +204,7 @@ void main() {
     await tester.pumpAndSettle();
     // Rola até a seção de navegação (fica abaixo de Texto e layout).
     await tester.scrollUntilVisible(
-      find.text('Navegação na TV'),
+      find.text('Navegação no PC e na TV'),
       300,
       scrollable: find.byType(Scrollable).last,
     );

@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_version.dart';
+import 'languages.dart';
 import 'simkl.dart';
 
 /// Extensões no protocolo de addon do Stremio.
@@ -359,6 +360,9 @@ enum SourceQuality {
 }
 
 /// Como ordenar as fontes que passaram no filtro de qualidade.
+/// Legado (0.0.49): virou hierarquia ordenável em
+/// [SourceCriterion]; este enum fica só pra migrar a escolha
+/// antiga e pra testes/chamadas antigas.
 enum SourcePriority {
   /// Maior resolução primeiro; empate decide pelo sinal.
   quality,
@@ -367,6 +371,99 @@ enum SourcePriority {
   /// seeders; depois arquivo menor. Qualidade não manda aqui — quem
   /// não quer CAM/4K desmarca no filtro.
   signal,
+}
+
+/// Critério da hierarquia de fontes (Leandro, 17/12/2026): a
+/// pessoa ordena idioma × qualidade × sinal do jeito dela
+/// (ex.: idioma > qualidade > sinal) e o Assistir automático,
+/// a folha de Fontes e a abertura de canal multi-fonte seguem
+/// essa ordem. Idioma é INFERIDO do texto/metadados da fonte e
+/// das legendas externas dela — Simkl/TMDB não prometem
+/// dublagem/legenda de fonte nenhuma.
+enum SourceCriterion { language, quality, signal }
+
+extension SourceCriterionX on SourceCriterion {
+  String get label => switch (this) {
+    SourceCriterion.language => 'Idioma',
+    SourceCriterion.quality => 'Qualidade',
+    SourceCriterion.signal => 'Sinal',
+  };
+  String get description => switch (this) {
+    SourceCriterion.language =>
+      'Áudio/legenda no seu idioma primeiro (pelo texto da fonte)',
+    SourceCriterion.quality => 'Maior resolução primeiro',
+    SourceCriterion.signal =>
+      'HTTP direto e mais seeders primeiro (começa antes)',
+  };
+}
+
+/// Sanitiza uma hierarquia salva/importada: só critérios
+/// conhecidos, sem repetir, sempre os três (faltante entra no
+/// fim, na ordem padrão) — hierarquia incompleta não pode
+/// deixar critério sem lugar na ordenação.
+List<SourceCriterion> sanitizeSourceHierarchy(Iterable<Object?> raw) {
+  final out = <SourceCriterion>[];
+  for (final e in raw) {
+    for (final c in SourceCriterion.values) {
+      if (e == c.name && !out.contains(c)) out.add(c);
+    }
+  }
+  for (final c in SourceCriterion.values) {
+    if (!out.contains(c)) out.add(c);
+  }
+  return out;
+}
+
+/// Hierarquia equivalente à escolha antiga de prioridade:
+/// quem tinha "melhor qualidade" continua com qualidade na
+/// frente; idioma entra no meio nos dois casos.
+List<SourceCriterion> hierarchyFromLegacyPriority(SourcePriority p) =>
+    p == SourcePriority.signal
+    ? const [
+        SourceCriterion.signal,
+        SourceCriterion.language,
+        SourceCriterion.quality,
+      ]
+    : const [
+        SourceCriterion.quality,
+        SourceCriterion.language,
+        SourceCriterion.signal,
+      ];
+
+/// Idiomas que o texto da fonte declara (áudio ou legenda),
+/// inferidos — nunca prometidos pelo catálogo. Cobre os
+/// padrões que as extensões realmente escrevem: dublado/
+/// legendado (pt), dual, pt-br, english/eng, español, japonês
+/// etc. e códigos soltos entre colchetes/pontos do nome do
+/// arquivo. Vazio = a fonte não disse nada.
+Set<String> detectSourceLanguageCodes(String text) {
+  final t = text.toLowerCase();
+  final out = <String>{};
+  void add(String code, RegExp pattern) {
+    if (pattern.hasMatch(t)) out.add(code);
+  }
+
+  // Dublado/legendado sem idioma dito é o padrão brasileiro
+  // das extensões daqui (detectSourceLanguages já lia assim).
+  add(
+    'pt',
+    RegExp(
+      r'\b(dublado|legendado|dual|pt[ -]?br|portugu[eê]s|pob|por)\b',
+    ),
+  );
+  add('en', RegExp(r'\b(english|ingl[eê]s|eng)\b'));
+  add('es', RegExp(r'\b(espa[nñ]ol|castellano|latino|spa)\b'));
+  add('ja', RegExp(r'\b(japanese|japon[eê]s|jpn|raw)\b'));
+  add('ko', RegExp(r'\b(korean|coreano|kor)\b'));
+  add('fr', RegExp(r'\b(french|fran[cç]ais|franc[eê]s|fra|fre)\b'));
+  add('de', RegExp(r'\b(german|deutsch|alem[aã]o|deu|ger)\b'));
+  add('it', RegExp(r'\b(italian|italiano|ita)\b'));
+  // Código solto no nome do arquivo: [pt], .en., _es_ ...
+  for (final m in RegExp(r'[\[\(._\- ](pt|en|es|ja|ko|fr|de|it)[\]\)._\- ]')
+      .allMatches(t)) {
+    out.add(m.group(1)!);
+  }
+  return out;
 }
 
 /// Detecta a qualidade no texto completo da fonte (name + title +
@@ -616,6 +713,28 @@ class StreamSource {
 
   List<String> get languageLabels => detectSourceLanguages(fullText);
 
+  /// Idiomas inferidos desta fonte: texto + legendas externas
+  /// que ela carrega (idioma da legenda conta: fonte com
+  /// legenda pt serve quem quer legenda pt).
+  Set<String> get languageCodes => {
+    ...detectSourceLanguageCodes(fullText),
+    for (final sub in externalSubtitles)
+      if (languageByCode(sub.lang) != null) languageByCode(sub.lang)!.code,
+  };
+
+  /// Pontuação de idioma pra hierarquia: casa o primário (3),
+  /// o secundário (2), não declarou nada (1 — pode ser o seu,
+  /// não pune) ou declarou só outro idioma (0).
+  int languageScore(String? primary, String? secondary) {
+    final codes = languageCodes;
+    if (codes.isEmpty) return 1;
+    final p = languageByCode(primary)?.code;
+    if (p != null && codes.contains(p)) return 3;
+    final sec = languageByCode(secondary)?.code;
+    if (sec != null && codes.contains(sec)) return 2;
+    return 0;
+  }
+
   /// Título COMPLETO (todas as linhas), pra folha de Fontes.
   String get fullTitle {
     for (final s in [title, description, filename, name]) {
@@ -767,9 +886,15 @@ class StreamSource {
 ({List<StreamSource> visible, int hidden}) filterAndSortSources(
   List<StreamSource> sources, {
   required Set<SourceQuality> allowed,
-  required SourcePriority priority,
+  SourcePriority priority = SourcePriority.quality,
+  List<SourceCriterion>? hierarchy,
+  String? languagePrimary,
+  String? languageSecondary,
   bool showHidden = false,
 }) {
+  final order = hierarchy == null
+      ? hierarchyFromLegacyPriority(priority)
+      : sanitizeSourceHierarchy(hierarchy.map((c) => c.name));
   final indexed = sources.indexed.toList();
   final hidden = indexed.where((e) => !allowed.contains(e.$2.quality)).length;
   final kept = showHidden
@@ -789,16 +914,22 @@ class StreamSource {
     return 0;
   }
 
+  int byCriterion(SourceCriterion c, StreamSource a, StreamSource b) =>
+      switch (c) {
+        SourceCriterion.language => b
+            .languageScore(languagePrimary, languageSecondary)
+            .compareTo(a.languageScore(languagePrimary, languageSecondary)),
+        SourceCriterion.quality => b.quality.rank.compareTo(a.quality.rank),
+        SourceCriterion.signal => bySignal(a, b),
+      };
+
   kept.sort((x, y) {
     final a = x.$2;
     final b = y.$2;
     var result = 0;
-    if (priority == SourcePriority.quality) {
-      result = b.quality.rank.compareTo(a.quality.rank);
-      if (result == 0) result = bySignal(a, b);
-    } else {
-      result = bySignal(a, b);
-      if (result == 0) result = b.quality.rank.compareTo(a.quality.rank);
+    for (final c in order) {
+      result = byCriterion(c, a, b);
+      if (result != 0) break;
     }
     return result != 0 ? result : x.$1.compareTo(y.$1);
   });

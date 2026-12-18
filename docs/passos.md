@@ -50,6 +50,20 @@ por último Android/APK.
 - [ ] Keystore próprio, releases no GitHub, AppImage/Flatpak
 - [ ] Abrir o repositório ao público
 
+## Fase 5 — Sustentação (futuro, ideia do Leandro em 17/12/2026)
+
+Só depois do app perfeitamente funcional e rodando bem em tudo —
+aí pensar nos upgrades pra o projeto não morrer.
+
+- [ ] Assinatura opcional bem baratinha (tipo R$ 1–2) pela nuvem
+      própria: PC/celular/TV sincronizados (perfis, configurações,
+      extensões, canais). Pagamento pela exclusividade/comodidade
+      do serviço, não por desbloquear o app nem por conteúdo —
+      o app é catálogo sobre o Simkl + ferramentas da comunidade,
+      aberto e gratuito; o serviço financia o projeto.
+- [ ] Com o financiamento, quem sabe uma versão no navegador
+      (começando como painel de conta/catálogo sincronizado).
+
 ## Versionamento
 Beta em **0.0.xxx**, subindo o xxx a cada entrega (AppImage). **1.0 só
 quando tudo estiver pronto, incluindo APK.**
@@ -1046,3 +1060,89 @@ rodando (HOME limpo/Xvfb, `home-validacao-0048.png`), AppImage
   identificado como ao vivo e tocando direto.
 - IPTV/Pluto de lado a pedido do Leandro (tela preta persiste
   no PC dele; retomar quando ele pedir).
+
+## 0.0.50 (18/12/2026)
+
+Leva da fila montada pelo Leandro na noite de 17/12/2026,
+implementada na retomada agendada de 18/12/2026. Entrou tudo
+da listinha:
+
+- **Títulos padronizados + categoria Localização**: mesmo título
+  no card, Detalhe, busca, fontes, player e calendário
+  (`displayTitleOf` como fonte única); padrão idioma do
+  aparelho, configuração separada filmes/séries × animes
+  (anime aceita romaji/original), busca por alternativos
+  continua. Localização reúne sinopse TMDB, títulos,
+  dublagem/áudio, legendas e país/idioma de localização —
+  movido, não duplicado; busca interna atualizada.
+- **Cabeçalho horizontal no PC e na TV**: posição da barra vale
+  pros dois; celular mantém barra inferior.
+- **Hierarquia ordenável de fontes** (idioma/qualidade/sinal,
+  arrastar ou subir/descer): vale Assistir automático, folha de
+  Fontes, canal de extensão multi-fonte e canal M3U multi-fonte.
+  Idioma inferido do texto da fonte/legendas externas, nunca
+  prometido pelo catálogo.
+- **Filtro Localizado no Descobrir**: título localizado pro
+  país/idioma de Localização, independente do idioma de
+  exibição; TMDB `with_name_translation`; Simkl/base local só
+  com sinal conhecido (`localizedSignalLanguages`), nunca
+  inventado. Descrição honesta: pista, não garantia de
+  dublagem/legenda.
+- **Menu de opções geral da mídia** (segurar, botão opções do
+  controle, botão direito): assistir/abrir, status e remover;
+  episódios também com botão direito nas três superfícies.
+- **Voltar = cancelar + spinner fantasma corrigido**: Esc,
+  voltar do controle e botão lateral cancelam o carregamento;
+  cancelar reseta o Assistir na hora e geração invalida o
+  resultado tardio (re-clique busca de novo sem a antiga abrir).
+- **Home estilo Tanix (lógica)**: cabeçalho lateral opcional
+  (ligado por padrão), OK abre grade completa, opções
+  oculta/move/fixa; ordem manual respeitada pela adaptativa.
+- **Rolagem suave configurável** (ligada por padrão): carrosséis,
+  listas, páginas e mouse; desligada = salto instantâneo e sem
+  arrastar com mouse, pra aparelho fraco.
+- **Quando marca assistido configurável**: porcentagem
+  (50–100, padrão 90) e/ou minutos restantes (0–60), o que vier
+  primeiro.
+- **Status automático Assistindo**: marcar episódio a partir de
+  Quero assistir/Não adicionado conhecido move pra Assistindo
+  (manual e automático). Regra documentada: Em pausa,
+  Abandonado e Assistido são escolha explícita e não são
+  atropelados; status desconhecido não mexe (Simkl não
+  documenta automação pra hold/dropped).
+- **Retomar corrigido**: posição local exata + porcentagem
+  Simkl com espera da duração, seek antes do play e verificação
+  com re-seek até pousar. Barra de progresso no card do
+  episódio (100% verde) e no pôster; pergunta
+  continuar/começar do início dentro do player antes de tocar,
+  com config perguntar sempre/continuar automaticamente/
+  começar do início junto de Continuar de onde parou.
+- **Gerenciador de carrosséis padronizado**: cards com alça de
+  6 pontinhos (arrastar mouse/toque; controle: focar alça, OK
+  levanta, setas movem, OK solta, Esc cancela), pin em qualquer
+  posição (pinada fica, livres adaptam — organização dinâmica
+  visível), lista principal só ativadas, ativar/desativar em
+  Adicionar catálogo com indicador de ativas e duplicadas por
+  sinônimo trocáveis; Continuar/Minha Lista nascem pinados
+  1º/2º e não desfixam.
+
+Pesquisa UX/UI (Material 3 + 10-foot/streaming) aplicada:
+foco visível com escala/contorno, menu de opções único
+(segurar = botão direito = Options), barra de progresso fina
+na base do card, pergunta de retomada só com progresso real,
+gerenciador com alça explícita + alternativa D-pad, cabeçalho
+lateral com OK=grade, Localização como categoria própria,
+hierarquia como lista ordenável explicada e Back cancelando
+busca de verdade. Descartadas com motivo: outdoor/banner no
+Detalhe (já rejeitado pelo Leandro, empurra o Assistir e custa
+decode), preview/trailer autoplay ao focar (decoder/rede da
+TCL fraca), glass/blur (custo por frame; Material já decidido),
+ações só no hover (TV/celular não têm) e carrossel infinito/
+alturas variáveis (confunde D-pad e quebra performance).
+
+Ficou na fila: temporadas unificadas de anime e demais itens
+antigos abaixo (não couberam sem prejudicar a listinha);
+IPTV/Pluto segue de lado a pedido do Leandro; assinatura/
+nuvem, launcher/home da TV e reprodução no streaming oficial
+continuam fora (futuro/descartado).
+

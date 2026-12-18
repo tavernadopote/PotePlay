@@ -411,8 +411,15 @@ class TmdbApi {
     double? minRating,
     int page = 1,
     String language = 'pt-BR',
+    String? nameTranslation,
   }) async {
     final params = <String, String>{'page': '$page', 'include_adult': 'false'};
+    // Filtro "Localizado": só obras com tradução de nome
+    // naquele locale (ex.: pt-BR). É pista de localização,
+    // não garantia de dublagem — a descrição do filtro diz.
+    if (nameTranslation != null && nameTranslation.isNotEmpty) {
+      params['with_name_translation'] = nameTranslation;
+    }
     if (genre != 'all') {
       final id = (kind == 'movie' ? _movieGenreIds : _tvGenreIds)[genre];
       if (id == null) return null;

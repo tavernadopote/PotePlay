@@ -8,7 +8,92 @@ com o motivo.
 
 ## Leva aberta
 
-(nenhuma — 0.0.49 fechada em 17/12/2026; IPTV/Pluto de lado a pedido do Leandro.)
+(nenhuma — 0.0.50 fechada em 18/12/2026; IPTV/Pluto de lado a pedido do Leandro.)
+
+### 0.0.50 (18/12/2026)
+
+Leva da fila montada pelo Leandro na noite de 17/12/2026,
+implementada na retomada agendada de 18/12/2026. Entrou tudo
+da listinha:
+
+- **Títulos padronizados + categoria Localização**: mesmo título
+  no card, Detalhe, busca, fontes, player e calendário
+  (`displayTitleOf` como fonte única); padrão idioma do
+  aparelho, configuração separada filmes/séries × animes
+  (anime aceita romaji/original), busca por alternativos
+  continua. Localização reúne sinopse TMDB, títulos,
+  dublagem/áudio, legendas e país/idioma de localização —
+  movido, não duplicado; busca interna atualizada.
+- **Cabeçalho horizontal no PC e na TV**: posição da barra vale
+  pros dois; celular mantém barra inferior.
+- **Hierarquia ordenável de fontes** (idioma/qualidade/sinal,
+  arrastar ou subir/descer): vale Assistir automático, folha de
+  Fontes, canal de extensão multi-fonte e canal M3U multi-fonte.
+  Idioma inferido do texto da fonte/legendas externas, nunca
+  prometido pelo catálogo.
+- **Filtro Localizado no Descobrir**: título localizado pro
+  país/idioma de Localização, independente do idioma de
+  exibição; TMDB `with_name_translation`; Simkl/base local só
+  com sinal conhecido (`localizedSignalLanguages`), nunca
+  inventado. Descrição honesta: pista, não garantia de
+  dublagem/legenda.
+- **Menu de opções geral da mídia** (segurar, botão opções do
+  controle, botão direito): assistir/abrir, status e remover;
+  episódios também com botão direito nas três superfícies.
+- **Voltar = cancelar + spinner fantasma corrigido**: Esc,
+  voltar do controle e botão lateral cancelam o carregamento;
+  cancelar reseta o Assistir na hora e geração invalida o
+  resultado tardio (re-clique busca de novo sem a antiga abrir).
+- **Home estilo Tanix (lógica)**: cabeçalho lateral opcional
+  (ligado por padrão), OK abre grade completa, opções
+  oculta/move/fixa; ordem manual respeitada pela adaptativa.
+- **Rolagem suave configurável** (ligada por padrão): carrosséis,
+  listas, páginas e mouse; desligada = salto instantâneo e sem
+  arrastar com mouse, pra aparelho fraco.
+- **Quando marca assistido configurável**: porcentagem
+  (50–100, padrão 90) e/ou minutos restantes (0–60), o que vier
+  primeiro.
+- **Status automático Assistindo**: marcar episódio a partir de
+  Quero assistir/Não adicionado conhecido move pra Assistindo
+  (manual e automático). Regra documentada: Em pausa,
+  Abandonado e Assistido são escolha explícita e não são
+  atropelados; status desconhecido não mexe (Simkl não
+  documenta automação pra hold/dropped).
+- **Retomar corrigido**: posição local exata + porcentagem
+  Simkl com espera da duração, seek antes do play e verificação
+  com re-seek até pousar. Barra de progresso no card do
+  episódio (100% verde) e no pôster; pergunta
+  continuar/começar do início dentro do player antes de tocar,
+  com config perguntar sempre/continuar automaticamente/
+  começar do início junto de Continuar de onde parou.
+- **Gerenciador de carrosséis padronizado**: cards com alça de
+  6 pontinhos (arrastar mouse/toque; controle: focar alça, OK
+  levanta, setas movem, OK solta, Esc cancela), pin em qualquer
+  posição (pinada fica, livres adaptam — organização dinâmica
+  visível), lista principal só ativadas, ativar/desativar em
+  Adicionar catálogo com indicador de ativas e duplicadas por
+  sinônimo trocáveis; Continuar/Minha Lista nascem pinados
+  1º/2º e não desfixam.
+
+Pesquisa UX/UI (Material 3 + 10-foot/streaming) aplicada:
+foco visível com escala/contorno, menu de opções único
+(segurar = botão direito = Options), barra de progresso fina
+na base do card, pergunta de retomada só com progresso real,
+gerenciador com alça explícita + alternativa D-pad, cabeçalho
+lateral com OK=grade, Localização como categoria própria,
+hierarquia como lista ordenável explicada e Back cancelando
+busca de verdade. Descartadas com motivo: outdoor/banner no
+Detalhe (já rejeitado pelo Leandro, empurra o Assistir e custa
+decode), preview/trailer autoplay ao focar (decoder/rede da
+TCL fraca), glass/blur (custo por frame; Material já decidido),
+ações só no hover (TV/celular não têm) e carrossel infinito/
+alturas variáveis (confunde D-pad e quebra performance).
+
+Ficou na fila: temporadas unificadas de anime e demais itens
+antigos abaixo (não couberam sem prejudicar a listinha);
+IPTV/Pluto segue de lado a pedido do Leandro; assinatura/
+nuvem, launcher/home da TV e reprodução no streaming oficial
+continuam fora (futuro/descartado).
 
 ### 0.0.49 (17/12/2026)
 
@@ -79,6 +164,13 @@ com o motivo.
 
 ## Fila (próximas levas, sem ordem fechada)
 
+- **PotePlay como launcher de mídia (futuro distante, ideia do
+  Leandro, 17/12/2026)**: depois da versão final planejada,
+  opção de usar o app como home da TV — front-end de streaming
+  leve, um app só em vez de launcher + app de mídia. Começar
+  pelo básico (fileira/suporte a aplicativos instalados) e
+  crescer com o tempo. Não é pra agora nem pra versão final
+  atual.
 - **Temporadas unificadas de anime**: juntar as entradas separadas
   do Simkl/AniDB (uma por temporada/obra) numa visão só com
   temporadas, sem quebrar a marcação de episódios (numeração
@@ -103,8 +195,30 @@ com o motivo.
 - **Contas/nuvem**: conta do app (Firebase/e-mail), QR de
   pareamento da TV, sincronizar configurações/perfis/extensões.
   Hoje perfis são locais.
+- **Sustentação futura (ideia do Leandro, 17/12/2026 — NÃO é
+  pra agora)**: só pensar nisso quando o app estiver
+  perfeitamente funcional e rodando bem em tudo; aí vêm os
+  upgrades pra o projeto não morrer. Modelo que ele desenhou:
+  assinatura opcional bem baratinha (tipo R$ 1–2) pela nuvem
+  própria, pra usar PC/celular/TV sincronizados — o pagamento é
+  pela exclusividade/comodidade do serviço, ponto final, e é
+  assim que o projeto se financia (servidor, manutenção e,
+  quem sabe, uma versão no navegador). O app em si continua
+  sendo um catálogo que usa o Simkl, com as conveniências das
+  ferramentas da comunidade que a pessoa instalar; assinatura
+  não desbloqueia o app nem vende filme/série/canal — app
+  aberto e gratuito, serviço é que se paga. (Sugestões do
+  Graven na conversa, ainda não decididas: plano anual pra
+  taxa de pagamento não comer R$ 1–2/mês, exportar config e
+  apagar dados da nuvem mesmo sem assinar, web começando como
+  painel de conta/catálogo antes de tentar reproduzir.)
 - **Nota do usuário**: UI pra dar nota (hoje sem tela, por isso a
   fila de pendências não cobre nota).
+- **Descartado pelo Leandro (17/12/2026)**: botão de abrir/
+  reproduzir o episódio no streaming oficial quando não há
+  extensão — ele perguntou por curiosidade e concluiu "não é
+  uma boa mesmo, deixe como apenas uma ideia descartada". Não
+  re-propor nem entrar na fila.
 
 ## Fechadas
 

@@ -120,6 +120,7 @@ class MediaItem {
     this.enTitle,
     this.localizedTitle,
     this.localizedTitleLanguage,
+    this.localizedSignalLanguages = const {},
     this.altTitles = const [],
     this.trailers = const [],
     this.firstAired,
@@ -209,6 +210,12 @@ class MediaItem {
   /// trocou a configuração, o título velho não é exibido.
   final String? localizedTitle;
   final String? localizedTitleLanguage;
+
+  /// Idiomas em que uma fonte confirmou existir tradução de
+  /// nome (ex.: TMDB with_name_translation), mesmo sem trazer
+  /// o nome traduzido. Sinal conhecido pro filtro Localizado;
+  /// nunca é promessa de dublagem/legenda.
+  final Set<String> localizedSignalLanguages;
   final List<AltTitle> altTitles;
   final List<TrailerInfo> trailers;
   final DateTime? firstAired;
@@ -259,6 +266,34 @@ class MediaItem {
     };
     if (map.containsKey(c)) return map[c];
     return int.tryParse(c.replaceAll(RegExp(r'[^0-9]'), ''));
+  }
+
+  /// Sinal CONHECIDO de título localizado pra [language]
+  /// (ex.: 'pt' ou 'pt-BR') — filtro "Localizado" do Descobrir.
+  /// Só afirma com dado: título localizado do TMDB naquele
+  /// idioma, alternativo com tag daquele idioma, ou en_title
+  /// quando o alvo é inglês. Sem sinal, false — nunca inventa
+  /// (Simkl não entrega tag de idioma confiável em tudo).
+  bool hasLocalizedTitleFor(String language) {
+    final lang = language.toLowerCase().split('-').first;
+    if (lang.isEmpty) return false;
+    if (localizedSignalLanguages.any(
+      (e) => e.toLowerCase().split('-').first == lang,
+    )) {
+      return true;
+    }
+    final loc = localizedTitle?.trim();
+    if (loc != null &&
+        loc.isNotEmpty &&
+        (localizedTitleLanguage?.toLowerCase().split('-').first == lang)) {
+      return true;
+    }
+    if (lang == 'en' && (enTitle?.trim().isNotEmpty ?? false)) return true;
+    for (final alt in altTitles) {
+      final type = alt.type?.toLowerCase().split('-').first;
+      if (type == lang && alt.name.trim().isNotEmpty) return true;
+    }
+    return false;
   }
 
   /// Gêneros adultos óbvios (hentai/ecchi/erótico) p/ filtro de perfil.
@@ -544,6 +579,10 @@ class MediaItem {
       enTitle: enTitle,
       localizedTitle: name,
       localizedTitleLanguage: language,
+      localizedSignalLanguages: {
+        ...localizedSignalLanguages,
+        language.toLowerCase().split('-').first,
+      },
       altTitles: alts,
       trailers: trailers,
       firstAired: firstAired,
@@ -565,6 +604,84 @@ class MediaItem {
       relationType: relationType,
       usersPercent: usersPercent,
       usersCount: usersCount,
+    );
+  }
+
+  /// Cópia só com o sinal de que existe nome localizado em
+  /// [language] (a fonte filtrou por tradução, mas não trouxe
+  /// o nome). Não muda o título exibido.
+  MediaItem withLocalizedSignal(String language) {
+    final lang = language.toLowerCase().split('-').first;
+    if (lang.isEmpty || hasLocalizedTitleFor(lang)) return this;
+    // Reaproveita a cópia completa de withLocalizedTitle sem
+    // trocar o nome exibido: mantém título/localizado atuais e
+    // só acrescenta o idioma ao conjunto de sinais.
+    final base = withLocalizedTitle(
+      localizedTitle ?? title,
+      localizedTitleLanguage ?? language,
+    );
+    return MediaItem(
+      title: base.title,
+      simklId: base.simklId,
+      year: base.year,
+      endpointType: base.endpointType,
+      animeType: base.animeType,
+      posterPath: base.posterPath,
+      rating: base.rating,
+      overview: base.overview,
+      genres: base.genres,
+      epCount: base.epCount,
+      status: base.status,
+      isSample: base.isSample,
+      ids: base.ids,
+      airDate: base.airDate,
+      episodeLabel: base.episodeLabel,
+      fanartPath: base.fanartPath,
+      network: base.network,
+      studios: base.studios,
+      director: base.director,
+      certification: base.certification,
+      externalPosterUrl: base.externalPosterUrl,
+      externalFanartUrl: base.externalFanartUrl,
+      sourceType: base.sourceType,
+      sourceId: base.sourceId,
+      isLive: base.isLive,
+      liveScore: base.liveScore,
+      homeCrest: base.homeCrest,
+      awayCrest: base.awayCrest,
+      homeColor: base.homeColor,
+      awayColor: base.awayColor,
+      ratings: base.ratings,
+      runtime: base.runtime,
+      country: base.country,
+      originalLanguage: base.originalLanguage,
+      rank: base.rank,
+      droprate: base.droprate,
+      enTitle: base.enTitle,
+      localizedTitle: localizedTitle,
+      localizedTitleLanguage: localizedTitleLanguage,
+      localizedSignalLanguages: {...base.localizedSignalLanguages, lang},
+      altTitles: base.altTitles,
+      trailers: base.trailers,
+      firstAired: base.firstAired,
+      lastAired: base.lastAired,
+      released: base.released,
+      airsDay: base.airsDay,
+      airsTime: base.airsTime,
+      airsTimezone: base.airsTimezone,
+      seasonNameYear: base.seasonNameYear,
+      yearStartEnd: base.yearStartEnd,
+      statusAdditional: base.statusAdditional,
+      budget: base.budget,
+      revenue: base.revenue,
+      releaseDates: base.releaseDates,
+      usersStats: base.usersStats,
+      recommendations: base.recommendations,
+      relations: base.relations,
+      similar: base.similar,
+      relationType: base.relationType,
+      usersPercent: base.usersPercent,
+      usersCount: base.usersCount,
     );
   }
 
@@ -620,6 +737,10 @@ class MediaItem {
     localizedTitle: other.localizedTitle ?? localizedTitle,
     localizedTitleLanguage:
         other.localizedTitleLanguage ?? localizedTitleLanguage,
+    localizedSignalLanguages: {
+      ...localizedSignalLanguages,
+      ...other.localizedSignalLanguages,
+    },
     // União de nomes: título principal dos dois lados e
     // alternativos sobrevivem ao merge — é o que mantém a
     // busca local achando a obra pelo nome em outro idioma.
@@ -1003,6 +1124,7 @@ class DiscoverFilters {
     this.sort = 'popular-this-month',
     this.minRating, // filtro local: a API de navegação não filtra nota
     this.hideInLibrary = false, // filtro local: oculta a biblioteca
+    this.localizedOnly = false, // só com título localizado (pista)
   });
   final String type;
   final String genre;
@@ -1022,6 +1144,14 @@ class DiscoverFilters {
   /// não repaga consulta nem gasta cota.
   final bool hideInLibrary;
 
+  /// Filtro "Localizado": só títulos com sinal conhecido de
+  /// localização pro país/idioma da pessoa. Pista forte de
+  /// obra localizada — NÃO garante dublagem/legenda (quem
+  /// entrega áudio/legenda é a extensão). No TMDB vira
+  /// with_name_translation; no Simkl/base local, corte local
+  /// pelo sinal conhecido (hasLocalizedTitleFor).
+  final bool localizedOnly;
+
   @override
   bool operator ==(Object other) =>
       other is DiscoverFilters &&
@@ -1035,7 +1165,8 @@ class DiscoverFilters {
       other.tvType == tvType &&
       other.sort == sort &&
       other.minRating == minRating &&
-      other.hideInLibrary == hideInLibrary;
+      other.hideInLibrary == hideInLibrary &&
+      other.localizedOnly == localizedOnly;
 
   @override
   int get hashCode => Object.hash(
@@ -1050,6 +1181,7 @@ class DiscoverFilters {
     sort,
     minRating,
     hideInLibrary,
+    localizedOnly,
   );
 
   bool get isDefault =>
@@ -1061,7 +1193,8 @@ class DiscoverFilters {
       tvType == 'all' &&
       sort == 'popular-this-month' &&
       minRating == null &&
-      !hideInLibrary;
+      !hideInLibrary &&
+      !localizedOnly;
 
   DiscoverFilters copyWith({
     String? type,
@@ -1077,6 +1210,7 @@ class DiscoverFilters {
     double? minRating,
     bool clearRating = false,
     bool? hideInLibrary,
+    bool? localizedOnly,
   }) => DiscoverFilters(
     type: type ?? this.type,
     genre: genre ?? this.genre,
@@ -1089,6 +1223,7 @@ class DiscoverFilters {
     sort: sort ?? this.sort,
     minRating: clearRating ? null : (minRating ?? this.minRating),
     hideInLibrary: hideInLibrary ?? this.hideInLibrary,
+    localizedOnly: localizedOnly ?? this.localizedOnly,
   );
 
   /// O ano do título casa com o filtro (ano exato ou década)?
@@ -3656,13 +3791,66 @@ class SimklApi {
     }
   }
 
+  /// Regra do status automático (Leandro, 17/12/2026): marcar
+  /// episódio assistido move "Quero assistir" e "Não
+  /// adicionado" pra "Assistindo". "Em pausa"/"Abandonado"/
+  /// "Assistido" são escolha explícita da pessoa — NÃO
+  /// atropela (o Simkl não documenta automação disso; quem
+  /// pausou e marca um episódio continua em pausa até mudar
+  /// na mão). [known] falso = status não conhecido neste
+  /// aparelho: não mexe, pra não ressuscitar pausa alheia.
+  static bool shouldAutoMoveToWatching(
+    String? current, {
+    required bool known,
+  }) => known && (current == null || current == 'plantowatch');
+
+  /// Status de lista conhecido SEM rede: cache do Detalhe,
+  /// biblioteca local ou cópia do Simkl. (conhecido, status).
+  Future<(bool, String?)> _knownListStatus(MediaItem item) async {
+    final cached = _watchStateCache[_watchKey(item)]?.$2;
+    if (cached != null) return (true, cached.list);
+    if (item.simklId == null) return (false, null);
+    final local = await _loadLocal();
+    final entry = local[libraryKeyOf(item)];
+    if (entry != null) return (true, entry.status);
+    final lib = _libraries[_scope];
+    if (lib != null) {
+      for (final e in lib.entries) {
+        if (e.$2.endpointType == item.endpointType &&
+            e.$2.simklId == item.simklId) {
+          return (true, e.$2.status);
+        }
+      }
+      // Cópia da biblioteca existe e o título não está nela:
+      // não adicionado, conhecido.
+      if (lib.snapshot != null) return (true, null);
+    }
+    return (false, null);
+  }
+
+  /// Depois de marcar episódio: aplica a regra automática.
+  /// Devolve true se moveu pra Assistindo (a tela atualiza).
+  Future<bool> _autoMoveToWatching(
+    MediaItem item,
+    (bool, String?) before,
+  ) async {
+    // [before] é o status ANTES da escrita do episódio: depois
+    // dela a biblioteca local já nasce "watching" sozinha e a
+    // transição pro Simkl se perderia.
+    if (!shouldAutoMoveToWatching(before.$2, known: before.$1)) return false;
+    await setListStatus(item, 'watching');
+    return true;
+  }
+
   /// Marca/desmarca um episódio (POST /sync/history[/remove]).
   /// Anime vai em numeração corrida, sem temporada (modelo AniDB).
-  Future<void> setEpisodeWatched(
+  /// Devolve true se o status automático moveu pra Assistindo.
+  Future<bool> setEpisodeWatched(
     MediaItem item,
     EpisodeItem ep,
     bool watched,
   ) async {
+    final before = watched ? await _knownListStatus(item) : (false, null);
     final entry = <String, dynamic>{
       'ids': _idsPayload(item),
       if (item.endpointType == 'anime')
@@ -3695,16 +3883,18 @@ class SimklApi {
       watchedAdd: watched ? {ep.key} : null,
       watchedRemove: watched ? null : {ep.key},
     );
+    return watched ? _autoMoveToWatching(item, before) : false;
   }
 
   /// Marca/desmarca vários episódios de uma vez (caixa de
   /// "quantos já assisti" do Detalhe). Agrupa por temporada.
-  Future<void> setEpisodesWatched(
+  Future<bool> setEpisodesWatched(
     MediaItem item,
     List<EpisodeItem> eps,
     bool watched,
   ) async {
-    if (eps.isEmpty) return;
+    if (eps.isEmpty) return false;
+    final before = watched ? await _knownListStatus(item) : (false, null);
     final entry = <String, dynamic>{'ids': _idsPayload(item)};
     if (item.endpointType == 'anime') {
       entry['episodes'] = [
@@ -3741,6 +3931,7 @@ class SimklApi {
       watchedAdd: watched ? keys : null,
       watchedRemove: watched ? null : keys,
     );
+    return watched ? _autoMoveToWatching(item, before) : false;
   }
 
   /// Filme: marca assistido / desmarca.

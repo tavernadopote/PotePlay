@@ -1914,8 +1914,21 @@ class ChannelStore extends ChangeNotifier {
           channel.sourceType ?? 'tv',
           channel.sourceId ?? '',
         );
-        for (final s in sources) {
-          if (s.url != null && s.url!.isNotEmpty) return s.url!;
+        // Canal multi-fonte segue a MESMA hierarquia das
+        // fontes (idioma/qualidade/sinal), não a primeira.
+        final http = sources
+            .where((s) => s.url != null && s.url!.isNotEmpty)
+            .toList();
+        if (http.isNotEmpty) {
+          final ordered = filterAndSortSources(
+            http,
+            allowed: appSettings.allowedQualities,
+            hierarchy: appSettings.sourceHierarchy,
+            languagePrimary: appSettings.audioPrimary,
+            languageSecondary: appSettings.audioSecondary,
+            showHidden: true,
+          );
+          return ordered.visible.first.url!;
         }
       }
       return channel.url;

@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:ui' show PlatformDispatcher;
 import 'dart:io' show Directory, Platform, Process;
 
-import 'package:flutter/gestures.dart' show kBackMouseButton;
+import 'package:flutter/gestures.dart' show PointerDeviceKind, kBackMouseButton;
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
@@ -106,6 +106,73 @@ final discoverSourceNotifier = ValueNotifier<String>('auto');
 String get tmdbLanguage =>
     overviewLangNotifier.value == 'pt' ? 'pt-BR' : 'en-US';
 
+/// Idioma do aparelho (padrão dos títulos e da localização).
+Locale get deviceLocale => PlatformDispatcher.instance.locale;
+
+/// Preferência de idioma de títulos pra este item: filmes/
+/// séries e animes têm configuração separada (Localização).
+String titleLanguagePreference(MediaItem item) => item.endpointType == 'anime'
+    ? appSettings.titleLangAnime
+    : appSettings.titleLangMoviesSeries;
+
+/// Idioma de exibição resolvido ('pt', 'en'...), ou os
+/// especiais 'romaji'/'original'. 'device' segue o aparelho.
+String resolvedTitleLanguage(MediaItem item) {
+  final pref = titleLanguagePreference(item);
+  if (pref == 'romaji' || pref == 'original') return pref;
+  if (pref == 'device') return deviceLocale.languageCode;
+  return pref;
+}
+
+/// Tag TMDB do idioma de títulos (filmes/séries) pra consultas
+/// de busca/descobrir: a consulta já volta no idioma de
+/// exibição, então card e Detalhe mostram o mesmo nome.
+String get titleTmdbLanguage {
+  final pref = appSettings.titleLangMoviesSeries;
+  final lang = pref == 'device' ? deviceLocale.languageCode : pref;
+  return switch (lang) {
+    'pt' => 'pt-BR',
+    'en' => 'en-US',
+    'romaji' || 'original' => 'en-US',
+    _ => lang,
+  };
+}
+
+/// Tag TMDB do idioma de títulos DESTE item (anime pode
+/// divergir). Null = romaji/original, sem consulta de título.
+String? titleLanguageTagOf(MediaItem item) {
+  final lang = resolvedTitleLanguage(item);
+  if (lang == 'romaji' || lang == 'original') return null;
+  return switch (lang) {
+    'pt' => 'pt-BR',
+    'en' => 'en-US',
+    _ => lang,
+  };
+}
+
+/// País/idioma de localização resolvido (alvo do filtro
+/// Localizado), independente do idioma de exibição.
+({String language, String? country, String tag}) get localizationTarget {
+  final pref = appSettings.localizationLocale;
+  if (pref == 'device') {
+    final loc = deviceLocale;
+    final country = loc.countryCode;
+    return (
+      language: loc.languageCode,
+      country: country,
+      tag: country == null || country.isEmpty
+          ? loc.languageCode
+          : '${loc.languageCode}-$country',
+    );
+  }
+  final parts = pref.split('-');
+  return (
+    language: parts.first,
+    country: parts.length > 1 ? parts[1] : null,
+    tag: pref,
+  );
+}
+
 /// Título TMDB virando item do catálogo (busca híbrida/pré-carga).
 /// O id TMDB fica em ids: abrir o Detalhe resolve no Simkl pela
 /// ponte (pública, cacheada) p/ rastreio e fontes.
@@ -125,7 +192,7 @@ MediaItem mediaItemOfTmdbTitle(TmdbTitle t) => MediaItem(
   // A consulta já foi no idioma configurado: este é o título
   // de exibição; o original fica como alternativo pesquisável.
   localizedTitle: t.title,
-  localizedTitleLanguage: tmdbLanguage,
+  localizedTitleLanguage: titleTmdbLanguage,
   altTitles: [
     if (t.originalTitle != null &&
         t.originalTitle!.trim().isNotEmpty &&
@@ -143,13 +210,38 @@ MediaItem mediaItemOfTmdbTitle(TmdbTitle t) => MediaItem(
 /// configurado, o en_title quando existe.
 String displayTitleOf(MediaItem item) {
   if (!tmdbFeaturesNotifier.value.localizedTitles) return item.title;
+  final lang = resolvedTitleLanguage(item);
+  String? altOfType(bool Function(String type) test) {
+    for (final alt in item.altTitles) {
+      final type = alt.type?.toLowerCase() ?? '';
+      if (test(type) && alt.name.trim().isNotEmpty) return alt.name.trim();
+    }
+    return null;
+  }
+
+  if (lang == 'romaji') {
+    // Título do Simkl pra anime já é o romanizado; alternativo
+    // marcado romaji vence quando existe.
+    return altOfType((t) => t == 'romaji') ?? item.title;
+  }
+  if (lang == 'original') {
+    return altOfType((t) => t == 'original') ??
+        (item.originalLanguage == null
+            ? null
+            : altOfType((t) => t.split('-').first == item.originalLanguage)) ??
+        item.title;
+  }
   final localized = item.localizedTitle?.trim();
   if (localized != null &&
       localized.isNotEmpty &&
-      item.localizedTitleLanguage == tmdbLanguage) {
+      item.localizedTitleLanguage?.toLowerCase().split('-').first == lang) {
     return localized;
   }
-  if (overviewLangNotifier.value == 'en') {
+  // Alternativo com tag do idioma (Simkl): mesmo nome no card
+  // e no Detalhe, sem precisar de chave TMDB.
+  final tagged = altOfType((t) => t.split('-').first == lang);
+  if (tagged != null) return tagged;
+  if (lang == 'en') {
     final en = item.enTitle?.trim();
     if (en != null && en.isNotEmpty) return en;
   }
@@ -165,18 +257,25 @@ String displayTitleOf(MediaItem item) {
 Future<List<MediaItem>> enrichLocalizedTitles(
   List<MediaItem> items, {
   TmdbApi? apiOverride,
+  String? languageOverride,
 }) async {
   if (!tmdbAvailable || !tmdbFeaturesNotifier.value.localizedTitles) {
     return items;
   }
-  final language = tmdbLanguage;
   final api = apiOverride ?? TmdbApi(tmdbKeyNotifier.value.trim());
   final out = [...items];
+  // Cada item no SEU idioma de títulos (anime pode divergir);
+  // [languageOverride] força um idioma (sinal do filtro
+  // Localizado, quando difere do idioma de exibição).
+  String? tagFor(MediaItem item) =>
+      languageOverride ?? titleLanguageTagOf(item);
   final pending = <int>[
     for (var i = 0; i < out.length; i++)
       if (out[i].tmdbId != null &&
-          !(out[i].localizedTitleLanguage == language &&
-              (out[i].localizedTitle?.trim().isNotEmpty ?? false)))
+          tagFor(out[i]) != null &&
+          !(out[i].localizedTitleLanguage == tagFor(out[i]) &&
+              (out[i].localizedTitle?.trim().isNotEmpty ?? false)) &&
+          !out[i].hasLocalizedTitleFor(tagFor(out[i])!.split('-').first))
         i,
   ];
   const batch = 8;
@@ -188,6 +287,7 @@ Future<List<MediaItem>> enrichLocalizedTitles(
     await Future.wait([
       for (final i in slice)
         () async {
+          final language = tagFor(out[i])!;
           final title = await api.localizedTitle(
             out[i].endpointType,
             out[i].tmdbId!,
@@ -229,7 +329,7 @@ Future<void> preloadLocalBase() async {
         final r = await tmdb.discoverPopular(
           kind,
           page: page,
-          language: tmdbLanguage,
+          language: titleTmdbLanguage,
         );
         if (r.titles.isEmpty) break;
         await localBase.remember(r.titles.map(mediaItemOfTmdbTitle));
@@ -465,6 +565,42 @@ Future<void> main() async {
 
 SimklApi get api => SimklApi(defaultClientId, auth: simklAuth);
 
+/// Rolagem suave configurável (Leandro, 17/12/2026), ligada
+/// por padrão: física com inércia/elástico e arrastar com o
+/// mouse nos carrosséis/listas/páginas. Desligada, física
+/// firme (clamping) e sem arrastar com mouse — menos trabalho
+/// pra aparelho fraco. Vale no app inteiro via MaterialApp.
+class PoteScrollBehavior extends ScrollBehavior {
+  const PoteScrollBehavior({required this.smooth});
+  final bool smooth;
+
+  @override
+  Set<PointerDeviceKind> get dragDevices => smooth
+      ? const {
+          PointerDeviceKind.touch,
+          PointerDeviceKind.mouse,
+          PointerDeviceKind.stylus,
+          PointerDeviceKind.trackpad,
+        }
+      : const {
+          PointerDeviceKind.touch,
+          PointerDeviceKind.stylus,
+          PointerDeviceKind.trackpad,
+        };
+
+  @override
+  ScrollPhysics getScrollPhysics(BuildContext context) => smooth
+      ? const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics())
+      : const ClampingScrollPhysics(parent: AlwaysScrollableScrollPhysics());
+
+  @override
+  Widget buildOverscrollIndicator(
+    BuildContext context,
+    Widget child,
+    ScrollableDetails details,
+  ) => child;
+}
+
 class PotePlayApp extends StatelessWidget {
   const PotePlayApp({super.key});
 
@@ -479,6 +615,7 @@ class PotePlayApp extends StatelessWidget {
         theme: appSettings.theme(Brightness.light),
         darkTheme: appSettings.theme(Brightness.dark),
         themeMode: appSettings.themeMode,
+        scrollBehavior: PoteScrollBehavior(smooth: appSettings.smoothScroll),
         builder: (context, child) {
           final mq = MediaQuery.of(context);
           return MediaQuery(
@@ -641,11 +778,10 @@ class _ShellState extends State<Shell> {
         ),
       );
     }
-    // Modo TV: coluna à esquerda ou cabeçalho no topo, escolha
-    // em Aparência (os dois funcionam igual, muda a aparência).
-    // PC/automático largo mantém a coluna.
-    if (appSettings.layout == LayoutMode.tv &&
-        appSettings.navPlacement == NavPlacement.top) {
+    // Layout largo (PC e TV): coluna à esquerda ou cabeçalho
+    // horizontal no topo, escolha em Aparência (Leandro adorou
+    // o cabeçalho da TV e pediu no PC também, 17/12/2026).
+    if (appSettings.navPlacement == NavPlacement.top) {
       return Scaffold(
         body: Column(
           children: [
@@ -734,7 +870,7 @@ class _ShellState extends State<Shell> {
   }
 }
 
-/// Cabeçalho no topo (modo TV): perfil à esquerda, destinos
+/// Cabeçalho horizontal no topo (PC e TV): perfil à esquerda, destinos
 /// no meio com ícone + nome, Configurações no canto direito.
 /// Janela larga mas apertada (< 980) esconde os nomes pra não
 /// comprimir — ícone e tooltip continuam. Reusado no Shell e
@@ -1015,6 +1151,147 @@ Future<void> loginSimkl(BuildContext context) async {
   }
 }
 
+/// Menu de opções geral da mídia (Leandro, 17/12/2026):
+/// segurar, botão de opções do controle ou botão direito do
+/// mouse — em qualquer card, como já era nos episódios.
+/// Assistir/detalhes, mudar status e remover, sem caçar o
+/// Detalhe pra cada açãozinha.
+Future<void> showMediaOptionsMenu(BuildContext context, MediaItem item) async {
+  final title = displayTitleOf(item);
+  String? current;
+  if (item.simklId != null && !item.isLive) {
+    try {
+      current = (await api.watchState(item)).list;
+    } catch (_) {}
+  }
+  if (!context.mounted) return;
+  const options = [
+    ('plantowatch', 'Quero assistir', Icons.bookmark_border),
+    ('watching', 'Assistindo', Icons.play_circle_outline),
+    ('completed', 'Assistido', Icons.check_circle_outline),
+    ('hold', 'Em pausa', Icons.pause_circle_outline),
+    ('dropped', 'Abandonado', Icons.cancel_outlined),
+  ];
+  final choice = await showModalBottomSheet<String>(
+    context: context,
+    showDragHandle: true,
+    builder: (context) => SafeArea(
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              title: Text(title, maxLines: 2, overflow: TextOverflow.ellipsis),
+              subtitle: Text(
+                item.isLive
+                    ? 'Canal ao vivo'
+                    : '${item.typeLabel}${item.year != null ? ' · ${item.year}' : ''}',
+              ),
+            ),
+            ListTile(
+              autofocus: true,
+              leading: const Icon(Icons.play_arrow),
+              title: Text(item.isLive ? 'Assistir agora' : 'Abrir e assistir'),
+              onTap: () => Navigator.pop(context, 'open'),
+            ),
+            if (!item.isLive) ...[
+              const Divider(height: 1),
+              for (final (value, label, icon) in options)
+                ListTile(
+                  leading: Icon(icon),
+                  title: Text(label),
+                  trailing: current == value
+                      ? Icon(
+                          Icons.check,
+                          color: Theme.of(context).colorScheme.primary,
+                        )
+                      : null,
+                  onTap: () => Navigator.pop(context, 'status:$value'),
+                ),
+              if (current != null)
+                ListTile(
+                  leading: const Icon(Icons.delete_outline),
+                  title: const Text('Remover da minha lista'),
+                  onTap: () => Navigator.pop(context, 'remove'),
+                ),
+            ],
+          ],
+        ),
+      ),
+    ),
+  );
+  if (!context.mounted || choice == null) return;
+  void snack(String msg) =>
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+  try {
+    if (choice == 'open') {
+      if (item.isLive && item.simklId == null && item.sourceId != null) {
+        await openLiveExtensionItem(context, item);
+      } else {
+        await Navigator.of(context)
+            .push(fadeSlideRoute(builder: (_) => DetailPage(item: item)));
+      }
+    } else if (choice == 'remove') {
+      await api.removeFromLibrary(item);
+      snack('Removido da sua lista.');
+    } else if (choice.startsWith('status:')) {
+      final status = choice.substring(7);
+      if (item.endpointType == 'movies' && status == 'completed') {
+        await api.setMovieWatched(item, true);
+      } else {
+        await api.setListStatus(item, status);
+      }
+      snack('Marcado como ${options.firstWhere((o) => o.$1 == status).$2}.');
+    }
+  } catch (e) {
+    snack(e.toString());
+  }
+}
+
+/// Tecla de opções do controle/teclado (menu contextual).
+bool isOptionsKey(LogicalKeyboardKey key) =>
+    key == LogicalKeyboardKey.contextMenu ||
+    key == LogicalKeyboardKey.gameButtonStart;
+
+/// Barrinha de progresso do episódio/card (Leandro,
+/// 17/12/2026): fração assistida na base interna do card;
+/// 100% = risquinho verde completo, parcial = cor de destaque
+/// sobre trilho escuro. Sem fração, não aparece.
+class EpisodeProgressBar extends StatelessWidget {
+  const EpisodeProgressBar({super.key, required this.fraction});
+  final double fraction;
+
+  @override
+  Widget build(BuildContext context) {
+    final f = fraction.clamp(0.0, 1.0);
+    if (f <= 0) return const SizedBox.shrink();
+    final complete = f >= 0.999;
+    return Semantics(
+      label: complete
+          ? 'Assistido por completo'
+          : 'Assistido ${(f * 100).round()}%',
+      child: SizedBox(
+        height: 4,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            const ColoredBox(color: Colors.black54),
+            FractionallySizedBox(
+              alignment: Alignment.centerLeft,
+              widthFactor: f,
+              child: ColoredBox(
+                color: complete
+                    ? Colors.green
+                    : Theme.of(context).colorScheme.primary,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class PosterCard extends StatefulWidget {
   const PosterCard({
     super.key,
@@ -1048,164 +1325,202 @@ class _PosterCardState extends State<PosterCard> {
       // Material próprio com recorte: sem ele o hover/foco do
       // InkWell pinta no Material ancestral e vaza pra fora
       // do card (sobre os filtros do Descobrir, por exemplo).
-      child: Material(
-        type: MaterialType.transparency,
-        borderRadius: BorderRadius.circular(appSettings.geoRadius(10)),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          focusNode: widget.focusNode,
+      child: Focus(
+        canRequestFocus: false,
+        onKeyEvent: (node, event) {
+          if (event is KeyDownEvent && isOptionsKey(event.logicalKey)) {
+            showMediaOptionsMenu(context, item);
+            return KeyEventResult.handled;
+          }
+          return KeyEventResult.ignored;
+        },
+        child: Material(
+          type: MaterialType.transparency,
           borderRadius: BorderRadius.circular(appSettings.geoRadius(10)),
-          hoverColor: primary.withValues(alpha: 0.12),
-          focusColor: primary.withValues(alpha: 0.22),
-          onFocusChange: (f) => setState(() => _focused = f),
-          onTap: () {
-            widget.onOpen?.call();
-            // Canal/esporte ao vivo de extensão: direto pro
-            // player, sem Detalhe vazio.
-            if (item.isLive && item.simklId == null && item.sourceId != null) {
-              openLiveExtensionItem(context, item);
-            } else {
-              Navigator.of(context)
-                  .push(fadeSlideRoute(builder: (_) => DetailPage(item: item)));
-            }
-          },
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 150),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(appSettings.geoRadius(10)),
-              border: Border.all(
-                color: _focused ? primary : Colors.transparent,
-                width: 2,
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            focusNode: widget.focusNode,
+            onLongPress: () => showMediaOptionsMenu(context, item),
+            onSecondaryTap: () => showMediaOptionsMenu(context, item),
+            borderRadius: BorderRadius.circular(appSettings.geoRadius(10)),
+            hoverColor: primary.withValues(alpha: 0.12),
+            focusColor: primary.withValues(alpha: 0.22),
+            onFocusChange: (f) => setState(() => _focused = f),
+            onTap: () {
+              widget.onOpen?.call();
+              // Canal/esporte ao vivo de extensão: direto pro
+              // player, sem Detalhe vazio.
+              if (item.isLive &&
+                  item.simklId == null &&
+                  item.sourceId != null) {
+                openLiveExtensionItem(context, item);
+              } else {
+                Navigator.of(
+                  context,
+                ).push(fadeSlideRoute(builder: (_) => DetailPage(item: item)));
+              }
+            },
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 150),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(appSettings.geoRadius(10)),
+                border: Border.all(
+                  color: _focused ? primary : Colors.transparent,
+                  width: 2,
+                ),
               ),
-            ),
-            padding: const EdgeInsets.all(2),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                // Capa SEMPRE 2:3 com recorte uniforme: título
-                // de 1 ou 2 linhas não muda mais a altura da
-                // capa (carrosséis desalinhados, 17/12/2026).
-                AspectRatio(
-                  aspectRatio: 2 / 3,
-                  child: Stack(
-                    children: [
-                      Positioned.fill(
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(
-                            appSettings.geoRadius(10),
-                          ),
-                          child: Container(
-                            width: double.infinity,
-                            color: Theme.of(context)
-                                .colorScheme
-                                .surfaceContainerHighest,
-                            child: url == null
-                                ? Center(
-                                    child: Text(
-                                      shownTitle
-                                          .replaceFirst('Exemplo: ', '')
-                                          .characters
-                                          .first,
-                                      style: TextStyle(
-                                        fontSize: 40,
-                                        color: Theme.of(context)
-                                            .colorScheme
-                                            .primary,
+              padding: const EdgeInsets.all(2),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  // Capa SEMPRE 2:3 com recorte uniforme: título
+                  // de 1 ou 2 linhas não muda mais a altura da
+                  // capa (carrosséis desalinhados, 17/12/2026).
+                  AspectRatio(
+                    aspectRatio: 2 / 3,
+                    child: Stack(
+                      children: [
+                        Positioned.fill(
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(
+                              appSettings.geoRadius(10),
+                            ),
+                            child: Container(
+                              width: double.infinity,
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .surfaceContainerHighest,
+                              child: url == null
+                                  ? Center(
+                                      child: Text(
+                                        shownTitle
+                                            .replaceFirst('Exemplo: ', '')
+                                            .characters
+                                            .first,
+                                        style: TextStyle(
+                                          fontSize: 40,
+                                          color: Theme.of(context)
+                                              .colorScheme
+                                              .primary,
+                                        ),
                                       ),
-                                    ),
-                                  )
-                                : item.isLive
-                                // Logo de canal: formato original
-                                // (vertical/horizontal/quadrado)
-                                // inteiro sobre fundo neutro, sem
-                                // recorte de pôster 2:3.
-                                ? Padding(
-                                    padding: const EdgeInsets.all(14),
-                                    child: LocalPoster(
+                                    )
+                                  : item.isLive
+                                  // Logo de canal: formato original
+                                  // (vertical/horizontal/quadrado)
+                                  // inteiro sobre fundo neutro, sem
+                                  // recorte de pôster 2:3.
+                                  ? Padding(
+                                      padding: const EdgeInsets.all(14),
+                                      child: LocalPoster(
+                                        url: url,
+                                        width: double.infinity,
+                                        height: double.infinity,
+                                        cacheWidth: 342,
+                                        expand: true,
+                                        fit: BoxFit.contain,
+                                      ),
+                                    )
+                                  : LocalPoster(
                                       url: url,
                                       width: double.infinity,
                                       height: double.infinity,
                                       cacheWidth: 342,
                                       expand: true,
-                                      fit: BoxFit.contain,
                                     ),
-                                  )
-                                : LocalPoster(
-                                    url: url,
-                                    width: double.infinity,
-                                    height: double.infinity,
-                                    cacheWidth: 342,
-                                    expand: true,
-                                  ),
+                            ),
                           ),
                         ),
-                      ),
-                      // Selo redondo: já está na biblioteca
-                      // (local ou Simkl — união).
-                      if (item.simklId != null || item.tmdbId != null)
-                        Positioned(
-                          top: 6,
-                          right: 6,
-                          child: ValueListenableBuilder<Set<String>>(
-                            valueListenable: SimklApi.libraryKeysNotifier,
-                            builder: (context, keys, _) =>
-                                SimklApi.isInLibrary(item, keys)
-                                ? Container(
-                                    key: const ValueKey('poster-library-badge'),
-                                    width: 26,
-                                    height: 26,
-                                    decoration: BoxDecoration(
-                                      color: primary,
-                                      shape: BoxShape.circle,
-                                      border: Border.all(
-                                        color: Colors.black54,
-                                        width: 1,
+                        // Selo redondo: já está na biblioteca
+                        // (local ou Simkl — união).
+                        if (item.simklId != null || item.tmdbId != null)
+                          Positioned(
+                            top: 6,
+                            right: 6,
+                            child: ValueListenableBuilder<Set<String>>(
+                              valueListenable: SimklApi.libraryKeysNotifier,
+                              builder: (context, keys, _) =>
+                                  SimklApi.isInLibrary(item, keys)
+                                  ? Container(
+                                      key: const ValueKey(
+                                        'poster-library-badge',
                                       ),
-                                    ),
-                                    child: Icon(
-                                      Icons.bookmark,
-                                      size: 15,
-                                      color: Theme.of(context)
-                                          .colorScheme
-                                          .onPrimary,
-                                    ),
-                                  )
-                                : const SizedBox.shrink(),
+                                      width: 26,
+                                      height: 26,
+                                      decoration: BoxDecoration(
+                                        color: primary,
+                                        shape: BoxShape.circle,
+                                        border: Border.all(
+                                          color: Colors.black54,
+                                          width: 1,
+                                        ),
+                                      ),
+                                      child: Icon(
+                                        Icons.bookmark,
+                                        size: 15,
+                                        color: Theme.of(context)
+                                            .colorScheme
+                                            .onPrimary,
+                                      ),
+                                    )
+                                  : const SizedBox.shrink(),
+                            ),
                           ),
-                        ),
-                    ],
+                        // Progresso local (Continuar): barrinha na
+                        // base da capa; 100% verde completo.
+                        if (!item.isLive)
+                          Positioned(
+                            left: 0,
+                            right: 0,
+                            bottom: 0,
+                            child: FutureBuilder<double?>(
+                              future: PlaybackProgress.loadFraction(item, null),
+                              builder: (context, snap) {
+                                final f = snap.data;
+                                if (f == null || f <= 0) {
+                                  return const SizedBox.shrink();
+                                }
+                                return EpisodeProgressBar(
+                                  key: const ValueKey('poster-progress'),
+                                  fraction: f,
+                                );
+                              },
+                            ),
+                          ),
+                      ],
+                    ),
                   ),
-                ),
-                const SizedBox(height: 6),
-                SizedBox(
-                  height: 40,
-                  child: Text(
-                    shownTitle,
-                    maxLines: 2,
+                  const SizedBox(height: 6),
+                  SizedBox(
+                    height: 40,
+                    child: Text(
+                      shownTitle,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.bodyMedium,
+                    ),
+                  ),
+                  Text(
+                    [
+                      if (item.airDate != null)
+                        '${item.airDate!.day.toString().padLeft(2, '0')}/${item.airDate!.month.toString().padLeft(2, '0')} ${item.airDate!.hour.toString().padLeft(2, '0')}:${item.airDate!.minute.toString().padLeft(2, '0')}',
+                      if (item.episodeLabel != null) item.episodeLabel!,
+                      if (item.airDate == null && item.year != null)
+                        '${item.year}',
+                      if (item.airDate == null) item.typeLabel,
+                      if (item.rating != null)
+                        '★ ${item.rating!.toStringAsFixed(1)}',
+                      if (item.isSample) 'exemplo',
+                    ].join(' · '),
+                    maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.bodyMedium,
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                      color: Theme.of(context).colorScheme.onSurface
+                          .withValues(alpha: 0.6),
+                    ),
                   ),
-                ),
-                Text(
-                  [
-                    if (item.airDate != null)
-                      '${item.airDate!.day.toString().padLeft(2, '0')}/${item.airDate!.month.toString().padLeft(2, '0')} ${item.airDate!.hour.toString().padLeft(2, '0')}:${item.airDate!.minute.toString().padLeft(2, '0')}',
-                    if (item.episodeLabel != null) item.episodeLabel!,
-                    if (item.airDate == null && item.year != null)
-                      '${item.year}',
-                    if (item.airDate == null) item.typeLabel,
-                    if (item.rating != null)
-                      '★ ${item.rating!.toStringAsFixed(1)}',
-                    if (item.isSample) 'exemplo',
-                  ].join(' · '),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                    color: Theme.of(context).colorScheme.onSurface
-                        .withValues(alpha: 0.6),
-                  ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ),
@@ -1301,6 +1616,7 @@ class _HomePageState extends State<HomePage> {
   /// Episódios novos das séries acompanhadas (banner local,
   /// sem notificação do sistema). Some ao fechar; não repete.
   List<EpisodeAlert> _episodeAlerts = const [];
+  int _enrichGeneration = 0;
 
   Future<(HomeData, List<MediaItem>, List<MediaItem>)> _load({
     bool force = false,
@@ -1337,7 +1653,37 @@ class _HomePageState extends State<HomePage> {
     if (simklAuth.isLoggedIn) {
       unawaited(_checkEpisodeAlerts());
     }
-    return (home, history, library);
+    final data = (home, history, library);
+    unawaited(_enrichHomeTitles(data));
+    return data;
+  }
+
+  Future<void> _enrichHomeTitles(
+    (HomeData, List<MediaItem>, List<MediaItem>) data,
+  ) async {
+    final generation = ++_enrichGeneration;
+    try {
+      Future<List<MediaItem>> enrich(List<MediaItem> items) =>
+          enrichLocalizedTitles(items.take(60).toList())
+              .then((head) => [...head, ...items.skip(60)]);
+      final home = data.$1;
+      final enrichedHome = HomeData(
+        trendingMovies: await enrich(home.trendingMovies),
+        trendingTv: await enrich(home.trendingTv),
+        trendingAnime: await enrich(home.trendingAnime),
+        calendarAnime: await enrich(home.calendarAnime),
+      );
+      final enriched = (
+        enrichedHome,
+        await enrich(data.$2),
+        await enrich(data.$3),
+      );
+      if (!mounted || generation != _enrichGeneration) return;
+      setState(() {
+        _lastData = enriched;
+        _future = Future.value(enriched);
+      });
+    } catch (_) {}
   }
 
   Future<void> _checkEpisodeAlerts() async {
@@ -1348,7 +1694,7 @@ class _HomePageState extends State<HomePage> {
           if (item.airDate != null)
             CalendarEpisode(
               id: item.simklId?.toString(),
-              showTitle: item.title,
+              showTitle: displayTitleOf(item),
               episodeTitle: item.episodeLabel,
               airDate: item.airDate!,
             ),
@@ -1460,11 +1806,13 @@ class _HomePageState extends State<HomePage> {
                       if (history.isNotEmpty)
                         _Carousel(
                           title: 'Continuar assistindo',
+                          rowKey: 'simkl:history',
                           items: history,
                         ),
                       if (library.isNotEmpty)
                         _Carousel(
                           title: 'Minha Lista',
+                          rowKey: 'simkl:library',
                           items: library,
                           onTitleTap: goToLibrary,
                         ),
@@ -1533,10 +1881,12 @@ class _HomePageState extends State<HomePage> {
                       switch (row) {
                         'simkl:history' when history.isNotEmpty => _Carousel(
                           title: 'Continuar assistindo',
+                          rowKey: 'simkl:history',
                           items: history,
                         ),
                         'simkl:library' when library.isNotEmpty => _Carousel(
                           title: 'Minha Lista',
+                          rowKey: 'simkl:library',
                           items: library,
                           onTitleTap: goToLibrary,
                         ),
@@ -1594,7 +1944,9 @@ List<String> effectiveHomeRows() {
   // tudo, na ordem de pinnedHomeRows.
   final rows = [
     for (final r in appSettings.homeRows)
-      if (!pinnedHomeRows.contains(r)) r,
+      if (!pinnedHomeRows.contains(r) &&
+          !appSettings.hiddenHomeRows.contains(r))
+        r,
   ];
   if (appSettings.homeAutoExtensionRows) {
     final covered = <String>{
@@ -1621,6 +1973,7 @@ List<String> effectiveHomeRows() {
         final key =
             'ext:${AppSettings.catalogKey(addon.manifest.id, catalog.type, catalog.id)}';
         if (rows.contains(key)) continue;
+        if (appSettings.hiddenHomeRows.contains(key)) continue;
         final concept = catalogConcept(catalog);
         if (concept != null && covered.contains(concept)) continue;
         if (concept != null) covered.add(concept);
@@ -1673,7 +2026,173 @@ List<String> effectiveHomeRows() {
       rows.insertAll(0, sports);
     }
   }
-  return [...pinnedHomeRows, ...rows];
+  // Pins em qualquer posição (Leandro, 17/12/2026): pinada
+  // fica onde foi fixada; livres (adaptativa/esporte/manual)
+  // preenchem o resto. Continuar/Minha Lista são os pins
+  // 1º/2º e nunca saem daí.
+  return applyHomeRowPins(rows, appSettings.homeRowPins);
+}
+
+/// Aplica pins de posição sobre as fileiras livres já
+/// ordenadas. Determinístico: pins ordenados por posição;
+/// colisão resolve empurrando pra próxima vaga livre.
+List<String> applyHomeRowPins(List<String> freeOrdered, Map<String, int> pins) {
+  final all = [...pinnedHomeRows, ...freeOrdered];
+  final pinned = <String, int>{
+    'simkl:history': 0,
+    'simkl:library': 1,
+    for (final e in pins.entries)
+      if (all.contains(e.key) && !pinnedHomeRows.contains(e.key))
+        e.key: e.value,
+  };
+  final free = [
+    for (final r in all)
+      if (!pinned.containsKey(r)) r,
+  ];
+  final result = List<String?>.filled(all.length, null);
+  final byPos = pinned.entries.toList()
+    ..sort((a, b) => a.value.compareTo(b.value));
+  for (final e in byPos) {
+    var pos = e.value.clamp(0, result.length - 1);
+    while (result[pos] != null && pos < result.length - 1) {
+      pos++;
+    }
+    while (result[pos] != null && pos > 0) {
+      pos--;
+    }
+    result[pos] = e.key;
+  }
+  var fi = 0;
+  for (var i = 0; i < result.length; i++) {
+    result[i] ??= free[fi++];
+  }
+  return result.cast<String>();
+}
+
+/// Mover carrossel na própria Home: troca com o vizinho na
+/// ordem efetiva e persiste a ordem manual resultante.
+void moveHomeRowInEffective(String row, int delta) {
+  final eff = effectiveHomeRows();
+  final i = eff.indexOf(row);
+  final j = i + delta;
+  if (i < 0 || j < 0 || j >= eff.length) return;
+  // Continuar/Minha Lista não saem do topo.
+  if (pinnedHomeRows.contains(row) || pinnedHomeRows.contains(eff[j])) {
+    return;
+  }
+  final next = [...eff];
+  next[i] = eff[j];
+  next[j] = row;
+  appSettings.setHomeRowsOrder(next);
+  // Pinada movida: o pin acompanha a nova posição.
+  if (appSettings.isHomeRowPinned(row)) {
+    appSettings.setHomeRowPinned(row, true, next);
+  }
+}
+
+/// Grade completa de um carrossel (OK no cabeçalho lateral).
+class CarouselGridPage extends StatelessWidget {
+  const CarouselGridPage({super.key, required this.title, required this.items});
+  final String title;
+  final List<MediaItem> items;
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: Text(title)),
+    body: items.isEmpty
+        ? const Center(child: Text('Nada por aqui ainda.'))
+        : PosterGrid(items: items),
+  );
+}
+
+/// Menu do carrossel (opções no cabeçalho): ocultar, mover,
+/// fixar/desfixar e abrir a grade — organizar na própria Home.
+Future<void> showCarouselMenu(
+  BuildContext context, {
+  required String rowKey,
+  required String title,
+  required List<MediaItem> items,
+}) async {
+  final fixed = pinnedHomeRows.contains(rowKey);
+  final pinned = appSettings.isHomeRowPinned(rowKey);
+  final eff = effectiveHomeRows();
+  final index = eff.indexOf(rowKey);
+  final choice = await showModalBottomSheet<String>(
+    context: context,
+    showDragHandle: true,
+    builder: (context) => SafeArea(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ListTile(title: Text(title), subtitle: Text('${items.length} itens')),
+          ListTile(
+            autofocus: true,
+            leading: const Icon(Icons.grid_view_outlined),
+            title: const Text('Abrir grade completa'),
+            onTap: () => Navigator.pop(context, 'grid'),
+          ),
+          if (!fixed) ...[
+            ListTile(
+              leading: Icon(pinned ? Icons.push_pin : Icons.push_pin_outlined),
+              title: Text(
+                pinned
+                    ? 'Desfixar (volta a se organizar sozinho)'
+                    : 'Fixar nesta posição',
+              ),
+              onTap: () => Navigator.pop(context, 'pin'),
+            ),
+            if (index > 2)
+              ListTile(
+                leading: const Icon(Icons.arrow_upward),
+                title: const Text('Mover pra cima'),
+                onTap: () => Navigator.pop(context, 'up'),
+              ),
+            if (index >= 0 && index < eff.length - 1)
+              ListTile(
+                leading: const Icon(Icons.arrow_downward),
+                title: const Text('Mover pra baixo'),
+                onTap: () => Navigator.pop(context, 'down'),
+              ),
+            ListTile(
+              leading: const Icon(Icons.visibility_off_outlined),
+              title: const Text('Ocultar este carrossel'),
+              subtitle: const Text(
+                'Volta em Configurações › Tela inicial › Adicionar catálogo.',
+              ),
+              onTap: () => Navigator.pop(context, 'hide'),
+            ),
+          ] else
+            const ListTile(
+              leading: Icon(Icons.push_pin),
+              title: Text('Fixo no topo da tela inicial'),
+              subtitle: Text(
+                'Continuar e Minha Lista são sempre os dois primeiros.',
+              ),
+            ),
+        ],
+      ),
+    ),
+  );
+  if (!context.mounted || choice == null) return;
+  switch (choice) {
+    case 'grid':
+      await Navigator.of(context).push(
+        fadeSlideRoute(
+          builder: (_) => CarouselGridPage(title: title, items: items),
+        ),
+      );
+    case 'pin':
+      appSettings.setHomeRowPinned(rowKey, !pinned, effectiveHomeRows());
+    case 'up':
+      moveHomeRowInEffective(rowKey, -1);
+    case 'down':
+      moveHomeRowInEffective(rowKey, 1);
+    case 'hide':
+      appSettings.hideHomeRow(rowKey);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('"$title" ocultado da tela inicial.')),
+      );
+  }
 }
 
 class _HomeMessage extends StatelessWidget {
@@ -1820,7 +2339,7 @@ class HomeBanner extends StatelessWidget {
                     ),
                   ),
                   Text(
-                    item.title,
+                    displayTitleOf(item),
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
@@ -1926,20 +2445,143 @@ class _Carousel extends StatefulWidget {
   State<_Carousel> createState() => _CarouselState();
 }
 
+/// Cabeçalho lateral do carrossel (lógica estilo Tanix que o
+/// Leandro mostrou, 17/12/2026 — sem copiar espaçamento):
+/// coluna à esquerda com o nome da fileira; OK/clique abre a
+/// grade completa; opções (segurar/botão direito/tecla de
+/// opções) abre ocultar/mover/fixar. Descendo, o foco vai de
+/// mídia pra mídia sem parar aqui; esquerda a partir do
+/// primeiro card alcança o cabeçalho.
+class CarouselSideHeader extends StatelessWidget {
+  const CarouselSideHeader({
+    super.key,
+    required this.title,
+    required this.count,
+    required this.onOpen,
+    this.onOptions,
+    this.pinned = false,
+  });
+  final String title;
+  final int count;
+  final VoidCallback onOpen;
+  final VoidCallback? onOptions;
+  final bool pinned;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Focus(
+      canRequestFocus: false,
+      onKeyEvent: (node, event) {
+        if (event is KeyDownEvent && isOptionsKey(event.logicalKey)) {
+          onOptions?.call();
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
+      },
+      child: Material(
+        type: MaterialType.transparency,
+        child: InkWell(
+          key: const ValueKey('carousel-side-header'),
+          onTap: onOpen,
+          onLongPress: onOptions,
+          onSecondaryTap: onOptions,
+          borderRadius: BorderRadius.circular(appSettings.geoRadius(10)),
+          focusColor: scheme.primary.withValues(alpha: 0.18),
+          hoverColor: scheme.primary.withValues(alpha: 0.10),
+          child: Container(
+            width: 148,
+            padding: const EdgeInsets.fromLTRB(14, 10, 8, 10),
+            alignment: Alignment.centerLeft,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        title,
+                        maxLines: 3,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w700,
+                          height: 1.15,
+                        ),
+                      ),
+                    ),
+                    if (pinned)
+                      Icon(Icons.push_pin, size: 14, color: scheme.primary),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      '$count itens',
+                      style: Theme.of(context).textTheme.labelSmall
+                          ?.copyWith(color: scheme.onSurfaceVariant),
+                    ),
+                    Icon(
+                      Icons.chevron_right,
+                      size: 16,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _CarouselState extends State<_Carousel> {
   final _controller = ScrollController();
   bool _hover = false;
 
-  void _scroll(double delta) => _controller.animateTo(
-    (_controller.offset + delta).clamp(0, _controller.position.maxScrollExtent),
-    duration: const Duration(milliseconds: 350),
-    curve: Curves.easeOut,
-  );
+  void _scroll(double delta) {
+    final target = (_controller.offset + delta).clamp(
+      0.0,
+      _controller.position.maxScrollExtent,
+    );
+    if (appSettings.smoothScroll) {
+      _controller.animateTo(
+        target,
+        duration: const Duration(milliseconds: 350),
+        curve: Curves.easeOut,
+      );
+    } else {
+      _controller.jumpTo(target);
+    }
+  }
 
   @override
   void dispose() {
     _controller.dispose();
     super.dispose();
+  }
+
+  void _openGrid() => Navigator.of(context).push(
+    fadeSlideRoute(
+      builder: (_) =>
+          CarouselGridPage(title: widget.title, items: widget.items),
+    ),
+  );
+
+  void _openMenu() {
+    final row = widget.rowKey;
+    if (row == null) return;
+    showCarouselMenu(
+      context,
+      rowKey: row,
+      title: widget.title,
+      items: widget.items,
+    );
   }
 
   @override
@@ -1951,13 +2593,97 @@ class _CarouselState extends State<_Carousel> {
       LayoutMode.auto => MediaQuery.sizeOf(context).width >= 720,
     };
     final cardW = wide ? 150.0 : 118.0;
+    final sideHeader = wide && appSettings.homeSideHeader;
+    final list = MouseRegion(
+      onEnter: (_) => setState(() => _hover = true),
+      onExit: (_) => setState(() => _hover = false),
+      child: Stack(
+        children: [
+          SizedBox(
+            height: cardW * 1.5 + 72,
+            child: ListView.builder(
+              controller: _controller,
+              scrollDirection: Axis.horizontal,
+              padding: EdgeInsets.symmetric(horizontal: sideHeader ? 4 : 12),
+              itemCount: widget.items.length,
+              itemBuilder: (context, i) => CarouselEndStop(
+                // Com cabeçalho lateral, esquerda no primeiro
+                // card alcança o cabeçalho (não trava).
+                isFirst: i == 0 && !sideHeader,
+                isLast: i == widget.items.length - 1,
+                child: SizedBox(
+                  width: cardW,
+                  child: Padding(
+                    padding: const EdgeInsets.only(right: 12),
+                    child: PosterCard(
+                      item: widget.items[i],
+                      onOpen: widget.rowKey == null
+                          ? null
+                          : () => appSettings.recordHomeRowUse(widget.rowKey!),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          if (wide && _hover) ...[
+            Positioned(
+              left: 4,
+              top: 0,
+              bottom: 0,
+              child: Center(
+                child: IconButton.filledTonal(
+                  tooltip: 'Voltar',
+                  icon: const Icon(Icons.chevron_left),
+                  onPressed: () => _scroll(-cardW * 4),
+                ),
+              ),
+            ),
+            Positioned(
+              right: 4,
+              top: 0,
+              bottom: 0,
+              child: Center(
+                child: IconButton.filledTonal(
+                  tooltip: 'Avançar',
+                  icon: const Icon(Icons.chevron_right),
+                  onPressed: () => _scroll(cardW * 4),
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+    if (sideHeader) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 14),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            CarouselSideHeader(
+              title: widget.title,
+              count: widget.items.length,
+              pinned:
+                  widget.rowKey != null &&
+                  appSettings.isHomeRowPinned(widget.rowKey!),
+              onOpen: _openGrid,
+              onOptions: widget.rowKey == null ? null : _openMenu,
+            ),
+            Expanded(child: list),
+          ],
+        ),
+      );
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(12, 18, 12, 8),
           child: InkWell(
-            onTap: widget.onTitleTap,
+            onTap: widget.onTitleTap ?? _openGrid,
+            onLongPress: widget.rowKey == null ? null : _openMenu,
+            onSecondaryTap: widget.rowKey == null ? null : _openMenu,
             borderRadius: BorderRadius.circular(appSettings.geoRadius(6)),
             child: Row(
               mainAxisSize: MainAxisSize.min,
@@ -1969,73 +2695,12 @@ class _CarouselState extends State<_Carousel> {
                     fontWeight: FontWeight.w600,
                   ),
                 ),
-                if (widget.onTitleTap != null)
-                  const Icon(Icons.chevron_right, size: 18),
+                const Icon(Icons.chevron_right, size: 18),
               ],
             ),
           ),
         ),
-        MouseRegion(
-          onEnter: (_) => setState(() => _hover = true),
-          onExit: (_) => setState(() => _hover = false),
-          child: Stack(
-            children: [
-              SizedBox(
-                height: cardW * 1.5 + 72,
-                child: ListView.builder(
-                  controller: _controller,
-                  scrollDirection: Axis.horizontal,
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  itemCount: widget.items.length,
-                  itemBuilder: (context, i) => CarouselEndStop(
-                    isFirst: i == 0,
-                    isLast: i == widget.items.length - 1,
-                    child: SizedBox(
-                      width: cardW,
-                      child: Padding(
-                        padding: const EdgeInsets.only(right: 12),
-                        child: PosterCard(
-                          item: widget.items[i],
-                          onOpen: widget.rowKey == null
-                              ? null
-                              : () => appSettings.recordHomeRowUse(
-                                  widget.rowKey!,
-                                ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-              if (wide && _hover) ...[
-                Positioned(
-                  left: 4,
-                  top: 0,
-                  bottom: 0,
-                  child: Center(
-                    child: IconButton.filledTonal(
-                      tooltip: 'Voltar',
-                      icon: const Icon(Icons.chevron_left),
-                      onPressed: () => _scroll(-cardW * 4),
-                    ),
-                  ),
-                ),
-                Positioned(
-                  right: 4,
-                  top: 0,
-                  bottom: 0,
-                  child: Center(
-                    child: IconButton.filledTonal(
-                      tooltip: 'Avançar',
-                      icon: const Icon(Icons.chevron_right),
-                      onPressed: () => _scroll(cardW * 4),
-                    ),
-                  ),
-                ),
-              ],
-            ],
-          ),
-        ),
+        list,
       ],
     );
   }
@@ -2071,8 +2736,9 @@ class _TmdbRefPageState extends State<TmdbRefPage> {
       return;
     }
     try {
-      final titles = await TmdbApi(tmdbKeyNotifier.value.trim())
-          .titlesForRef(widget.kind, widget.ref.id, language: tmdbLanguage);
+      final titles = await TmdbApi(
+        tmdbKeyNotifier.value.trim(),
+      ).titlesForRef(widget.kind, widget.ref.id, language: titleTmdbLanguage);
       if (mounted) setState(() => _titles = titles);
     } catch (e) {
       if (mounted) setState(() => _error = 'Não deu para carregar: $e');
@@ -2270,7 +2936,10 @@ class _DiscoverPageState extends State<DiscoverPage> {
   // volta como o perfil deixou (persistido); o resto é padrão.
   late DiscoverFilters _f =
       widget.initialFilters ??
-      DiscoverFilters(hideInLibrary: appSettings.discoverHideInLibrary);
+      DiscoverFilters(
+        hideInLibrary: appSettings.discoverHideInLibrary,
+        localizedOnly: appSettings.discoverLocalizedOnly,
+      );
   late final _controller = TextEditingController(
     text: widget.initialQuery ?? '',
   );
@@ -2377,6 +3046,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
 
   // Busca (com texto): títulos Simkl ou referências TMDB.
   List<MediaItem> _searchItems = const [];
+  int _discoverEnrichGeneration = 0;
   AddonCatalogSearchResult? _extSearch;
   bool _extSearching = false;
   List<TmdbRef> _refs = const [];
@@ -2797,6 +3467,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
         !scopeChanged &&
         draft.copyWith(hideInLibrary: _f.hideInLibrary) == _f;
     appSettings.setDiscoverHideInLibrary(draft.hideInLibrary);
+    appSettings.setDiscoverLocalizedOnly(draft.localizedOnly);
     setState(() {
       _f = draft;
       _searchAll = draftAll;
@@ -2848,6 +3519,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
           type: t,
           sort: _panelFilters.sort,
           hideInLibrary: _panelFilters.hideInLibrary,
+          localizedOnly: _panelFilters.localizedOnly,
         );
       }
     });
@@ -3054,6 +3726,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
       parts.add('Nota ${_f.minRating!.toStringAsFixed(0)}+');
     }
     if (_f.hideInLibrary) parts.add('Ocultando minha biblioteca');
+    if (_f.localizedOnly) parts.add('Localizado');
     if (!_searching) {
       for (final s in _sorts) {
         if (s.$1 == _f.sort) parts.add(s.$2);
@@ -3121,10 +3794,19 @@ class _DiscoverPageState extends State<DiscoverPage> {
                 sort: filters.sort,
                 minRating: filters.minRating,
                 page: page,
-                language: tmdbLanguage,
+                language: titleTmdbLanguage,
+                nameTranslation: filters.localizedOnly
+                    ? localizationTarget.tag
+                    : null,
               );
           if (r != null && (r.titles.isNotEmpty || page > 1)) {
-            items = r.titles.map(mediaItemOfTmdbTitle).toList();
+            items = [
+              for (final t in r.titles)
+                filters.localizedOnly
+                    ? mediaItemOfTmdbTitle(t)
+                          .withLocalizedSignal(localizationTarget.language)
+                    : mediaItemOfTmdbTitle(t),
+            ];
             hasMore = hasMore || page < r.totalPages;
             total = (total != null && r.totalResults != null)
                 ? total + r.totalResults!
@@ -3186,6 +3868,30 @@ class _DiscoverPageState extends State<DiscoverPage> {
     return (items: merged, hasMore: hasMore, total: total, warning: warning);
   }
 
+  void _enrichDiscoverInBackground() {
+    final generation = ++_discoverEnrichGeneration;
+    final snapshot = _items;
+    unawaited(() async {
+      try {
+        var enriched = await enrichLocalizedTitles(snapshot);
+        if (_f.localizedOnly) {
+          final signaled = await enrichLocalizedTitles(
+            enriched,
+            languageOverride: localizationTarget.tag,
+          );
+          enriched = [
+            for (var i = 0; i < enriched.length; i++)
+              signaled[i].hasLocalizedTitleFor(localizationTarget.language)
+                  ? enriched[i].withLocalizedSignal(localizationTarget.language)
+                  : enriched[i],
+          ];
+        }
+        if (!mounted || generation != _discoverEnrichGeneration) return;
+        setState(() => _items = enriched);
+      } catch (_) {}
+    }());
+  }
+
   Future<void> _loadDiscover({bool more = false}) async {
     if (!simklAuth.isLoggedIn && !_tmdbSearch) return;
     if (_loading) {
@@ -3220,6 +3926,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
         _discoverHasMore = r.hasMore;
         _warning = r.warning;
       });
+      _enrichDiscoverInBackground();
     } catch (e) {
       if (more) {
         // Falha paginando não apaga nada: mantém a grade, avisa
@@ -3251,6 +3958,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
               'Mostrando a base local do aparelho: sem rede ou '
               'cota agora.';
         });
+        _enrichDiscoverInBackground();
       } else {
         setState(() => _error = e.toString());
       }
@@ -3404,12 +4112,22 @@ class _DiscoverPageState extends State<DiscoverPage> {
       for (final group in result.groups)
         (
           title: group.title,
-          items: _f.hideInLibrary
-              ? SimklApi.withoutLibraryItems(
-                  group.items,
-                  SimklApi.libraryKeysNotifier.value,
-                )
-              : group.items,
+          items: () {
+            var items = _f.hideInLibrary
+                ? SimklApi.withoutLibraryItems(
+                    group.items,
+                    SimklApi.libraryKeysNotifier.value,
+                  )
+                : group.items;
+            if (_f.localizedOnly) {
+              items = items
+                  .where(
+                    (i) => i.hasLocalizedTitleFor(localizationTarget.language),
+                  )
+                  .toList();
+            }
+            return items;
+          }(),
         ),
     ].where((g) => g.items.isNotEmpty).toList();
     if (groups.isEmpty) return const SizedBox.shrink();
@@ -3501,7 +4219,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
               _ => 'multi',
             };
             final r = await TmdbApi(tmdbKeyNotifier.value.trim())
-                .searchTitles(kind, q, page: page, language: tmdbLanguage);
+                .searchTitles(kind, q, page: page, language: titleTmdbLanguage);
             if (r.titles.isNotEmpty) {
               results = r.titles.map(mediaItemOfTmdbTitle).toList();
               hasMore = page < r.totalPages;
@@ -3568,7 +4286,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
           _effectiveMode,
           q,
           page: more ? _searchPage + 1 : 1,
-          language: tmdbLanguage,
+          language: titleTmdbLanguage,
         );
         if (!mounted) return;
         if (scope != (_effectiveMode, _searchType) || q != _activeQuery) {
@@ -3696,13 +4414,27 @@ class _DiscoverPageState extends State<DiscoverPage> {
   /// que já está na biblioteca (união local+Simkl, mesmo selo da
   /// capa) — vale pra fonte que for (Simkl, TMDB ou base local),
   /// porque o corte é na exibição, sobre o já carregado.
-  List<MediaItem> get _visibleDiscoverItems => _f.hideInLibrary
-      ? SimklApi.withoutLibraryItems(_items, SimklApi.libraryKeysNotifier.value)
-      : _items;
+  List<MediaItem> get _visibleDiscoverItems {
+    var items = _f.hideInLibrary
+        ? SimklApi.withoutLibraryItems(
+            _items,
+            SimklApi.libraryKeysNotifier.value,
+          )
+        : _items;
+    if (_f.localizedOnly) {
+      final lang = localizationTarget.language;
+      items = items.where((i) => i.hasLocalizedTitleFor(lang)).toList();
+    }
+    return items;
+  }
 
   List<MediaItem> get _filteredSearchItems => _searchItems.where((item) {
     if (_f.hideInLibrary &&
         SimklApi.isInLibrary(item, SimklApi.libraryKeysNotifier.value)) {
+      return false;
+    }
+    if (_f.localizedOnly &&
+        !item.hasLocalizedTitleFor(localizationTarget.language)) {
       return false;
     }
     if (!_f.yearMatches(item.year)) return false;
@@ -3811,6 +4543,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
     _f.sort != 'popular-this-month',
     _f.minRating != null,
     _f.hideInLibrary,
+    _f.localizedOnly,
   ].where((active) => active).length;
 
   /// Contagem de resultados, discreta na linha do topo (antes
@@ -3830,7 +4563,8 @@ class _DiscoverPageState extends State<DiscoverPage> {
         ? '${visible.length} títulos'
         : '${visible.length} de $_total títulos'
               '${_f.minRating != null ? ' (nota filtrada nos carregados)' : ''}'
-              '${_f.hideInLibrary ? ' (sem minha biblioteca)' : ''}';
+              '${_f.hideInLibrary ? ' (sem minha biblioteca)' : ''}'
+              '${_f.localizedOnly ? ' (localizados)' : ''}';
   }
 
   /// Aviso/erro discreto na linha do topo: ícone (e rótulo
@@ -3978,6 +4712,22 @@ class _DiscoverPageState extends State<DiscoverPage> {
                             value: f.hideInLibrary,
                             onChanged: (v) =>
                                 _updateDraft(f.copyWith(hideInLibrary: v)),
+                          ),
+                          SwitchListTile(
+                            key: const ValueKey('localized-only-toggle'),
+                            contentPadding: EdgeInsets.zero,
+                            dense: true,
+                            title: const Text('Localizado'),
+                            subtitle: Text(
+                              'Nome localizado para '
+                              '${localizationTarget.tag}: pista, não '
+                              'garante dublagem/legenda. Ajuste em '
+                              'Localização.',
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                            value: f.localizedOnly,
+                            onChanged: (v) =>
+                                _updateDraft(f.copyWith(localizedOnly: v)),
                           ),
                           wrap([
                             _dropdown<String>(
@@ -4497,9 +5247,10 @@ class _DiscoverPageState extends State<DiscoverPage> {
     final visible = _visibleDiscoverItems;
     if (visible.isEmpty) {
       return _empty(
-        _items.isNotEmpty && _f.hideInLibrary
-            ? 'Tudo que carregou já está na sua biblioteca. '
-                  'Carregue mais ou desligue o filtro nos Filtros.'
+        _items.isNotEmpty && (_f.hideInLibrary || _f.localizedOnly)
+            ? 'Tudo que carregou ficou fora dos filtros ativos '
+                  '(biblioteca/Localizado). Carregue mais ou '
+                  'desligue o filtro nos Filtros.'
             : !simklAuth.isLoggedIn && !_tmdbSearch
             ? 'Entre com sua conta do Simkl para descobrir.'
             : _loading || !_started
@@ -5004,7 +5755,7 @@ class _CalendarPageState extends State<CalendarPage> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    item.title,
+                    displayTitleOf(item),
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(fontSize: 11),
@@ -5218,7 +5969,7 @@ class _CalendarPageState extends State<CalendarPage> {
                             const SizedBox(width: 3),
                             Expanded(
                               child: Text(
-                                item.title,
+                                displayTitleOf(item),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: const TextStyle(fontSize: 9),
@@ -5376,6 +6127,7 @@ class _SettingsPageState extends State<SettingsPage> {
 
   /// No estreito, null = mostrando a lista; senão, a categoria aberta.
   int? _openNarrow;
+  String? _liftedHomeRow;
 
   @override
   void dispose() {
@@ -5408,12 +6160,10 @@ class _SettingsPageState extends State<SettingsPage> {
       group: 'Conta e perfis',
       icon: Icons.account_circle_outlined,
       title: 'Contas',
-      description:
-          'Login do Simkl, sincronização, chave do TMDB e idioma '
-          'da sinopse.',
+      description: 'Login do Simkl, sincronização e chave do TMDB.',
       keywords:
-          'login entrar sair conta contas simkl tmdb sinopse elenco '
-          'chave português idioma atores app sincronizar biblioteca '
+          'login entrar sair conta contas simkl tmdb elenco '
+          'chave atores app sincronizar biblioteca '
           'local pareado cota',
       summary: () =>
           'Simkl ${simklAuth.isLoggedIn ? 'conectado' : 'não conectado'}'
@@ -5430,7 +6180,7 @@ class _SettingsPageState extends State<SettingsPage> {
           'preto geometria quadrado arredondado redondo fonte '
           'tamanho escala layout pc celular tv controle janela '
           'barra texto navegação coluna cabeçalho topo esquerda '
-          'menu abas visíveis',
+          'menu abas visíveis rolagem suave mouse scroll',
       summary: () =>
           '$_themeLabel · ${appSettings.palette.name}'
           '${appSettings.amoledBlack ? ' · AMOLED' : ''}'
@@ -5443,14 +6193,15 @@ class _SettingsPageState extends State<SettingsPage> {
       icon: Icons.home_outlined,
       title: 'Tela inicial',
       description:
-          'Continuar e Minha Lista fixos; ordem dos demais '
-          'carrosséis e esporte.',
+          'Carrosséis da Home: ordem, pin em qualquer posição, '
+          'cabeçalho lateral e esporte.',
       keywords:
-          'tela inicial home catálogos carrosséis ordem simkl '
-          'extensão esporte ao vivo duplicado fileira',
+          'tela inicial home catálogos carrosséis ordem pin fixar '
+          'ocultar cabeçalho lateral simkl extensão esporte ao vivo '
+          'duplicado fileira arrastar',
       summary: () =>
-          '${pinnedHomeRows.length + appSettings.homeRows.where((r) => !pinnedHomeRows.contains(r)).length} '
-          'carrosséis (2 fixos)',
+          '${effectiveHomeRows().length} carrosséis ativos · '
+          '${appSettings.homeRowPins.length} fixados',
       builder: _homeContent,
     ),
     _SettingsCategory(
@@ -5458,20 +6209,38 @@ class _SettingsPageState extends State<SettingsPage> {
       icon: Icons.play_circle_outline,
       title: 'Player e fontes',
       description:
-          'Fontes, player, legendas, idiomas, downloads e pular '
-          'abertura.',
+          'Fontes, player, aparência da legenda, downloads e '
+          'pular abertura.',
       keywords:
           'player fontes busca extensões uma por vez simultânea '
           'vídeo hardware hwdec qualidade fps travando 4k 1080p '
-          'cam filtro prioridade seeders legenda subtitle áudio '
-          'dublado legendado idioma pular abertura encerramento '
-          'continuar retomar assistir automático download offline '
+          'cam filtro hierarquia prioridade seeders legenda '
+          'subtitle tamanho fonte cor pular abertura encerramento '
+          'continuar retomar perguntar assistido porcentagem '
+          'minutos restantes assistir automático download offline '
           'arquivo local mpv vlc cache rede sincronia diagnóstico '
           'decodificador placa processador',
       summary: () =>
           '${appSettings.sourceMode == SourceSearchMode.sequential ? 'Uma por vez' : 'Simultânea'}'
-          ' · ${appSettings.sourcePriority == SourcePriority.quality ? 'melhor qualidade' : 'melhor sinal'}',
+          ' · ${appSettings.sourceHierarchy.map((c) => c.label).join(' > ')}',
       builder: _playerContent,
+    ),
+    _SettingsCategory(
+      group: 'Reprodução',
+      icon: Icons.language_outlined,
+      title: 'Localização',
+      description:
+          'Idioma da sinopse, títulos, dublagem/áudio, legendas '
+          'e país/idioma de localização.',
+      keywords:
+          'localização idioma título títulos romaji sinopse '
+          'dublagem áudio legenda país português inglês japonês '
+          'original aparelho localizado',
+      summary: () =>
+          'Títulos ${appSettings.titleLangMoviesSeries == 'device' ? 'do aparelho' : appSettings.titleLangMoviesSeries} · '
+          'anime ${appSettings.titleLangAnime == 'device' ? 'do aparelho' : appSettings.titleLangAnime} · '
+          'local ${localizationTarget.tag}',
+      builder: _localizationContent,
     ),
     _SettingsCategory(
       group: 'Reprodução',
@@ -6285,7 +7054,7 @@ class _SettingsPageState extends State<SettingsPage> {
     return Semantics(
       button: true,
       selected: selected,
-      label: 'Navegação na TV: ${n.label}',
+      label: 'Navegação no PC e na TV: ${n.label}',
       child: InkWell(
         onTap: () => appSettings.setNavPlacement(n),
         borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
@@ -6457,14 +7226,12 @@ class _SettingsPageState extends State<SettingsPage> {
           'OK num episódio abre o menu de assistido.',
         ),
         const SizedBox(height: 20),
-        _sectionHeader(Icons.tv_outlined, 'Navegação na TV'),
+        _sectionHeader(Icons.tv_outlined, 'Navegação no PC e na TV'),
         const Text(
-          'No modo TV, onde ficam Início, Descobrir, Minha '
+          'No PC e na TV, onde ficam Início, Descobrir, Minha '
           'Lista, Calendário e Canais: coluna à esquerda ou '
-          'cabeçalho no topo, com perfil à esquerda, destinos '
-          'no meio e Configurações no canto. Os dois '
-          'funcionam igual; PC mantém a coluna e celular a '
-          'barra inferior.',
+          'cabeçalho horizontal no topo. Vale pros dois; '
+          'celular mantém a barra inferior.',
           style: TextStyle(fontSize: 12),
         ),
         const SizedBox(height: 8),
@@ -6475,6 +7242,23 @@ class _SettingsPageState extends State<SettingsPage> {
             for (final n in NavPlacement.values)
               _navPlacementButton(context, n),
           ],
+        ),
+        const SizedBox(height: 20),
+        _sectionHeader(
+          Icons.swipe_outlined,
+          'Rolagem',
+          subtitle: 'Movimento dos carrosséis, listas e páginas.',
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Rolagem suave'),
+          subtitle: const Text(
+            'Anima carrosséis, listas, páginas e a roda do mouse. '
+            'Desligue num aparelho fraco pra rolar com salto '
+            'instantâneo e gastar menos.',
+          ),
+          value: appSettings.smoothScroll,
+          onChanged: appSettings.setSmoothScroll,
         ),
         const SizedBox(height: 24),
         _sectionHeader(Icons.tab_outlined, 'Abas visíveis'),
@@ -6573,7 +7357,7 @@ class _SettingsPageState extends State<SettingsPage> {
         const Text(
           'Cada qualidade liga e desliga sozinha — o app não impõe '
           'teto nenhum. TV 1080p? Desmarca 4K e ela nem aparece. '
-          'TV 4K? Mantém tudo ligado e usa a prioridade abaixo. '
+          'TV 4K? Mantém tudo ligado e usa a hierarquia abaixo. '
           'Desligar quase tudo é escolha sua; se o filtro esconder '
           'todas as fontes de um título, a folha de Fontes avisa e '
           'o Assistir usa a melhor disponível.',
@@ -6605,29 +7389,61 @@ class _SettingsPageState extends State<SettingsPage> {
           ],
         ),
         const SizedBox(height: 8),
-        _fieldLabel('Prioridade das fontes'),
-        SegmentedButton<SourcePriority>(
-          segments: const [
-            ButtonSegment(
-              value: SourcePriority.quality,
-              icon: Icon(Icons.high_quality_outlined),
-              label: Text('Melhor qualidade'),
-            ),
-            ButtonSegment(
-              value: SourcePriority.signal,
-              icon: Icon(Icons.signal_cellular_alt_outlined),
-              label: Text('Melhor sinal'),
-            ),
-          ],
-          selected: {appSettings.sourcePriority},
-          onSelectionChanged: (v) => appSettings.setSourcePriority(v.first),
+        _fieldLabel('Hierarquia das fontes'),
+        const Text(
+          'Arraste pela alça ou use subir/descer: o primeiro '
+          'critério manda, o segundo desempata. Vale pro Assistir '
+          'automático, pra folha de Fontes e pra canais com '
+          'várias fontes. O idioma é inferido do texto da '
+          'fonte/extensão — o catálogo não promete dublagem nem '
+          'legenda.',
+          style: TextStyle(fontSize: 12),
         ),
         const SizedBox(height: 8),
-        const Text(
-          'Vale pra folha de Fontes e pro Assistir automático. '
-          'Melhor sinal: fonte HTTP direta primeiro, no P2P quem '
-          'tem mais seeders, depois o arquivo menor.',
-          style: TextStyle(fontSize: 12),
+        ReorderableListView.builder(
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          buildDefaultDragHandles: false,
+          itemCount: appSettings.sourceHierarchy.length,
+          onReorderItem: (oldIndex, newIndex) {
+            final next = [...appSettings.sourceHierarchy];
+            next.insert(newIndex, next.removeAt(oldIndex));
+            appSettings.setSourceHierarchy(next);
+          },
+          itemBuilder: (context, i) {
+            final c = appSettings.sourceHierarchy[i];
+            return Card(
+              key: ValueKey('source-criterion-${c.name}'),
+              margin: const EdgeInsets.only(bottom: 8),
+              child: ListTile(
+                leading: ReorderableDragStartListener(
+                  index: i,
+                  child: const Icon(Icons.drag_indicator),
+                ),
+                title: Text('${i + 1}. ${c.label}'),
+                subtitle: Text(c.description),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      icon: const Icon(Icons.arrow_upward, size: 18),
+                      tooltip: 'Subir ${c.label}',
+                      onPressed: i == 0
+                          ? null
+                          : () => appSettings.moveSourceCriterion(i, -1),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.arrow_downward, size: 18),
+                      tooltip: 'Descer ${c.label}',
+                      onPressed: i == appSettings.sourceHierarchy.length - 1
+                          ? null
+                          : () => appSettings.moveSourceCriterion(i, 1),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
         ),
         const SizedBox(height: 20),
         _sectionHeader(
@@ -6775,10 +7591,10 @@ class _SettingsPageState extends State<SettingsPage> {
         const SizedBox(height: 20),
         _sectionHeader(
           Icons.subtitles_outlined,
-          'Legendas e idiomas',
+          'Legendas',
           subtitle:
-              'Tamanho, fonte e cor da legenda; áudio e legenda '
-              'preferidos.',
+              'Tamanho, fonte, cor e fundo. Idiomas de áudio e '
+              'legenda ficam em Localização.',
         ),
         ListTile(
           contentPadding: EdgeInsets.zero,
@@ -6827,34 +7643,6 @@ class _SettingsPageState extends State<SettingsPage> {
           value: appSettings.subBackground,
           onChanged: appSettings.setSubBackground,
         ),
-        const SizedBox(height: 12),
-        _fieldLabel('Idiomas preferidos'),
-        const Text(
-          'O player tenta o primário; se não houver essa faixa, '
-          'tenta o secundário. Sem nenhum marcado, usa a primeira.',
-          style: TextStyle(fontSize: 12),
-        ),
-        const SizedBox(height: 8),
-        _LanguageTile(
-          label: 'Áudio primário',
-          code: appSettings.audioPrimary,
-          onChanged: appSettings.setAudioPrimary,
-        ),
-        _LanguageTile(
-          label: 'Áudio secundário',
-          code: appSettings.audioSecondary,
-          onChanged: appSettings.setAudioSecondary,
-        ),
-        _LanguageTile(
-          label: 'Legenda primária',
-          code: appSettings.subPrimary,
-          onChanged: appSettings.setSubPrimary,
-        ),
-        _LanguageTile(
-          label: 'Legenda secundária',
-          code: appSettings.subSecondary,
-          onChanged: appSettings.setSubSecondary,
-        ),
         const SizedBox(height: 20),
         _sectionHeader(
           Icons.skip_next_outlined,
@@ -6891,6 +7679,237 @@ class _SettingsPageState extends State<SettingsPage> {
           subtitle: const Text('Retoma o vídeo no ponto em que você saiu.'),
           value: appSettings.resumePlayback,
           onChanged: appSettings.setResumePlayback,
+        ),
+        _fieldLabel('Ao reabrir um vídeo começado'),
+        SegmentedButton<ResumeAskMode>(
+          segments: [
+            for (final m in ResumeAskMode.values)
+              ButtonSegment(value: m, label: Text(m.label)),
+          ],
+          selected: {appSettings.resumeAskMode},
+          onSelectionChanged: appSettings.resumePlayback
+              ? (v) => appSettings.setResumeAskMode(v.first)
+              : null,
+        ),
+        const SizedBox(height: 8),
+        Text(
+          appSettings.resumePlayback
+              ? 'A pergunta aparece dentro do player, antes de '
+                    'começar, quando há progresso de verdade.'
+              : 'Ligue Continuar de onde parou pra usar esta escolha.',
+          style: const TextStyle(fontSize: 12),
+        ),
+        const SizedBox(height: 16),
+        _fieldLabel('Quando marca assistido'),
+        Text(
+          'Ao atingir ${appSettings.watchedPercent}%'
+          '${appSettings.watchedRemainingMinutes > 0 ? ' ou faltar ${appSettings.watchedRemainingMinutes} min' : ''}, '
+          'o que vier primeiro.',
+        ),
+        Slider(
+          value: appSettings.watchedPercent.toDouble(),
+          min: 50,
+          max: 100,
+          divisions: 50,
+          label: '${appSettings.watchedPercent}%',
+          onChanged: (v) => appSettings.setWatchedPercent(v.round()),
+        ),
+        Text(
+          appSettings.watchedRemainingMinutes == 0
+              ? 'Minutos restantes: desligado (só porcentagem)'
+              : 'Ou faltando ${appSettings.watchedRemainingMinutes} min',
+        ),
+        Slider(
+          value: appSettings.watchedRemainingMinutes.toDouble(),
+          min: 0,
+          max: 60,
+          divisions: 60,
+          label: '${appSettings.watchedRemainingMinutes} min',
+          onChanged: (v) => appSettings.setWatchedRemainingMinutes(v.round()),
+        ),
+      ],
+    );
+  }
+
+  String _titleLangLabel(String v) => switch (v) {
+    'device' => 'Idioma do aparelho (${deviceLocale.toLanguageTag()})',
+    'romaji' => 'Romaji',
+    'original' => 'Original',
+    _ => '${languageName(v)} ($v)',
+  };
+
+  Widget _choiceTile({
+    required String label,
+    required String value,
+    required String shown,
+    required List<(String, String)> options,
+    required ValueChanged<String> onChanged,
+  }) {
+    return ListTile(
+      contentPadding: EdgeInsets.zero,
+      title: Text(label),
+      subtitle: Text(shown),
+      trailing: const Icon(Icons.arrow_drop_down),
+      onTap: () async {
+        final chosen = await showDialog<String>(
+          context: context,
+          builder: (context) => SimpleDialog(
+            title: Text(label),
+            children: [
+              for (final (v, name) in options)
+                SimpleDialogOption(
+                  onPressed: () => Navigator.pop(context, v),
+                  child: Row(
+                    children: [
+                      Expanded(child: Text(name)),
+                      if (v == value) const Icon(Icons.check, size: 18),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        );
+        if (chosen != null) onChanged(chosen);
+      },
+    );
+  }
+
+  Widget _localizationContent(BuildContext context) {
+    final titleOptions = <(String, String)>[
+      ('device', _titleLangLabel('device')),
+      ('pt', 'Português (pt)'),
+      ('en', 'Inglês (en)'),
+      ('ja', 'Japonês (ja)'),
+      ('es', 'Espanhol (es)'),
+      ('original', 'Original'),
+      for (final l in appLanguages)
+        if (!['pt', 'en', 'ja', 'es'].contains(l.code))
+          (l.code, '${l.name} (${l.code})'),
+    ];
+    final animeOptions = <(String, String)>[
+      ('device', _titleLangLabel('device')),
+      ('romaji', 'Romaji'),
+      ('en', 'Inglês (en)'),
+      ('pt', 'Português (pt)'),
+      ('ja', 'Japonês (ja)'),
+      ('original', 'Original'),
+      for (final l in appLanguages)
+        if (!['pt', 'en', 'ja', 'es'].contains(l.code))
+          (l.code, '${l.name} (${l.code})'),
+    ];
+    const localeOptions = <(String, String)>[
+      ('device', 'País/idioma do aparelho'),
+      ('pt-BR', 'Português · Brasil (pt-BR)'),
+      ('pt-PT', 'Português · Portugal (pt-PT)'),
+      ('en-US', 'Inglês · Estados Unidos (en-US)'),
+      ('en-GB', 'Inglês · Reino Unido (en-GB)'),
+      ('es-ES', 'Espanhol · Espanha (es-ES)'),
+      ('es-MX', 'Espanhol · México (es-MX)'),
+      ('ja-JP', 'Japonês · Japão (ja-JP)'),
+      ('ko-KR', 'Coreano · Coreia do Sul (ko-KR)'),
+      ('fr-FR', 'Francês · França (fr-FR)'),
+      ('de-DE', 'Alemão · Alemanha (de-DE)'),
+      ('it-IT', 'Italiano · Itália (it-IT)'),
+    ];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _sectionHeader(
+          Icons.language_outlined,
+          'Títulos e sinopse',
+          subtitle: 'O mesmo título no card, no Detalhe e em todo o app.',
+        ),
+        _fieldLabel('Idioma da sinopse (TMDB)'),
+        SegmentedButton<String>(
+          segments: const [
+            ButtonSegment(value: 'pt', label: Text('Português')),
+            ButtonSegment(value: 'en', label: Text('Inglês')),
+          ],
+          selected: {overviewLangNotifier.value},
+          onSelectionChanged: (v) async {
+            overviewLangNotifier.value = v.first;
+            final prefs = await SharedPreferences.getInstance();
+            await prefs.setString('overview_lang', v.first);
+            if (mounted) setState(() {});
+          },
+        ),
+        const SizedBox(height: 8),
+        const Text(
+          'A sinopse é separada do título: dá pra sinopse em '
+          'português com título de anime em romaji, por exemplo.',
+          style: TextStyle(fontSize: 12),
+        ),
+        _choiceTile(
+          label: 'Títulos de filmes e séries',
+          value: appSettings.titleLangMoviesSeries,
+          shown: _titleLangLabel(appSettings.titleLangMoviesSeries),
+          options: titleOptions,
+          onChanged: appSettings.setTitleLangMoviesSeries,
+        ),
+        _choiceTile(
+          label: 'Títulos de animes',
+          value: appSettings.titleLangAnime,
+          shown: _titleLangLabel(appSettings.titleLangAnime),
+          options: animeOptions,
+          onChanged: appSettings.setTitleLangAnime,
+        ),
+        const Text(
+          'Busca por nomes alternativos continua funcionando, '
+          'mesmo exibindo outro idioma.',
+          style: TextStyle(fontSize: 12),
+        ),
+        const SizedBox(height: 20),
+        _sectionHeader(
+          Icons.public_outlined,
+          'País/idioma de localização',
+          subtitle: 'Alvo do filtro Localizado do Descobrir.',
+        ),
+        _choiceTile(
+          label: 'Localização',
+          value: appSettings.localizationLocale,
+          shown: appSettings.localizationLocale == 'device'
+              ? 'Aparelho (${localizationTarget.tag})'
+              : appSettings.localizationLocale,
+          options: localeOptions,
+          onChanged: appSettings.setLocalizationLocale,
+        ),
+        const Text(
+          'Localizado quer dizer título localizado pra esse '
+          'país/idioma. É uma pista de localização, não garantia '
+          'de dublagem nem de legenda.',
+          style: TextStyle(fontSize: 12),
+        ),
+        const SizedBox(height: 20),
+        _sectionHeader(
+          Icons.record_voice_over_outlined,
+          'Dublagem/áudio e legendas',
+          subtitle: 'Idiomas preferidos das faixas e da ordem das fontes.',
+        ),
+        const Text(
+          'O player tenta o primário; se não houver essa faixa, '
+          'tenta o secundário. Na ordem das fontes, o idioma é '
+          'inferido do texto da fonte/extensão.',
+          style: TextStyle(fontSize: 12),
+        ),
+        _LanguageTile(
+          label: 'Áudio primário',
+          code: appSettings.audioPrimary,
+          onChanged: appSettings.setAudioPrimary,
+        ),
+        _LanguageTile(
+          label: 'Áudio secundário',
+          code: appSettings.audioSecondary,
+          onChanged: appSettings.setAudioSecondary,
+        ),
+        _LanguageTile(
+          label: 'Legenda primária',
+          code: appSettings.subPrimary,
+          onChanged: appSettings.setSubPrimary,
+        ),
+        _LanguageTile(
+          label: 'Legenda secundária',
+          code: appSettings.subSecondary,
+          onChanged: appSettings.setSubSecondary,
         ),
       ],
     );
@@ -7093,6 +8112,8 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Widget _homeContent(BuildContext context) {
+    final effective = effectiveHomeRows();
+    final duplicates = {for (final d in _duplicateExtensionRows()) d.$1: d};
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -7104,11 +8125,20 @@ class _SettingsPageState extends State<SettingsPage> {
               'ao vivo depois das fixas.',
         ),
         const Text(
-          'Continuar assistindo e Minha Lista são sempre os dois '
-          'primeiros carrosséis. Os demais aparecem na ordem '
-          'abaixo; catálogos de '
-          'extensão entram sozinhos sem repetir o que o Simkl já '
-          'mostra (em alta, novas séries e afins).',
+          'Continuar assistindo e Minha Lista nascem fixados em '
+          '1º e 2º. Pinada fica na posição; as livres seguem a '
+          'organização dinâmica (uso, esporte e ordem manual).',
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Cabeçalho lateral dos carrosséis'),
+          subtitle: const Text(
+            'Na Home larga, o título fica numa coluna à esquerda: '
+            'OK abre a grade completa e opções oculta, move ou '
+            'fixa. Desligado, o título volta pra cima.',
+          ),
+          value: appSettings.homeSideHeader,
+          onChanged: appSettings.setHomeSideHeader,
         ),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
@@ -7124,8 +8154,7 @@ class _SettingsPageState extends State<SettingsPage> {
           contentPadding: EdgeInsets.zero,
           title: const Text('Esporte/ao vivo primeiro'),
           subtitle: const Text(
-            'Fileira de esporte das extensões logo depois das '
-            'fixas (Continuar assistindo e Minha Lista).',
+            'Entre as livres, esporte logo depois das fixas do topo.',
           ),
           value: appSettings.homeSportsFirst,
           onChanged: appSettings.setHomeSportsFirst,
@@ -7133,95 +8162,132 @@ class _SettingsPageState extends State<SettingsPage> {
         const SizedBox(height: 16),
         _sectionHeader(
           Icons.view_carousel_outlined,
-          'Ordem dos carrosséis',
+          'Carrosséis ativos',
           subtitle:
-              'As duas primeiras são fixas; as demais dá pra '
-              'subir, descer, remover ou adicionar.',
+              'Só os ativados, na ordem dinâmica de agora. Arraste '
+              'pela alça de 6 pontinhos; no controle, foque a alça, '
+              'OK levanta, setas movem e OK solta.',
         ),
-        // Fixas (pinnedHomeRows): sempre os dois primeiros da
-        // Home, nesta ordem — aqui só aparecem, sem reordenar
-        // nem remover (antes o histórico parecia removível, sem
-        // efeito, e Minha Lista nem aparecia).
-        for (final row in pinnedHomeRows)
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            leading: const Icon(Icons.push_pin_outlined),
-            title: Text(_homeRowLabel(row)),
-            subtitle: const Text('Fixa no topo da tela inicial.'),
-            // Selo só visual (não focável na TV).
-            trailing: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-              decoration: BoxDecoration(
-                border: Border.all(
-                  color: Theme.of(context).colorScheme.outlineVariant,
+        ReorderableListView.builder(
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          buildDefaultDragHandles: false,
+          itemCount: effective.length,
+          onReorderItem: (oldIndex, newIndex) {
+            final row = effective[oldIndex];
+            if (pinnedHomeRows.contains(row)) return;
+            final next = [...effective];
+            next.insert(newIndex, next.removeAt(oldIndex));
+            // Não deixa arrastar pra cima das duas fixas do topo.
+            if (next.indexOf(row) < 2) return;
+            appSettings.setHomeRowsOrder(next);
+            if (appSettings.isHomeRowPinned(row)) {
+              appSettings.setHomeRowPinned(row, true, next);
+            }
+          },
+          itemBuilder: (context, i) {
+            final row = effective[i];
+            final fixed = pinnedHomeRows.contains(row);
+            final pinned = appSettings.isHomeRowPinned(row);
+            final lifted = _liftedHomeRow == row;
+            return Card(
+              key: ValueKey('home-row-$row'),
+              margin: const EdgeInsets.only(bottom: 8),
+              color: lifted
+                  ? Theme.of(context).colorScheme.primaryContainer
+                  : null,
+              child: ListTile(
+                leading: fixed
+                    ? const Icon(Icons.push_pin)
+                    : Focus(
+                        debugLabel: 'home-row-handle-$row',
+                        onKeyEvent: (node, event) {
+                          if (event is! KeyDownEvent &&
+                              event is! KeyRepeatEvent) {
+                            return KeyEventResult.ignored;
+                          }
+                          final key = event.logicalKey;
+                          if (key == LogicalKeyboardKey.enter ||
+                              key == LogicalKeyboardKey.select ||
+                              key == LogicalKeyboardKey.gameButtonA ||
+                              key == LogicalKeyboardKey.space) {
+                            if (event is KeyDownEvent) {
+                              setState(
+                                () => _liftedHomeRow = lifted ? null : row,
+                              );
+                            }
+                            return KeyEventResult.handled;
+                          }
+                          if (lifted && key == LogicalKeyboardKey.arrowUp) {
+                            moveHomeRowInEffective(row, -1);
+                            return KeyEventResult.handled;
+                          }
+                          if (lifted && key == LogicalKeyboardKey.arrowDown) {
+                            moveHomeRowInEffective(row, 1);
+                            return KeyEventResult.handled;
+                          }
+                          if (key == LogicalKeyboardKey.escape && lifted) {
+                            setState(() => _liftedHomeRow = null);
+                            return KeyEventResult.handled;
+                          }
+                          return KeyEventResult.ignored;
+                        },
+                        child: ReorderableDragStartListener(
+                          index: i,
+                          child: Semantics(
+                            button: true,
+                            label:
+                                'Alça para mover ${_homeRowLabel(row)}. '
+                                'OK levanta, setas movem, OK solta.',
+                            child: const Icon(Icons.drag_indicator),
+                          ),
+                        ),
+                      ),
+                title: Text('${i + 1}. ${_homeRowLabel(row)}'),
+                subtitle: Text(
+                  fixed
+                      ? 'Fixado no topo (posição ${i + 1})'
+                      : pinned
+                      ? 'Fixado na posição ${i + 1}'
+                      : 'Livre · organização dinâmica'
+                            '${lifted ? ' · levantado: setas movem, OK solta' : ''}',
                 ),
-                borderRadius: BorderRadius.circular(999),
-              ),
-              child: Text(
-                'Fixa',
-                style: Theme.of(context).textTheme.labelMedium,
-              ),
-            ),
-          ),
-        for (var i = 0; i < appSettings.homeRows.length; i++)
-          if (!pinnedHomeRows.contains(appSettings.homeRows[i]))
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.view_carousel_outlined),
-              title: Text(_homeRowLabel(appSettings.homeRows[i])),
-              trailing: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  IconButton(
-                    icon: const Icon(Icons.arrow_upward, size: 18),
-                    tooltip: 'Subir',
-                    onPressed: i == 0
-                        ? null
-                        : () => appSettings.moveHomeRow(i, -1),
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.arrow_downward, size: 18),
-                    tooltip: 'Descer',
-                    onPressed: i == appSettings.homeRows.length - 1
-                        ? null
-                        : () => appSettings.moveHomeRow(i, 1),
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.delete_outline, size: 18),
-                    tooltip: 'Remover da tela inicial',
-                    onPressed: () =>
-                        appSettings.removeHomeRow(appSettings.homeRows[i]),
-                  ),
-                ],
-              ),
-            ),
-        // Duplicadas por sinônimo: desativadas por padrão, mas
-        // ativáveis (junto) ou trocáveis pela padrão do Simkl.
-        for (final dup in _duplicateExtensionRows())
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            leading: const Icon(Icons.copy_all_outlined),
-            title: Text(dup.$2),
-            subtitle: const Text(
-              'Parece repetir uma fileira padrão — desativada.',
-            ),
-            trailing: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                IconButton(
-                  icon: const Icon(Icons.swap_horiz, size: 18),
-                  tooltip: 'Trocar pela fileira padrão',
-                  onPressed: () => appSettings.swapHomeRow(dup.$3, dup.$1),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      icon: Icon(
+                        pinned ? Icons.push_pin : Icons.push_pin_outlined,
+                        size: 18,
+                      ),
+                      tooltip: fixed
+                          ? 'Fixado no topo'
+                          : pinned
+                          ? 'Desfixar'
+                          : 'Fixar nesta posição',
+                      onPressed: fixed
+                          ? null
+                          : () => appSettings.setHomeRowPinned(
+                              row,
+                              !pinned,
+                              effectiveHomeRows(),
+                            ),
+                    ),
+                    if (!fixed)
+                      IconButton(
+                        icon: const Icon(
+                          Icons.visibility_off_outlined,
+                          size: 18,
+                        ),
+                        tooltip: 'Ocultar da tela inicial',
+                        onPressed: () => appSettings.hideHomeRow(row),
+                      ),
+                  ],
                 ),
-                Switch(
-                  value: appSettings.homeRows.contains(dup.$1),
-                  onChanged: (v) => v
-                      ? appSettings.addHomeRow(dup.$1)
-                      : appSettings.removeHomeRow(dup.$1),
-                ),
-              ],
-            ),
-          ),
+              ),
+            );
+          },
+        ),
         const SizedBox(height: 12),
         Align(
           alignment: Alignment.centerLeft,
@@ -7229,44 +8295,84 @@ class _SettingsPageState extends State<SettingsPage> {
             icon: const Icon(Icons.add, size: 18),
             label: const Text('Adicionar catálogo'),
             onPressed: () async {
-              final available = <(String, String)>[
+              final all = <(String, String)>[
                 for (final e in _simklRowLabels.entries)
-                  if (!pinnedHomeRows.contains(e.key) &&
-                      !appSettings.homeRows.contains(e.key))
-                    (e.key, e.value),
+                  if (!pinnedHomeRows.contains(e.key)) (e.key, e.value),
                 for (final addon in addonStore.enabled)
                   for (final catalog in addon.manifest.catalogs)
-                    if (!catalogIsAddonStore(catalog) &&
-                        !appSettings.homeRows.contains(
-                          'ext:${AppSettings.catalogKey(addon.manifest.id, catalog.type, catalog.id)}',
-                        ))
+                    if (!catalogIsAddonStore(catalog))
                       (
                         'ext:${AppSettings.catalogKey(addon.manifest.id, catalog.type, catalog.id)}',
                         '${addon.manifest.name} · ${catalog.name ?? catalog.id}',
                       ),
               ];
-              if (available.isEmpty) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                    content: Text('Nenhum catálogo novo pra adicionar.'),
-                  ),
-                );
-                return;
-              }
-              final picked = await showDialog<String>(
+              await showDialog<void>(
                 context: context,
-                builder: (context) => SimpleDialog(
-                  title: const Text('Adicionar catálogo'),
-                  children: [
-                    for (final (key, label) in available)
-                      SimpleDialogOption(
-                        onPressed: () => Navigator.pop(context, key),
-                        child: Text(label),
+                builder: (context) => StatefulBuilder(
+                  builder: (context, setDialogState) => SimpleDialog(
+                    title: const Text('Adicionar catálogo'),
+                    children: [
+                      const Padding(
+                        padding: EdgeInsets.fromLTRB(24, 0, 24, 8),
+                        child: Text(
+                          'Ative ou desative aqui. Ocultos voltam '
+                          'ao ativar.',
+                          style: TextStyle(fontSize: 12),
+                        ),
                       ),
-                  ],
+                      for (final (key, label) in all)
+                        Builder(
+                          builder: (context) {
+                            final active = effectiveHomeRows().contains(key);
+                            final dup = duplicates[key];
+                            return SwitchListTile(
+                              title: Text(label),
+                              subtitle: Text(
+                                active
+                                    ? 'Ativo na tela inicial'
+                                    : dup != null
+                                    ? 'Parece repetir uma fileira padrão'
+                                    : 'Desativado',
+                              ),
+                              secondary: dup == null
+                                  ? Icon(
+                                      active
+                                          ? Icons.check_circle
+                                          : Icons.circle_outlined,
+                                    )
+                                  : IconButton(
+                                      icon: const Icon(Icons.swap_horiz),
+                                      tooltip: 'Trocar pela fileira padrão',
+                                      onPressed: () {
+                                        appSettings.swapHomeRow(dup.$3, dup.$1);
+                                        setDialogState(() {});
+                                      },
+                                    ),
+                              value: active,
+                              onChanged: (v) {
+                                if (v) {
+                                  appSettings.addHomeRow(key);
+                                } else {
+                                  appSettings.hideHomeRow(key);
+                                  appSettings.removeHomeRow(key);
+                                }
+                                setDialogState(() {});
+                              },
+                            );
+                          },
+                        ),
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: TextButton(
+                          onPressed: () => Navigator.pop(context),
+                          child: const Text('Fechar'),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               );
-              if (picked != null) appSettings.addHomeRow(picked);
+              if (mounted) setState(() {});
             },
           ),
         ),
@@ -7313,7 +8419,7 @@ class _SettingsPageState extends State<SettingsPage> {
         ),
         const SizedBox(height: 8),
         for (final v in const [
-          'Sinopse em português e títulos em português',
+          'Sinopse e títulos no idioma escolhido em Localização',
           'Elenco com foto e filmografia de cada pessoa',
           'Onde assistir no Brasil, criação, coleção/franquia e '
               'palavras-chave no Detalhe',
@@ -7341,21 +8447,6 @@ class _SettingsPageState extends State<SettingsPage> {
           'usar do TMDB. O rastreio é sempre do Simkl; e se a cota '
           'dele acabar, o app segue com a base local de texto '
           'salva no aparelho.',
-        ),
-        const SizedBox(height: 16),
-        _fieldLabel('Idioma da sinopse'),
-        const SizedBox(height: 8),
-        SegmentedButton<String>(
-          segments: const [
-            ButtonSegment(value: 'pt', label: Text('Português')),
-            ButtonSegment(value: 'en', label: Text('Inglês')),
-          ],
-          selected: {overviewLangNotifier.value},
-          onSelectionChanged: (v) async {
-            overviewLangNotifier.value = v.first;
-            final prefs = await SharedPreferences.getInstance();
-            await prefs.setString('overview_lang', v.first);
-          },
         ),
         const SizedBox(height: 16),
         TextField(
@@ -7397,13 +8488,15 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
         toggle(
           title: 'Sinopse localizada',
-          subtitle: 'Sinopse em português no Detalhe',
+          subtitle: 'Sinopse no idioma escolhido em Localização',
           value: features.overview,
           onChanged: (v) => update(features.copyWith(overview: v)),
         ),
         toggle(
-          title: 'Títulos em português',
-          subtitle: 'Usar o título do TMDB; desligado, vale o título do Simkl',
+          title: 'Títulos localizados do TMDB',
+          subtitle:
+              'Usar o título do TMDB no idioma de Localização; '
+              'desligado, vale o título do Simkl',
           value: features.localizedTitles,
           onChanged: (v) => update(features.copyWith(localizedTitles: v)),
         ),
@@ -7878,6 +8971,8 @@ class _DetailPageState extends State<DetailPage> {
   String? _season; // temporada selecionada no carrossel de episódios
   final TextEditingController _countController = TextEditingController();
   bool _busyCount = false;
+  Map<String, double> _episodeFractions = const {};
+  int _playGeneration = 0;
 
   /// Campo de episódios assistidos: setas pra cima/baixo saem
   /// do campo no controle (mesma armadilha da barra de busca).
@@ -7966,6 +9061,15 @@ class _DetailPageState extends State<DetailPage> {
       }
       if (mounted) setState(() => _loadingEps = false);
     }
+    // Título no idioma escolhido (separado da sinopse): enriquece
+    // o próprio item para card e Detalhe usarem a mesma fonte.
+    try {
+      final enriched = await enrichLocalizedTitles([_item]);
+      if (mounted && enriched.isNotEmpty) {
+        setState(() => _item = _item.mergedWith(enriched.first));
+      }
+    } catch (_) {}
+    if (!mounted) return;
     if (_item.simklId != null) {
       try {
         final state = await a.watchState(_item);
@@ -7978,6 +9082,35 @@ class _DetailPageState extends State<DetailPage> {
         }
       } catch (_) {}
     }
+    await _refreshEpisodeFractions();
+  }
+
+  Future<void> _refreshEpisodeFractions() async {
+    if (_episodes.isEmpty) return;
+    try {
+      final fractions = await PlaybackProgress.loadEpisodeFractions(
+        _item,
+        _episodes,
+        _watched,
+      );
+      if (mounted) setState(() => _episodeFractions = fractions);
+    } catch (_) {}
+  }
+
+  Future<void> _refreshAfterPlayer() async {
+    if (_item.simklId != null) {
+      try {
+        final state = await api.watchState(_item);
+        if (mounted) {
+          setState(() {
+            _listStatus = state.list;
+            _watched = state.watchedEpisodes;
+            _countController.text = '${_watchedRegularCount()}';
+          });
+        }
+      } catch (_) {}
+    }
+    await _refreshEpisodeFractions();
   }
 
   /// Detalhe completo (notas, relacionados, recomendados,
@@ -7996,7 +9129,7 @@ class _DetailPageState extends State<DetailPage> {
       if (full != null) unawaited(localBase.remember([full]));
       if (mounted) {
         setState(() {
-          if (full != null) _item = full;
+          if (full != null) _item = _item.mergedWith(full);
           _detailFailed = full == null;
         });
       }
@@ -8017,10 +9150,15 @@ class _DetailPageState extends State<DetailPage> {
     final target = !_watched.contains(ep.key);
     setState(() => _busyEps.add(ep.key));
     try {
-      await api.setEpisodeWatched(_item, ep, target);
+      final moved = await api.setEpisodeWatched(_item, ep, target);
       if (mounted) {
-        setState(() => target ? _watched.add(ep.key) : _watched.remove(ep.key));
+        setState(() {
+          target ? _watched.add(ep.key) : _watched.remove(ep.key);
+          if (moved) _listStatus = 'watching';
+          _countController.text = '${_watchedRegularCount()}';
+        });
       }
+      await _refreshEpisodeFractions();
     } catch (e) {
       _snack(e.toString());
     } finally {
@@ -8117,13 +9255,15 @@ class _DetailPageState extends State<DetailPage> {
     final toAdd = target.where((e) => !_watched.contains(e.key)).toList();
     setState(() => _busyEps.add(ep.key));
     try {
-      await api.setEpisodesWatched(_item, toAdd, true);
+      final moved = await api.setEpisodesWatched(_item, toAdd, true);
       if (mounted) {
         setState(() {
           _watched = {..._watched, ...target.map((e) => e.key)};
+          if (moved) _listStatus = 'watching';
           _countController.text = '${_watchedRegularCount()}';
         });
       }
+      await _refreshEpisodeFractions();
       _snack('Marcados até o episódio ${ep.number}.');
     } catch (e) {
       _snack(e.toString());
@@ -8176,7 +9316,7 @@ class _DetailPageState extends State<DetailPage> {
         .toList();
     setState(() => _busyCount = true);
     try {
-      await api.setEpisodesWatched(_item, toAdd, true);
+      final moved = await api.setEpisodesWatched(_item, toAdd, true);
       await api.setEpisodesWatched(_item, toRemove, false);
       if (mounted) {
         setState(() {
@@ -8187,15 +9327,24 @@ class _DetailPageState extends State<DetailPage> {
           _countController.text = '$n';
         });
       }
+      // Contagem manual é escolha explícita de progresso, mas
+      // Em pausa/Abandonado não são atropelados num progresso
+      // parcial; concluir tudo marca Concluído.
       final status = n == 0
           ? _listStatus
           : n >= regular.length
           ? 'completed'
+          : (_listStatus == 'hold' || _listStatus == 'dropped')
+          ? _listStatus
           : 'watching';
+      if (moved && status == 'watching' && mounted) {
+        setState(() => _listStatus = 'watching');
+      }
       if (status != null && status != _listStatus) {
         await api.setListStatus(_item, status);
         if (mounted) setState(() => _listStatus = status);
       }
+      await _refreshEpisodeFractions();
       _snack('Progresso salvo: $n de ${regular.length} episódios.');
       return true;
     } catch (e) {
@@ -8254,12 +9403,9 @@ class _DetailPageState extends State<DetailPage> {
     return null;
   }
 
-  /// Título exibido: TMDB em português se ativado, senão Simkl.
-  String get _displayTitle =>
-      (tmdbFeaturesNotifier.value.localizedTitles
-          ? _extras?.localizedTitle
-          : null) ??
-      displayTitleOf(_item);
+  /// Título exibido: mesma fonte do card (displayTitleOf),
+  /// no idioma de títulos escolhido — nunca o idioma da sinopse.
+  String get _displayTitle => displayTitleOf(_item);
 
   bool _busyPlay = false;
 
@@ -8277,6 +9423,7 @@ class _DetailPageState extends State<DetailPage> {
       episodes: _episodes,
       watchedEpisodes: _watched,
     );
+    await _refreshAfterPlayer();
     if (next != null && mounted) unawaited(_play(next));
   }
 
@@ -8289,7 +9436,11 @@ class _DetailPageState extends State<DetailPage> {
     if (!PlayerGate.tryEnter()) return;
     final navigator = Navigator.of(context);
     final loadingRoute = fadeSlideRoute<void>(
-      builder: (_) => PlayLoadingPage(item: _item, episode: null),
+      builder: (_) => PlayLoadingPage(
+        item: _item,
+        episode: null,
+        displayTitle: _displayTitle,
+      ),
     );
     // Mesmo padrão do _play: Voltar/Cancelar na tela de
     // carregamento desiste — a resolução termina atrás, mas
@@ -8363,6 +9514,7 @@ class _DetailPageState extends State<DetailPage> {
       return;
     }
     final target = episode ?? _targetEpisode;
+    final generation = ++_playGeneration;
     setState(() => _busyPlay = true);
     // Sem extensão não há busca pra esperar: a folha de Fontes
     // já é o retorno imediato, sem piscar tela de carregamento.
@@ -8370,25 +9522,38 @@ class _DetailPageState extends State<DetailPage> {
       try {
         await _showSources(target);
       } finally {
-        if (mounted) setState(() => _busyPlay = false);
+        if (mounted && generation == _playGeneration) {
+          setState(() => _busyPlay = false);
+        }
       }
       return;
     }
     final navigator = Navigator.of(context);
     final loadingRoute = fadeSlideRoute<void>(
-      builder: (_) => PlayLoadingPage(item: _item, episode: target),
+      builder: (_) => PlayLoadingPage(
+        item: _item,
+        episode: target,
+        displayTitle: _displayTitle,
+      ),
     );
     // Voltar/Cancelar na tela de carregamento desiste da
     // abertura: a busca em andamento termina em segundo plano
     // (não dá pra abortar a extensão), mas o resultado é
-    // descartado e nenhum player/folha abre depois. A trava
-    // (_busyPlay) só solta quando a busca acaba, então clicar
-    // de novo nesse meio-tempo não dispara outra chamada.
+    // descartado e nenhum player/folha abre depois. Cancelar
+    // solta o botão na hora (spinner fantasma corrigido): a
+    // geração invalida o resultado tardio e um novo clique
+    // pode começar outra busca sem a antiga abrir player.
     var userCancelled = false;
     var settledByUs = false;
     unawaited(
       navigator.push(loadingRoute).then((_) {
-        if (!settledByUs) userCancelled = true;
+        if (!settledByUs) {
+          userCancelled = true;
+          if (generation == _playGeneration) {
+            _playGeneration++;
+            if (mounted) setState(() => _busyPlay = false);
+          }
+        }
       }),
     );
     void closeLoading() {
@@ -8420,6 +9585,7 @@ class _DetailPageState extends State<DetailPage> {
           lastChoice.playable &&
           lastChoice.url != null &&
           lastChoice.isFresh(const Duration(hours: 2))) {
+        if (userCancelled || generation != _playGeneration) return;
         closeLoading();
         if (!mounted) return;
         nextFromPlayer = await openPlayer(
@@ -8444,7 +9610,7 @@ class _DetailPageState extends State<DetailPage> {
         target,
         appSettings.sourceMode,
       );
-      if (!mounted || userCancelled) return;
+      if (!mounted || userCancelled || generation != _playGeneration) return;
       if (result.sources.isEmpty) {
         closeLoading();
         _snack('Nenhuma fonte encontrada nas extensões instaladas.');
@@ -8459,13 +9625,19 @@ class _DetailPageState extends State<DetailPage> {
           var ordered = filterAndSortSources(
             http,
             allowed: appSettings.allowedQualities,
-            priority: appSettings.sourcePriority,
+            hierarchy: appSettings.sourceHierarchy,
+            languagePrimary: appSettings.audioPrimary,
+            languageSecondary:
+                appSettings.audioSecondary ?? appSettings.subPrimary,
           );
           if (ordered.visible.isEmpty) {
             ordered = filterAndSortSources(
               http,
               allowed: appSettings.allowedQualities,
-              priority: appSettings.sourcePriority,
+              hierarchy: appSettings.sourceHierarchy,
+              languagePrimary: appSettings.audioPrimary,
+              languageSecondary:
+                  appSettings.audioSecondary ?? appSettings.subPrimary,
               showHidden: true,
             );
             _snack(
@@ -8506,8 +9678,11 @@ class _DetailPageState extends State<DetailPage> {
       }
     } finally {
       closeLoading();
-      if (mounted) setState(() => _busyPlay = false);
+      if (mounted && generation == _playGeneration) {
+        setState(() => _busyPlay = false);
+      }
     }
+    if (generation == _playGeneration) await _refreshAfterPlayer();
     // Próximo episódio / lista do player: toca o escolhido
     // (a trava já soltou, então não cai no "já estou abrindo").
     if (nextFromPlayer != null && mounted) {
@@ -8627,6 +9802,7 @@ class _DetailPageState extends State<DetailPage> {
                       onTapEpisode: (ep) => _showSources(ep),
                       onToggleEpisode: _toggleEpisode,
                       onLongPressEpisode: _episodeMenu,
+                      fractions: _episodeFractions,
                     ),
                   ),
                 ],
@@ -8635,10 +9811,10 @@ class _DetailPageState extends State<DetailPage> {
           : mainScroll,
     );
     // Cabeçalho persiste na página do título (Leandro,
-    // 16/12/2026): no modo TV com navegação no topo, ele não
+    // 16/12/2026): com navegação no topo (PC ou TV), ele não
     // some ao abrir um título. Tocar num destino volta pra
     // aba dele no Shell; perfil abre por cima, como lá.
-    if (!tvLayout || appSettings.navPlacement != NavPlacement.top) {
+    if (!wide || appSettings.navPlacement != NavPlacement.top) {
       return scaffold;
     }
     return ColoredBox(
@@ -8888,7 +10064,7 @@ class _DetailPageState extends State<DetailPage> {
       children: [
         Semantics(
           button: true,
-          label: 'Assistir ${_item.title}',
+          label: 'Assistir $_displayTitle',
           child: FilledButton.icon(
             autofocus: tv,
             style: tvButtonStyle,
@@ -8905,7 +10081,7 @@ class _DetailPageState extends State<DetailPage> {
         ),
         Semantics(
           button: true,
-          label: 'Ver fontes de ${_item.title}',
+          label: 'Ver fontes de $_displayTitle',
           child: FilledButton.tonalIcon(
             style: tvButtonStyle,
             onPressed: () => _showSources(_targetEpisode),
@@ -8998,6 +10174,7 @@ class _DetailPageState extends State<DetailPage> {
                 onTapEpisode: (ep) =>
                     appSettings.autoPlayEpisode ? _play(ep) : _showSources(ep),
                 onMenuEpisode: _episodeMenu,
+                fractions: _episodeFractions,
               ),
           ],
           if (tv) ..._detailChips(context),
@@ -10397,6 +11574,7 @@ class _DetailPageState extends State<DetailPage> {
         focusColor: primary.withValues(alpha: 0.22),
         onTap: ep.aired ? () => _showSources(ep) : null,
         onLongPress: ep.aired ? () => _episodeMenu(ep) : null,
+        onSecondaryTap: ep.aired ? () => _episodeMenu(ep) : null,
         child: SizedBox(
           width: cardW,
           child: Column(
@@ -10428,6 +11606,15 @@ class _DetailPageState extends State<DetailPage> {
                               errorBuilder: (_, _, _) =>
                                   Center(child: Text('${ep.number}')),
                             ),
+                    ),
+                  ),
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    child: EpisodeProgressBar(
+                      fraction:
+                          _episodeFractions[ep.key] ?? (watched ? 1.0 : 0),
                     ),
                   ),
                   Positioned(
@@ -10521,6 +11708,7 @@ class DetailTvEpisodes extends StatelessWidget {
     required this.autoPlay,
     required this.onTapEpisode,
     required this.onMenuEpisode,
+    this.fractions = const {},
   });
 
   final List<EpisodeItem> episodes;
@@ -10534,6 +11722,7 @@ class DetailTvEpisodes extends StatelessWidget {
   final bool autoPlay;
   final void Function(EpisodeItem ep) onTapEpisode;
   final void Function(EpisodeItem ep) onMenuEpisode;
+  final Map<String, double> fractions;
 
   @override
   Widget build(BuildContext context) {
@@ -10631,6 +11820,7 @@ class DetailTvEpisodes extends StatelessWidget {
           borderRadius: BorderRadius.circular(appSettings.geoRadius(10)),
           onTap: ep.aired ? () => onTapEpisode(ep) : null,
           onLongPress: () => onMenuEpisode(ep),
+          onSecondaryTap: () => onMenuEpisode(ep),
           child: SizedBox(
             width: cardW,
             child: Column(
@@ -10669,6 +11859,14 @@ class DetailTvEpisodes extends StatelessWidget {
                     ),
                     // Indicador de assistido: só visual, sem foco
                     // nem toque próprio (menu cuida de marcar).
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: 0,
+                      child: EpisodeProgressBar(
+                        fraction: fractions[ep.key] ?? (isWatched ? 1.0 : 0),
+                      ),
+                    ),
                     Positioned(
                       right: 8,
                       bottom: 8,
@@ -10939,6 +12137,7 @@ class DetailEpisodeColumn extends StatefulWidget {
     required this.onTapEpisode,
     required this.onToggleEpisode,
     this.onLongPressEpisode,
+    this.fractions = const {},
     this.loading = false,
     this.error,
   });
@@ -10952,6 +12151,7 @@ class DetailEpisodeColumn extends StatefulWidget {
   final void Function(EpisodeItem) onTapEpisode;
   final void Function(EpisodeItem) onToggleEpisode;
   final void Function(EpisodeItem)? onLongPressEpisode;
+  final Map<String, double> fractions;
 
   @override
   State<DetailEpisodeColumn> createState() => _DetailEpisodeColumnState();
@@ -11123,6 +12323,9 @@ class _DetailEpisodeColumnState extends State<DetailEpisodeColumn> {
             onLongPress: ep.aired && widget.onLongPressEpisode != null
                 ? () => widget.onLongPressEpisode!(ep)
                 : null,
+            onSecondaryTap: ep.aired && widget.onLongPressEpisode != null
+                ? () => widget.onLongPressEpisode!(ep)
+                : null,
             child: Padding(
               padding: const EdgeInsets.all(6),
               child: Row(
@@ -11187,6 +12390,11 @@ class _DetailEpisodeColumnState extends State<DetailEpisodeColumn> {
                             color: Theme.of(context).colorScheme.onSurface
                                 .withValues(alpha: 0.62),
                           ),
+                        ),
+                        const SizedBox(height: 6),
+                        EpisodeProgressBar(
+                          fraction:
+                              widget.fractions[ep.key] ?? (watched ? 1.0 : 0),
                         ),
                       ],
                     ),
@@ -12260,7 +13468,7 @@ class TrailersPanel extends StatelessWidget {
             Text('Trailers e vídeos', style: theme.textTheme.titleMedium),
             const SizedBox(height: 4),
             Text(
-              item.title,
+              displayTitleOf(item),
               style: theme.textTheme.bodySmall?.copyWith(
                 color: theme.colorScheme.onSurfaceVariant,
               ),
@@ -12417,8 +13625,8 @@ class _SourcesPanelState extends State<SourcesPanel> {
 
   String get _title {
     final ep = widget.episode;
-    if (ep == null) return widget.item.title;
-    return '${widget.item.title} · Episódio ${ep.number}';
+    if (ep == null) return displayTitleOf(widget.item);
+    return '${displayTitleOf(widget.item)} · Episódio ${ep.number}';
   }
 
   @override
@@ -12447,7 +13655,9 @@ class _SourcesPanelState extends State<SourcesPanel> {
     final ordered = filterAndSortSources(
       byAddon,
       allowed: appSettings.allowedQualities,
-      priority: appSettings.sourcePriority,
+      hierarchy: appSettings.sourceHierarchy,
+      languagePrimary: appSettings.audioPrimary,
+      languageSecondary: appSettings.audioSecondary ?? appSettings.subPrimary,
       showHidden: _showHidden,
     );
     final visible = ordered.visible;
@@ -12833,7 +14043,7 @@ Future<EpisodeItem?> _openPlayerInner(
     final session = await launchExternalPlayer(
       engine: appSettings.playerEngine,
       source: source,
-      title: item.title,
+      title: displayTitleOf(item),
       start: start,
     );
     if (!context.mounted) return null;
@@ -12895,6 +14105,7 @@ Future<EpisodeItem?> _openPlayerInner(
     builder: (_) => PlayerPage(
       item: item,
       source: source,
+      displayTitle: displayTitleOf(item),
       episode: episode,
       episodes: episodes,
       watchedEpisodes: watchedEpisodes,
@@ -12981,7 +14192,11 @@ Future<void> openLiveExtensionItem(BuildContext context, MediaItem item) async {
   if (!PlayerGate.tryEnter()) return;
   final navigator = Navigator.of(context);
   final loadingRoute = fadeSlideRoute<void>(
-    builder: (_) => PlayLoadingPage(item: item, message: 'Abrindo o canal…'),
+    builder: (_) => PlayLoadingPage(
+      item: item,
+      message: 'Abrindo o canal…',
+      displayTitle: displayTitleOf(item),
+    ),
   );
   var userCancelled = false;
   var settledByUs = false;
@@ -12998,19 +14213,24 @@ Future<void> openLiveExtensionItem(BuildContext context, MediaItem item) async {
   try {
     final type = item.sourceType ?? 'tv';
     final id = item.sourceId ?? '';
-    StreamSource? chosen;
+    final all = <StreamSource>[];
     for (final addon in addonStore.enabled) {
       try {
         final sources = await addonStore.client.streams(addon, type, id);
-        for (final s in sources) {
-          if (s.url != null && s.url!.isNotEmpty) {
-            chosen = s;
-            break;
-          }
-        }
+        all.addAll(
+          sources.where((s) => !s.isP2p && s.url != null && s.url!.isNotEmpty),
+        );
       } catch (_) {}
-      if (chosen != null) break;
     }
+    final ordered = filterAndSortSources(
+      all,
+      allowed: appSettings.allowedQualities,
+      hierarchy: appSettings.sourceHierarchy,
+      languagePrimary: appSettings.audioPrimary,
+      languageSecondary: appSettings.audioSecondary ?? appSettings.subPrimary,
+      showHidden: true,
+    ).visible;
+    final chosen = ordered.isEmpty ? null : ordered.first;
     closeLoading();
     if (!context.mounted || userCancelled) return;
     if (chosen == null) {
@@ -13593,30 +14813,79 @@ class _SportsCarousel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final wide = switch (appSettings.layout) {
+      LayoutMode.pc || LayoutMode.tv => true,
+      LayoutMode.phone => false,
+      LayoutMode.auto => MediaQuery.sizeOf(context).width >= 720,
+    };
+    final sideHeader = wide && appSettings.homeSideHeader;
+    void openGrid() => Navigator.of(context).push(
+      fadeSlideRoute(
+        builder: (_) => CarouselGridPage(title: title, items: items),
+      ),
+    );
+    void openMenu() {
+      if (rowKey == null) return;
+      showCarouselMenu(context, rowKey: rowKey!, title: title, items: items);
+    }
+
+    final list = SizedBox(
+      height: 168,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        padding: EdgeInsets.symmetric(horizontal: sideHeader ? 4 : 12),
+        itemCount: items.length,
+        separatorBuilder: (_, _) => const SizedBox(width: 12),
+        itemBuilder: (context, i) => CarouselEndStop(
+          isFirst: i == 0 && !sideHeader,
+          isLast: i == items.length - 1,
+          child: _SportsCard(item: items[i], rowKey: rowKey),
+        ),
+      ),
+    );
+    if (sideHeader) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 14),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            CarouselSideHeader(
+              title: title,
+              count: items.length,
+              pinned: rowKey != null && appSettings.isHomeRowPinned(rowKey!),
+              onOpen: openGrid,
+              onOptions: rowKey == null ? null : openMenu,
+            ),
+            Expanded(child: list),
+          ],
+        ),
+      );
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(12, 18, 12, 8),
-          child: Text(
-            title,
-            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-          ),
-        ),
-        SizedBox(
-          height: 168,
-          child: ListView.separated(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            itemCount: items.length,
-            separatorBuilder: (_, _) => const SizedBox(width: 12),
-            itemBuilder: (context, i) => CarouselEndStop(
-              isFirst: i == 0,
-              isLast: i == items.length - 1,
-              child: _SportsCard(item: items[i], rowKey: rowKey),
+          child: InkWell(
+            onTap: openGrid,
+            onLongPress: rowKey == null ? null : openMenu,
+            onSecondaryTap: rowKey == null ? null : openMenu,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  title,
+                  style: const TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const Icon(Icons.chevron_right, size: 18),
+              ],
             ),
           ),
         ),
+        list,
       ],
     );
   }
@@ -13768,7 +15037,7 @@ class _SportsCard extends StatelessWidget {
             ),
             const SizedBox(height: 6),
             Text(
-              item.title,
+              displayTitleOf(item),
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
               style: Theme.of(context).textTheme.bodyMedium,
@@ -14203,7 +15472,8 @@ Future<void> downloadSourceOffline(
     return;
   }
   if (!context.mounted) return;
-  final title = episode == null ? item.title : '${item.title} ${episode.key}';
+  final shown = displayTitleOf(item);
+  final title = episode == null ? shown : '$shown ${episode.key}';
   final token = DownloadCancelToken();
   final progress = ValueNotifier<double?>(null);
   var finished = false;

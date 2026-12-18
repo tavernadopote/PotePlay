@@ -36,6 +36,48 @@ class PlaybackProgress {
     return Duration(seconds: secs);
   }
 
+  static String _durationKeyFor(MediaItem item, EpisodeItem? episode) =>
+      '${keyFor(item, episode)}_dur';
+
+  /// Fração assistida (0..1) pra barrinha do card do episódio:
+  /// posição local ÷ duração salva junto. Sem duração salva
+  /// (progresso antigo), estima pelo runtime do episódio.
+  /// Null = nada começado (sem barrinha).
+  static Future<double?> loadFraction(
+    MediaItem item,
+    EpisodeItem? episode,
+  ) async {
+    final p = await SharedPreferences.getInstance();
+    final secs = p.getInt(keyFor(item, episode));
+    if (secs == null || secs < 30) return null;
+    var total = p.getInt(_durationKeyFor(item, episode)) ?? 0;
+    if (total <= 0 && episode?.runtime != null) {
+      total = episode!.runtime! * 60;
+    }
+    if (total <= 0) return null;
+    return (secs / total).clamp(0.0, 1.0);
+  }
+
+  /// Frações de vários episódios de uma vez (lista do Detalhe):
+  /// assistido = 1.0 (risquinho verde completo), começado =
+  /// fração local, resto ausente do mapa.
+  static Future<Map<String, double>> loadEpisodeFractions(
+    MediaItem item,
+    List<EpisodeItem> episodes,
+    Set<String> watched,
+  ) async {
+    final out = <String, double>{};
+    for (final ep in episodes) {
+      if (watched.contains(ep.key)) {
+        out[ep.key] = 1.0;
+      } else {
+        final f = await loadFraction(item, ep);
+        if (f != null && f > 0) out[ep.key] = f;
+      }
+    }
+    return out;
+  }
+
   static Future<void> save(
     MediaItem item,
     EpisodeItem? episode,
@@ -51,11 +93,53 @@ class PlaybackProgress {
     if (duration > Duration.zero &&
         position.inSeconds > duration.inSeconds * 0.95) {
       await p.remove(keyFor(item, episode));
+      await p.remove(_durationKeyFor(item, episode));
     } else {
       await p.setInt(keyFor(item, episode), position.inSeconds);
+      if (duration > Duration.zero) {
+        await p.setInt(_durationKeyFor(item, episode), duration.inSeconds);
+      }
     }
   }
 }
+
+/// "23:14" / "1:02:03" pro botão Continuar.
+String formatResumeTime(Duration d) {
+  final h = d.inHours;
+  final m = d.inMinutes.remainder(60).toString().padLeft(2, '0');
+  final sec = d.inSeconds.remainder(60).toString().padLeft(2, '0');
+  return h > 0 ? '$h:$m:$sec' : '${d.inMinutes}:$sec';
+}
+
+/// Vale perguntar/retomar? Progresso real: passou de 30s e
+/// não está no finzinho (perto do fim começa do zero).
+bool isResumablePosition(Duration? pos, Duration duration) {
+  if (pos == null || pos < const Duration(seconds: 30)) return false;
+  if (duration > Duration.zero &&
+      pos.inMilliseconds > duration.inMilliseconds * 0.95) {
+    return false;
+  }
+  return true;
+}
+
+/// Posição a partir da porcentagem do Simkl × duração deste
+/// arquivo. Null sem porcentagem/duração úteis.
+Duration? resumeFromPercent(double? percent, Duration duration) {
+  if (percent == null || percent <= 0 || percent >= 95) return null;
+  if (duration <= Duration.zero) return null;
+  final pos = Duration(
+    milliseconds: (duration.inMilliseconds * percent / 100).round(),
+  );
+  return isResumablePosition(pos, duration) ? pos : null;
+}
+
+/// O seek de retomada "pegou"? Posição atual perto do alvo
+/// (tolerância pra keyframe/buffer). Função pura do loop de
+/// verificação — seek antes do play era descartado em
+/// silêncio por fonte de rede e o vídeo começava do zero
+/// (bug confirmado pelo Leandro, 17/12/2026).
+bool resumeSeekLanded(Duration position, Duration target) =>
+    position >= target - const Duration(seconds: 5);
 
 /// Faixas lembradas por série/filme: o que o usuário escolheu
 /// manualmente da última vez (idioma + título da faixa — título
@@ -452,9 +536,14 @@ class PlayLoadingPage extends StatefulWidget {
     required this.item,
     this.episode,
     this.message = 'Procurando a melhor fonte…',
+    this.displayTitle,
   });
   final MediaItem item;
   final EpisodeItem? episode;
+
+  /// Título no idioma de exibição (card = carregamento =
+  /// Detalhe). Null = título do item.
+  final String? displayTitle;
 
   /// Estado mostrado sob a barra (canal: 'Abrindo o canal…').
   final String message;
@@ -505,90 +594,108 @@ class _PlayLoadingPageState extends State<PlayLoadingPage>
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final episodeLabel = _episodeLabel;
-    return Scaffold(
-      body: SafeArea(
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 480),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 24),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Semantics(
-                    liveRegion: true,
-                    label:
-                        'Carregando ${widget.item.title}'
-                        '${episodeLabel != null ? ', $episodeLabel' : ''}. '
-                        '${widget.message}',
-                    child: AnimatedBuilder(
-                      animation: _pulse,
-                      builder: (context, child) {
-                        final t = Curves.easeInOut.transform(_pulse.value);
-                        return Opacity(
-                          opacity: 0.55 + 0.45 * t,
-                          child: Transform.scale(
-                            scale: 0.94 + 0.06 * t,
-                            child: child,
-                          ),
-                        );
-                      },
-                      child: Image.asset(
-                        'assets/logo-mark.png',
-                        width: 104,
-                        height: 104,
-                        excludeFromSemantics: true,
+    // Voltar = Cancelar (Leandro, 17/12/2026): Esc, voltar do
+    // controle (goBack/browserBack) e botão lateral do mouse
+    // (global, via maybePop) encerram a busca igual ao botão.
+    return Focus(
+      autofocus: true,
+      onKeyEvent: (node, event) {
+        if (event is! KeyDownEvent) return KeyEventResult.ignored;
+        final k = event.logicalKey;
+        if (k == LogicalKeyboardKey.escape ||
+            k == LogicalKeyboardKey.goBack ||
+            k == LogicalKeyboardKey.browserBack ||
+            k == LogicalKeyboardKey.gameButtonB) {
+          Navigator.of(context).maybePop();
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
+      },
+      child: Scaffold(
+        body: SafeArea(
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 480),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Semantics(
+                      liveRegion: true,
+                      label:
+                          'Carregando ${widget.displayTitle ?? widget.item.title}'
+                          '${episodeLabel != null ? ', $episodeLabel' : ''}. '
+                          '${widget.message}',
+                      child: AnimatedBuilder(
+                        animation: _pulse,
+                        builder: (context, child) {
+                          final t = Curves.easeInOut.transform(_pulse.value);
+                          return Opacity(
+                            opacity: 0.55 + 0.45 * t,
+                            child: Transform.scale(
+                              scale: 0.94 + 0.06 * t,
+                              child: child,
+                            ),
+                          );
+                        },
+                        child: Image.asset(
+                          'assets/logo-mark.png',
+                          width: 104,
+                          height: 104,
+                          excludeFromSemantics: true,
+                        ),
                       ),
                     ),
-                  ),
-                  const SizedBox(height: 24),
-                  Text(
-                    widget.item.title,
-                    textAlign: TextAlign.center,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.headlineSmall,
-                  ),
-                  if (episodeLabel != null) ...[
-                    const SizedBox(height: 8),
+                    const SizedBox(height: 24),
                     Text(
-                      episodeLabel,
+                      widget.displayTitle ?? widget.item.title,
                       textAlign: TextAlign.center,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.headlineSmall,
+                    ),
+                    if (episodeLabel != null) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        episodeLabel,
+                        textAlign: TextAlign.center,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 32),
+                    SizedBox(
+                      width: 240,
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(
+                          appSettings.geoRadius(4),
+                        ),
+                        child: const LinearProgressIndicator(minHeight: 4),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    Text(
+                      widget.message,
                       style: theme.textTheme.bodyMedium?.copyWith(
                         color: theme.colorScheme.onSurfaceVariant,
                       ),
                     ),
+                    const SizedBox(height: 32),
+                    // Sem foco inicial de propósito: OK repetido
+                    // no controle (o gesto que empilhava players)
+                    // não pode cancelar a abertura sem querer.
+                    // Cancelar é alcançável pelas setas; voltar
+                    // também desiste.
+                    OutlinedButton(
+                      onPressed: () => Navigator.of(context).maybePop(),
+                      child: const Text('Cancelar'),
+                    ),
                   ],
-                  const SizedBox(height: 32),
-                  SizedBox(
-                    width: 240,
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(
-                        appSettings.geoRadius(4),
-                      ),
-                      child: const LinearProgressIndicator(minHeight: 4),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  Text(
-                    widget.message,
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                  const SizedBox(height: 32),
-                  // Sem foco inicial de propósito: OK repetido
-                  // no controle (o gesto que empilhava players)
-                  // não pode cancelar a abertura sem querer.
-                  // Cancelar é alcançável pelas setas; voltar
-                  // também desiste.
-                  OutlinedButton(
-                    onPressed: () => Navigator.of(context).maybePop(),
-                    child: const Text('Cancelar'),
-                  ),
-                ],
+                ),
               ),
             ),
           ),
@@ -765,6 +872,7 @@ class PlayerPage extends StatefulWidget {
     this.liveUrlRefresher,
     this.onPlaybackPosition,
     this.simklResumePercent,
+    this.displayTitle,
   });
 
   final MediaItem item;
@@ -777,7 +885,8 @@ class PlayerPage extends StatefulWidget {
   final List<EpisodeItem> episodes;
   final Set<String> watchedEpisodes;
 
-  /// Chamado uma vez ao passar de ~90% (marcar assistido no Simkl).
+  /// Chamado uma vez ao passar do limiar configurado
+  /// (padrão 90% — marcar assistido no Simkl).
   final Future<void> Function()? onWatched;
 
   /// Posição ao pausar/fechar (backup no Simkl via scrobble —
@@ -788,6 +897,9 @@ class PlayerPage extends StatefulWidget {
   /// Porcentagem salva no Simkl (outro aparelho): reserva quando
   /// não há posição local exata neste aparelho.
   final Future<double?>? simklResumePercent;
+
+  /// Título no idioma de exibição (mesmo do card/Detalhe).
+  final String? displayTitle;
 
   /// Monta o painel de Fontes que sobe compacto do canto da
   /// barra do player (extensão do fundo da barra, não folha no
@@ -936,6 +1048,12 @@ class _PlayerPageState extends State<PlayerPage> {
   /// (ensureVisible uma vez, não a cada build).
   bool _episodesScrolled = false;
   bool _seeking = false;
+
+  /// Pergunta continuar/começar do início dentro do player:
+  /// posição candidata + completer da escolha. Enquanto
+  /// aberta, o vídeo fica pausado no início (não toca atrás).
+  Duration? _resumePromptAt;
+  Completer<bool>? _resumeChoice;
   double _seekValue = 0;
   DateTime _lastHudUpdate = DateTime.fromMillisecondsSinceEpoch(0);
   Timer? _diagTimer;
@@ -1008,13 +1126,14 @@ class _PlayerPageState extends State<PlayerPage> {
 
   String get _title {
     if (widget.titleOverride != null) return widget.titleOverride!;
+    final base = widget.displayTitle ?? widget.item.title;
     final ep = widget.episode;
-    if (ep == null) return widget.item.title;
+    if (ep == null) return base;
     final season = ep.season;
     final label = season != null && season > 0
         ? 'T$season E${ep.number}'
         : 'Episódio ${ep.number}';
-    return '${widget.item.title} · $label';
+    return '$base · $label';
   }
 
   @override
@@ -1508,7 +1627,10 @@ class _PlayerPageState extends State<PlayerPage> {
               : await PlaybackProgress.load(widget.item, widget.episode));
       if (stale()) return;
       // Sem posição local: porcentagem do Simkl (outro aparelho)
-      // × duração deste arquivo. Local exata sempre vence.
+      // × duração deste arquivo. Local exata sempre vence. A
+      // duração pode ainda não ter chegado logo após o open
+      // (era parte do bug: total zero = sem retomada) — espera
+      // ela aparecer por alguns segundos.
       if (resume == null &&
           widget.simklResumePercent != null &&
           !widget.item.isLive &&
@@ -1517,17 +1639,61 @@ class _PlayerPageState extends State<PlayerPage> {
         final percent = await widget.simklResumePercent!
             .timeout(const Duration(seconds: 5), onTimeout: () => null)
             .catchError((_) => null);
-        final total = _player.state.duration;
-        if (percent != null && total > Duration.zero) {
-          resume = Duration(
-            milliseconds: (total.inMilliseconds * percent / 100).round(),
-          );
+        var total = _player.state.duration;
+        for (var i = 0; i < 25 && total <= Duration.zero; i++) {
+          if (stale()) return;
+          await Future<void>.delayed(const Duration(milliseconds: 200));
+          total = _player.state.duration;
         }
+        resume = resumeFromPercent(percent, total);
       }
       if (stale()) return;
-      if (resume != null) await _player.seek(resume);
-      if (stale()) return;
+      // Perguntar dentro do player (configuração): só na
+      // abertura de verdade (resumeAt = retry/troca de fonte,
+      // já decidido), com progresso real. Vídeo pausado atrás
+      // da pergunta; foco inicial no Continuar.
+      if (resumeAt == null &&
+          resume != null &&
+          isResumablePosition(resume, _player.state.duration) &&
+          appSettings.resumePlayback &&
+          !widget.item.isLive &&
+          !widget.ephemeral) {
+        switch (appSettings.resumeAskMode) {
+          case ResumeAskMode.alwaysRestart:
+            resume = null;
+          case ResumeAskMode.alwaysResume:
+            break;
+          case ResumeAskMode.ask:
+            final choice = Completer<bool>();
+            _resumeChoice = choice;
+            if (mounted) {
+              setState(() {
+                _resumePromptAt = resume;
+                _buffering = false;
+                _controlsVisible = true;
+              });
+            }
+            final keep = await choice.future;
+            _resumeChoice = null;
+            if (mounted) setState(() => _resumePromptAt = null);
+            if (stale()) return;
+            if (!keep) resume = null;
+        }
+      }
+      if (resume != null) {
+        // Seek antes do play E verificação depois: fonte de
+        // rede descartava o seek silenciosamente e o episódio
+        // reabria do zero (bug 17/12/2026).
+        try {
+          await _player.seek(resume);
+        } catch (_) {}
+        if (stale()) return;
+      }
       await _player.play().timeout(const Duration(seconds: 10));
+      if (stale()) return;
+      if (resume != null) {
+        unawaited(_verifyResumeSeek(resume, gen));
+      }
       if (stale()) return;
       // loadfile pode resetar a velocidade: reaplica a escolhida.
       _applySpeed();
@@ -1554,6 +1720,21 @@ class _PlayerPageState extends State<PlayerPage> {
           _buffering = false;
         });
       }
+    }
+  }
+
+  /// Confere se o seek de retomada pegou de verdade e
+  /// repete se o motor tiver descartado (rede lenta, arquivo
+  /// ainda sem seek). Para assim que a posição chega perto
+  /// do alvo ou a pessoa mexe (posição passa do alvo).
+  Future<void> _verifyResumeSeek(Duration target, int gen) async {
+    for (var attempt = 0; attempt < 12; attempt++) {
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      if (gen != _openGeneration || !mounted || _error != null) return;
+      if (resumeSeekLanded(_player.state.position, target)) return;
+      try {
+        await _player.seek(target);
+      } catch (_) {}
     }
   }
 
@@ -1839,8 +2020,13 @@ class _PlayerPageState extends State<PlayerPage> {
   }
 
   void _maybeWatched() {
-    if (_watchedFired || _duration == Duration.zero) return;
-    if (_position.inSeconds >= _duration.inSeconds * 0.9) {
+    if (_watchedFired || widget.ephemeral || widget.item.isLive) return;
+    if (reachedWatchedThreshold(
+      position: _position,
+      duration: _duration,
+      percent: appSettings.watchedPercent,
+      remainingMinutes: appSettings.watchedRemainingMinutes,
+    )) {
       _watchedFired = true;
       widget.onWatched?.call();
     }
@@ -1910,6 +2096,9 @@ class _PlayerPageState extends State<PlayerPage> {
   @override
   void dispose() {
     _openGeneration++;
+    if (_resumeChoice != null && !_resumeChoice!.isCompleted) {
+      _resumeChoice!.complete(false);
+    }
     if (_fullscreen) unawaited(WindowFullscreen.set(false));
     _feedbackTimer?.cancel();
     _playerFocusNode.dispose();
@@ -2149,10 +2338,10 @@ class _PlayerPageState extends State<PlayerPage> {
                   Center(child: CircularProgressIndicator(color: accent)),
                 if (_error != null) _errorBox(),
                 AnimatedOpacity(
-                  opacity: _controlsVisible ? 1 : 0,
+                  opacity: _controlsVisible && _resumePromptAt == null ? 1 : 0,
                   duration: const Duration(milliseconds: 250),
                   child: IgnorePointer(
-                    ignoring: !_controlsVisible,
+                    ignoring: !_controlsVisible || _resumePromptAt != null,
                     child: Column(
                       children: [
                         _topBar(accent),
@@ -2231,7 +2420,86 @@ class _PlayerPageState extends State<PlayerPage> {
                       ),
                     ),
                   ),
+                if (_resumePromptAt != null) _resumePrompt(),
               ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Pergunta continuar/começar do início, dentro do player
+  /// e antes de tocar (Leandro, 17/12/2026). Foco inicial no
+  /// Continuar (controle/teclado), botões grandes pra toque e
+  /// mouse; voltar fecha o player como sempre.
+  Widget _resumePrompt() {
+    final at = _resumePromptAt!;
+    final accent = Theme.of(context).colorScheme.primary;
+    void choose(bool keep) {
+      final c = _resumeChoice;
+      if (c != null && !c.isCompleted) c.complete(keep);
+    }
+
+    return Positioned.fill(
+      child: ColoredBox(
+        color: Colors.black54,
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 440),
+            child: Card(
+              margin: const EdgeInsets.all(20),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(22, 20, 22, 18),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(Icons.history, color: accent, size: 26),
+                        const SizedBox(width: 10),
+                        const Expanded(
+                          child: Text(
+                            'Continuar de onde parou?',
+                            style: TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      'Você parou em ${formatResumeTime(at)}'
+                      '${_duration > Duration.zero ? ' de ${formatResumeTime(_duration)}' : ''}.',
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                    const SizedBox(height: 18),
+                    FilledButton.icon(
+                      autofocus: true,
+                      style: FilledButton.styleFrom(
+                        minimumSize: const Size(0, 52),
+                      ),
+                      onPressed: () => choose(true),
+                      icon: const Icon(Icons.play_arrow),
+                      label: Text('Continuar em ${formatResumeTime(at)}'),
+                    ),
+                    const SizedBox(height: 10),
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(0, 52),
+                      ),
+                      onPressed: () => choose(false),
+                      icon: const Icon(Icons.replay),
+                      label: const Text('Começar do início'),
+                    ),
+                  ],
+                ),
+              ),
             ),
           ),
         ),

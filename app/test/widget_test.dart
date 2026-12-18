@@ -238,7 +238,11 @@ void main() {
     expect(find.byTooltip('Busca'), findsNothing);
     expect(find.byTooltip('Calendário da semana'), findsNothing);
     // Catálogo padrão é anônimo; busca pede login com convite, sem erro.
-    await tester.drag(find.byType(ListView).first, const Offset(0, -600));
+    await tester.scrollUntilVisible(
+      find.text('Faça login no Simkl para ver seu histórico e favoritos'),
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
     await tester.pump();
     expect(
       find.text('Faça login no Simkl para ver seu histórico e favoritos'),
@@ -913,9 +917,18 @@ void main() {
         matching: find.byType(Scrollable),
       ),
     );
-    for (final title in ['Player e fontes', 'Canais', 'Extensões', 'Sobre']) {
+    for (final title in ['Canais', 'Extensões', 'Sobre']) {
       expect(find.text(title), findsWidgets, reason: title);
     }
+    await tester.scrollUntilVisible(
+      find.text('Player e fontes'),
+      -200,
+      scrollable: find.descendant(
+        of: find.byType(ListView).first,
+        matching: find.byType(Scrollable),
+      ),
+    );
+    expect(find.text('Localização'), findsWidgets);
     await tester.scrollUntilVisible(
       find.text('Contas'),
       -200,

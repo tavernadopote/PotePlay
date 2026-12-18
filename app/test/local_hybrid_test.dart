@@ -17,6 +17,7 @@ import 'package:poteplay/main.dart'
         overviewLangNotifier,
         tmdbFeaturesNotifier,
         tmdbKeyNotifier;
+import 'package:poteplay/settings.dart';
 import 'package:poteplay/simkl.dart';
 import 'package:poteplay/tmdb.dart';
 
@@ -382,6 +383,8 @@ void main() {
     final oldFeatures = tmdbFeaturesNotifier.value;
     tmdbKeyNotifier.value = 'chave';
     overviewLangNotifier.value = 'pt';
+    final oldTitleLang = appSettings.titleLangMoviesSeries;
+    appSettings.titleLangMoviesSeries = 'pt';
     tmdbFeaturesNotifier.value = const TmdbFeatures();
     try {
       final enriched = await enrichLocalizedTitles([
@@ -403,12 +406,13 @@ void main() {
       expect(displayTitleOf(enriched.single), 'Nine to Six');
       // Idioma trocado: título pt velho não é exibido.
       tmdbFeaturesNotifier.value = const TmdbFeatures();
-      overviewLangNotifier.value = 'en';
+      appSettings.titleLangMoviesSeries = 'en';
       expect(displayTitleOf(enriched.single), 'Nine to Six');
     } finally {
       tmdbKeyNotifier.value = oldKey;
       overviewLangNotifier.value = oldLang;
       tmdbFeaturesNotifier.value = oldFeatures;
+      appSettings.titleLangMoviesSeries = oldTitleLang;
     }
   });
 }

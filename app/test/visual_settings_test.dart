@@ -66,12 +66,12 @@ void main() {
     );
     // Rolando: seção Legendas e idiomas com cabeçalho visual.
     await tester.scrollUntilVisible(
-      find.text('Legendas e idiomas'),
+      find.text('Legendas'),
       300,
       scrollable: find.byType(Scrollable).last,
     );
     await tester.pumpAndSettle();
-    expect(find.text('Idiomas preferidos'), findsOneWidget);
+    expect(find.textContaining('Localização'), findsWidgets);
   });
 
   testWidgets('configurações 400: lista e subpágina no celular', (
@@ -97,10 +97,10 @@ void main() {
     await _pump(tester, 1280, 1000, 'shot-config-home');
     await tester.tap(find.text('Tela inicial').first);
     await tester.pumpAndSettle();
-    expect(find.text('Continuar assistindo'), findsOneWidget);
-    expect(find.text('Minha Lista'), findsOneWidget);
-    expect(find.text('Fixa'), findsNWidgets(2));
-    expect(find.textContaining('depois das'), findsWidgets);
+    expect(find.text('1. Continuar assistindo'), findsOneWidget);
+    expect(find.text('2. Minha Lista'), findsOneWidget);
+    expect(find.textContaining('Fixado no topo'), findsNWidgets(2));
+    expect(find.text('Cabeçalho lateral dos carrosséis'), findsOneWidget);
     await expectLater(
       find.byKey(const ValueKey('shot-config-home')),
       matchesGoldenFile('goldens/configuracoes-tela-inicial-1280.png'),

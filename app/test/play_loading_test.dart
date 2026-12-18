@@ -264,7 +264,7 @@ void main() {
   });
 
   testWidgets('Cancelar desiste sem abrir nada depois e '
-      're-clique no episódio não gera outra chamada', (tester) async {
+      'cancelar reseta e re-clique busca de novo sem a antiga abrir', (tester) async {
     // Caminho do Leandro: modo TV, OK/clique direto no episódio.
     appSettings.layout = LayoutMode.tv;
     await pumpDetail(tester);
@@ -287,28 +287,34 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.byType(PlayLoadingPage), findsNothing);
 
-    // A busca anterior ainda não acabou: clicar de novo no
-    // episódio só avisa, não dispara outra chamada.
-    await tester.tap(episodeCard);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 300));
-    expect(find.text('Já estou abrindo — um instante.'), findsOneWidget);
-    expect(find.byType(PlayLoadingPage), findsNothing);
-    expect(gate.count, 1);
-
-    // Quando a busca cancelada termina, nada abre por cima.
-    gate.completeLast('{"streams":[]}');
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 300));
-    expect(find.byType(PlayLoadingPage), findsNothing);
-    expect(find.textContaining('Fontes ·'), findsNothing);
-
-    // Trava soltou: clicar de novo busca de verdade (2ª chamada).
+    // Cancelar reseta o botão na hora (sem spinner fantasma):
+    // clicar de novo começa outra busca mesmo com a anterior
+    // ainda pendurada na extensão.
     await tester.tap(episodeCard);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.byType(PlayLoadingPage), findsOneWidget);
     expect(gate.count, 2);
+
+    // A busca cancelada termina atrás: nada abre por cima e
+    // a busca nova continua valendo.
+    gate._pending.first.complete('{"streams":[]}');
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byType(PlayLoadingPage), findsOneWidget);
+    expect(find.textContaining('Fontes ·'), findsNothing);
+
+    // Cancelar a nova também reseta; clicar busca de verdade.
+    await tester.tap(find.text('Cancelar'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    gate.completeLast('{"streams":[]}');
+    await tester.pump();
+    await tester.tap(episodeCard);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byType(PlayLoadingPage), findsOneWidget);
+    expect(gate.count, 3);
     await tester.tap(find.text('Cancelar'));
     await tester.pump();
     gate.completeLast('{"streams":[]}');
