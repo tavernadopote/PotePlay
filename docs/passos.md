@@ -1134,8 +1134,9 @@ gerenciador com alça explícita + alternativa D-pad, cabeçalho
 lateral com OK=grade, Localização como categoria própria,
 hierarquia como lista ordenável explicada e Back cancelando
 busca de verdade. Descartadas com motivo: outdoor/banner no
-Detalhe (já rejeitado pelo Leandro, empurra o Assistir e custa
-decode), preview/trailer autoplay ao focar (decoder/rede da
+Detalhe (correção do Leandro em 18/12/2026: só descartado
+porque não foi feito da forma correta — não é rejeição ao
+conceito; só volta se for feito certo e ele pedir), preview/trailer autoplay ao focar (decoder/rede da
 TCL fraca), glass/blur (custo por frame; Material já decidido),
 ações só no hover (TV/celular não têm) e carrossel infinito/
 alturas variáveis (confunde D-pad e quebra performance).
@@ -1146,3 +1147,21 @@ IPTV/Pluto segue de lado a pedido do Leandro; assinatura/
 nuvem, launcher/home da TV e reprodução no streaming oficial
 continuam fora (futuro/descartado).
 
+
+
+## 0.0.51 (18/12/2026)
+
+Leva de 10 itens fechada pelo Leandro: carrossel da Home
+finito (20) + card "Ver tudo"; setas de rolagem PC em todos
+os carrosséis; tentativas automáticas de fonte por pontos da
+hierarquia (limite 5, morta na sessão, aviso, sem sondagem em
+segundo plano pra não queimar link assinado); Canais
+desativável (padrão ativado); edição completa de lista IPTV
+com o mesmo formulário nos dois lugares; filtro por fonte em
+Canais; estilos lista EPG/grade/compacta lembrados por
+perfil; contraste automático de logo (`smart_logo.dart`);
+fora bottom sheet (`floating.dart`: Fontes centralizada,
+opções ancoradas); Fontes com filtros idioma/qualidade,
+ordenação, última fonte marcada e topo numa fileira só.
+IPTV/Pluto de lado; outdoor não reintroduzido (conceito não
+rejeitado). Detalhe em `docs/levas.md`.

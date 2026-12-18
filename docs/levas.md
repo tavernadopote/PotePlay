@@ -6,9 +6,72 @@ de dizer, perguntar "foi tudo pra fechar a próxima versão?" antes
 de gerar build. Item que não couber numa leva volta pra fila aqui,
 com o motivo.
 
+Nota de cota (Leandro, 18/12/2026): o reset semanal dele só
+atualizou à tarde — considerar que a atualização é por volta
+das 17h America/Fortaleza (painel: limite redefinido em 25 de
+dez, 0% usado, reserva de 2,9 bi intacta).
+
 ## Leva aberta
 
-(nenhuma — 0.0.50 fechada em 18/12/2026; IPTV/Pluto de lado a pedido do Leandro.)
+(nenhuma — 0.0.51 fechada em 18/12/2026; IPTV/Pluto de lado a pedido do Leandro.)
+
+### 0.0.51 (18/12/2026)
+
+Leva fechada pelo Leandro em 18/12/2026 (10 itens). Entrou tudo:
+
+- **Carrossel da Home com fim + "Ver tudo"**: 20 itens por
+  fileira (Continuar/Minha Lista também), card "Ver tudo" à
+  direita abrindo a grade completa; tetos da fonte subiram
+  (trending/calendário 60, histórico/biblioteca 100) pra grade
+  revelar mais que o carrossel. Esporte idem.
+- **Setas de rolagem no PC/mouse**: Home e página da mídia
+  (similares, recomendados, relacionados, elenco, episódios,
+  trailers, esporte); esquerda some no início, direita no fim
+  e sem transbordo não aparece; fora do foco D-pad, TV/toque
+  sem seta.
+- **Tentativas automáticas por pontos**: fila ordenada pela
+  hierarquia (critério atendido soma, peso maior no topo;
+  sem informação não é critério atendido — exemplo dele:
+  idioma+qualidade, só idioma, só qualidade, sem info).
+  Falhou, desce pra próxima mantendo posição, aviso "tentando
+  outra fonte…", limite de 5, fonte morta marcada na sessão.
+  Vale Assistir automático, item live de extensão e canal de
+  extensão multi-fonte. Sem teste leve em segundo plano:
+  sondar poderia queimar link assinado/contar view — a
+  tentativa real é o teste.
+- **Canais desativável** (Configurações → Canais, padrão
+  ATIVADO): ícone some do cabeçalho/coluna, nada apagado.
+- **Edição completa de lista IPTV**: mesmo formulário da
+  criação (M3U URL/arquivo/colar, Xtream, Stalker) na aba
+  Canais e nas Configurações, preenchido, mantendo id/posição
+  (favoritos/numeração sobrevivem); falha mantém lista antiga.
+- **Filtro por fonte em Canais**: seção Fontes (extensão
+  específica, M3U, Xtream, Stalker) combinando com
+  categoria/busca/favoritos/esportes/recentes, última fonte
+  lembrada por perfil; chips no celular.
+- **Estilos de visualização em Canais**: lista com EPG, grade
+  de quadradinhos, lista compacta; ícone quadrado adaptando
+  logo horizontal/vertical; escolha lembrada por perfil
+  (também em Configurações → Canais).
+- **Contraste automático de ícone** (`smart_logo.dart`):
+  amostragem transparência+luminância; logo claro ganha placa
+  escura, escuro placa clara, nos dois temas incl. AMOLED;
+  imagem opaca sem placa. Canal (lista/grade/compacta/
+  assistir), fonte e extensão/loja/emissora.
+- **Fora bottom sheet** (`floating.dart`): Fontes/Trailers/
+  Listas e EPG/download viram janela flutuante centralizada
+  (4 cantos, sem encostar); menu de opções (mídia, episódio,
+  carrossel) flutuante ancorado no clique/toque/item focado.
+  Esc/voltar/clique fora fecha.
+- **Fontes**: filtros rápidos de idioma e qualidade +
+  ordenação (hierarquia/qualidade/menor tamanho/melhor
+  sinal) sem interferir no automático; última fonte usada
+  marcada ("↩ última fonte usada"); topo enxugado numa
+  fileira só (status+filtro por extensão).
+
+IPTV/Pluto segue de lado (diagnóstico dele: canal de extensão
+funciona, problema é a lista M3U do Pluto). Outdoor: só foi
+descartado porque não foi feito certo — não reintroduzido.
 
 ### 0.0.50 (18/12/2026)
 
@@ -83,8 +146,10 @@ gerenciador com alça explícita + alternativa D-pad, cabeçalho
 lateral com OK=grade, Localização como categoria própria,
 hierarquia como lista ordenável explicada e Back cancelando
 busca de verdade. Descartadas com motivo: outdoor/banner no
-Detalhe (já rejeitado pelo Leandro, empurra o Assistir e custa
-decode), preview/trailer autoplay ao focar (decoder/rede da
+Detalhe (correção do Leandro em 18/12/2026: ele só descartou
+porque o Graven não conseguiu fazer da forma correta — não é
+rejeição ao conceito; só volta se for feito certo e ele
+pedir), preview/trailer autoplay ao focar (decoder/rede da
 TCL fraca), glass/blur (custo por frame; Material já decidido),
 ações só no hover (TV/celular não têm) e carrossel infinito/
 alturas variáveis (confunde D-pad e quebra performance).
@@ -164,6 +229,11 @@ continuam fora (futuro/descartado).
 
 ## Fila (próximas levas, sem ordem fechada)
 
+- **Formato de tela / ajuste de proporção** (ideia do Leandro,
+  18/12/2026, pra build seguinte à 0.0.51): ajustes de
+  proporção no player — caber, preencher/cortar, esticar e
+  proporções fixas (16:9, 4:3, 21:9), com zoom quando fizer
+  sentido; escolha lembrada por perfil/mídia.
 - **PotePlay como launcher de mídia (futuro distante, ideia do
   Leandro, 17/12/2026)**: depois da versão final planejada,
   opção de usar o app como home da TV — front-end de streaming

@@ -2,7 +2,7 @@
 
 Documento enxuto para qualquer IA/pessoa pegar o projeto sem reler tudo.
 Atualizar a cada mudança estrutural. Última atualização: 18/12/2026,
-versão **0.0.50** (`app/pubspec.yaml`, ver fim de `docs/passos.md`).
+versão **0.0.51** (`app/pubspec.yaml`, ver fim de `docs/passos.md`).
 
 ## O que é
 
@@ -54,15 +54,17 @@ mais leve, sem blur).
 
 | Arquivo | Linhas | O que faz |
 |---|---:|---|
-| `main.dart` | 5698 | App inteiro de telas: `Shell` (sidebar no PC, barra inferior no celular), Home (banner, carrosséis, catálogos de extensão, esportes), Busca, Descobrir (filtros), Minha Lista, Calendário, Detalhe, Extensões/Loja, folha de Fontes, Perfis, Configurações (categorias + subpáginas). |
-| `channels.dart` | 1702 | Canais ao vivo: listas M3U/M3U8 do usuário (URL/arquivo/colar), Xtream Codes, Stalker/MAG, EPG XMLTV (agora/a seguir), grupos, favoritos, numeração editável, prévia ligável (desligada padrão), página TV aberta (ponte). `ChannelStore` persiste. |
+| `main.dart` | ~16000 | App inteiro de telas: `Shell` (sidebar no PC, barra inferior no celular), Home (banner, carrosséis, catálogos de extensão, esportes), Busca, Descobrir (filtros), Minha Lista, Calendário, Detalhe, Extensões/Loja, folha de Fontes, Perfis, Configurações (categorias + subpáginas). |
+| `channels.dart` | ~4530 | Canais ao vivo: listas M3U/M3U8 do usuário (URL/arquivo/colar), Xtream Codes, Stalker/MAG, EPG XMLTV (agora/a seguir), grupos, favoritos, numeração editável, prévia ligável (desligada padrão), página TV aberta (ponte). `ChannelStore` persiste. |
 | `simkl.dart` | 1181 | Cliente da API Simkl (`api.simkl.com`): busca, detalhe, Home (com cache), calendário semana/mês, biblioteca/histórico, episódios, estado assistido, marcar assistido/lista, Descobrir com filtros e paginação. Modelos `MediaItem`, `EpisodeItem`, `DiscoverFilters`. |
 | `extensions.dart` | — | Protocolo Stremio: manifesto, catálogos, busca de fontes em streaming (sequencial por hierarquia padrão, simultânea opcional), repositórios instaláveis, loja via catálogo tipo addon. `AddonStore` persiste instaladas/hierarquia. `StreamSource` guarda todos os campos da fonte (filename/videoSize/notWebReady/bingeGroup/trackers/legendas/logo da extensão); qualidade (4K…CAM/sem info) e dublado/legendado são detectados do texto completo, e `filterAndSortSources` aplica filtro+prioridade. |
 | `player.dart` | — | Player libmpv (media_kit) na interface minimalista aprovada: controles pequenos, pular abertura/encerramento (capítulos), progresso salvo (`PlaybackProgress`), erro vira tela amigável com tentar de novo/trocar de fonte. Fontes/Áudio/Legendas são painel compacto subindo do canto da barra (extensão do fundo dela, sem folha modal); Fontes troca sem sair do vídeo (mesma posição, painel `SourcesPanel` de `main.dart` via `sourcesPanelBuilder`, com cache por título/episódio + botão Recarregar — reabrir reutiliza o já buscado). Botão de áudio sempre visível (atraso de áudio mora no painel); faixas com idioma por extenso/codec/canais (pseudo auto/no fora), atraso de áudio/legenda e estilo de legenda rápidos ao vivo. |
 | `settings.dart` | — | `AppSettings` (shared_preferences, prefixo por perfil): paletas Material, fonte/tamanho, layout manual, qualidade/decodificador/cache do player, legendas, idiomas, pular abertura, qualidades de fonte ligadas (cada uma liga/desliga; padrão tudo ligado, sem teto imposto) + prioridade (melhor qualidade × melhor sinal), texto do diagnóstico copiável. |
 | `auth.dart` | 317 | Login Simkl AUTH V2: authorization code + PKCE S256, escopo `media:read media:write`; redirects `poteplay://auth` (celular) e `http://127.0.0.1:8765/callback` (PC). Tokens por perfil. |
 | `profiles.dart` | 201 | Perfis de família locais: emoji, Adulto/Infantil com teto de idade, PIN opcional, tema e Simkl próprios por perfil. `ProfileStore`. |
-| `app_version.dart` | 14 | Constante única da versão (`appVersion`), título da janela e User-Agent. Subir versão = aqui + `pubspec.yaml` + título em `linux/runner/my_application.cc`. |
+| `smart_logo.dart` | ~213 | Logo com placa de contraste automático (amostra transparência+luminância; claro→placa escura, escuro→clara, opaco sem placa). Canal/fonte/extensão. |
+| `floating.dart` | ~146 | Janelas flutuantes no lugar de bottom sheet: centralizada (Fontes) e menu ancorado no clique/toque/foco. |
+| `app_version.dart` | 12 | Constante única da versão (`appVersion`), título da janela e User-Agent. Subir versão = aqui + `pubspec.yaml` + título em `linux/runner/my_application.cc`. |
 | `languages.dart` | — | Lista de idiomas dos seletores primário/secundário. |
 | `external_player.dart` | — | Player externo opcional (MPV/VLC do sistema, player do aparelho via intent Android): detecção, args com URL/headers/posição. Interno é o padrão; externo abre em janela própria. |
 | `local_base.dart` | — | Base local de texto (até 12 mil títulos compactos em pedaços prioritários no cache; capas otimizadas w342 no mesmo cache limitado): tudo que o app viu + pré-carga TMDB 10 págs/tipo 1×/24 h; busca/Descobrir respondem dela sem cota/rede. |
@@ -109,7 +111,7 @@ Dependências (`app/pubspec.yaml`): `http`, `shared_preferences`,
    layout limpo sobre o fundo do tema, pôster à esquerda,
    título/meta e logo abaixo emissoras/estúdios/diretor e
    gêneros (limite de 6 chips + expandir) aproveitando o
-   espaço ao lado do pôster. Não reintroduzir outdoor.
+   espaço ao lado do pôster. Outdoor só foi descartado porque a implementação não ficou certa (correção do Leandro, 18/12/2026) — não é rejeição ao conceito; não reintroduzir sem ele pedir e sem fazer certo.
    Minha lista (rastreio Simkl completo: estados + caixa de
    episódios) mora compacta nesse mesmo espaço, abaixo dos
    gêneros (0.0.32, largura máx. 640), não mais em faixa

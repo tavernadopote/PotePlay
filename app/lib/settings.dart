@@ -30,6 +30,19 @@ extension NavPlacementX on NavPlacement {
 /// com `shellDestinations` do main.dart.
 enum AppTab { inicio, descobrir, lista, calendario, canais }
 
+/// Estilo de visualização da aba Canais (Leandro, 18/12/2026),
+/// estilo gerenciador de arquivos: lista com EPG, grade de
+/// quadradinhos (boa sem EPG) ou lista compacta em cascata.
+enum ChannelsViewMode { list, grid, compact }
+
+extension ChannelsViewModeX on ChannelsViewMode {
+  String get label => switch (this) {
+    ChannelsViewMode.list => 'Lista com grade (EPG)',
+    ChannelsViewMode.grid => 'Grade de canais',
+    ChannelsViewMode.compact => 'Lista compacta',
+  };
+}
+
 extension AppTabX on AppTab {
   String get label => switch (this) {
     AppTab.inicio => 'Início',
@@ -457,6 +470,19 @@ class AppSettings extends ChangeNotifier {
   /// Ligada por padrão; desligar ajuda aparelho fraco.
   bool smoothScroll = true;
 
+  /// Aba Canais/IPTV ligada (padrão) ou desligada: quem não
+  /// usa canais não precisa passar por esse destino. Desligar
+  /// só esconde o ícone — listas e ajustes ficam guardados.
+  bool channelsEnabled = true;
+
+  /// Estilo de visualização de Canais, lembrado por perfil.
+  ChannelsViewMode channelsViewMode = ChannelsViewMode.list;
+
+  /// Última fonte filtrada em Canais (chave estável da fonte:
+  /// 'playlist-id' ou 'addon-id'), lembrada por perfil.
+  /// Null = todas as fontes.
+  String? channelsSourceFilter;
+
   // --- Localização (categoria própria, 17/12/2026) ---
 
   /// Idioma dos títulos de filmes/séries e de animes,
@@ -595,6 +621,9 @@ class AppSettings extends ChangeNotifier {
     homeSideHeader = true;
     hiddenHomeRows = {};
     smoothScroll = true;
+    channelsEnabled = true;
+    channelsViewMode = ChannelsViewMode.list;
+    channelsSourceFilter = null;
     titleLangMoviesSeries = 'device';
     titleLangAnime = 'device';
     localizationLocale = 'device';
@@ -696,6 +725,13 @@ class AppSettings extends ChangeNotifier {
     hiddenHomeRows =
         (p.getStringList('${keyPrefix}home_hidden_rows') ?? const []).toSet();
     smoothScroll = p.getBool('${keyPrefix}smooth_scroll') ?? true;
+    channelsEnabled = p.getBool('${keyPrefix}channels_enabled') ?? true;
+    channelsViewMode = switch (p.getString('${keyPrefix}channels_view')) {
+      'grid' => ChannelsViewMode.grid,
+      'compact' => ChannelsViewMode.compact,
+      _ => ChannelsViewMode.list,
+    };
+    channelsSourceFilter = p.getString('${keyPrefix}channels_source');
     titleLangMoviesSeries =
         isValidTitleLanguage(p.getString('${keyPrefix}title_lang_ms'))
         ? p.getString('${keyPrefix}title_lang_ms')!
@@ -1029,6 +1065,31 @@ class AppSettings extends ChangeNotifier {
     notifyListeners();
   }
 
+  void setChannelsEnabled(bool v) {
+    channelsEnabled = v;
+    _save('channels_enabled', v);
+    notifyListeners();
+  }
+
+  void setChannelsViewMode(ChannelsViewMode v) {
+    channelsViewMode = v;
+    _save('channels_view', v.name);
+    notifyListeners();
+  }
+
+  void setChannelsSourceFilter(String? v) {
+    channelsSourceFilter = v;
+    final prefix = keyPrefix;
+    SharedPreferences.getInstance().then((p) async {
+      if (v == null) {
+        await p.remove('${prefix}channels_source');
+      } else {
+        await p.setString('${prefix}channels_source', v);
+      }
+    });
+    notifyListeners();
+  }
+
   void setTitleLangMoviesSeries(String v) {
     if (!isValidTitleLanguage(v)) return;
     titleLangMoviesSeries = v;
@@ -1233,13 +1294,18 @@ class AppSettings extends ChangeNotifier {
 
   // --- Abas visíveis por perfil ---
 
-  bool isTabVisible(AppTab tab) => visibleTabs.contains(tab);
+  bool isTabVisible(AppTab tab) =>
+      visibleTabs.contains(tab) &&
+      // Canais desligado nas Configurações some da navegação
+      // mesmo se a aba estiver marcada visível (nada apagado:
+      // religar traz de volta como estava).
+      (tab != AppTab.canais || channelsEnabled);
 
   /// Abas visíveis na ordem do shell (Configurações, índice 5,
   /// o main acrescenta sempre).
   List<AppTab> get visibleTabsOrdered => [
     for (final t in AppTab.values)
-      if (visibleTabs.contains(t)) t,
+      if (isTabVisible(t)) t,
   ];
 
   /// Mostra/esconde uma aba. Retorna false (e não muda nada)
@@ -1408,6 +1474,8 @@ class AppSettings extends ChangeNotifier {
     'home_side_header',
     'home_hidden_rows',
     'smooth_scroll',
+    'channels_enabled',
+    'channels_view',
     'title_lang_ms',
     'title_lang_anime',
     'localization_locale',
@@ -1462,6 +1530,8 @@ class AppSettings extends ChangeNotifier {
     'home_side_header': homeSideHeader,
     'home_hidden_rows': hiddenHomeRows.toList(),
     'smooth_scroll': smoothScroll,
+    'channels_enabled': channelsEnabled,
+    'channels_view': channelsViewMode.name,
     'title_lang_ms': titleLangMoviesSeries,
     'title_lang_anime': titleLangAnime,
     'localization_locale': localizationLocale,
@@ -1585,6 +1655,8 @@ class AppSettings extends ChangeNotifier {
     final hidden = strList('home_hidden_rows');
     if (hidden != null) out['home_hidden_rows'] = hidden;
     boolKey('smooth_scroll');
+    boolKey('channels_enabled');
+    enumKey('channels_view', {for (final m in ChannelsViewMode.values) m.name});
     for (final key in const ['title_lang_ms', 'title_lang_anime']) {
       final v = input[key];
       if (v is String && isValidTitleLanguage(v)) out[key] = v;

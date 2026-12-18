@@ -2329,10 +2329,10 @@ class SimklApi {
 
     final data = HomeData(
       trendingMovies: safeParse(
-        () => _parseList(trend['movies'], 'movies', 20),
+        () => _parseList(trend['movies'], 'movies', 60),
       ),
-      trendingTv: safeParse(() => _parseList(trend['tv'], 'tv', 20)),
-      trendingAnime: safeParse(() => _parseList(trend['anime'], 'anime', 20)),
+      trendingTv: safeParse(() => _parseList(trend['tv'], 'tv', 60)),
+      trendingAnime: safeParse(() => _parseList(trend['anime'], 'anime', 60)),
       calendarAnime: safeParse(() => _parseCalendar(calendarRaw, 'anime', now)),
     );
     if (data.isEmpty) lastHomeError ??= firstError?.toString();
@@ -2535,7 +2535,7 @@ class SimklApi {
     String type,
     DateTime now, {
     bool dedupe = true,
-    int limit = 20,
+    int limit = 60,
     Duration window = const Duration(days: 7),
     Set<int>? onlyIds,
   }) {
@@ -3263,7 +3263,7 @@ class SimklApi {
         if ((e.$2.endpointType != 'movies' && e.$2.status == 'watching') ||
             (e.$2.endpointType == 'movies' && e.$2.status == 'completed'))
           e.$2,
-    ].take(20).toList();
+    ].take(100).toList();
   }
 
   /// Minha Lista da Home (carrossel fixo, segundo do topo):
@@ -3278,7 +3278,7 @@ class SimklApi {
       } catch (_) {}
     }
     final entries = await _unionEntries();
-    return [for (final e in entries) e.$2].take(20).toList();
+    return [for (final e in entries) e.$2].take(100).toList();
   }
 
   /// Escrita própria refletida na cópia local na hora: abrir Minha

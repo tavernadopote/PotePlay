@@ -447,9 +447,7 @@ Set<String> detectSourceLanguageCodes(String text) {
   // das extensões daqui (detectSourceLanguages já lia assim).
   add(
     'pt',
-    RegExp(
-      r'\b(dublado|legendado|dual|pt[ -]?br|portugu[eê]s|pob|por)\b',
-    ),
+    RegExp(r'\b(dublado|legendado|dual|pt[ -]?br|portugu[eê]s|pob|por)\b'),
   );
   add('en', RegExp(r'\b(english|ingl[eê]s|eng)\b'));
   add('es', RegExp(r'\b(espa[nñ]ol|castellano|latino|spa)\b'));
@@ -459,8 +457,9 @@ Set<String> detectSourceLanguageCodes(String text) {
   add('de', RegExp(r'\b(german|deutsch|alem[aã]o|deu|ger)\b'));
   add('it', RegExp(r'\b(italian|italiano|ita)\b'));
   // Código solto no nome do arquivo: [pt], .en., _es_ ...
-  for (final m in RegExp(r'[\[\(._\- ](pt|en|es|ja|ko|fr|de|it)[\]\)._\- ]')
-      .allMatches(t)) {
+  for (final m in RegExp(
+    r'[\[\(._\- ](pt|en|es|ja|ko|fr|de|it)[\]\)._\- ]',
+  ).allMatches(t)) {
     out.add(m.group(1)!);
   }
   return out;
@@ -916,9 +915,10 @@ class StreamSource {
 
   int byCriterion(SourceCriterion c, StreamSource a, StreamSource b) =>
       switch (c) {
-        SourceCriterion.language => b
-            .languageScore(languagePrimary, languageSecondary)
-            .compareTo(a.languageScore(languagePrimary, languageSecondary)),
+        SourceCriterion.language =>
+          b
+              .languageScore(languagePrimary, languageSecondary)
+              .compareTo(a.languageScore(languagePrimary, languageSecondary)),
         SourceCriterion.quality => b.quality.rank.compareTo(a.quality.rank),
         SourceCriterion.signal => bySignal(a, b),
       };
@@ -935,6 +935,107 @@ class StreamSource {
   });
   return (visible: [for (final e in kept) e.$2], hidden: hidden);
 }
+
+/// Pontos de uma fonte na hierarquia da pessoa (Leandro,
+/// 18/12/2026): cada critério atendido soma, com peso maior
+/// pros critérios do topo da prioridade. Os pesos são
+/// espaçados pra um critério de cima nunca ser alcançado pela
+/// soma dos de baixo (idioma > qualidade: fonte só com idioma
+/// fica acima de fonte só com qualidade, como no exemplo
+/// dele). É lógica interna de tentativa — a lista visível de
+/// Fontes não muda por causa disso.
+int sourceAttemptScore(
+  StreamSource source, {
+  required List<SourceCriterion> hierarchy,
+  String? languagePrimary,
+  String? languageSecondary,
+}) {
+  final order = sanitizeSourceHierarchy(hierarchy.map((c) => c.name));
+  // Valor bruto de cada critério, normalizado 0..10.
+  int raw(SourceCriterion c) => switch (c) {
+    // languageScore: 3 primário, 2 secundário, 1 sem info,
+    // 0 outro. Sem info NÃO é critério atendido: no exemplo
+    // do Leandro, fonte só com qualidade fica acima da fonte
+    // sem informação nenhuma — desconhecido vale 0 aqui.
+    SourceCriterion.language => switch (source.languageScore(
+      languagePrimary,
+      languageSecondary,
+    )) {
+      3 => 9,
+      2 => 6,
+      _ => 0,
+    },
+    // rank 0..7 (unknown..2160); sem informação vale pouco.
+    SourceCriterion.quality => source.quality.rank,
+    SourceCriterion.signal =>
+      source.isP2p
+          ? ((source.seeders ?? 0) > 50
+                ? 4
+                : (source.seeders ?? 0) > 0
+                ? 2
+                : 0)
+          : 8,
+  };
+  var score = 0;
+  // Peso decrescente por posição: 10000, 100, 1 — critério de
+  // cima manda sozinho sobre a soma dos de baixo (máx. bruto 9).
+  const weights = [10000, 100, 1];
+  for (var i = 0; i < order.length; i++) {
+    score += raw(order[i]) * weights[i];
+  }
+  return score;
+}
+
+/// Fila de tentativas do Assistir automático/canal: fontes
+/// ordenadas pelos pontos da hierarquia, sem as mortas da
+/// sessão, com limite de tentativas. Empate mantém a ordem de
+/// chegada (hierarquia das extensões).
+List<StreamSource> orderSourceAttempts(
+  List<StreamSource> sources, {
+  required List<SourceCriterion> hierarchy,
+  String? languagePrimary,
+  String? languageSecondary,
+  int maxAttempts = 5,
+  Set<String>? deadKeys,
+}) {
+  final dead = deadKeys ?? deadSourceKeys;
+  final indexed = sources.indexed
+      .where((e) => e.$2.playable && !dead.contains(sourceAttemptKey(e.$2)))
+      .toList();
+  indexed.sort((x, y) {
+    final byScore =
+        sourceAttemptScore(
+          y.$2,
+          hierarchy: hierarchy,
+          languagePrimary: languagePrimary,
+          languageSecondary: languageSecondary,
+        ).compareTo(
+          sourceAttemptScore(
+            x.$2,
+            hierarchy: hierarchy,
+            languagePrimary: languagePrimary,
+            languageSecondary: languageSecondary,
+          ),
+        );
+    return byScore != 0 ? byScore : x.$1.compareTo(y.$1);
+  });
+  return [for (final e in indexed.take(maxAttempts)) e.$2];
+}
+
+/// Identidade de uma fonte pra marca de morta: extensão +
+/// endereço (URL sem query — token muda, o arquivo é o mesmo).
+String sourceAttemptKey(StreamSource s) {
+  final url = s.url ?? '';
+  final clean = url.split('?').first;
+  return '${s.addonId}|$clean|${s.infoHash ?? ''}';
+}
+
+/// Fontes que já falharam nesta sessão do app: não são
+/// tentadas de novo no automático (a escolha manual em
+/// Fontes continua livre — quem manda é a pessoa).
+final Set<String> deadSourceKeys = {};
+
+void markSourceDead(StreamSource s) => deadSourceKeys.add(sourceAttemptKey(s));
 
 /// Reordena as fontes do próximo episódio pra continuar na
 /// "mesma fonte" do episódio anterior, sem mexer no filtro/
@@ -1070,6 +1171,28 @@ class LastSourceChoice {
   /// reusar direto? Quem chama escolhe o prazo.
   bool isFresh(Duration maxAge, {DateTime? now}) =>
       (now ?? DateTime.now()).difference(savedAt) <= maxAge;
+
+  /// Esta fonte da lista é a última usada naquele episódio?
+  /// Casa por extensão + endereço (sem query/token), ou
+  /// torrent+arquivo, ou grupo de maratona+título — link
+  /// assinado muda, a fonte continua a mesma.
+  bool matches(StreamSource s) {
+    if (s.addonId != addonId) return false;
+    String clean(String? u) => (u ?? '').split('?').first;
+    if (url != null && url!.isNotEmpty && clean(s.url) == clean(url)) {
+      return true;
+    }
+    if (infoHash != null &&
+        infoHash!.isNotEmpty &&
+        s.infoHash == infoHash &&
+        s.fileIdx == fileIdx) {
+      return true;
+    }
+    return bingeGroup != null &&
+        bingeGroup!.isNotEmpty &&
+        s.bingeGroup == bingeGroup &&
+        s.quality == quality;
+  }
 
   /// A fonte de volta, pronta pra tocar (sem logo da extensão:
   /// quem mostra busca no manifest instalado pelo [addonId]).

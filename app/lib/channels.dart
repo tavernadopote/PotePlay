@@ -9,10 +9,12 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_version.dart';
 import 'extensions.dart';
+import 'floating.dart';
 import 'external_player.dart';
 import 'player.dart';
 import 'settings.dart';
 import 'simkl.dart';
+import 'smart_logo.dart';
 
 /// Canais ao vivo das listas do próprio usuário (M3U/M3U8).
 /// O PotePlay não embute lista nenhuma: quem adiciona é o usuário,
@@ -76,6 +78,14 @@ class Channel {
   final String? sourceType;
   final String? sourceId;
   bool get isExtension => addonId != null;
+
+  /// Chave da fonte dona do canal pro filtro por fonte:
+  /// extensão específica ou lista própria (M3U/Xtream/Stalker).
+  String? get sourceKey => addonId != null
+      ? 'addon:$addonId'
+      : playlistId != null && !playlistId!.startsWith('ext:')
+      ? 'playlist:$playlistId'
+      : null;
 
   /// Veio de catálogo de esportes da extensão: cai na
   /// categoria Esportes mesmo sem palavra-chave no nome.
@@ -1089,6 +1099,38 @@ class ChannelStore extends ChangeNotifier {
     ];
   }
 
+  /// Fontes disponíveis pro filtro: cada lista própria e cada
+  /// extensão com canais, com contagem. Ordem: listas na ordem
+  /// do usuário, extensões depois.
+  List<({String key, String label, int count})> get channelSources {
+    final out = <({String key, String label, int count})>[];
+    for (final p in playlists) {
+      out.add((
+        key: 'playlist:${p.id}',
+        label: '${p.name} · ${p.kindLabel}',
+        count: p.channels.length,
+      ));
+    }
+    final byAddon = <String, int>{};
+    for (final c in extensionChannels) {
+      if (c.addonId != null) {
+        byAddon[c.addonId!] = (byAddon[c.addonId!] ?? 0) + 1;
+      }
+    }
+    for (final e in byAddon.entries) {
+      var name = e.key;
+      for (final a in addonStore?.addons ?? const []) {
+        if (a.manifest.id == e.key) name = a.manifest.name;
+      }
+      out.add((
+        key: 'addon:${e.key}',
+        label: '$name · Extensão',
+        count: e.value,
+      ));
+    }
+    return out;
+  }
+
   /// Busca os canais das extensões (cache 15 min; erro mantém
   /// os que já tinha). Chamado ao abrir a área de Canais.
   Future<void> loadExtensionChannels({bool force = false}) {
@@ -1433,6 +1475,112 @@ class ChannelStore extends ChangeNotifier {
 
   Future<ChannelPlaylist> addFromText(String name, String body) =>
       _add(name, body, null);
+
+  /// Edição completa da lista (mesmo formulário da criação):
+  /// troca nome/tipo/origem/credenciais e rebusca os canais,
+  /// mantendo id e posição — favoritos/numeração sobrevivem.
+  /// Falhou a busca, a lista antiga fica intacta.
+  Future<ChannelPlaylist> updatePlaylist(
+    ChannelPlaylist old, {
+    required String name,
+    required String kind,
+    required String source,
+    String mode = 'url',
+    String username = '',
+    String password = '',
+  }) async {
+    final i = playlists.indexWhere((e) => e.id == old.id);
+    if (i < 0) throw StateError('Lista não encontrada.');
+    final cleanName = name.trim().isEmpty ? old.name : name.trim();
+    late final ChannelPlaylist updated;
+    switch (kind) {
+      case 'xtream':
+        final temp = ChannelPlaylist(
+          id: old.id,
+          name: cleanName,
+          channels: const [],
+          kind: 'xtream',
+          server: normalizeServer(source),
+          username: username.trim(),
+          password: password,
+        );
+        final channels = await _fetchXtream(temp);
+        if (channels.isEmpty) {
+          throw const FormatException(
+            'Nenhum canal ao vivo nessa conta Xtream.',
+          );
+        }
+        updated = ChannelPlaylist(
+          id: old.id,
+          name: cleanName,
+          channels: channels,
+          kind: 'xtream',
+          server: temp.server,
+          username: temp.username,
+          password: temp.password,
+        );
+      case 'stalker':
+        final temp = ChannelPlaylist(
+          id: old.id,
+          name: cleanName,
+          channels: const [],
+          kind: 'stalker',
+          server: normalizePortal(source),
+          mac: username.trim().toUpperCase(),
+        );
+        final channels = await _fetchStalker(temp);
+        if (channels.isEmpty) {
+          throw const FormatException('Nenhum canal nesse portal Stalker.');
+        }
+        updated = ChannelPlaylist(
+          id: old.id,
+          name: cleanName,
+          channels: channels,
+          kind: 'stalker',
+          server: temp.server,
+          mac: temp.mac,
+        );
+      default:
+        String body;
+        String? url;
+        switch (mode) {
+          case 'file':
+            body = decodeGzipTextBytes(await File(source.trim()).readAsBytes());
+          case 'text':
+            body = source;
+          default:
+            url = source.trim();
+            if (!url.contains('://')) url = 'https://$url';
+            final res = await _client
+                .get(Uri.parse(url), headers: {'User-Agent': appUserAgent})
+                .timeout(const Duration(seconds: 20));
+            if (res.statusCode != 200) {
+              throw Exception('A lista respondeu ${res.statusCode}.');
+            }
+            body = decodeGzipTextBytes(res.bodyBytes);
+        }
+        final channels = parseM3u(body);
+        if (channels.isEmpty) {
+          throw const FormatException(
+            'Nenhum canal encontrado — isso parece uma lista M3U?',
+          );
+        }
+        updated = ChannelPlaylist(
+          id: old.id,
+          name: cleanName,
+          channels: [for (final c in channels) c.withPlaylistId(old.id)],
+          sourceUrl: url,
+        );
+        final declared = parseM3uEpgUrl(body);
+        if (epgUrl.isEmpty && declared != null && declared.isNotEmpty) {
+          epgUrl = declared;
+          unawaited(refreshEpg().catchError((_) {}));
+        }
+    }
+    playlists[i] = updated;
+    await _save();
+    return updated;
+  }
 
   Future<void> removePlaylist(ChannelPlaylist playlist) async {
     playlists.remove(playlist);
@@ -1901,9 +2049,11 @@ class ChannelStore extends ChangeNotifier {
     return buildPlutoStreamUrl(id, s.stitcher, s.token);
   }
 
-  Future<String> resolveUrl(Channel channel) async {
-    // Canal de extensão: stream/{type}/{id} na hora de abrir,
-    // primeira fonte HTTP tocável.
+  /// Fontes do canal já na ordem de tentativa por pontos da
+  /// hierarquia (item 3 da 0.0.51): canal de extensão
+  /// multi-fonte desce pra próxima sozinho se a primeira cair.
+  /// Lista própria tem uma URL só — fila de um item.
+  Future<List<StreamSource>> resolveSources(Channel channel) async {
     if (channel.isExtension && addonStore != null) {
       final addon = addonStore!.enabled
           .where((a) => a.manifest.id == channel.addonId)
@@ -1914,8 +2064,6 @@ class ChannelStore extends ChangeNotifier {
           channel.sourceType ?? 'tv',
           channel.sourceId ?? '',
         );
-        // Canal multi-fonte segue a MESMA hierarquia das
-        // fontes (idioma/qualidade/sinal), não a primeira.
         final http = sources
             .where((s) => s.url != null && s.url!.isNotEmpty)
             .toList();
@@ -1928,10 +2076,34 @@ class ChannelStore extends ChangeNotifier {
             languageSecondary: appSettings.audioSecondary,
             showHidden: true,
           );
-          return ordered.visible.first.url!;
+          return orderSourceAttempts(
+            ordered.visible,
+            hierarchy: appSettings.sourceHierarchy,
+            languagePrimary: appSettings.audioPrimary,
+            languageSecondary: appSettings.audioSecondary,
+          );
         }
       }
-      return channel.url;
+      return const [];
+    }
+    final url = await resolveUrl(channel);
+    return [
+      StreamSource(
+        addonId: 'canais',
+        addonName: channel.group ?? 'Canais',
+        name: channel.name,
+        url: url,
+        httpHeaders: playbackHeaders(channel.httpHeaders, isLive: true),
+      ),
+    ];
+  }
+
+  Future<String> resolveUrl(Channel channel) async {
+    // Canal de extensão: stream/{type}/{id} na hora de abrir,
+    // melhor fonte pela hierarquia por pontos.
+    if (channel.isExtension && addonStore != null) {
+      final sources = await resolveSources(channel);
+      return sources.isEmpty ? channel.url : sources.first.url!;
     }
     // Pluto: sessão do próprio aparelho vence a compartilhada
     // da lista (IP de outra cidade no JWT = sessão invalidada
@@ -2151,6 +2323,203 @@ List<Channel> parseStalkerChannels(
   return out;
 }
 
+/// Formulário único de lista IPTV (criação e edição completa,
+/// item 5 da 0.0.51): mesmo formulário na aba Canais e nas
+/// Configurações — M3U (URL/arquivo/colar), Xtream e Stalker,
+/// com credenciais. Editando, vem preenchido e mantém a lista.
+Future<void> showPlaylistForm(
+  BuildContext context,
+  ChannelStore store, {
+  ChannelPlaylist? existing,
+}) async {
+  final name = TextEditingController(text: existing?.name ?? '');
+  final source = TextEditingController(
+    text: existing == null
+        ? ''
+        : existing.kind == 'm3u'
+        ? (existing.sourceUrl ?? '')
+        : (existing.server ?? ''),
+  );
+  final user = TextEditingController(
+    text: existing?.kind == 'stalker'
+        ? (existing?.mac ?? '')
+        : (existing?.username ?? ''),
+  );
+  final pass = TextEditingController(text: existing?.password ?? '');
+  var kind = existing?.kind ?? 'm3u';
+  var mode = 'url';
+  final ok = await showDialog<bool>(
+    context: context,
+    builder: (context) => StatefulBuilder(
+      builder: (context, setLocal) => AlertDialog(
+        title: Text(
+          existing == null ? 'Adicionar lista de canais' : 'Editar lista',
+        ),
+        content: SizedBox(
+          width: 460,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SegmentedButton<String>(
+                  segments: const [
+                    ButtonSegment(value: 'm3u', label: Text('M3U')),
+                    ButtonSegment(value: 'xtream', label: Text('Xtream')),
+                    ButtonSegment(value: 'stalker', label: Text('Stalker')),
+                  ],
+                  selected: {kind},
+                  onSelectionChanged: (v) => setLocal(() => kind = v.first),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: name,
+                  decoration: const InputDecoration(
+                    labelText: 'Nome da lista',
+                    isDense: true,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                if (kind == 'm3u') ...[
+                  SegmentedButton<String>(
+                    segments: const [
+                      ButtonSegment(value: 'url', label: Text('URL')),
+                      ButtonSegment(value: 'file', label: Text('Arquivo')),
+                      ButtonSegment(value: 'text', label: Text('Colar')),
+                    ],
+                    selected: {mode},
+                    onSelectionChanged: (v) => setLocal(() => mode = v.first),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: source,
+                    minLines: mode == 'text' ? 5 : 1,
+                    maxLines: mode == 'text' ? 8 : 1,
+                    decoration: InputDecoration(
+                      labelText: switch (mode) {
+                        'url' => 'URL da lista .m3u/.m3u8',
+                        'file' => 'Caminho do arquivo neste aparelho',
+                        _ => 'Conteúdo da lista',
+                      },
+                      isDense: true,
+                    ),
+                  ),
+                ] else if (kind == 'xtream') ...[
+                  TextField(
+                    controller: source,
+                    decoration: const InputDecoration(
+                      labelText: 'Servidor (ex.: http://servidor:8080)',
+                      isDense: true,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: user,
+                    decoration: const InputDecoration(
+                      labelText: 'Usuário',
+                      isDense: true,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: pass,
+                    obscureText: true,
+                    decoration: const InputDecoration(
+                      labelText: 'Senha',
+                      isDense: true,
+                    ),
+                  ),
+                ] else ...[
+                  TextField(
+                    controller: source,
+                    decoration: const InputDecoration(
+                      labelText: 'Portal (ex.: http://portal/c/)',
+                      isDense: true,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: user,
+                    decoration: const InputDecoration(
+                      labelText: 'MAC (ex.: 00:1A:79:XX:XX:XX)',
+                      isDense: true,
+                    ),
+                  ),
+                ],
+                if (kind != 'm3u') ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    'As credenciais ficam só neste aparelho.',
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: Theme.of(context).colorScheme.onSurface
+                          .withValues(alpha: 0.62),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: Text(existing == null ? 'Adicionar' : 'Salvar'),
+          ),
+        ],
+      ),
+    ),
+  );
+  if (ok != true || !context.mounted) return;
+  try {
+    final playlist = existing != null
+        ? await store.updatePlaylist(
+            existing,
+            name: name.text,
+            kind: kind,
+            source: source.text,
+            mode: mode,
+            username: user.text,
+            password: pass.text,
+          )
+        : switch (kind) {
+            'xtream' => await store.addXtream(
+              name.text,
+              source.text,
+              user.text,
+              pass.text,
+            ),
+            'stalker' => await store.addStalker(
+              name.text,
+              source.text,
+              user.text,
+            ),
+            _ => switch (mode) {
+              'file' => await store.addFromFile(name.text, source.text),
+              'text' => await store.addFromText(name.text, source.text),
+              _ => await store.addFromUrl(name.text, source.text),
+            },
+          };
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            '${playlist.name}: ${playlist.channels.length} canais.',
+          ),
+        ),
+      );
+    }
+  } catch (e) {
+    if (context.mounted) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(e.toString())));
+    }
+  }
+}
+
 /// Aba Canais: grade com número/logo/nome, busca, favoritos, grupos,
 /// agora/a seguir do EPG e prévia opcional (desligada por padrão).
 class ChannelsPage extends StatefulWidget {
@@ -2271,18 +2640,30 @@ class _ChannelsPageState extends State<ChannelsPage> {
             );
           }
           final all = store.allChannels;
-          final groups = {
+          // Filtro por fonte (item 6): combina com categoria,
+          // busca, favoritos, esportes e recentes; última fonte
+          // lembrada por perfil. Fonte que sumiu = todas.
+          final sourceKeys = {for (final src in store.channelSources) src.key};
+          final sourceFilter =
+              sourceKeys.contains(widget.settings.channelsSourceFilter)
+              ? widget.settings.channelsSourceFilter
+              : null;
+          bool inSource(Channel c) =>
+              sourceFilter == null || c.sourceKey == sourceFilter;
+          final baseAll = [
             for (final c in all)
+              if (inSource(c)) c,
+          ];
+          final groups = {
+            for (final c in baseAll)
               if (c.group != null && c.group!.isNotEmpty) c.group!,
           }.toList()..sort();
           // Índice de cada chave na lista inteira, só pros
           // recentes (a chave monta regex: nada de indexWhere
           // por canal numa lista grande de TV fraca).
           final indexByKey = <String, int>{};
-          if (_onlyRecents) {
-            for (var i = 0; i < all.length; i++) {
-              indexByKey.putIfAbsent(all[i].key, () => i);
-            }
+          for (var i = 0; i < all.length; i++) {
+            indexByKey.putIfAbsent(all[i].key, () => i);
           }
           final filtered = _onlyRecents
               ? [
@@ -2290,21 +2671,23 @@ class _ChannelsPageState extends State<ChannelsPage> {
                   // primeiro); o índice segue sendo o da lista
                   // inteira, pra numeração não mudar.
                   for (final c in store.recentChannels)
-                    if (_query.isEmpty ||
-                        c.name.toLowerCase().contains(_query.toLowerCase()))
+                    if (inSource(c) &&
+                        (_query.isEmpty ||
+                            c.name.toLowerCase().contains(
+                              _query.toLowerCase(),
+                            )))
                       (index: indexByKey[c.key] ?? 0, channel: c),
                 ]
               : [
-                  for (var i = 0; i < all.length; i++)
-                    if ((_group == null || all[i].group == _group) &&
-                        (!_onlyFavorites ||
-                            store.favorites.contains(all[i].key)) &&
-                        (!_onlySports || channelLooksSports(all[i])) &&
+                  for (final c in baseAll)
+                    if ((_group == null || c.group == _group) &&
+                        (!_onlyFavorites || store.favorites.contains(c.key)) &&
+                        (!_onlySports || channelLooksSports(c)) &&
                         (_query.isEmpty ||
-                            all[i].name.toLowerCase().contains(
+                            c.name.toLowerCase().contains(
                               _query.toLowerCase(),
                             )))
-                      (index: i, channel: all[i]),
+                      (index: indexByKey[c.key] ?? 0, channel: c),
                 ];
           // Tela inteira em colunas: categorias | canais | grade.
           // Sem reprodução na lista: vídeo só no player.
@@ -2314,33 +2697,11 @@ class _ChannelsPageState extends State<ChannelsPage> {
               final medium = constraints.maxWidth >= 680;
               final channelsCol = Column(
                 children: [
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
-                    child: TextField(
-                      controller: _searchController,
-                      decoration: const InputDecoration(
-                        labelText: 'Buscar canal',
-                        prefixIcon: Icon(Icons.search, size: 18),
-                        isDense: true,
-                      ),
-                      onChanged: (v) => setState(() => _query = v),
-                    ),
-                  ),
-                  Expanded(
-                    child: filtered.isEmpty
-                        ? _empty('Nenhum canal com esse filtro.', null)
-                        : ListView.builder(
-                            itemCount: filtered.length,
-                            itemBuilder: (context, i) => _tile(
-                              filtered[i].channel,
-                              filtered[i].index,
-                              mobile: !medium,
-                            ),
-                          ),
-                  ),
+                  _searchBar(),
+                  Expanded(child: _channelList(filtered, mobile: !medium)),
                 ],
               );
-              if (!medium) return _mobileHome(groups, all, filtered);
+              if (!medium) return _mobileHome(groups, baseAll, filtered);
               // Organização da referência (TV/PC): categorias 1/4
               // e, no restante, cada linha é o botão do canal
               // (1/4 da tela) com o EPG dele como continuação da
@@ -2350,16 +2711,16 @@ class _ChannelsPageState extends State<ChannelsPage> {
                 return Row(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Expanded(flex: 1, child: _categoryColumn(groups, all)),
+                    Expanded(flex: 1, child: _categoryColumn(groups, baseAll)),
                     const VerticalDivider(width: 1),
-                    Expanded(flex: 3, child: _channelRows(filtered)),
+                    Expanded(flex: 3, child: _wideChannels(filtered)),
                   ],
                 );
               }
               return Row(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Expanded(flex: 1, child: _categoryColumn(groups, all)),
+                  Expanded(flex: 1, child: _categoryColumn(groups, baseAll)),
                   const VerticalDivider(width: 1),
                   Expanded(flex: 2, child: channelsCol),
                 ],
@@ -2377,6 +2738,280 @@ class _ChannelsPageState extends State<ChannelsPage> {
   /// YouTube — sem lista intermediária; embaixo do player fica a
   /// lista rolável dos canais da categoria com EPG por linha.
   /// Buscando, os resultados aparecem aqui e tocar abre igual.
+  /// Busca + estilo de visualização (lista com EPG, grade de
+  /// quadradinhos, lista compacta — item 7, lembrado por perfil).
+  Widget _searchBar() {
+    final mode = widget.settings.channelsViewMode;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 10, 8, 6),
+      child: Row(
+        children: [
+          Expanded(
+            child: TextField(
+              controller: _searchController,
+              decoration: const InputDecoration(
+                labelText: 'Buscar canal',
+                prefixIcon: Icon(Icons.search, size: 18),
+                isDense: true,
+              ),
+              onChanged: (v) => setState(() => _query = v),
+            ),
+          ),
+          PopupMenuButton<ChannelsViewMode>(
+            icon: Icon(switch (mode) {
+              ChannelsViewMode.grid => Icons.grid_view_outlined,
+              ChannelsViewMode.compact => Icons.view_list_outlined,
+              ChannelsViewMode.list => Icons.view_agenda_outlined,
+            }),
+            tooltip: 'Estilo de visualização: ${mode.label}',
+            initialValue: mode,
+            onSelected: widget.settings.setChannelsViewMode,
+            itemBuilder: (_) => [
+              for (final m in ChannelsViewMode.values)
+                PopupMenuItem(
+                  value: m,
+                  child: Row(
+                    children: [
+                      Icon(switch (m) {
+                        ChannelsViewMode.grid => Icons.grid_view_outlined,
+                        ChannelsViewMode.compact => Icons.view_list_outlined,
+                        ChannelsViewMode.list => Icons.view_agenda_outlined,
+                      }, size: 18),
+                      const SizedBox(width: 10),
+                      Text(m.label),
+                      if (m == mode) ...[
+                        const SizedBox(width: 8),
+                        const Icon(Icons.check, size: 16),
+                      ],
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _openTile(
+    Channel channel, {
+    bool mobile = false,
+    List<Channel> mobileChannels = const [],
+    String mobileTitle = 'Canais',
+  }) {
+    setState(() => _selected = channel);
+    widget.store.loadShortEpg(channel);
+    if (mobile) {
+      _watchMobile(
+        channel,
+        channels: mobileChannels.isEmpty ? [channel] : mobileChannels,
+        title: mobileTitle,
+      );
+    } else {
+      _open(channel);
+    }
+  }
+
+  /// Lista nos estilos grade/compacta (e lista simples no médio).
+  Widget _channelList(
+    List<({int index, Channel channel})> filtered, {
+    bool mobile = false,
+    String mobileTitle = 'Canais',
+  }) {
+    if (filtered.isEmpty) return _empty('Nenhum canal com esse filtro.', null);
+    final mobileChannels = [for (final f in filtered) f.channel];
+    return switch (widget.settings.channelsViewMode) {
+      ChannelsViewMode.grid => GridView.builder(
+        padding: const EdgeInsets.all(12),
+        gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+          maxCrossAxisExtent: 156,
+          mainAxisSpacing: 10,
+          crossAxisSpacing: 10,
+          childAspectRatio: 0.86,
+        ),
+        itemCount: filtered.length,
+        itemBuilder: (context, i) => _gridTile(
+          filtered[i].channel,
+          filtered[i].index,
+          mobile: mobile,
+          mobileChannels: mobileChannels,
+          mobileTitle: mobileTitle,
+        ),
+      ),
+      ChannelsViewMode.compact => ListView.builder(
+        itemCount: filtered.length,
+        itemBuilder: (context, i) => _compactTile(
+          filtered[i].channel,
+          filtered[i].index,
+          mobile: mobile,
+          mobileChannels: mobileChannels,
+          mobileTitle: mobileTitle,
+        ),
+      ),
+      ChannelsViewMode.list => ListView.builder(
+        itemCount: filtered.length,
+        itemBuilder: (context, i) => _tile(
+          filtered[i].channel,
+          filtered[i].index,
+          mobile: mobile,
+          mobileChannels: mobileChannels,
+          mobileTitle: mobileTitle,
+        ),
+      ),
+    };
+  }
+
+  /// Largo: lista com EPG é o padrão; grade/compacta trocam o
+  /// corpo mantendo busca e categorias.
+  Widget _wideChannels(List<({int index, Channel channel})> filtered) {
+    if (widget.settings.channelsViewMode == ChannelsViewMode.list) {
+      return _channelRows(filtered);
+    }
+    return Column(
+      children: [
+        _searchBar(),
+        Expanded(child: _channelList(filtered)),
+      ],
+    );
+  }
+
+  Widget _gridTile(
+    Channel channel,
+    int index, {
+    bool mobile = false,
+    List<Channel> mobileChannels = const [],
+    String mobileTitle = 'Canais',
+  }) {
+    final store = widget.store;
+    final favorite = store.favorites.contains(channel.key);
+    final scheme = Theme.of(context).colorScheme;
+    return Material(
+      color: _selected?.key == channel.key
+          ? scheme.primaryContainer.withValues(alpha: 0.4)
+          : scheme.surfaceContainerHighest.withValues(alpha: 0.45),
+      borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () => _openTile(
+          channel,
+          mobile: mobile,
+          mobileChannels: mobileChannels,
+          mobileTitle: mobileTitle,
+        ),
+        onLongPress: () => _open(channel),
+        child: Padding(
+          padding: const EdgeInsets.all(10),
+          child: Column(
+            children: [
+              Expanded(
+                child: Stack(
+                  children: [
+                    Center(
+                      child: SmartLogo(
+                        url: channel.logo,
+                        width: 84,
+                        height: 84,
+                        radius: appSettings.geoRadius(10),
+                        fallback: const Icon(Icons.live_tv_outlined, size: 34),
+                      ),
+                    ),
+                    if (favorite)
+                      const Positioned(
+                        right: 0,
+                        top: 0,
+                        child: Icon(Icons.star, size: 16, color: Colors.amber),
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                '${store.numberOf(channel, index)} · ${channel.name}',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _compactTile(
+    Channel channel,
+    int index, {
+    bool mobile = false,
+    List<Channel> mobileChannels = const [],
+    String mobileTitle = 'Canais',
+  }) {
+    final store = widget.store;
+    final favorite = store.favorites.contains(channel.key);
+    final epg = store.epg?.nowNext(channel);
+    final short = store.shortEpg[channel.key];
+    final nowLabel = epg?.now?.title ?? short?.now ?? channel.group;
+    return ListTile(
+      dense: true,
+      visualDensity: const VisualDensity(vertical: -2),
+      selected: _selected?.key == channel.key,
+      leading: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SizedBox(
+            width: 34,
+            child: Text(
+              '${store.numberOf(channel, index)}',
+              textAlign: TextAlign.right,
+              style: TextStyle(
+                fontWeight: FontWeight.w700,
+                color: Theme.of(context).colorScheme.onSurface
+                    .withValues(alpha: 0.6),
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          SmartLogo(
+            url: channel.logo,
+            width: 38,
+            height: 38,
+            radius: appSettings.geoRadius(6),
+            padding: 3,
+            fallback: const Icon(Icons.live_tv_outlined, size: 16),
+          ),
+        ],
+      ),
+      title: Text(channel.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+      subtitle: nowLabel == null
+          ? null
+          : Text(
+              nowLabel,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 11),
+            ),
+      trailing: IconButton(
+        icon: Icon(
+          favorite ? Icons.star : Icons.star_border,
+          size: 18,
+          color: favorite ? Colors.amber : null,
+        ),
+        tooltip: favorite ? 'Desfavoritar' : 'Favoritar',
+        onPressed: () => store.toggleFavorite(channel),
+      ),
+      onTap: () => _openTile(
+        channel,
+        mobile: mobile,
+        mobileChannels: mobileChannels,
+        mobileTitle: mobileTitle,
+      ),
+      onLongPress: () => _open(channel),
+    );
+  }
+
   Widget _mobileHome(
     List<String> groups,
     List<Channel> all,
@@ -2406,34 +3041,39 @@ class _ChannelsPageState extends State<ChannelsPage> {
           trailing: const Icon(Icons.play_circle_outline),
           onTap: onTap,
         );
+    final sources = widget.store.channelSources;
     return Column(
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
-          child: TextField(
-            controller: _searchController,
-            decoration: const InputDecoration(
-              labelText: 'Buscar canal',
-              prefixIcon: Icon(Icons.search, size: 18),
-              isDense: true,
+        _searchBar(),
+        if (sources.length > 1)
+          SizedBox(
+            height: 40,
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              children: [
+                ChoiceChip(
+                  label: const Text('Todas as fontes'),
+                  selected: widget.settings.channelsSourceFilter == null,
+                  onSelected: (_) =>
+                      widget.settings.setChannelsSourceFilter(null),
+                ),
+                for (final src in sources) ...[
+                  const SizedBox(width: 8),
+                  ChoiceChip(
+                    label: Text('${src.label} (${src.count})'),
+                    selected: widget.settings.channelsSourceFilter == src.key,
+                    onSelected: (v) => widget.settings.setChannelsSourceFilter(
+                      v ? src.key : null,
+                    ),
+                  ),
+                ],
+              ],
             ),
-            onChanged: (v) => setState(() => _query = v),
           ),
-        ),
         Expanded(
           child: _query.isNotEmpty
-              ? (filtered.isEmpty
-                    ? _empty('Nenhum canal com esse nome.', null)
-                    : ListView.builder(
-                        itemCount: filtered.length,
-                        itemBuilder: (context, i) => _tile(
-                          filtered[i].channel,
-                          filtered[i].index,
-                          mobile: true,
-                          mobileChannels: [for (final f in filtered) f.channel],
-                          mobileTitle: 'Busca',
-                        ),
-                      ))
+              ? _channelList(filtered, mobile: true, mobileTitle: 'Busca')
               : ListView(
                   padding: const EdgeInsets.symmetric(vertical: 8),
                   children: [
@@ -2566,6 +3206,37 @@ class _ChannelsPageState extends State<ChannelsPage> {
                 _onlySports ? _selectCategory() : _selectCategory(sports: true),
             icon: Icons.sports_soccer_outlined,
           ),
+        if (widget.store.channelSources.length > 1) ...[
+          const Divider(height: 16),
+          const Padding(
+            padding: EdgeInsets.fromLTRB(16, 4, 16, 8),
+            child: Text(
+              'Fontes',
+              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+            ),
+          ),
+          row(
+            'Todas as fontes',
+            widget.store.allChannels.length,
+            widget.settings.channelsSourceFilter == null,
+            () => widget.settings.setChannelsSourceFilter(null),
+            icon: Icons.layers_outlined,
+          ),
+          for (final src in widget.store.channelSources)
+            row(
+              src.label,
+              src.count,
+              widget.settings.channelsSourceFilter == src.key,
+              () => widget.settings.setChannelsSourceFilter(
+                widget.settings.channelsSourceFilter == src.key
+                    ? null
+                    : src.key,
+              ),
+              icon: src.key.startsWith('addon:')
+                  ? Icons.extension_outlined
+                  : Icons.playlist_play_outlined,
+            ),
+        ],
         const Divider(height: 16),
         for (final g in groups)
           row(
@@ -2590,18 +3261,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
         '${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
     return Column(
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
-          child: TextField(
-            controller: _searchController,
-            decoration: const InputDecoration(
-              labelText: 'Buscar canal',
-              prefixIcon: Icon(Icons.search, size: 18),
-              isDense: true,
-            ),
-            onChanged: (v) => setState(() => _query = v),
-          ),
-        ),
+        _searchBar(),
         // Régua alinhada com as faixas de EPG das linhas:
         // mesmo flex do botão do canal à esquerda.
         Row(
@@ -2968,22 +3628,13 @@ class _ChannelsPageState extends State<ChannelsPage> {
             ),
           ),
           const SizedBox(width: 10),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(appSettings.geoRadius(6)),
-            child: Container(
-              width: 46,
-              height: 34,
-              color: Theme.of(context).colorScheme.surfaceContainerHighest,
-              child: channel.logo == null
-                  ? const Icon(Icons.live_tv_outlined, size: 18)
-                  : Image.network(
-                      channel.logo!,
-                      fit: BoxFit.contain,
-                      cacheWidth: 120,
-                      errorBuilder: (_, _, _) =>
-                          const Icon(Icons.live_tv_outlined, size: 18),
-                    ),
-            ),
+          SmartLogo(
+            url: channel.logo,
+            width: 46,
+            height: 46,
+            radius: appSettings.geoRadius(6),
+            padding: 3,
+            fallback: const Icon(Icons.live_tv_outlined, size: 18),
           ),
         ],
       ),
@@ -3037,24 +3688,15 @@ class _ChannelsPageState extends State<ChannelsPage> {
           ),
         ],
       ),
-      onTap: () {
-        setState(() => _selected = channel);
-        widget.store.loadShortEpg(channel);
-        // Largo: o botão do canal abre o player (o EPG ao lado
-        // é só leitura). Celular: página de assistir (player
-        // no topo, EPG embaixo). Médio: player cheio.
-        {
-          if (mobile) {
-            _watchMobile(
-              channel,
-              channels: mobileChannels.isEmpty ? [channel] : mobileChannels,
-              title: mobileTitle,
-            );
-          } else {
-            _open(channel);
-          }
-        }
-      },
+      // Largo: o botão do canal abre o player (o EPG ao lado
+      // é só leitura). Celular: página de assistir (player
+      // no topo, EPG embaixo). Médio: player cheio.
+      onTap: () => _openTile(
+        channel,
+        mobile: mobile,
+        mobileChannels: mobileChannels,
+        mobileTitle: mobileTitle,
+      ),
       onLongPress: () => _open(channel),
     );
   }
@@ -3087,12 +3729,13 @@ class _ChannelsPageState extends State<ChannelsPage> {
     if (!PlayerGate.tryEnter()) return;
     _openingChannel = true;
     try {
-      final resolved = await resolveChannelWithLoading(
+      final resolvedAll = await resolveChannelSourcesWithLoading(
         context,
         channel,
         widget.store,
       );
-      if (!mounted || resolved == null) return;
+      if (!mounted || resolvedAll == null) return;
+      final resolved = resolvedAll.channel;
       unawaited(widget.store.recordRecentChannel(channel));
       await Navigator.of(context).push(
         MaterialPageRoute<void>(
@@ -3103,8 +3746,14 @@ class _ChannelsPageState extends State<ChannelsPage> {
             title: title,
             playerBuilder:
                 widget.embeddedPlayerBuilder ??
-                (context, ch) =>
-                    _livePlayer(ch, embedded: true, store: widget.store),
+                (context, ch) => _livePlayer(
+                  ch,
+                  embedded: true,
+                  store: widget.store,
+                  fallbackSources: ch.key == resolved.key
+                      ? resolvedAll.sources.skip(1).toList()
+                      : const [],
+                ),
             onEditNumber: (ch) => _editNumber(
               ch,
               widget.store.allChannels.indexWhere((c) => c.key == ch.key),
@@ -3153,185 +3802,19 @@ class _ChannelsPageState extends State<ChannelsPage> {
     );
   }
 
-  Future<void> _addPlaylist() async {
-    final name = TextEditingController();
-    final source = TextEditingController();
-    final user = TextEditingController();
-    final pass = TextEditingController();
-    var kind = 'm3u';
-    var mode = 'url';
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setLocal) => AlertDialog(
-          title: const Text('Adicionar lista de canais'),
-          content: SizedBox(
-            width: 460,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  SegmentedButton<String>(
-                    segments: const [
-                      ButtonSegment(value: 'm3u', label: Text('M3U')),
-                      ButtonSegment(value: 'xtream', label: Text('Xtream')),
-                      ButtonSegment(value: 'stalker', label: Text('Stalker')),
-                    ],
-                    selected: {kind},
-                    onSelectionChanged: (v) => setLocal(() => kind = v.first),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: name,
-                    decoration: const InputDecoration(
-                      labelText: 'Nome da lista',
-                      isDense: true,
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  if (kind == 'm3u') ...[
-                    SegmentedButton<String>(
-                      segments: const [
-                        ButtonSegment(value: 'url', label: Text('URL')),
-                        ButtonSegment(value: 'file', label: Text('Arquivo')),
-                        ButtonSegment(value: 'text', label: Text('Colar')),
-                      ],
-                      selected: {mode},
-                      onSelectionChanged: (v) => setLocal(() => mode = v.first),
-                    ),
-                    const SizedBox(height: 10),
-                    TextField(
-                      controller: source,
-                      minLines: mode == 'text' ? 5 : 1,
-                      maxLines: mode == 'text' ? 8 : 1,
-                      decoration: InputDecoration(
-                        labelText: switch (mode) {
-                          'url' => 'URL da lista .m3u/.m3u8',
-                          'file' => 'Caminho do arquivo neste aparelho',
-                          _ => 'Conteúdo da lista',
-                        },
-                        isDense: true,
-                      ),
-                    ),
-                  ] else if (kind == 'xtream') ...[
-                    TextField(
-                      controller: source,
-                      decoration: const InputDecoration(
-                        labelText: 'Servidor (ex.: http://servidor:8080)',
-                        isDense: true,
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    TextField(
-                      controller: user,
-                      decoration: const InputDecoration(
-                        labelText: 'Usuário',
-                        isDense: true,
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    TextField(
-                      controller: pass,
-                      obscureText: true,
-                      decoration: const InputDecoration(
-                        labelText: 'Senha',
-                        isDense: true,
-                      ),
-                    ),
-                  ] else ...[
-                    TextField(
-                      controller: source,
-                      decoration: const InputDecoration(
-                        labelText: 'Portal (ex.: http://portal/c/)',
-                        isDense: true,
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    TextField(
-                      controller: user,
-                      decoration: const InputDecoration(
-                        labelText: 'MAC (ex.: 00:1A:79:XX:XX:XX)',
-                        isDense: true,
-                      ),
-                    ),
-                  ],
-                  if (kind != 'm3u') ...[
-                    const SizedBox(height: 8),
-                    Text(
-                      'As credenciais ficam só neste aparelho.',
-                      style: TextStyle(
-                        fontSize: 11,
-                        color: Theme.of(context).colorScheme.onSurface
-                            .withValues(alpha: 0.62),
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(context).pop(false),
-              child: const Text('Cancelar'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(context).pop(true),
-              child: const Text('Adicionar'),
-            ),
-          ],
-        ),
-      ),
-    );
-    if (ok != true || !mounted) return;
-    try {
-      final playlist = switch (kind) {
-        'xtream' => await widget.store.addXtream(
-          name.text,
-          source.text,
-          user.text,
-          pass.text,
-        ),
-        'stalker' => await widget.store.addStalker(
-          name.text,
-          source.text,
-          user.text,
-        ),
-        _ => switch (mode) {
-          'file' => await widget.store.addFromFile(name.text, source.text),
-          'text' => await widget.store.addFromText(name.text, source.text),
-          _ => await widget.store.addFromUrl(name.text, source.text),
-        },
-      };
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              '${playlist.name}: ${playlist.channels.length} canais.',
-            ),
-          ),
-        );
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(e.toString())));
-      }
-    }
-  }
+  Future<void> _addPlaylist() => showPlaylistForm(context, widget.store);
 
   Future<void> _manage() async {
     final epgController = TextEditingController(text: widget.store.epgUrl);
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      showDragHandle: true,
+    await showCenteredFloating<void>(
+      context,
+      maxWidth: 640,
       builder: (context) => ListenableBuilder(
         listenable: Listenable.merge([widget.store, widget.settings]),
         builder: (context, _) => SafeArea(
           child: ListView(
             shrinkWrap: true,
-            padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 20),
             children: [
               const Text(
                 'Listas e EPG',
@@ -3369,6 +3852,15 @@ class _ChannelsPageState extends State<ChannelsPage> {
                             }
                           },
                         ),
+                      IconButton(
+                        icon: const Icon(Icons.edit_outlined),
+                        tooltip: 'Editar lista',
+                        onPressed: () => showPlaylistForm(
+                          context,
+                          widget.store,
+                          existing: playlist,
+                        ),
+                      ),
                       IconButton(
                         icon: const Icon(Icons.delete_outline),
                         tooltip: 'Remover lista',
@@ -3459,6 +3951,7 @@ Widget _livePlayer(
   Channel channel, {
   bool embedded = false,
   ChannelStore? store,
+  List<StreamSource> fallbackSources = const [],
 }) {
   return PlayerPage(
     item: MediaItem(
@@ -3477,6 +3970,7 @@ Widget _livePlayer(
       httpHeaders: playbackHeaders(channel.httpHeaders, isLive: true),
     ),
     embedded: embedded,
+    fallbackSources: fallbackSources,
     // Reconexão live pede sessão Pluto nova (a invalidada
     // não volta na mesma URL).
     liveUrlRefresher: store == null
@@ -3732,22 +4226,13 @@ class _ChannelWatchPageState extends State<ChannelWatchPage> {
             ),
           ),
           const SizedBox(width: 10),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(appSettings.geoRadius(6)),
-            child: Container(
-              width: 52,
-              height: 36,
-              color: Theme.of(context).colorScheme.surfaceContainerHighest,
-              child: channel.logo == null
-                  ? const Icon(Icons.live_tv_outlined, size: 18)
-                  : Image.network(
-                      channel.logo!,
-                      fit: BoxFit.contain,
-                      cacheWidth: 120,
-                      errorBuilder: (_, _, _) =>
-                          const Icon(Icons.live_tv_outlined, size: 18),
-                    ),
-            ),
+          SmartLogo(
+            url: channel.logo,
+            width: 52,
+            height: 52,
+            radius: appSettings.geoRadius(6),
+            padding: 3,
+            fallback: const Icon(Icons.live_tv_outlined, size: 18),
           ),
         ],
       ),
@@ -3802,7 +4287,25 @@ Future<Channel?> resolveChannelWithLoading(
   Channel channel,
   ChannelStore? store,
 ) async {
-  if (store == null) return channel;
+  final resolved = await resolveChannelSourcesWithLoading(
+    context,
+    channel,
+    store,
+  );
+  return resolved?.channel;
+}
+
+/// Igual, devolvendo também a fila de tentativas por pontos
+/// (canal de extensão multi-fonte desce sozinho se cair).
+Future<({Channel channel, List<StreamSource> sources})?>
+resolveChannelSourcesWithLoading(
+  BuildContext context,
+  Channel channel,
+  ChannelStore? store,
+) async {
+  if (store == null) {
+    return (channel: channel, sources: const <StreamSource>[]);
+  }
   final navigator = Navigator.of(context);
   final loadingRoute = MaterialPageRoute<void>(
     builder: (_) => PlayLoadingPage(
@@ -3828,10 +4331,11 @@ Future<Channel?> resolveChannelWithLoading(
   }
 
   try {
-    final url = await store.resolveUrl(channel);
+    final sources = await store.resolveSources(channel);
     closeLoading();
     if (userCancelled || !context.mounted) return null;
-    return channel.withUrl(url);
+    final first = sources.isEmpty ? channel.url : sources.first.url!;
+    return (channel: channel.withUrl(first), sources: sources);
   } catch (e) {
     closeLoading();
     if (!userCancelled && context.mounted) {
@@ -3872,10 +4376,19 @@ Future<void> openChannelPlayer(
     // antes ela rodava antes do gate, então clique repetido
     // resolvia várias vezes e a resolução atrasada abria player
     // depois que o primeiro fechava (empilhando).
-    final resolved = await resolveChannelWithLoading(context, channel, store);
+    final resolved = await resolveChannelSourcesWithLoading(
+      context,
+      channel,
+      store,
+    );
     if (resolved == null || !context.mounted) return;
     if (store != null) unawaited(store.recordRecentChannel(channel));
-    await _openChannelPlayerInner(context, resolved, store: store);
+    await _openChannelPlayerInner(
+      context,
+      resolved.channel,
+      store: store,
+      sources: resolved.sources,
+    );
   } finally {
     session?.release();
     PlayerGate.leave();
@@ -3886,14 +4399,17 @@ Future<void> _openChannelPlayerInner(
   BuildContext context,
   Channel channel, {
   ChannelStore? store,
+  List<StreamSource> sources = const [],
 }) async {
-  final source = StreamSource(
-    addonId: 'canais',
-    addonName: channel.group ?? 'Canais',
-    name: channel.name,
-    url: channel.url,
-    httpHeaders: playbackHeaders(channel.httpHeaders, isLive: true),
-  );
+  final source = sources.isNotEmpty
+      ? sources.first
+      : StreamSource(
+          addonId: 'canais',
+          addonName: channel.group ?? 'Canais',
+          name: channel.name,
+          url: channel.url,
+          httpHeaders: playbackHeaders(channel.httpHeaders, isLive: true),
+        );
   // Player externo também vale pra live (sem progresso pra salvar).
   if (appSettings.playerEngine != PlayerEngine.internal) {
     final session = await launchExternalPlayer(
@@ -3909,7 +4425,13 @@ Future<void> _openChannelPlayerInner(
   }
   if (!context.mounted) return;
   await Navigator.of(context).push(
-    MaterialPageRoute<void>(builder: (_) => _livePlayer(channel, store: store)),
+    MaterialPageRoute<void>(
+      builder: (_) => _livePlayer(
+        channel,
+        store: store,
+        fallbackSources: sources.skip(1).toList(),
+      ),
+    ),
   );
 }
 

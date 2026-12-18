@@ -17,6 +17,7 @@ import 'disk_cache.dart';
 import 'episode_alerts.dart';
 import 'external_player.dart';
 import 'extensions.dart';
+import 'floating.dart';
 import 'languages.dart';
 import 'local_base.dart';
 import 'local_media.dart';
@@ -27,6 +28,7 @@ import 'player.dart';
 export 'player.dart' show PlayLoadingPage;
 import 'profiles.dart';
 import 'qr_text.dart';
+import 'smart_logo.dart';
 import 'settings.dart';
 import 'skip_segments.dart';
 import 'simkl.dart';
@@ -1156,8 +1158,12 @@ Future<void> loginSimkl(BuildContext context) async {
 /// mouse — em qualquer card, como já era nos episódios.
 /// Assistir/detalhes, mudar status e remover, sem caçar o
 /// Detalhe pra cada açãozinha.
-Future<void> showMediaOptionsMenu(BuildContext context, MediaItem item) async {
-  final title = displayTitleOf(item);
+Future<void> showMediaOptionsMenu(
+  BuildContext context,
+  MediaItem item, {
+  Offset? anchorPoint,
+  Rect? anchor,
+}) async {
   String? current;
   if (item.simklId != null && !item.isLive) {
     try {
@@ -1172,53 +1178,33 @@ Future<void> showMediaOptionsMenu(BuildContext context, MediaItem item) async {
     ('hold', 'Em pausa', Icons.pause_circle_outline),
     ('dropped', 'Abandonado', Icons.cancel_outlined),
   ];
-  final choice = await showModalBottomSheet<String>(
-    context: context,
-    showDragHandle: true,
-    builder: (context) => SafeArea(
-      child: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              title: Text(title, maxLines: 2, overflow: TextOverflow.ellipsis),
-              subtitle: Text(
-                item.isLive
-                    ? 'Canal ao vivo'
-                    : '${item.typeLabel}${item.year != null ? ' · ${item.year}' : ''}',
-              ),
-            ),
-            ListTile(
-              autofocus: true,
-              leading: const Icon(Icons.play_arrow),
-              title: Text(item.isLive ? 'Assistir agora' : 'Abrir e assistir'),
-              onTap: () => Navigator.pop(context, 'open'),
-            ),
-            if (!item.isLive) ...[
-              const Divider(height: 1),
-              for (final (value, label, icon) in options)
-                ListTile(
-                  leading: Icon(icon),
-                  title: Text(label),
-                  trailing: current == value
-                      ? Icon(
-                          Icons.check,
-                          color: Theme.of(context).colorScheme.primary,
-                        )
-                      : null,
-                  onTap: () => Navigator.pop(context, 'status:$value'),
-                ),
-              if (current != null)
-                ListTile(
-                  leading: const Icon(Icons.delete_outline),
-                  title: const Text('Remover da minha lista'),
-                  onTap: () => Navigator.pop(context, 'remove'),
-                ),
-            ],
-          ],
-        ),
+  // Menu flutuante ancorado onde clicou/tocou/focou (fora
+  // bottom sheet, Leandro 18/12/2026).
+  final choice = await showAnchoredOptions<String>(
+    context,
+    anchor: anchor,
+    anchorPoint: anchorPoint,
+    options: [
+      AnchoredOption(
+        value: 'open',
+        label: item.isLive ? 'Assistir agora' : 'Abrir e assistir',
+        icon: Icons.play_arrow,
       ),
-    ),
+      if (!item.isLive) ...[
+        for (final (value, label, icon) in options)
+          AnchoredOption(
+            value: 'status:$value',
+            label: current == value ? '$label ✓' : label,
+            icon: icon,
+          ),
+        if (current != null)
+          const AnchoredOption(
+            value: 'remove',
+            label: 'Remover da minha lista',
+            icon: Icons.delete_outline,
+          ),
+      ],
+    ],
   );
   if (!context.mounted || choice == null) return;
   void snack(String msg) =>
@@ -1329,7 +1315,7 @@ class _PosterCardState extends State<PosterCard> {
         canRequestFocus: false,
         onKeyEvent: (node, event) {
           if (event is KeyDownEvent && isOptionsKey(event.logicalKey)) {
-            showMediaOptionsMenu(context, item);
+            showMediaOptionsMenu(context, item, anchor: anchorRectOf(context));
             return KeyEventResult.handled;
           }
           return KeyEventResult.ignored;
@@ -1340,8 +1326,16 @@ class _PosterCardState extends State<PosterCard> {
           clipBehavior: Clip.antiAlias,
           child: InkWell(
             focusNode: widget.focusNode,
-            onLongPress: () => showMediaOptionsMenu(context, item),
-            onSecondaryTap: () => showMediaOptionsMenu(context, item),
+            onLongPress: () => showMediaOptionsMenu(
+              context,
+              item,
+              anchor: anchorRectOf(context),
+            ),
+            onSecondaryTapDown: (d) => showMediaOptionsMenu(
+              context,
+              item,
+              anchorPoint: d.globalPosition,
+            ),
             borderRadius: BorderRadius.circular(appSettings.geoRadius(10)),
             hoverColor: primary.withValues(alpha: 0.12),
             focusColor: primary.withValues(alpha: 0.22),
@@ -2112,66 +2106,50 @@ Future<void> showCarouselMenu(
   required String rowKey,
   required String title,
   required List<MediaItem> items,
+  Offset? anchorPoint,
+  Rect? anchor,
 }) async {
   final fixed = pinnedHomeRows.contains(rowKey);
   final pinned = appSettings.isHomeRowPinned(rowKey);
   final eff = effectiveHomeRows();
   final index = eff.indexOf(rowKey);
-  final choice = await showModalBottomSheet<String>(
-    context: context,
-    showDragHandle: true,
-    builder: (context) => SafeArea(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          ListTile(title: Text(title), subtitle: Text('${items.length} itens')),
-          ListTile(
-            autofocus: true,
-            leading: const Icon(Icons.grid_view_outlined),
-            title: const Text('Abrir grade completa'),
-            onTap: () => Navigator.pop(context, 'grid'),
-          ),
-          if (!fixed) ...[
-            ListTile(
-              leading: Icon(pinned ? Icons.push_pin : Icons.push_pin_outlined),
-              title: Text(
-                pinned
-                    ? 'Desfixar (volta a se organizar sozinho)'
-                    : 'Fixar nesta posição',
-              ),
-              onTap: () => Navigator.pop(context, 'pin'),
-            ),
-            if (index > 2)
-              ListTile(
-                leading: const Icon(Icons.arrow_upward),
-                title: const Text('Mover pra cima'),
-                onTap: () => Navigator.pop(context, 'up'),
-              ),
-            if (index >= 0 && index < eff.length - 1)
-              ListTile(
-                leading: const Icon(Icons.arrow_downward),
-                title: const Text('Mover pra baixo'),
-                onTap: () => Navigator.pop(context, 'down'),
-              ),
-            ListTile(
-              leading: const Icon(Icons.visibility_off_outlined),
-              title: const Text('Ocultar este carrossel'),
-              subtitle: const Text(
-                'Volta em Configurações › Tela inicial › Adicionar catálogo.',
-              ),
-              onTap: () => Navigator.pop(context, 'hide'),
-            ),
-          ] else
-            const ListTile(
-              leading: Icon(Icons.push_pin),
-              title: Text('Fixo no topo da tela inicial'),
-              subtitle: Text(
-                'Continuar e Minha Lista são sempre os dois primeiros.',
-              ),
-            ),
-        ],
+  final choice = await showAnchoredOptions<String>(
+    context,
+    anchor: anchor,
+    anchorPoint: anchorPoint,
+    options: [
+      const AnchoredOption(
+        value: 'grid',
+        label: 'Abrir grade completa',
+        icon: Icons.grid_view_outlined,
       ),
-    ),
+      if (!fixed) ...[
+        AnchoredOption(
+          value: 'pin',
+          label: pinned
+              ? 'Desfixar (volta a se organizar sozinho)'
+              : 'Fixar nesta posição',
+          icon: pinned ? Icons.push_pin : Icons.push_pin_outlined,
+        ),
+        if (index > 2)
+          const AnchoredOption(
+            value: 'up',
+            label: 'Mover pra cima',
+            icon: Icons.arrow_upward,
+          ),
+        if (index >= 0 && index < eff.length - 1)
+          const AnchoredOption(
+            value: 'down',
+            label: 'Mover pra baixo',
+            icon: Icons.arrow_downward,
+          ),
+        const AnchoredOption(
+          value: 'hide',
+          label: 'Ocultar este carrossel',
+          icon: Icons.visibility_off_outlined,
+        ),
+      ],
+    ],
   );
   if (!context.mounted || choice == null) return;
   switch (choice) {
@@ -2464,7 +2442,7 @@ class CarouselSideHeader extends StatelessWidget {
   final String title;
   final int count;
   final VoidCallback onOpen;
-  final VoidCallback? onOptions;
+  final void Function(Offset? anchorPoint, Rect? anchor)? onOptions;
   final bool pinned;
 
   @override
@@ -2474,7 +2452,7 @@ class CarouselSideHeader extends StatelessWidget {
       canRequestFocus: false,
       onKeyEvent: (node, event) {
         if (event is KeyDownEvent && isOptionsKey(event.logicalKey)) {
-          onOptions?.call();
+          onOptions?.call(null, anchorRectOf(context));
           return KeyEventResult.handled;
         }
         return KeyEventResult.ignored;
@@ -2484,8 +2462,12 @@ class CarouselSideHeader extends StatelessWidget {
         child: InkWell(
           key: const ValueKey('carousel-side-header'),
           onTap: onOpen,
-          onLongPress: onOptions,
-          onSecondaryTap: onOptions,
+          onLongPress: onOptions == null
+              ? null
+              : () => onOptions!(null, anchorRectOf(context)),
+          onSecondaryTapDown: onOptions == null
+              ? null
+              : (d) => onOptions!(d.globalPosition, null),
           borderRadius: BorderRadius.circular(appSettings.geoRadius(10)),
           focusColor: scheme.primary.withValues(alpha: 0.18),
           hoverColor: scheme.primary.withValues(alpha: 0.10),
@@ -2542,7 +2524,32 @@ class CarouselSideHeader extends StatelessWidget {
 
 class _CarouselState extends State<_Carousel> {
   final _controller = ScrollController();
-  bool _hover = false;
+  bool _canLeft = false;
+  bool _canRight = false;
+
+  /// Quantidade específica por fileira na Home (Leandro,
+  /// 18/12/2026): rolou até o fim, card "Ver tudo" abre a
+  /// grade completa — nada de carrossel infinito na Home.
+  static const homeRowLimit = 20;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller.addListener(_updateArrows);
+  }
+
+  void _updateArrows() {
+    if (!_controller.hasClients) return;
+    final pos = _controller.position;
+    final left = pos.pixels > 4;
+    final right = pos.pixels < pos.maxScrollExtent - 4;
+    if (left != _canLeft || right != _canRight) {
+      setState(() {
+        _canLeft = left;
+        _canRight = right;
+      });
+    }
+  }
 
   void _scroll(double delta) {
     final target = (_controller.offset + delta).clamp(
@@ -2573,7 +2580,7 @@ class _CarouselState extends State<_Carousel> {
     ),
   );
 
-  void _openMenu() {
+  void _openMenu([Offset? anchorPoint, Rect? anchor]) {
     final row = widget.rowKey;
     if (row == null) return;
     showCarouselMenu(
@@ -2581,6 +2588,56 @@ class _CarouselState extends State<_Carousel> {
       rowKey: row,
       title: widget.title,
       items: widget.items,
+      anchorPoint: anchorPoint,
+      anchor: anchor,
+    );
+  }
+
+  /// Card "Ver tudo" no fim da fileira, mesmo tamanho do card.
+  Widget _seeAllCard(double cardW) {
+    final scheme = Theme.of(context).colorScheme;
+    return SizedBox(
+      width: cardW,
+      child: Padding(
+        padding: const EdgeInsets.only(right: 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            AspectRatio(
+              aspectRatio: 2 / 3,
+              child: Material(
+                color: scheme.surfaceContainerHighest,
+                borderRadius: BorderRadius.circular(appSettings.geoRadius(10)),
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  key: const ValueKey('carousel-see-all'),
+                  onTap: widget.onTitleTap ?? _openGrid,
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(
+                        Icons.grid_view_outlined,
+                        size: 32,
+                        color: scheme.primary,
+                      ),
+                      const SizedBox(height: 8),
+                      const Text(
+                        'Ver tudo',
+                        style: TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                      Text(
+                        '${widget.items.length} itens',
+                        style: Theme.of(context).textTheme.labelSmall
+                            ?.copyWith(color: scheme.onSurfaceVariant),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -2594,9 +2651,22 @@ class _CarouselState extends State<_Carousel> {
     };
     final cardW = wide ? 150.0 : 118.0;
     final sideHeader = wide && appSettings.homeSideHeader;
+    // Setas de rolagem são auxílio de mouse (PC): TV usa
+    // D-pad, celular usa o dedo — seta lá só viraria parada
+    // de foco ou poluição.
+    final pcMode = switch (appSettings.layout) {
+      LayoutMode.pc => true,
+      LayoutMode.auto => MediaQuery.sizeOf(context).width >= 720,
+      LayoutMode.tv || LayoutMode.phone => false,
+    };
+    final shown = widget.items.length > homeRowLimit
+        ? homeRowLimit
+        : widget.items.length;
+    final hasMore = widget.items.length > homeRowLimit;
+    WidgetsBinding.instance.addPostFrameCallback((_) => _updateArrows());
     final list = MouseRegion(
-      onEnter: (_) => setState(() => _hover = true),
-      onExit: (_) => setState(() => _hover = false),
+      onEnter: (_) {},
+      onExit: (_) {},
       child: Stack(
         children: [
           SizedBox(
@@ -2605,53 +2675,64 @@ class _CarouselState extends State<_Carousel> {
               controller: _controller,
               scrollDirection: Axis.horizontal,
               padding: EdgeInsets.symmetric(horizontal: sideHeader ? 4 : 12),
-              itemCount: widget.items.length,
+              itemCount: shown + (hasMore ? 1 : 0),
               itemBuilder: (context, i) => CarouselEndStop(
                 // Com cabeçalho lateral, esquerda no primeiro
                 // card alcança o cabeçalho (não trava).
                 isFirst: i == 0 && !sideHeader,
-                isLast: i == widget.items.length - 1,
-                child: SizedBox(
-                  width: cardW,
-                  child: Padding(
-                    padding: const EdgeInsets.only(right: 12),
-                    child: PosterCard(
-                      item: widget.items[i],
-                      onOpen: widget.rowKey == null
-                          ? null
-                          : () => appSettings.recordHomeRowUse(widget.rowKey!),
-                    ),
-                  ),
-                ),
+                isLast: i == shown + (hasMore ? 1 : 0) - 1,
+                child: i >= shown
+                    ? _seeAllCard(cardW)
+                    : SizedBox(
+                        width: cardW,
+                        child: Padding(
+                          padding: const EdgeInsets.only(right: 12),
+                          child: PosterCard(
+                            item: widget.items[i],
+                            onOpen: widget.rowKey == null
+                                ? null
+                                : () => appSettings.recordHomeRowUse(
+                                    widget.rowKey!,
+                                  ),
+                          ),
+                        ),
+                      ),
               ),
             ),
           ),
-          if (wide && _hover) ...[
+          // Setas visíveis no PC quando há pra onde rolar:
+          // esquerda some no início, direita some no fim
+          // (onde mora o card "Ver tudo").
+          if (pcMode && _canLeft)
             Positioned(
               left: 4,
               top: 0,
               bottom: 0,
               child: Center(
-                child: IconButton.filledTonal(
-                  tooltip: 'Voltar',
-                  icon: const Icon(Icons.chevron_left),
-                  onPressed: () => _scroll(-cardW * 4),
+                child: ExcludeFocus(
+                  child: IconButton.filledTonal(
+                    tooltip: 'Voltar',
+                    icon: const Icon(Icons.chevron_left),
+                    onPressed: () => _scroll(-cardW * 4),
+                  ),
                 ),
               ),
             ),
+          if (pcMode && _canRight)
             Positioned(
               right: 4,
               top: 0,
               bottom: 0,
               child: Center(
-                child: IconButton.filledTonal(
-                  tooltip: 'Avançar',
-                  icon: const Icon(Icons.chevron_right),
-                  onPressed: () => _scroll(cardW * 4),
+                child: ExcludeFocus(
+                  child: IconButton.filledTonal(
+                    tooltip: 'Avançar',
+                    icon: const Icon(Icons.chevron_right),
+                    onPressed: () => _scroll(cardW * 4),
+                  ),
                 ),
               ),
             ),
-          ],
         ],
       ),
     );
@@ -2667,7 +2748,7 @@ class _CarouselState extends State<_Carousel> {
               pinned:
                   widget.rowKey != null &&
                   appSettings.isHomeRowPinned(widget.rowKey!),
-              onOpen: _openGrid,
+              onOpen: widget.onTitleTap ?? _openGrid,
               onOptions: widget.rowKey == null ? null : _openMenu,
             ),
             Expanded(child: list),
@@ -2682,8 +2763,12 @@ class _CarouselState extends State<_Carousel> {
           padding: const EdgeInsets.fromLTRB(12, 18, 12, 8),
           child: InkWell(
             onTap: widget.onTitleTap ?? _openGrid,
-            onLongPress: widget.rowKey == null ? null : _openMenu,
-            onSecondaryTap: widget.rowKey == null ? null : _openMenu,
+            onLongPress: widget.rowKey == null
+                ? null
+                : () => _openMenu(null, anchorRectOf(context)),
+            onSecondaryTapDown: widget.rowKey == null
+                ? null
+                : (d) => _openMenu(d.globalPosition),
             borderRadius: BorderRadius.circular(appSettings.geoRadius(6)),
             child: Row(
               mainAxisSize: MainAxisSize.min,
@@ -6261,12 +6346,14 @@ class _SettingsPageState extends State<SettingsPage> {
       icon: Icons.live_tv_outlined,
       title: 'Canais',
       description:
-          'Listas M3U ao vivo: adicionar, renomear, ordenar, '
-          'remover.',
+          'Ligar/desligar Canais, listas IPTV (M3U, Xtream, '
+          'Stalker): adicionar, editar, ordenar, remover.',
       keywords:
           'canais tv iptv m3u prévia lista grade xtream stalker '
           'epg playlist ao vivo',
-      summary: () => channelStore.playlists.isEmpty
+      summary: () => !appSettings.channelsEnabled
+          ? 'Desativado neste perfil'
+          : channelStore.playlists.isEmpty
           ? 'Nenhuma lista ainda'
           : '${channelStore.playlists.length} lista(s) · '
                 '${channelStore.allChannels.length} canais',
@@ -7916,18 +8003,38 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Widget _channelsContent(BuildContext context) {
-    final nameController = TextEditingController();
-    final urlController = TextEditingController();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          secondary: const Icon(Icons.live_tv_outlined),
+          title: const Text('Canais'),
+          subtitle: const Text(
+            'Desativado, o ícone de Canais some do cabeçalho/coluna '
+            'neste perfil. Nada é apagado: listas, favoritos e '
+            'numeração continuam aqui pra quando religar.',
+          ),
+          value: appSettings.channelsEnabled,
+          onChanged: appSettings.setChannelsEnabled,
+        ),
+        _choiceTile(
+          label: 'Estilo de visualização dos canais',
+          value: appSettings.channelsViewMode.name,
+          shown: appSettings.channelsViewMode.label,
+          options: [for (final m in ChannelsViewMode.values) (m.name, m.label)],
+          onChanged: (v) => appSettings.setChannelsViewMode(
+            ChannelsViewMode.values.firstWhere((m) => m.name == v),
+          ),
+        ),
+        const SizedBox(height: 16),
         _sectionHeader(
           Icons.playlist_play_outlined,
           'Listas de canais',
           subtitle: 'Ordem aqui é a ordem na aba Canais.',
         ),
         if (channelStore.playlists.isEmpty)
-          const Text('Nenhuma lista ainda. Adicione uma playlist M3U abaixo.'),
+          const Text('Nenhuma lista ainda. Adicione uma lista abaixo.'),
         for (var i = 0; i < channelStore.playlists.length; i++)
           ListTile(
             contentPadding: EdgeInsets.zero,
@@ -7935,7 +8042,9 @@ class _SettingsPageState extends State<SettingsPage> {
             title: Text(channelStore.playlists[i].name),
             subtitle: Text(
               '${channelStore.playlists[i].channels.length} canais · '
-              '${channelStore.playlists[i].kindLabel}',
+              '${channelStore.playlists[i].originLabel}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: const TextStyle(fontSize: 11),
             ),
             trailing: Row(
@@ -7957,39 +8066,12 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
                 IconButton(
                   icon: const Icon(Icons.edit_outlined, size: 18),
-                  tooltip: 'Renomear',
-                  onPressed: () async {
-                    final playlist = channelStore.playlists[i];
-                    final controller = TextEditingController(
-                      text: playlist.name,
-                    );
-                    final ok = await showDialog<bool>(
-                      context: context,
-                      builder: (context) => AlertDialog(
-                        title: const Text('Renomear lista'),
-                        content: TextField(
-                          controller: controller,
-                          autofocus: true,
-                        ),
-                        actions: [
-                          TextButton(
-                            onPressed: () => Navigator.pop(context, false),
-                            child: const Text('Cancelar'),
-                          ),
-                          FilledButton(
-                            onPressed: () => Navigator.pop(context, true),
-                            child: const Text('Salvar'),
-                          ),
-                        ],
-                      ),
-                    );
-                    if (ok == true) {
-                      await channelStore.renamePlaylist(
-                        playlist,
-                        controller.text,
-                      );
-                    }
-                  },
+                  tooltip: 'Editar lista',
+                  onPressed: () => showPlaylistForm(
+                    context,
+                    channelStore,
+                    existing: channelStore.playlists[i],
+                  ),
                 ),
                 IconButton(
                   icon: const Icon(Icons.delete_outline, size: 18),
@@ -8001,62 +8083,13 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
           ),
         const SizedBox(height: 16),
-        _sectionHeader(
-          Icons.add_circle_outline,
-          'Adicionar playlist M3U',
-          subtitle: 'Nome e endereço (.m3u/.m3u8) da lista.',
-        ),
-        TextField(
-          controller: nameController,
-          decoration: const InputDecoration(
-            labelText: 'Nome da lista',
-            isDense: true,
-          ),
-        ),
-        const SizedBox(height: 8),
-        TextField(
-          controller: urlController,
-          keyboardType: TextInputType.url,
-          decoration: InputDecoration(
-            labelText: 'URL da lista .m3u/.m3u8',
-            isDense: true,
-            suffixIcon: qrIconButton(
-              context,
-              title: 'URL da lista em QR',
-              textOf: () => urlController.text,
-            ),
-          ),
-        ),
-        const SizedBox(height: 8),
         Align(
           alignment: Alignment.centerLeft,
           child: FilledButton.icon(
-            icon: const Icon(Icons.add, size: 18),
-            label: const Text('Adicionar lista'),
-            onPressed: () async {
-              try {
-                await channelStore.addFromUrl(
-                  nameController.text,
-                  urlController.text,
-                );
-                if (context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Lista adicionada.')),
-                  );
-                }
-              } catch (e) {
-                if (context.mounted) {
-                  ScaffoldMessenger.of(context)
-                      .showSnackBar(SnackBar(content: Text(e.toString())));
-                }
-              }
-            },
+            icon: const Icon(Icons.playlist_add, size: 18),
+            label: const Text('Adicionar lista (M3U, Xtream ou Stalker)'),
+            onPressed: () => showPlaylistForm(context, channelStore),
           ),
-        ),
-        const SizedBox(height: 8),
-        const Text(
-          'Xtream e Stalker continuam pelo botão de adicionar na aba Canais.',
-          style: TextStyle(fontSize: 11),
         ),
       ],
     );
@@ -8819,6 +8852,27 @@ class ArrowCarousel extends StatefulWidget {
 class _ArrowCarouselState extends State<ArrowCarousel> {
   final _controller = ScrollController();
   bool _hover = false;
+  bool _canLeft = false;
+  bool _canRight = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller.addListener(_updateArrows);
+  }
+
+  void _updateArrows() {
+    if (!_controller.hasClients) return;
+    final pos = _controller.position;
+    final left = pos.pixels > 4;
+    final right = pos.pixels < pos.maxScrollExtent - 4;
+    if (left != _canLeft || right != _canRight) {
+      setState(() {
+        _canLeft = left;
+        _canRight = right;
+      });
+    }
+  }
 
   @override
   void dispose() {
@@ -8826,65 +8880,64 @@ class _ArrowCarouselState extends State<ArrowCarousel> {
     super.dispose();
   }
 
-  void _scroll(double delta) {
+  void _scroll(double direction) {
     if (!_controller.hasClients) return;
-    _controller.animateTo(
-      (_controller.offset + delta).clamp(
-        0,
-        _controller.position.maxScrollExtent,
-      ),
-      duration: const Duration(milliseconds: 350),
-      curve: Curves.easeOut,
+    final pos = _controller.position;
+    final target = (pos.pixels + direction * pos.viewportDimension * 0.8).clamp(
+      0.0,
+      pos.maxScrollExtent,
     );
+    if (appSettings.smoothScroll) {
+      _controller.animateTo(
+        target,
+        duration: const Duration(milliseconds: 350),
+        curve: Curves.easeOut,
+      );
+    } else {
+      _controller.jumpTo(target);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     // Setas de mouse só no PC: na TV elas virariam paradas de
-    // foco extras entre os cards (controle é direcional + OK).
-    final wide = switch (appSettings.layout) {
+    // foco extras entre os cards (controle é direcional + OK)
+    // e no celular o dedo rola. Visíveis quando há pra onde
+    // rolar; esquerda some no início, direita some no fim
+    // (Leandro, 18/12/2026 — faltavam em similares/
+    // recomendados da página da mídia).
+    final pcMode = switch (appSettings.layout) {
       LayoutMode.pc => true,
       LayoutMode.tv || LayoutMode.phone => false,
       LayoutMode.auto => MediaQuery.sizeOf(context).width >= 720,
     };
+    WidgetsBinding.instance.addPostFrameCallback((_) => _updateArrows());
+    Widget arrow({required bool left}) => Positioned(
+      left: left ? 4 : null,
+      right: left ? null : 4,
+      top: 0,
+      bottom: 0,
+      child: Center(
+        child: Opacity(
+          opacity: _hover ? 1 : 0.75,
+          child: ExcludeFocus(
+            child: IconButton.filledTonal(
+              tooltip: left ? 'Voltar' : 'Avançar',
+              icon: Icon(left ? Icons.chevron_left : Icons.chevron_right),
+              onPressed: () => _scroll(left ? -1 : 1),
+            ),
+          ),
+        ),
+      ),
+    );
     return MouseRegion(
       onEnter: (_) => setState(() => _hover = true),
       onExit: (_) => setState(() => _hover = false),
       child: Stack(
         children: [
           SizedBox(height: widget.height, child: widget.child(_controller)),
-          if (wide) ...[
-            Positioned(
-              left: 4,
-              top: 0,
-              bottom: 0,
-              child: Center(
-                child: Opacity(
-                  opacity: _hover ? 1 : 0.55,
-                  child: IconButton.filledTonal(
-                    tooltip: 'Voltar',
-                    icon: const Icon(Icons.chevron_left),
-                    onPressed: () => _scroll(-560),
-                  ),
-                ),
-              ),
-            ),
-            Positioned(
-              right: 4,
-              top: 0,
-              bottom: 0,
-              child: Center(
-                child: Opacity(
-                  opacity: _hover ? 1 : 0.55,
-                  child: IconButton.filledTonal(
-                    tooltip: 'Avançar',
-                    icon: const Icon(Icons.chevron_right),
-                    onPressed: () => _scroll(560),
-                  ),
-                ),
-              ),
-            ),
-          ],
+          if (pcMode && _canLeft) arrow(left: true),
+          if (pcMode && _canRight) arrow(left: false),
         ],
       ),
     );
@@ -9170,67 +9223,60 @@ class _DetailPageState extends State<DetailPage> {
 
   /// Segurar OK/opções (TV) ou toque longo num episódio: menu
   /// completo sem precisar caçar botãozinho de marcar.
-  Future<void> _episodeMenu(EpisodeItem ep) async {
+  Future<void> _episodeMenu(
+    EpisodeItem ep, {
+    Offset? anchorPoint,
+    Rect? anchor,
+  }) async {
     if (_episodeMenuOpen) return;
     _episodeMenuOpen = true;
     try {
-      await _episodeMenuInner(ep);
+      await _episodeMenuInner(ep, anchorPoint: anchorPoint, anchor: anchor);
     } finally {
       _episodeMenuOpen = false;
     }
   }
 
-  Future<void> _episodeMenuInner(EpisodeItem ep) async {
+  Future<void> _episodeMenuInner(
+    EpisodeItem ep, {
+    Offset? anchorPoint,
+    Rect? anchor,
+  }) async {
     final watched = _watched.contains(ep.key);
-    final choice = await showModalBottomSheet<String>(
-      context: context,
-      showDragHandle: true,
-      builder: (context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              title: Text(
-                'Episódio ${ep.number}'
-                '${ep.title != null ? ' · ${ep.title}' : ''}',
-              ),
-            ),
-            ListTile(
-              autofocus: true,
-              enabled: ep.aired,
-              leading: const Icon(Icons.play_arrow),
-              title: const Text('Assistir este episódio'),
-              onTap: () => Navigator.pop(context, 'play'),
-            ),
-            ListTile(
-              enabled: ep.aired,
-              leading: const Icon(Icons.list),
-              title: const Text('Fontes deste episódio'),
-              onTap: () => Navigator.pop(context, 'sources'),
-            ),
-            ListTile(
-              enabled: ep.aired,
-              leading: Icon(
-                watched ? Icons.remove_done : Icons.check_circle_outline,
-              ),
-              title: Text(
-                watched
-                    ? 'Desmarcar este episódio'
-                    : 'Marcar este episódio como assistido',
-              ),
-              onTap: () => Navigator.pop(context, 'toggle'),
-            ),
-            ListTile(
-              enabled: ep.aired,
-              leading: const Icon(Icons.done_all),
-              title: const Text(
-                'Marcar este e todos os anteriores como assistidos',
-              ),
-              onTap: () => Navigator.pop(context, 'previous'),
-            ),
-          ],
+    // Menu flutuante ancorado no episódio clicado/focado
+    // (fora bottom sheet, Leandro 18/12/2026).
+    final choice = await showAnchoredOptions<String>(
+      context,
+      anchor: anchor,
+      anchorPoint: anchorPoint,
+      options: [
+        AnchoredOption(
+          value: 'play',
+          label: 'Assistir este episódio',
+          icon: Icons.play_arrow,
+          enabled: ep.aired,
         ),
-      ),
+        AnchoredOption(
+          value: 'sources',
+          label: 'Fontes deste episódio',
+          icon: Icons.list,
+          enabled: ep.aired,
+        ),
+        AnchoredOption(
+          value: 'toggle',
+          label: watched
+              ? 'Desmarcar este episódio'
+              : 'Marcar este episódio como assistido',
+          icon: watched ? Icons.remove_done : Icons.check_circle_outline,
+          enabled: ep.aired,
+        ),
+        AnchoredOption(
+          value: 'previous',
+          label: 'Marcar este e todos os anteriores como assistidos',
+          icon: Icons.done_all,
+          enabled: ep.aired,
+        ),
+      ],
     );
     if (!mounted || choice == null) return;
     switch (choice) {
@@ -9645,6 +9691,22 @@ class _DetailPageState extends State<DetailPage> {
               'usando a melhor disponível (${pickNextEpisodeSource(ordered.visible, last: lastChoice) ?? ordered.visible.first.quality.label}).',
             );
           }
+          final chosen =
+              pickNextEpisodeSource(ordered.visible, last: lastChoice) ??
+              ordered.visible.first;
+          // Fila de tentativas por pontos da hierarquia: se a
+          // escolhida cair, o player desce sozinho mantendo a
+          // posição. Sem teste prévio em segundo plano de
+          // propósito: HEAD/GET leve pode queimar link assinado
+          // ou contar visualização — a tentativa de verdade é
+          // o teste, e fonte morta fica marcada na sessão.
+          final attempts = orderSourceAttempts(
+            ordered.visible.where((s) => !identical(s, chosen)).toList(),
+            hierarchy: appSettings.sourceHierarchy,
+            languagePrimary: appSettings.audioPrimary,
+            languageSecondary:
+                appSettings.audioSecondary ?? appSettings.subPrimary,
+          );
           if (appSettings.playerEngine != PlayerEngine.internal) {
             // Player externo abre janela própria: a tela de
             // carregamento sai antes, sem rota pra substituir.
@@ -9652,8 +9714,7 @@ class _DetailPageState extends State<DetailPage> {
             nextFromPlayer = await openPlayer(
               context,
               _item,
-              pickNextEpisodeSource(ordered.visible, last: lastChoice) ??
-                  ordered.visible.first,
+              chosen,
               target,
               episodes: _episodes,
               watchedEpisodes: _watched,
@@ -9666,9 +9727,9 @@ class _DetailPageState extends State<DetailPage> {
             nextFromPlayer = await openPlayer(
               context,
               _item,
-              pickNextEpisodeSource(ordered.visible, last: lastChoice) ??
-                  ordered.visible.first,
+              chosen,
               target,
+              fallbackSources: attempts,
               replaceCurrent: true,
               episodes: _episodes,
               watchedEpisodes: _watched,
@@ -9801,7 +9862,8 @@ class _DetailPageState extends State<DetailPage> {
                       loggedIn: _loggedIn,
                       onTapEpisode: (ep) => _showSources(ep),
                       onToggleEpisode: _toggleEpisode,
-                      onLongPressEpisode: _episodeMenu,
+                      onLongPressEpisode: (ep, point) =>
+                          _episodeMenu(ep, anchorPoint: point),
                       fractions: _episodeFractions,
                     ),
                   ),
@@ -10173,7 +10235,8 @@ class _DetailPageState extends State<DetailPage> {
                 // (fonte pelas configurações); senão, Fontes.
                 onTapEpisode: (ep) =>
                     appSettings.autoPlayEpisode ? _play(ep) : _showSources(ep),
-                onMenuEpisode: _episodeMenu,
+                onMenuEpisode: (ep, point, anchor) =>
+                    _episodeMenu(ep, anchorPoint: point, anchor: anchor),
                 fractions: _episodeFractions,
               ),
           ],
@@ -11159,9 +11222,10 @@ class _DetailPageState extends State<DetailPage> {
   };
 
   Widget _relatedCarousel(BuildContext context, List<MediaItem> items) {
-    return SizedBox(
+    return ArrowCarousel(
       height: 248,
-      child: ListView.separated(
+      child: (controller) => ListView.separated(
+        controller: controller,
         scrollDirection: Axis.horizontal,
         itemCount: items.length,
         separatorBuilder: (_, _) => const SizedBox(width: 12),
@@ -11172,6 +11236,16 @@ class _DetailPageState extends State<DetailPage> {
             isLast: i == items.length - 1,
             child: InkWell(
               borderRadius: BorderRadius.circular(appSettings.geoRadius(10)),
+              onLongPress: () => showMediaOptionsMenu(
+                context,
+                m,
+                anchor: anchorRectOf(context),
+              ),
+              onSecondaryTapDown: (d) => showMediaOptionsMenu(
+                context,
+                m,
+                anchorPoint: d.globalPosition,
+              ),
               onTap: () => Navigator.of(context)
                   .push(fadeSlideRoute(builder: (_) => DetailPage(item: m))),
               child: SizedBox(
@@ -11287,8 +11361,13 @@ class _DetailPageState extends State<DetailPage> {
                   Chip(
                     avatar: p.logoUrl == null
                         ? null
-                        : CircleAvatar(
-                            backgroundImage: NetworkImage(p.logoUrl!),
+                        : SmartLogo(
+                            url: p.logoUrl,
+                            width: 24,
+                            height: 24,
+                            radius: 12,
+                            padding: 2,
+                            fallback: const Icon(Icons.tv_outlined, size: 14),
                           ),
                     label: Text(p.name, style: const TextStyle(fontSize: 12)),
                     visualDensity: VisualDensity.compact,
@@ -11573,8 +11652,12 @@ class _DetailPageState extends State<DetailPage> {
         borderRadius: BorderRadius.circular(appSettings.geoRadius(10)),
         focusColor: primary.withValues(alpha: 0.22),
         onTap: ep.aired ? () => _showSources(ep) : null,
-        onLongPress: ep.aired ? () => _episodeMenu(ep) : null,
-        onSecondaryTap: ep.aired ? () => _episodeMenu(ep) : null,
+        onLongPress: ep.aired
+            ? () => _episodeMenu(ep, anchor: anchorRectOf(context))
+            : null,
+        onSecondaryTapDown: ep.aired
+            ? (d) => _episodeMenu(ep, anchorPoint: d.globalPosition)
+            : null,
         child: SizedBox(
           width: cardW,
           child: Column(
@@ -11721,7 +11804,8 @@ class DetailTvEpisodes extends StatelessWidget {
   /// OK rápido reproduz direto (true) ou abre Fontes (false).
   final bool autoPlay;
   final void Function(EpisodeItem ep) onTapEpisode;
-  final void Function(EpisodeItem ep) onMenuEpisode;
+  final void Function(EpisodeItem ep, Offset? point, Rect? anchor)
+  onMenuEpisode;
   final Map<String, double> fractions;
 
   @override
@@ -11806,7 +11890,7 @@ class DetailTvEpisodes extends StatelessWidget {
       isFirst: index == 0,
       isLast: index == count - 1,
       onTap: ep.aired ? () => onTapEpisode(ep) : null,
-      onMenu: () => onMenuEpisode(ep),
+      onMenu: () => onMenuEpisode(ep, null, anchorRectOf(context)),
       child: Semantics(
         button: true,
         label:
@@ -11819,8 +11903,8 @@ class DetailTvEpisodes extends StatelessWidget {
           canRequestFocus: false,
           borderRadius: BorderRadius.circular(appSettings.geoRadius(10)),
           onTap: ep.aired ? () => onTapEpisode(ep) : null,
-          onLongPress: () => onMenuEpisode(ep),
-          onSecondaryTap: () => onMenuEpisode(ep),
+          onLongPress: () => onMenuEpisode(ep, null, anchorRectOf(context)),
+          onSecondaryTapDown: (d) => onMenuEpisode(ep, d.globalPosition, null),
           child: SizedBox(
             width: cardW,
             child: Column(
@@ -12150,7 +12234,7 @@ class DetailEpisodeColumn extends StatefulWidget {
   final String? error;
   final void Function(EpisodeItem) onTapEpisode;
   final void Function(EpisodeItem) onToggleEpisode;
-  final void Function(EpisodeItem)? onLongPressEpisode;
+  final void Function(EpisodeItem, Offset? point)? onLongPressEpisode;
   final Map<String, double> fractions;
 
   @override
@@ -12321,10 +12405,13 @@ class _DetailEpisodeColumnState extends State<DetailEpisodeColumn> {
             focusColor: primary.withValues(alpha: 0.22),
             onTap: ep.aired ? () => widget.onTapEpisode(ep) : null,
             onLongPress: ep.aired && widget.onLongPressEpisode != null
-                ? () => widget.onLongPressEpisode!(ep)
+                ? () => widget.onLongPressEpisode!(
+                    ep,
+                    anchorRectOf(context)?.center,
+                  )
                 : null,
-            onSecondaryTap: ep.aired && widget.onLongPressEpisode != null
-                ? () => widget.onLongPressEpisode!(ep)
+            onSecondaryTapDown: ep.aired && widget.onLongPressEpisode != null
+                ? (d) => widget.onLongPressEpisode!(ep, d.globalPosition)
                 : null,
             child: Padding(
               padding: const EdgeInsets.all(6),
@@ -13196,21 +13283,14 @@ class _AddonStorePageState extends State<AddonStorePage> {
                           );
                           return ListTile(
                             contentPadding: EdgeInsets.zero,
-                            leading: item.logo == null
-                                ? const Icon(Icons.extension_outlined)
-                                : ClipRRect(
-                                    borderRadius: BorderRadius.circular(
-                                      appSettings.geoRadius(6),
-                                    ),
-                                    child: Image.network(
-                                      item.logo!,
-                                      width: 40,
-                                      height: 40,
-                                      cacheWidth: 80,
-                                      errorBuilder: (_, _, _) =>
-                                          const Icon(Icons.extension_outlined),
-                                    ),
-                                  ),
+                            leading: SmartLogo(
+                              url: item.logo,
+                              width: 40,
+                              height: 40,
+                              radius: appSettings.geoRadius(6),
+                              padding: 3,
+                              fallback: const Icon(Icons.extension_outlined),
+                            ),
                             title: Text(item.name),
                             subtitle: Text(
                               [
@@ -13390,13 +13470,12 @@ Future<StreamSource?> showSourcesSheet(
         ),
       );
     }
-    return await showModalBottomSheet<StreamSource>(
-      context: context,
-      isScrollControlled: true,
-      showDragHandle: true,
-      builder: (_) => SafeArea(
-        child: SourcesPanel(item: item, episode: episode),
-      ),
+    // Janela flutuante centralizada, sem encostar na janela
+    // (fora bottom sheet, Leandro 18/12/2026).
+    return await showCenteredFloating<StreamSource>(
+      context,
+      maxWidth: 720,
+      builder: (_) => SourcesPanel(item: item, episode: episode),
     );
   } finally {
     _sourcesSheetOpen = false;
@@ -13425,11 +13504,10 @@ Future<TrailerInfo?> showTrailersSheet(
         fadeSlideRoute(builder: (_) => TrailersPage(item: item)),
       );
     }
-    return await showModalBottomSheet<TrailerInfo>(
-      context: context,
-      isScrollControlled: true,
-      showDragHandle: true,
-      builder: (_) => SafeArea(child: TrailersPanel(item: item)),
+    return await showCenteredFloating<TrailerInfo>(
+      context,
+      maxWidth: 760,
+      builder: (_) => TrailersPanel(item: item),
     );
   } finally {
     _trailersSheetOpen = false;
@@ -13475,9 +13553,10 @@ class TrailersPanel extends StatelessWidget {
             ),
             const SizedBox(height: 12),
           ],
-          SizedBox(
+          ArrowCarousel(
             height: 168,
-            child: ListView.separated(
+            child: (controller) => ListView.separated(
+              controller: controller,
               scrollDirection: Axis.horizontal,
               itemCount: item.trailers.length,
               separatorBuilder: (_, _) => const SizedBox(width: 12),
@@ -13601,16 +13680,37 @@ class SourcesPanel extends StatefulWidget {
   State<SourcesPanel> createState() => _SourcesPanelState();
 }
 
+/// Ordenação rápida dentro da janela de Fontes (não mexe no
+/// Assistir automático, que segue a hierarquia configurada).
+enum _SourceSort { hierarchy, quality, size, signal }
+
 class _SourcesPanelState extends State<SourcesPanel> {
   late _SourcesCacheEntry _entry;
   String? _filter; // addonId; null = todas
   bool _showHidden = false; // mostrar também as fora do filtro
   bool _tapHandled = false; // primeiro toque que sai do painel vale
 
+  // Filtros rápidos da janela (idioma/qualidade) + ordenação:
+  // acesso rápido sem interferir no Assistir automático.
+  final Set<String> _langFilter = {};
+  final Set<SourceQuality> _qualityFilter = {};
+  _SourceSort _sort = _SourceSort.hierarchy;
+  LastSourceChoice? _lastUsed;
+
   @override
   void initState() {
     super.initState();
     _entry = _sourcesEntryFor(widget.item, widget.episode)..load();
+    // Última fonte usada neste episódio (selo na lista).
+    lastSourceCache.load().then((_) {
+      if (!mounted) return;
+      setState(
+        () => _lastUsed = lastSourceCache.lookupFor(
+          widget.item,
+          episode: widget.episode,
+        ),
+      );
+    });
   }
 
   @override
@@ -13644,9 +13744,6 @@ class _SourcesPanelState extends State<SourcesPanel> {
     final totalCount = _entry.total;
     final statusByAddon = _entry.status;
     final errorsByAddon = _entry.errors;
-    final addonNames = <String, String>{
-      for (final s in sources) s.addonId: s.addonName,
-    };
     final byAddon = _filter == null
         ? sources
         : sources.where((s) => s.addonId == _filter).toList();
@@ -13660,8 +13757,42 @@ class _SourcesPanelState extends State<SourcesPanel> {
       languageSecondary: appSettings.audioSecondary ?? appSettings.subPrimary,
       showHidden: _showHidden,
     );
-    final visible = ordered.visible;
+    var visible = ordered.visible;
     final hidden = ordered.hidden;
+    // Filtros rápidos da janela por cima da ordem configurada.
+    if (_langFilter.isNotEmpty) {
+      visible = [
+        for (final s in visible)
+          if (s.languageCodes.intersection(_langFilter).isNotEmpty) s,
+      ];
+    }
+    if (_qualityFilter.isNotEmpty) {
+      visible = [
+        for (final s in visible)
+          if (_qualityFilter.contains(s.quality)) s,
+      ];
+    }
+    visible = switch (_sort) {
+      _SourceSort.hierarchy => visible,
+      _SourceSort.quality => [
+        ...visible,
+      ]..sort((a, b) => b.quality.rank.compareTo(a.quality.rank)),
+      _SourceSort.size =>
+        [...visible]..sort(
+          (a, b) => (a.sizeBytes ?? 1 << 62).compareTo(b.sizeBytes ?? 1 << 62),
+        ),
+      _SourceSort.signal =>
+        [...visible]..sort((a, b) {
+          if (a.isP2p != b.isP2p) return a.isP2p ? 1 : -1;
+          return (b.seeders ?? -1).compareTo(a.seeders ?? -1);
+        }),
+    };
+    final langOptions = <String>{
+      for (final s in sources) ...s.languageCodes,
+    }.toList()..sort();
+    final qualityOptions = <SourceQuality>{
+      for (final s in sources) s.quality,
+    }.toList()..sort((a, b) => b.rank.compareTo(a.rank));
     return SafeArea(
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
@@ -13750,58 +13881,125 @@ class _SourcesPanelState extends State<SourcesPanel> {
                     ],
                   ),
                 ),
-              Wrap(
-                spacing: 6,
-                runSpacing: 4,
-                children: [
-                  for (final addon in addonStore.enabled)
-                    Chip(
-                      visualDensity: VisualDensity.compact,
-                      avatar: Icon(
-                        statusByAddon[addon.manifest.id] == null
-                            ? Icons.hourglass_empty
-                            : statusByAddon[addon.manifest.id] == 'erro'
-                            ? Icons.error_outline
-                            : Icons.check,
-                        size: 14,
-                      ),
-                      label: Text(
-                        '${addon.manifest.name}'
-                        '${statusByAddon[addon.manifest.id] != null ? ' · ${statusByAddon[addon.manifest.id]}' : ''}',
-                        style: const TextStyle(fontSize: 11),
+              // Uma fileira só: status da extensão E filtro ao
+              // mesmo tempo (antes eram duas fileiras repetidas
+              // gastando espaço — Leandro, 18/12/2026).
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: ChoiceChip(
+                        label: Text('Todas (${sources.length})'),
+                        selected: _filter == null,
+                        onSelected: (_) => setState(() => _filter = null),
                       ),
                     ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              if (addonNames.length > 1)
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: [
+                    for (final addon in addonStore.enabled)
                       Padding(
                         padding: const EdgeInsets.only(right: 8),
                         child: ChoiceChip(
-                          label: Text('Todas (${sources.length})'),
-                          selected: _filter == null,
-                          onSelected: (_) => setState(() => _filter = null),
+                          avatar: Icon(
+                            statusByAddon[addon.manifest.id] == null
+                                ? Icons.hourglass_empty
+                                : statusByAddon[addon.manifest.id] == 'erro'
+                                ? Icons.error_outline
+                                : Icons.check,
+                            size: 14,
+                          ),
+                          label: Text(
+                            '${addon.manifest.name}'
+                            '${sources.any((s) => s.addonId == addon.manifest.id)
+                                ? ' (${sources.where((s) => s.addonId == addon.manifest.id).length})'
+                                : statusByAddon[addon.manifest.id] != null
+                                ? ' · ${statusByAddon[addon.manifest.id]}'
+                                : ''}',
+                          ),
+                          selected: _filter == addon.manifest.id,
+                          onSelected: (_) =>
+                              setState(() => _filter = addon.manifest.id),
                         ),
                       ),
-                      for (final e in addonNames.entries)
-                        Padding(
-                          padding: const EdgeInsets.only(right: 8),
-                          child: ChoiceChip(
-                            label: Text(
-                              '${e.value} '
-                              '(${sources.where((s) => s.addonId == e.key).length})',
-                            ),
-                            selected: _filter == e.key,
-                            onSelected: (_) => setState(() => _filter = e.key),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 8),
+              // Filtros rápidos: idioma, qualidade e ordenação.
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    PopupMenuButton<_SourceSort>(
+                      tooltip: 'Ordenar fontes',
+                      initialValue: _sort,
+                      onSelected: (v) => setState(() => _sort = v),
+                      itemBuilder: (_) => const [
+                        PopupMenuItem(
+                          value: _SourceSort.hierarchy,
+                          child: Text('Minha hierarquia'),
+                        ),
+                        PopupMenuItem(
+                          value: _SourceSort.quality,
+                          child: Text('Qualidade'),
+                        ),
+                        PopupMenuItem(
+                          value: _SourceSort.size,
+                          child: Text('Menor tamanho'),
+                        ),
+                        PopupMenuItem(
+                          value: _SourceSort.signal,
+                          child: Text('Melhor sinal'),
+                        ),
+                      ],
+                      child: Chip(
+                        avatar: const Icon(Icons.sort, size: 14),
+                        label: Text(switch (_sort) {
+                          _SourceSort.hierarchy => 'Hierarquia',
+                          _SourceSort.quality => 'Qualidade',
+                          _SourceSort.size => 'Menor tamanho',
+                          _SourceSort.signal => 'Melhor sinal',
+                        }, style: const TextStyle(fontSize: 11)),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                    ),
+                    for (final code in langOptions)
+                      Padding(
+                        padding: const EdgeInsets.only(left: 6),
+                        child: FilterChip(
+                          label: Text(
+                            languageByCode(code)?.name ?? code,
+                            style: const TextStyle(fontSize: 11),
+                          ),
+                          visualDensity: VisualDensity.compact,
+                          selected: _langFilter.contains(code),
+                          onSelected: (sel) => setState(
+                            () => sel
+                                ? _langFilter.add(code)
+                                : _langFilter.remove(code),
                           ),
                         ),
-                    ],
-                  ),
+                      ),
+                    for (final q in qualityOptions)
+                      Padding(
+                        padding: const EdgeInsets.only(left: 6),
+                        child: FilterChip(
+                          label: Text(
+                            q.label,
+                            style: const TextStyle(fontSize: 11),
+                          ),
+                          visualDensity: VisualDensity.compact,
+                          selected: _qualityFilter.contains(q),
+                          onSelected: (sel) => setState(
+                            () => sel
+                                ? _qualityFilter.add(q)
+                                : _qualityFilter.remove(q),
+                          ),
+                        ),
+                      ),
+                  ],
                 ),
+              ),
               const SizedBox(height: 8),
               if (hidden > 0)
                 Padding(
@@ -13832,7 +14030,18 @@ class _SourcesPanelState extends State<SourcesPanel> {
                     ],
                   ),
                 ),
-              if (visible.isEmpty && !searching && hidden == 0)
+              if (visible.isEmpty &&
+                  !searching &&
+                  sources.isNotEmpty &&
+                  (_langFilter.isNotEmpty || _qualityFilter.isNotEmpty))
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 20),
+                  child: Text(
+                    'Nenhuma fonte passa nesses filtros — '
+                    'desmarque algum pra ver mais.',
+                  ),
+                )
+              else if (visible.isEmpty && !searching && hidden == 0)
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: 20),
                   child: Text(
@@ -13886,8 +14095,10 @@ class _SourcesPanelState extends State<SourcesPanel> {
         widget.current != null &&
         s.url == widget.current!.url &&
         s.addonId == widget.current!.addonId;
+    final isLastUsed = _lastUsed?.matches(s) ?? false;
     final meta = [
       if (isCurrent) '▶ tocando agora',
+      if (isLastUsed && !isCurrent) '↩ última fonte usada',
       s.addonName,
       s.quality.label,
       s.isP2p ? 'P2P' : 'HTTP',
@@ -13905,25 +14116,19 @@ class _SourcesPanelState extends State<SourcesPanel> {
       child: ListTile(
         contentPadding: EdgeInsets.zero,
         // Logo da extensão quando o manifesto tem; senão genérico.
-        leading: s.addonLogo == null || s.addonLogo!.isEmpty
-            ? Icon(
-                s.isP2p ? Icons.hub_outlined : Icons.link,
-                color: scheme.primary,
-              )
-            : ClipRRect(
-                borderRadius: BorderRadius.circular(appSettings.geoRadius(8)),
-                child: Image.network(
-                  s.addonLogo!,
-                  width: 36,
-                  height: 36,
-                  fit: BoxFit.cover,
-                  cacheWidth: 72,
-                  errorBuilder: (_, _, _) => Icon(
-                    s.isP2p ? Icons.hub_outlined : Icons.link,
-                    color: scheme.primary,
-                  ),
-                ),
-              ),
+        // Logo com contraste automático (placa ajustada).
+        leading: SizedBox(
+          width: 36,
+          height: 36,
+          child: SmartLogo(
+            url: s.addonLogo,
+            radius: appSettings.geoRadius(8),
+            fallback: Icon(
+              s.isP2p ? Icons.hub_outlined : Icons.link,
+              color: scheme.primary,
+            ),
+          ),
+        ),
         title: Text(s.fullTitle, style: const TextStyle(fontSize: 13)),
         subtitle: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -13940,6 +14145,8 @@ class _SourcesPanelState extends State<SourcesPanel> {
           mainAxisSize: MainAxisSize.min,
           children: [
             if (isCurrent) Icon(Icons.check, color: scheme.primary, size: 20),
+            if (isLastUsed && !isCurrent)
+              Icon(Icons.history, color: scheme.primary, size: 18),
             // Download offline: só celular (Android fora da TV) e
             // só fonte HTTP direta — P2P não baixa aqui.
             if (!s.isP2p &&
@@ -14006,6 +14213,10 @@ Future<EpisodeItem?> openPlayer(
   /// nem devolve aqui — a trava é de quem chamou, do clique ao
   /// fechamento do player.
   bool gateAlreadyHeld = false,
+
+  /// Próximas fontes da fila automática (pontos da
+  /// hierarquia): se a atual cair, o player desce sozinho.
+  List<StreamSource> fallbackSources = const [],
 }) async {
   if (!gateAlreadyHeld && !PlayerGate.tryEnter()) return null;
   try {
@@ -14017,6 +14228,7 @@ Future<EpisodeItem?> openPlayer(
       replaceCurrent: replaceCurrent,
       episodes: episodes,
       watchedEpisodes: watchedEpisodes,
+      fallbackSources: fallbackSources,
     );
   } finally {
     if (!gateAlreadyHeld) PlayerGate.leave();
@@ -14031,6 +14243,7 @@ Future<EpisodeItem?> _openPlayerInner(
   bool replaceCurrent = false,
   List<EpisodeItem> episodes = const [],
   Set<String> watchedEpisodes = const {},
+  List<StreamSource> fallbackSources = const [],
 }) async {
   // Player externo escolhido: abre em janela própria (MPV/VLC do
   // sistema ou player do aparelho). Ao voltar, progresso só por
@@ -14105,6 +14318,10 @@ Future<EpisodeItem?> _openPlayerInner(
     builder: (_) => PlayerPage(
       item: item,
       source: source,
+      fallbackSources: fallbackSources,
+      onSourceChanged: (chosen) => unawaited(
+        lastSourceCache.rememberFor(item, chosen, episode: episode),
+      ),
       displayTitle: displayTitleOf(item),
       episode: episode,
       episodes: episodes,
@@ -14241,7 +14458,19 @@ Future<void> openLiveExtensionItem(BuildContext context, MediaItem item) async {
       );
       return;
     }
-    await openPlayer(context, item, chosen, null, gateAlreadyHeld: true);
+    await openPlayer(
+      context,
+      item,
+      chosen,
+      null,
+      gateAlreadyHeld: true,
+      fallbackSources: orderSourceAttempts(
+        ordered.where((s) => !identical(s, chosen)).toList(),
+        hierarchy: appSettings.sourceHierarchy,
+        languagePrimary: appSettings.audioPrimary,
+        languageSecondary: appSettings.audioSecondary ?? appSettings.subPrimary,
+      ),
+    );
   } finally {
     closeLoading();
     PlayerGate.leave();
@@ -14824,22 +15053,66 @@ class _SportsCarousel extends StatelessWidget {
         builder: (_) => CarouselGridPage(title: title, items: items),
       ),
     );
-    void openMenu() {
+    void openMenu([Offset? anchorPoint, Rect? anchor]) {
       if (rowKey == null) return;
-      showCarouselMenu(context, rowKey: rowKey!, title: title, items: items);
+      showCarouselMenu(
+        context,
+        rowKey: rowKey!,
+        title: title,
+        items: items,
+        anchorPoint: anchorPoint,
+        anchor: anchor,
+      );
     }
 
-    final list = SizedBox(
+    // Mesmo limite da Home: 20 + card "Ver tudo" no fim.
+    final shown = items.length > 20 ? 20 : items.length;
+    final hasMore = items.length > 20;
+    final list = ArrowCarousel(
       height: 168,
-      child: ListView.separated(
+      child: (controller) => ListView.separated(
+        controller: controller,
         scrollDirection: Axis.horizontal,
         padding: EdgeInsets.symmetric(horizontal: sideHeader ? 4 : 12),
-        itemCount: items.length,
+        itemCount: shown + (hasMore ? 1 : 0),
         separatorBuilder: (_, _) => const SizedBox(width: 12),
         itemBuilder: (context, i) => CarouselEndStop(
           isFirst: i == 0 && !sideHeader,
-          isLast: i == items.length - 1,
-          child: _SportsCard(item: items[i], rowKey: rowKey),
+          isLast: i == shown + (hasMore ? 1 : 0) - 1,
+          child: i >= shown
+              ? SizedBox(
+                  width: 260,
+                  child: Material(
+                    color: Theme.of(context)
+                        .colorScheme
+                        .surfaceContainerHighest,
+                    borderRadius: BorderRadius.circular(
+                      appSettings.geoRadius(12),
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: InkWell(
+                      key: const ValueKey('carousel-see-all'),
+                      onTap: openGrid,
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(
+                            Icons.grid_view_outlined,
+                            size: 32,
+                            color: Theme.of(context).colorScheme.primary,
+                          ),
+                          const SizedBox(height: 8),
+                          const Text(
+                            'Ver tudo',
+                            style: TextStyle(fontWeight: FontWeight.w600),
+                          ),
+                          Text('${items.length} itens'),
+                        ],
+                      ),
+                    ),
+                  ),
+                )
+              : _SportsCard(item: items[i], rowKey: rowKey),
         ),
       ),
     );
@@ -14868,8 +15141,12 @@ class _SportsCarousel extends StatelessWidget {
           padding: const EdgeInsets.fromLTRB(12, 18, 12, 8),
           child: InkWell(
             onTap: openGrid,
-            onLongPress: rowKey == null ? null : openMenu,
-            onSecondaryTap: rowKey == null ? null : openMenu,
+            onLongPress: rowKey == null
+                ? null
+                : () => openMenu(null, anchorRectOf(context)),
+            onSecondaryTapDown: rowKey == null
+                ? null
+                : (d) => openMenu(d.globalPosition),
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -15477,10 +15754,10 @@ Future<void> downloadSourceOffline(
   final token = DownloadCancelToken();
   final progress = ValueNotifier<double?>(null);
   var finished = false;
-  final sheet = showModalBottomSheet<void>(
-    context: context,
-    isDismissible: false,
-    enableDrag: false,
+  final sheet = showCenteredFloating<void>(
+    context,
+    maxWidth: 520,
+    barrierDismissible: false,
     builder: (context) => SafeArea(
       child: Padding(
         padding: const EdgeInsets.all(20),

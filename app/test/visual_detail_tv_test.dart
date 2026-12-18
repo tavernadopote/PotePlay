@@ -228,7 +228,7 @@ void main() {
               onSeason: (s) => setState(() => season = s),
               autoPlay: true,
               onTapEpisode: (ep) => taps.add(ep.number),
-              onMenuEpisode: (ep) => menus.add(ep.number),
+              onMenuEpisode: (ep, _, _) => menus.add(ep.number),
             ),
           ),
         ),

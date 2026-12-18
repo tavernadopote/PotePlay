@@ -870,6 +870,8 @@ class PlayerPage extends StatefulWidget {
     this.onDownmixChanged,
     this.subtitlesSearch,
     this.liveUrlRefresher,
+    this.fallbackSources = const [],
+    this.onSourceChanged,
     this.onPlaybackPosition,
     this.simklResumePercent,
     this.displayTitle,
@@ -969,6 +971,18 @@ class PlayerPage extends StatefulWidget {
   /// quando a anterior foi invalidada — reconectar na mesma
   /// URL é 401 pra sempre). Null/sem retorno = reabre a mesma.
   final Future<String?> Function()? liveUrlRefresher;
+
+  /// Fila de tentativas automáticas (Leandro, 18/12/2026):
+  /// próximas fontes já ordenadas pelos pontos da hierarquia.
+  /// Se a atual cair/não abrir, o player desce pra próxima
+  /// sozinho, mantendo a posição, avisando na tela. Fonte que
+  /// falhou fica marcada morta na sessão. Vazia = sem fallback
+  /// (escolha manual, trailer).
+  final List<StreamSource> fallbackSources;
+
+  /// Fonte trocou (manual ou automática): quem abriu guarda
+  /// como última usada do episódio.
+  final void Function(StreamSource source)? onSourceChanged;
 
   @override
   State<PlayerPage> createState() => _PlayerPageState();
@@ -1075,6 +1089,35 @@ class _PlayerPageState extends State<PlayerPage> {
   }
 
   late StreamSource _source;
+
+  /// Restante da fila de tentativas automáticas.
+  final List<StreamSource> _attemptQueue = [];
+
+  /// Aviso "tentando outra fonte…" enquanto a próxima abre.
+  String? _attemptNotice;
+
+  /// Desce pra próxima fonte da fila. True se havia próxima.
+  bool _tryNextSource({Duration? resumeAt}) {
+    if (widget.ephemeral) return false;
+    markSourceDead(_source);
+    while (_attemptQueue.isNotEmpty) {
+      final next = _attemptQueue.removeAt(0);
+      if (sameSourceIdentity(next, _source)) continue;
+      if (deadSourceKeys.contains(sourceAttemptKey(next))) continue;
+      _liveRetries = 0;
+      setState(() {
+        _error = null;
+        _buffering = true;
+        _attemptNotice =
+            'Tentando outra fonte… ${next.addonName} · ${next.quality.label}';
+        _controlsVisible = true;
+      });
+      unawaited(_switchSource(next, resumeAt: resumeAt));
+      return true;
+    }
+    return false;
+  }
+
   Track _selected = const Track();
   _PlayerPanel _panel = _PlayerPanel.none;
   double _audioDelay = 0; // segundos; + atrasa o áudio
@@ -1140,6 +1183,13 @@ class _PlayerPageState extends State<PlayerPage> {
   void initState() {
     super.initState();
     _source = widget.source;
+    _attemptQueue.addAll(
+      widget.fallbackSources.where(
+        (s) =>
+            !sameSourceIdentity(s, widget.source) &&
+            !deadSourceKeys.contains(sourceAttemptKey(s)),
+      ),
+    );
     if (widget.initialSpeed != null) {
       _speed = clampPlayerSpeed(widget.initialSpeed!);
       _speedTouched = true;
@@ -1363,6 +1413,13 @@ class _PlayerPageState extends State<PlayerPage> {
         if (!mounted || _error != null) return;
         if (widget.item.isLive && _opened) {
           _reconnectLive();
+        } else if (_tryNextSource(
+          resumeAt: _position >= const Duration(seconds: 30)
+              ? _position
+              : _errorResumeAt,
+        )) {
+          // Caiu: desceu pra próxima fonte da hierarquia.
+          return;
         } else {
           // VOD que já tinha aberto também: erro no meio do
           // filme era engolido e a tela congelava sem saída.
@@ -1534,6 +1591,7 @@ class _PlayerPageState extends State<PlayerPage> {
     bool stale() => gen != _openGeneration || !mounted;
     final url = _source.url;
     if (url == null || url.isEmpty) {
+      if (_tryNextSource(resumeAt: resumeAt)) return;
       if (mounted) {
         setState(() {
           _error = 'Esta fonte não tem endereço de vídeo.';
@@ -1576,6 +1634,7 @@ class _PlayerPageState extends State<PlayerPage> {
       if (gen != _openGeneration || !mounted) return;
       if (!_opened && _error == null) {
         _saveEngineLogDiagnostic('Timeout de abertura (${watchdogSecs}s)');
+        if (_tryNextSource(resumeAt: resumeAt)) return;
         setState(
           () => _error =
               'A fonte demorou demais pra começar.\n'
@@ -1704,6 +1763,7 @@ class _PlayerPageState extends State<PlayerPage> {
           _opened = true;
           _error = null;
           _errorResumeAt = null;
+          _attemptNotice = null;
         });
       }
       if (!widget.item.isLive && !widget.ephemeral) {
@@ -1713,6 +1773,7 @@ class _PlayerPageState extends State<PlayerPage> {
       if (stale()) return;
       _watchdog?.cancel();
       _saveEngineLogDiagnostic('Erro ao abrir: $e');
+      if (_tryNextSource(resumeAt: resumeAt)) return;
       if (mounted) {
         setState(() {
           _error = _friendlyError(e);
@@ -1907,6 +1968,7 @@ class _PlayerPageState extends State<PlayerPage> {
   void _reconnectLive() {
     if (!mounted || _reopening || _error != null) return;
     if (_liveRetries >= 3) {
+      if (_tryNextSource()) return;
       setState(
         () => _error =
             'O canal caiu e não voltou depois de tentar de novo.\n'
@@ -2334,6 +2396,42 @@ class _PlayerPageState extends State<PlayerPage> {
                     controls: NoVideoControls,
                   ),
                 ),
+                if (_attemptNotice != null && _error == null)
+                  Positioned(
+                    top: 64,
+                    left: 0,
+                    right: 0,
+                    child: Center(
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 8,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.black87,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              _attemptNotice!,
+                              style: const TextStyle(color: Colors.white),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
                 if (_buffering && _error == null)
                   Center(child: CircularProgressIndicator(color: accent)),
                 if (_error != null) _errorBox(),
@@ -3196,12 +3294,14 @@ class _PlayerPageState extends State<PlayerPage> {
   }
 
   /// Troca de fonte sem sair do vídeo, na mesma posição.
-  Future<void> _switchSource(StreamSource chosen) async {
+  Future<void> _switchSource(StreamSource chosen, {Duration? resumeAt}) async {
     _closePanel();
     if (sameSourceIdentity(chosen, _source)) {
       return; // mesma fonte de verdade: não reinicia nada
     }
-    final at = _position;
+    _attemptQueue.removeWhere((s) => sameSourceIdentity(s, chosen));
+    widget.onSourceChanged?.call(chosen);
+    final at = resumeAt ?? _position;
     await _save();
     if (!mounted) return;
     setState(() {
