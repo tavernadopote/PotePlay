@@ -1326,3 +1326,9 @@ Categorias da extensão no Descobrir (fonte pro Descobrir
 inteiro, categoria/Todos, tipo/gênero unificados), Minha
 Lista no PaginaDeConteudo (Todos, contagem real, carrossel
 filtrado) e colar token TMDB liberado (menu só Colar).
+
+## 0.0.60 (19/12/2026)
+
+Cor Sistema com variante clara/escura e contraste garantido;
+preparação da beta 0.1.0 (Windows, workflow completo, guia e
+site). Passo do Leandro em `docs/beta-010.md`.

@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PotePlay — seu catálogo de filmes, séries e anime</title>
+<meta name="description" content="Catálogo leve com Simkl no centro, filtros de verdade e fontes só pelas extensões que você instala. PC, celular e TV. Código aberto.">
+<style>
+:root{--bg:#0b100c;--card:#16211a;--text:#e8f2ea;--muted:#a9bfae;--accent:#2ecc71}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,sans-serif;background:var(--bg);color:var(--text);line-height:1.6}
+.wrap{max-width:1080px;margin:auto;padding:24px}
+header{text-align:center;padding:48px 16px 24px}
+header img{width:180px;max-width:60%}
+h1{font-size:2.4rem;margin:.2em 0}.sub{color:var(--muted);font-size:1.15rem;max-width:640px;margin:auto}
+.btn{display:inline-block;background:var(--accent);color:#06280f;font-weight:700;padding:12px 22px;border-radius:999px;text-decoration:none;margin:18px 6px 0}
+.btn.ghost{background:transparent;color:var(--accent);border:2px solid var(--accent)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px;margin:32px 0}
+.card{background:var(--card);border-radius:20px;padding:20px}
+.card h3{margin-top:0;color:var(--accent)}
+figure{margin:32px 0}figure img{width:100%;border-radius:16px;border:1px solid #26382b}
+figcaption{color:var(--muted);text-align:center;margin-top:8px}
+footer{color:var(--muted);text-align:center;padding:32px 16px}
+</style>
+</head>
+<body>
+<header>
+<img src="img/logo.png" alt="Logo do PotePlay: pote verde com play dourado">
+<h1>PotePlay</h1>
+<p class="sub">Filmes, séries e anime num catálogo só — leve pra TV fraca,
+com filtros de verdade e rastreamento pelo Simkl. Fontes de vídeo só
+pelas extensões que você instala. Código aberto (GPL-3.0).</p>
+<a class="btn" href="https://github.com/tavernadopote/PotePlay/releases">Baixar a beta</a>
+<a class="btn ghost" href="https://github.com/tavernadopote/PotePlay">Ver o código</a>
+</header>
+<div class="wrap">
+<div class="grid">
+<div class="card"><h3>Descobrir sem limite bobo</h3><p>Filtre por tipo, gênero, ano, país, emissora, formato e nota ao mesmo tempo — e organize separado de filtrar. Anime de um ano inteiro, dorama de qualquer país.</p></div>
+<div class="card"><h3>Simkl no centro</h3><p>Sua lista, episódios marcados, calendário do que você segue. Sem login funciona local; conectando, sincroniza na nuvem.</p></div>
+<div class="card"><h3>TMDB do seu jeito</h3><p>Sinopse e elenco em português, onde assistir no Brasil — com a sua chave gratuita, cada recurso ligável.</p></div>
+<div class="card"><h3>Extensões suas</h3><p>Protocolo Stremio, sem loja embutida e sem fonte promovida. Sem extensão, é um rastreador completo; com, assiste com fallback automático mantendo a posição.</p></div>
+<div class="card"><h3>Feito pra família</h3><p>Perfis com tema, lista e teto de idade próprios, PIN na TV, compartilhar chave/extensões por escolha.</p></div>
+<div class="card"><h3>Leve de verdade</h3><p>Um app pra PC, celular e TV — pensado pra TV com 1 GB de RAM. Modo econômico, cache enxuto, nada decorativo.</p></div>
+</div>
+<figure><img src="img/home.png" alt="Tela inicial do PotePlay"><figcaption>Início: destaques e carrosséis, Continuar e Minha Lista primeiro</figcaption></figure>
+<figure><img src="img/descobrir.png" alt="Descobrir com filtros"><figcaption>Descobrir: busca e filtros combináveis</figcaption></figure>
+<figure><img src="img/detalhe.png" alt="Página do título"><figcaption>Detalhe: episódios, rastreio e onde assistir</figcaption></figure>
+<figure><img src="img/perfis.png" alt="Escolha de usuário"><figcaption>Quem vai assistir? Perfis pra família toda</figcaption></figure>
+<figure><img src="img/configuracoes.png" alt="Configurações"><figcaption>Configurações completas, tudo funcionando de verdade</figcaption></figure>
+<p style="text-align:center">Guia completo no repositório: <code>docs/guia.md</code></p>
+</div>
+<footer>PotePlay — projeto aberto da Taverna do Pote. Não hospeda vídeo nem traz listas embutidas.</footer>
+</body>
+</html>

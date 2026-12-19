@@ -76,6 +76,24 @@ class SystemColors {
     return (seed, bg);
   }
 
+  /// Variante clara/escura de uma cor do sistema (Leandro,
+  /// 19/12/2026): captura uma vez, gera as duas mantendo a
+  /// matiz; tema escuro usa a escura mesmo com sistema claro
+  /// (antes fundo claro + texto claro = contraste quebrado).
+  static Color variantFor(Color color, Brightness brightness) {
+    final hsl = HSLColor.fromColor(color);
+    final dark = brightness == Brightness.dark;
+    final lightness = dark
+        ? hsl.lightness.clamp(0.07, 0.16)
+        : hsl.lightness.clamp(0.90, 0.97);
+    // Fundo é superfície, não destaque: saturação contida.
+    final saturation = hsl.saturation.clamp(0.0, dark ? 0.45 : 0.35);
+    return hsl
+        .withLightness(lightness.toDouble())
+        .withSaturation(saturation.toDouble())
+        .toColor();
+  }
+
   List<String> _candidatePaths(String? manual) {
     final home = Platform.environment['HOME'] ?? '';
     final xdgConfig = Platform.environment['XDG_CONFIG_HOME'];

@@ -666,8 +666,15 @@ class AppSettings extends ChangeNotifier {
       'sistema',
       'Sistema',
       seed ?? base.seed,
-      darkBg: bg,
-      lightBg: bg,
+      // Fundo do sistema vira variante do tema do app:
+      // escuro usa variante escura mesmo se o sistema
+      // estiver claro (contraste garantido).
+      darkBg: bg == null
+          ? null
+          : SystemColors.variantFor(bg, Brightness.dark),
+      lightBg: bg == null
+          ? null
+          : SystemColors.variantFor(bg, Brightness.light),
     );
   }
 

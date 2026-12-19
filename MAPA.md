@@ -2,7 +2,7 @@
 
 Documento enxuto para qualquer IA/pessoa pegar o projeto sem reler tudo.
 Atualizar a cada mudança estrutural. Última atualização: 19/12/2026,
-versão **0.0.59** (`app/pubspec.yaml`, ver fim de `docs/passos.md`).
+versão **0.0.60** (`app/pubspec.yaml`, ver fim de `docs/passos.md`).
 
 ## O que é
 
@@ -562,3 +562,12 @@ Lista no PaginaDeConteudo (busca+Filtros, Status com Todos,
 contagem real sem teto 100, Continuar abre Assistindo e
 Minha Lista abre Todos); colar token TMDB funciona
 (Ctrl+V e menu só Colar; copiar/visualizar salvo não).
+
+0.0.60 (19/12/2026): cor Sistema com variante clara/escura
+derivada da mesma matiz (tema escuro usa a escura mesmo com
+sistema claro; contraste garantido); base Windows gerada
+(`app/windows/`); workflow completo (APK split, AppImage,
+ZIP Windows, release em tag v*) pronto pra Leandro subir
+uma vez (`docs/beta-010.md`); guia completo
+(`docs/guia.md`) e página de apresentação (`site/`, prints
+com HOME limpo/demo, sem login nem chave).

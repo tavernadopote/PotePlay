@@ -51,3 +51,7 @@ geometria configurável e player interno libmpv.
 
 Código aberto sob a [GNU GPL v3](LICENSE): pode usar, estudar, modificar e
 distribuir, desde que o código continue aberto sob a mesma licença.
+
+## Guia e apresentação
+
+Guia completo de uso: [`docs/guia.md`](docs/guia.md). Página de apresentação: [`site/index.html`](site/index.html). Beta: [`docs/beta-010.md`](docs/beta-010.md).

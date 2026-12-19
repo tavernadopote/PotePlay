@@ -26,16 +26,24 @@ modificações.
 
 ## Leva aberta
 
-Leva 0.0.59 fechada pelo Leandro em 19/12/2026 (3 itens)
-e gerada; itens novos depois disso vão pra build seguinte
-(0.0.60: bug de contraste da paleta Sistema, depois beta
-0.1.0 com APK/Windows). IPTV/Pluto de
+0.0.60 gerada em 19/12/2026 (cor Sistema variante
+clara/escura + preparação beta). Próximo: Leandro sobe o
+workflow uma vez, testa APK/EXE e publica a beta 0.1.0. IPTV/Pluto de
 lado a pedido do Leandro; outdoor não reintroduzir (conceito
 não rejeitado, implementação anterior é que falhou);
 LAN/Chromecast/nuvem/launcher futuros; temporadas unificadas
 de anime depois da 0.1.0. Antes de gerar a próxima build,
 perguntar "foi tudo pra fechar a próxima versão?" se ele não
 fechar a leva.
+
+### 0.0.60 (19/12/2026)
+
+- **Cor Sistema variante clara/escura**: fundo do sistema
+  gera as duas variantes da mesma matiz; tema escuro usa a
+  escura mesmo com sistema claro (contraste garantido).
+- **Preparação beta 0.1.0**: base Windows, workflow com
+  APK/AppImage/ZIP Windows/release em tag, guia completo e
+  página de apresentação com prints demo seguros.
 
 ### 0.0.59 (19/12/2026)
 
