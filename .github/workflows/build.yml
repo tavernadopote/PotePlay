@@ -1,0 +1,144 @@
+name: Build PotePlay
+
+# Builds de teste a cada push na main (e manualmente pela aba Actions):
+# - APK Android release separado por arquitetura (armeabi-v7a p/ TV TCL,
+#   arm64-v8a p/ celular, x86_64 p/ emulador)
+# - AppImage Linux x86_64 p/ PC
+# Os arquivos ficam como artifacts do run (aba Actions > run > Artifacts).
+#
+# TODO: assinatura release de verdade. Hoje o build release usa a chave
+# debug (signingConfig debug no build.gradle.kts). Antes de distribuir,
+# criar keystore próprio, guardar como secret do GitHub e apontar o
+# signingConfig release para ele. Sem isso, trocar de chave depois força
+# desinstalar/reinstalar o app nos aparelhos.
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+# Um build por vez por branch; push novo cancela o anterior ainda rodando.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android:
+    name: APK Android (split-per-abi)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - run: flutter pub get
+
+      - run: flutter analyze
+
+      - run: flutter test
+
+      # abiFilters no Gradle já limita a armeabi-v7a/arm64-v8a/x86_64;
+      # --split-per-abi gera um APK enxuto por arquitetura.
+      - name: Build APKs release
+        run: flutter build apk --release --split-per-abi
+
+      - name: Subir APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: poteplay-apks
+          path: app/build/app/outputs/flutter-apk/app-*-release.apk
+          if-no-files-found: error
+          retention-days: 30
+
+  linux:
+    name: AppImage Linux
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Dependências do build Linux
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config \
+            libgtk-3-dev liblzma-dev
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - run: flutter pub get
+
+      - run: flutter build linux --release
+
+      # O script baixa o appimagetool oficial e gera
+      # app/PotePlay-x86_64.AppImage.
+      - name: Empacotar AppImage
+        run: tool/make-appimage.sh
+
+      - name: Subir AppImage
+        uses: actions/upload-artifact@v4
+        with:
+          name: poteplay-appimage
+          path: app/PotePlay-x86_64.AppImage
+          if-no-files-found: error
+          retention-days: 30
+
+  windows:
+    name: Windows (EXE)
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter build windows --release
+      - name: Empacotar ZIP do Windows
+        shell: pwsh
+        run: Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath PotePlay-windows-x64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: poteplay-windows
+          path: app/PotePlay-windows-x64.zip
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: Release no GitHub (só em tag v*)
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [android, linux, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+      - name: Publicar release com os executáveis
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/poteplay-apks/*.apk
+            dist/poteplay-appimage/*.AppImage
+            dist/poteplay-windows/*.zip
+          generate_release_notes: true
