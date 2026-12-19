@@ -2,7 +2,7 @@
 
 Documento enxuto para qualquer IA/pessoa pegar o projeto sem reler tudo.
 Atualizar a cada mudança estrutural. Última atualização: 19/12/2026,
-versão **0.0.61** (`app/pubspec.yaml`, ver fim de `docs/passos.md`).
+versão **0.0.62** (`app/pubspec.yaml`, ver fim de `docs/passos.md`).
 
 ## O que é
 
@@ -574,6 +574,8 @@ com HOME limpo/demo, sem login nem chave).
 
 - Meta beta: instável ~10 modificações/versão; estável fecha a cada ~30–50 modificações estabilizadas (0.1→0.2→0.3), Leandro 19/12/2026.
 
-- Fila com prioridade (Leandro, 19/12/2026): bugs primeiro, depois adições; metas por prioridade na lista de levas.
+- Fila com prioridade (Leandro, 19/12/2026): bugs primeiro, depois adições; metas por prioridade em `docs/fila-prioridades.md` (P0 antes da 0.1.0, P1 próxima instável, aguardando sim, P2 pós-beta, futuro, estacionado/descartado).
 
 0.0.61 (19/12/2026): bug severo — status/episódios de TMDB/extensão sem simklId não persistiam (biblioteca local exigia simklId; nota vazava pelo cache de estado com chave nula). Identidade local por qualquer ID/alias, local primeiro e Simkl backup; Assistido marca todos; salvamento automático sem botão Salvar.
+
+0.0.62 (19/12/2026): verificador de atualização GitHub Releases (`lib/update_check.dart`) + interruptor receber instáveis (aparelho) no Sobre; estável normal, instável pre-release -instavel, sem token, aviso 1x/12h dispensável, asset por plataforma. Workflow local padroniza assets/SHA256SUMS/pre-release — Leandro re-sobe build.yml.

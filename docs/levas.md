@@ -1191,3 +1191,6 @@ vídeo (brilho/contraste já é do aparelho), playlist genérica
 
 ## 0.0.61 (19/12/2026) — bug severo status
 - Identidade local por qualquer ID (Simkl/TMDB/IMDb/extensão/título+ano): status/episódios/nota persistem local primeiro p/ TMDB/extensão sem ponte; Simkl é backup quando reconhece. Assistido marca todos exibidos. Salvamento automático, botão Salvar removido.
+
+## 0.0.62 (19/12/2026) — verificador de atualização
+- GitHub Releases sem token: estável release normal, instável pre-release `-instavel`; interruptor "Receber versões instáveis" (aparelho) em Configurações → Sobre → Atualizações, verificar manual, aviso automático 1x/12h dispensável, listinha da versão e download do asset certo da plataforma. Workflow local: assets padronizados + SHA256SUMS + pre-release automática (Leandro re-sobe o build.yml atualizado).

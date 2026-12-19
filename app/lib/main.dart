@@ -38,6 +38,7 @@ import 'skip_segments.dart';
 import 'simkl.dart';
 import 'tmdb.dart';
 import 'trailers.dart';
+import 'update_check.dart';
 
 // client_id do Simkl: embutido e fixo (defaultClientId em
 // simkl.dart). Sem UI de troca — decisão do Leandro
@@ -865,6 +866,36 @@ class _ShellState extends State<Shell> {
     // sem escutar, o Shell só reconstruía quando o tema mudava
     // junto, e a troca parecia exigir sair e voltar do modo.
     appSettings.addListener(_onSettings);
+    // Verificador automático: no máximo 1x a cada 12h, silêncio
+    // em falha, aviso dispensável por versão. Nunca bloqueia.
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!await UpdateAutoCheck.due()) return;
+      await UpdateAutoCheck.markChecked();
+      final result = await checkForUpdate(
+        includeUnstable: appSettings.receiveUnstableUpdates,
+      );
+      final update = result.update;
+      if (!mounted || update == null) return;
+      if (await UpdateAutoCheck.wasDismissed(update.version.label)) {
+        return;
+      }
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'PotePlay ${update.version.label}'
+            '${update.unstable ? ' (instável)' : ''} disponível — '
+            'Configurações → Sobre → Atualizações.',
+          ),
+          duration: const Duration(seconds: 12),
+          action: SnackBarAction(
+            label: 'Dispensar',
+            onPressed: () =>
+                UpdateAutoCheck.dismiss(update.version.label),
+          ),
+        ),
+      );
+    });
     if (shouldOpenProfilesOnStartup(
       setting: profilesOnStartupNotifier.value,
       needsFirstProfile: firstRunProfiles,
@@ -11540,10 +11571,149 @@ class _SettingsPageState extends State<SettingsPage> {
         ),
         const _DiagnosticSection(),
         const SizedBox(height: 16),
+        _sectionHeader(
+          Icons.system_update_outlined,
+          'Atualizações',
+          subtitle:
+              'Estável é a beta fechada; instável é acesso '
+              'antecipado, com mais novidade e mais bug.',
+        ),
+        const _UpdateSection(),
+        const SizedBox(height: 16),
         _sectionHeader(Icons.code_outlined, 'Licença e código-fonte'),
         const Text('Licença: GNU GPL v3 (código aberto).'),
         const SizedBox(height: 4),
         const SelectableText('github.com/tavernadopote/PotePlay'),
+      ],
+    );
+  }
+}
+
+
+/// Atualizações (Configurações → Sobre): interruptor de
+/// instáveis (aparelho, não perfil), verificação manual e
+/// download do arquivo certo da plataforma.
+class _UpdateSection extends StatefulWidget {
+  const _UpdateSection();
+
+  @override
+  State<_UpdateSection> createState() => _UpdateSectionState();
+}
+
+class _UpdateSectionState extends State<_UpdateSection> {
+  bool _checking = false;
+  String? _status;
+  AvailableUpdate? _update;
+
+  Future<void> _check() async {
+    setState(() {
+      _checking = true;
+      _status = null;
+    });
+    final result = await checkForUpdate(
+      includeUnstable: appSettings.receiveUnstableUpdates,
+    );
+    if (!mounted) return;
+    setState(() {
+      _checking = false;
+      _update = result.update;
+      _status = switch (result.status) {
+        UpdateCheckStatus.updateAvailable =>
+          'Versão ${result.update!.version.label}'
+              '${result.update!.unstable ? ' (instável)' : ''} disponível.',
+        UpdateCheckStatus.upToDate =>
+          'Você já está na versão mais nova'
+              '${appSettings.receiveUnstableUpdates ? ' (incluindo instáveis)' : ''}.',
+        UpdateCheckStatus.failed =>
+          'Não consegui consultar agora (sem internet ou '
+              'limite do GitHub). Tente de novo mais tarde.',
+      };
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final asset = _update?.assetFor();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Receber versões instáveis'),
+          subtitle: const Text(
+            'Acesso antecipado às modificações novas, antes da '
+            'estável fechar. Pode trazer mais bugs.',
+          ),
+          value: appSettings.receiveUnstableUpdates,
+          onChanged: appSettings.setReceiveUnstableUpdates,
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            FilledButton.tonalIcon(
+              onPressed: _checking ? null : _check,
+              icon: _checking
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.refresh),
+              label: const Text('Verificar agora'),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                _status ?? 'Versão atual: $appVersion.',
+                style: const TextStyle(fontSize: 13),
+              ),
+            ),
+          ],
+        ),
+        if (_update != null && _update!.notes.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          const Text(
+            'O que mudou',
+            style: TextStyle(fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: 4),
+          SelectableText(
+            _update!.notes.length > 1200
+                ? '${_update!.notes.substring(0, 1200)}…'
+                : _update!.notes,
+            style: const TextStyle(fontSize: 13),
+          ),
+        ],
+        if (_update != null) ...[
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              if (asset != null)
+                FilledButton.icon(
+                  onPressed: () => openExternalUrl(asset.url),
+                  icon: const Icon(Icons.download_outlined),
+                  label: Text('Baixar ${asset.name}'),
+                ),
+              if (_update!.pageUrl.isNotEmpty)
+                OutlinedButton.icon(
+                  onPressed: () => openExternalUrl(_update!.pageUrl),
+                  icon: const Icon(Icons.open_in_new),
+                  label: const Text('Página da versão'),
+                ),
+            ],
+          ),
+          if (asset == null)
+            const Padding(
+              padding: EdgeInsets.only(top: 8),
+              child: Text(
+                'Esta versão ainda não tem arquivo pra esta '
+                'plataforma; a página da versão mostra o que saiu.',
+                style: TextStyle(fontSize: 13),
+              ),
+            ),
+        ],
       ],
     );
   }

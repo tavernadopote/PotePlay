@@ -519,6 +519,11 @@ class AppSettings extends ChangeNotifier {
   /// só esconde o ícone — listas e ajustes ficam guardados.
   bool channelsEnabled = true;
 
+  /// Receber versões instáveis (pre-release -instavel) no
+  /// verificador de atualização. Vale pro APARELHO, não pro
+  /// perfil: chave sem prefixo. Padrão desligado (estável).
+  bool receiveUnstableUpdates = false;
+
   /// Estilo de visualização de Canais, lembrado por perfil.
   ChannelsViewMode channelsViewMode = ChannelsViewMode.list;
 
@@ -842,6 +847,8 @@ class AppSettings extends ChangeNotifier {
         if (int.tryParse(e) != null) int.parse(e),
     };
     channelsEnabled = p.getBool('${keyPrefix}channels_enabled') ?? true;
+    receiveUnstableUpdates =
+        p.getBool('receive_unstable_updates') ?? false;
     channelsViewMode = switch (p.getString('${keyPrefix}channels_view')) {
       'grid' => ChannelsViewMode.grid,
       'compact' => ChannelsViewMode.compact,
@@ -1335,6 +1342,14 @@ class AppSettings extends ChangeNotifier {
     );
     notifyListeners();
     return true;
+  }
+
+  void setReceiveUnstableUpdates(bool v) {
+    receiveUnstableUpdates = v;
+    SharedPreferences.getInstance().then(
+      (p) => p.setBool('receive_unstable_updates', v),
+    );
+    notifyListeners();
   }
 
   void setChannelsEnabled(bool v) {
