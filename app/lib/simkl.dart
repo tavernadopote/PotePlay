@@ -1144,6 +1144,7 @@ class EpisodeItem {
     this.aired = true,
     this.tvdbSeason,
     this.tvdbEpisode,
+    this.sourceId,
   });
 
   final int number;
@@ -1157,6 +1158,10 @@ class EpisodeItem {
   final bool aired;
   final int? tvdbSeason;
   final int? tvdbEpisode;
+
+  /// Id do episódio na extensão de origem (videos[].id do
+  /// protocolo): fonte pede direto por ele.
+  final String? sourceId;
 
   /// Chave estável p/ estado assistido: temporada (1 p/ anime) + número.
   String get key => '${season ?? 1}:$number';
@@ -1351,9 +1356,14 @@ class DiscoverFilters {
   String get path {
     final y = year == null ? 'all' : (yearIsDecade ? '${year}s' : '$year');
     return switch (type) {
-      'tv' => '/tv/genres/$genre/$tvType/$country/$network/$y/$sort',
-      'anime' => '/anime/genres/$genre/$animeType/$network/$y/$sort',
-      _ => '/movies/genres/$genre/movies/$country/$y/$sort',
+      // Simkl não tem antigo→novo: pede por data e o app
+      // inverte localmente o que carregou.
+      'tv' =>
+        '/tv/genres/$genre/$tvType/$country/$network/$y/${sort == 'release-date-asc' ? 'release-date' : sort}',
+      'anime' =>
+        '/anime/genres/$genre/$animeType/$network/$y/${sort == 'release-date-asc' ? 'release-date' : sort}',
+      _ =>
+        '/movies/genres/$genre/movies/$country/$y/${sort == 'release-date-asc' ? 'release-date' : sort}',
     };
   }
 }
@@ -2166,6 +2176,42 @@ class SimklApi {
       return false;
     }
     return true;
+  }
+
+  /// Nome do usuário da conta conectada (criar perfil já
+  /// conectando o Simkl puxa o nome — Leandro, 19/12/2026).
+  /// Parse defensivo: formato varia (user/account/name).
+  static String? parseUserDisplayName(Object? j) {
+    if (j is! Map) return null;
+    String? pick(Object? v) {
+      final t = v?.toString().trim() ?? '';
+      return t.isEmpty ? null : t;
+    }
+
+    for (final key in ['user', 'account', 'profile']) {
+      final inner = j[key];
+      if (inner is Map) {
+        final name =
+            pick(inner['name']) ??
+            pick(inner['username']) ??
+            pick(inner['display_name']);
+        if (name != null) return name;
+      }
+    }
+    return pick(j['name']) ?? pick(j['username']) ?? pick(j['display_name']);
+  }
+
+  Future<String?> userDisplayName() async {
+    final res = await _send(
+      (headers) => _client.get(_uri('/users/settings'), headers: headers),
+      needsAuth: true,
+    );
+    if (res.statusCode != 200) return null;
+    try {
+      return parseUserDisplayName(jsonDecode(res.body));
+    } catch (_) {
+      return null;
+    }
   }
 
   /// Resolve um título pelo id TMDB (/search/id) — ponte da

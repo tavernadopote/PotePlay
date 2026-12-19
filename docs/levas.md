@@ -26,7 +26,7 @@ modificações.
 
 ## Leva aberta
 
-Leva 0.0.56 fechada pelo Leandro em 19/12/2026 (10 itens, regra
+Leva 0.0.57 fechada pelo Leandro em 19/12/2026 (10 itens, regra
 de ~10 por build) e gerada; itens novos depois disso vão pra
 build seguinte. IPTV/Pluto de
 lado a pedido do Leandro; outdoor não reintroduzir (conceito
@@ -35,6 +35,44 @@ LAN/Chromecast/nuvem/launcher futuros; temporadas unificadas
 de anime depois da 0.1.0. Antes de gerar a próxima build,
 perguntar "foi tudo pra fechar a próxima versão?" se ele não
 fechar a leva.
+
+### 0.0.57 (19/12/2026)
+
+Leva fechada pelo Leandro em 19/12/2026, 10 itens. Entrou tudo:
+
+- **Chave TMDB enxuta**: link direto pra pegar o token +
+  textinho curto; campo menor, token sempre oculto sem
+  visualizar/copiar (campo nasce vazio), Salvar ao lado e
+  lixeira com confirmação.
+- **Selos na capa**: lançamento/episódio novo embaixo dentro
+  da capa pra título salvo que acabou de sair (janela de 30
+  dias da data conhecida); selo de biblioteca some em
+  Continuar assistindo/Minha Lista e fica nos outros;
+  biblioteca/fonte/lançamento ligáveis em Aparência.
+- **Histórico de pesquisa + busca na Minha Lista**: barra
+  expande lista moderada (12, x apaga cada, dentro da
+  janela); Minha Lista busca local por título/original/
+  alternativos.
+- **Organizar separado de filtrar**: seção Organizar própria
+  no painel (popularidade, mais recentes/antigos, melhor
+  nota, votados/assistidos), combinável com qualquer filtro
+  e valendo também na busca.
+- **Episódios TMDB/extensão**: Detalhe sem episódios do
+  Simkl puxa todas as temporadas do TMDB e/ou videos[] do
+  meta da extensão (id do episódio pede a fonte direto);
+  rastreio pela ponte Simkl quando resolve.
+- **Episódio sem extensão + nota compacta**: clique esquerdo
+  abre o menu de marcar sem extensão (PC incluído); Dar nota
+  virou estrelinha ao lado do Salvar, apagada sem nota e
+  acesa com a nota.
+- **Compartilhar por perfil**: token TMDB e extensões com
+  compartilhar/só meu; quem recebe e apaga, apaga só pra si,
+  nunca pro dono (legado sem dono continua de todos).
+- **Primeira abertura em perfis**: app novo abre na escolha
+  de usuário com Novo usuário visível.
+- **Criar usuário flutuante**: janela pop-up compacta, com
+  conectar Simkl já na criação puxando o nome da conta
+  (token temporário só vira do perfil ao salvar).
 
 ### 0.0.56 (19/12/2026)
 
@@ -596,28 +634,11 @@ continuam fora (futuro/descartado).
   tudo pra baixo numa coisa só, agrupado streaming/TV/grátis
   com anúncios, sem perder emissora que só existe em cima;
   topo fica só gênero numa linha, economiza espaço e clique.
-- **Chave TMDB enxuta e segura** (Leandro, 19/12/2026, fila
-  seguinte): link direto pra pegar o token + textinho curto
-  ensinando; campo menor, token sempre oculto (sem visualizar/
-  copiar), botão salvar ao lado e lixeira pra apagar com
-  confirmação (ação destrutiva sempre confirma).
-- **Selo de lançamento na capa** (Leandro, 19/12/2026, fila
-  seguinte): embaixo da capa, tipo selo de biblioteca, aviso
-  de lançamento/episódio novo pra filme, série e anime que a
-  pessoa salvou antes de sair e acabou de lançar. Selo de
-  biblioteca some onde já é óbvio (Continuar assistindo,
-  Minha Lista) e fica nos outros carrosséis/Descobrir; todos
-  os selos (biblioteca, fonte, lançamento) ligáveis/
-  desligáveis nas configurações.
-- **Histórico de pesquisa + busca na Minha Lista** (Leandro,
-  19/12/2026, fila seguinte): barra de busca expande com
-  lista moderada de pesquisas anteriores, x pra apagar cada
-  uma, sem estourar janela nem encostar na borda. Minha Lista
-  ganha barra de busca (lista enorme sem busca não dá).
-- **Organizar separado de filtrar** (Leandro, 19/12/2026,
-  fila seguinte): opção de ordenação própria no Descobrir
-  (mais recentes/antigos, nota, popularidade), combinável com
-  qualquer filtro — filtrar por ano e organizar por nota etc.
+- **Fallback automático de fonte** (Leandro, 19/12/2026,
+  fila seguinte): sinal caiu no meio e app só mostrou trocar
+  fonte/tentar novamente/voltar, sem tentar a próxima fonte
+  sozinho seguindo hierarquia. Garantir tentativa automática
+  também em queda durante reprodução, não só na abertura.
 - **PotePlay como launcher de mídia (futuro distante, ideia do
   Leandro, 17/12/2026)**: depois da versão final planejada,
   opção de usar o app como home da TV — front-end de streaming

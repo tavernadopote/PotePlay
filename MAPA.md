@@ -2,7 +2,7 @@
 
 Documento enxuto para qualquer IA/pessoa pegar o projeto sem reler tudo.
 Atualizar a cada mudança estrutural. Última atualização: 19/12/2026,
-versão **0.0.56** (`app/pubspec.yaml`, ver fim de `docs/passos.md`).
+versão **0.0.57** (`app/pubspec.yaml`, ver fim de `docs/passos.md`).
 
 ## O que é
 
@@ -495,3 +495,16 @@ mobile VLC + todos os atalhos ligáveis/desligáveis e
 engrenagem do player pra tela de atalhos.
 
 - Regra de leva (Leandro, 19/12/2026): margem de ~10 itens por build; ao fechar 10, lembrar de iniciar; muito mais que isso, separar em levas de 10 (alicerce primeiro); muito menos, juntar mais antes de gerar.
+
+- Ao entregar build, mandar junto a listinha do que entrou nela (Leandro esquece; pedido 19/12/2026).
+
+0.0.57 (19/12/2026): chave TMDB enxuta/compartilhável e
+extensões compartilhar/só meu por perfil (apagar só pra si;
+legado sem dono de todos), selos biblioteca/fonte/lançamento
+ligáveis (biblioteca some em Continuar/Minha Lista;
+lançamento/episódio novo embaixo, 30 dias), histórico de
+pesquisa + busca na Minha Lista, Organizar separado de
+filtrar, episódios TMDB/extensão no Detalhe, clique sem
+extensão abre menu de marcar, nota em estrelinha ao lado do
+Salvar, primeira abertura na escolha de usuário e criar
+usuário flutuante com Simkl puxando o nome.

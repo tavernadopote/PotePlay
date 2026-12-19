@@ -758,7 +758,7 @@ void main() {
   ) async {
     appSettings.navPlacement = NavPlacement.top;
     await pumpDiscover(tester, 1280, 720);
-    expect(find.textContaining('Todos · Populares'), findsOneWidget);
+    expect(find.textContaining('Todos · Popularidade'), findsOneWidget);
 
     // Mexer no painel é rascunho: resumo/grade não mudam.
     await tester.tap(find.text('Filtros'));
@@ -766,14 +766,14 @@ void main() {
     await tester.tap(find.text('Séries'));
     await tester.pump();
     expect(find.textContaining('Alterações pendentes'), findsOneWidget);
-    expect(find.textContaining('Todos · Populares'), findsOneWidget);
-    expect(find.textContaining('Séries · Populares'), findsNothing);
+    expect(find.textContaining('Todos · Popularidade'), findsOneWidget);
+    expect(find.textContaining('Séries · Popularidade'), findsNothing);
 
     // Fechar sem aplicar descarta.
     await tester.tap(find.text('Filtros'));
     await tester.pump();
     expect(find.text('Filmes'), findsNothing);
-    expect(find.textContaining('Todos · Populares'), findsOneWidget);
+    expect(find.textContaining('Todos · Popularidade'), findsOneWidget);
 
     // Aplicar confirma de uma vez e fecha o painel.
     await tester.tap(find.text('Filtros'));
@@ -784,7 +784,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 350));
     expect(find.text('Filmes'), findsNothing);
-    expect(find.textContaining('Séries · Populares'), findsOneWidget);
+    expect(find.textContaining('Séries · Popularidade'), findsOneWidget);
   });
 
   testWidgets('Detalhe TV: relacionados antes do TMDB, sem sumir', (

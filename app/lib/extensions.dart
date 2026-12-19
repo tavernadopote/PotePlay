@@ -269,12 +269,31 @@ class InstalledAddon {
     required this.manifestUrl,
     required this.manifest,
     this.enabled = true,
-  });
+    this.ownerProfileId,
+    this.shared = true,
+    Set<String>? hiddenForProfiles,
+  }) : hiddenForProfiles = hiddenForProfiles ?? {};
 
   /// URL completa do manifest.json; a base da extensão é o diretório.
   final String manifestUrl;
   AddonManifest manifest;
   bool enabled;
+
+  /// Dono (perfil que instalou) e compartilhamento (Leandro,
+  /// 19/12/2026 — caixa grande com caixinhas por usuário):
+  /// compartilhada aparece pros outros perfis; só minha, não.
+  /// Quem recebe e remove, remove só pra si ([hiddenForProfiles]),
+  /// nunca pro dono. Legado sem dono = de todos.
+  String? ownerProfileId;
+  bool shared;
+  final Set<String> hiddenForProfiles;
+
+  bool visibleFor(String? profileId) =>
+      !hiddenForProfiles.contains(profileId) &&
+      (shared || ownerProfileId == null || ownerProfileId == profileId);
+
+  bool ownedBy(String? profileId) =>
+      ownerProfileId == null || ownerProfileId == profileId;
 
   /// Diretório da extensão, sem query: a query do manifest
   /// (token de configuração de algumas extensões) vai separada
@@ -316,6 +335,9 @@ class InstalledAddon {
     'manifestUrl': manifestUrl,
     'manifest': manifest.toJson(),
     'enabled': enabled,
+    'ownerProfileId': ownerProfileId,
+    'shared': shared,
+    'hiddenForProfiles': hiddenForProfiles.toList(),
   };
 
   factory InstalledAddon.fromJson(Map<String, dynamic> j) => InstalledAddon(
@@ -324,6 +346,11 @@ class InstalledAddon {
       (j['manifest'] as Map).cast<String, dynamic>(),
     ),
     enabled: j['enabled'] != false,
+    ownerProfileId: j['ownerProfileId']?.toString(),
+    shared: j['shared'] != false,
+    hiddenForProfiles: ((j['hiddenForProfiles'] as List?) ?? const [])
+        .map((e) => '$e')
+        .toSet(),
   );
 }
 
@@ -1655,6 +1682,7 @@ List<String> streamIdCandidates(MediaItem item, [EpisodeItem? episode]) {
   }
 
   // Item de catálogo de extensão/esporte: pede direto pelo id dela.
+  if (episode?.sourceId != null) add(episode!.sourceId);
   if (episode == null && item.sourceId != null) add(item.sourceId);
   final imdb = item.imdbId;
   if (episode == null || stremioType(item) == 'movie') {
@@ -1787,7 +1815,20 @@ class AddonStore extends ChangeNotifier {
   final List<InstalledAddon> addons = [];
   final List<AddonRepository> repositories = [];
 
-  List<InstalledAddon> get enabled => addons.where((a) => a.enabled).toList();
+  /// Perfil ativo: manda no que é visível/usável aqui.
+  String? activeProfileId;
+
+  void setActiveProfile(String? id) {
+    if (activeProfileId == id) return;
+    activeProfileId = id;
+    notifyListeners();
+  }
+
+  /// Extensões visíveis neste perfil (compartilhadas + minhas).
+  List<InstalledAddon> get visible =>
+      addons.where((a) => a.visibleFor(activeProfileId)).toList();
+
+  List<InstalledAddon> get enabled => visible.where((a) => a.enabled).toList();
 
   /// Canais dos catálogos live/TV das extensões ligadas:
   /// (extensão, catálogo, item). Erro numa extensão não derruba
@@ -1909,13 +1950,23 @@ class AddonStore extends ChangeNotifier {
       (a) => a.manifestUrl == url || a.manifest.id == manifest.id,
     );
     if (existing >= 0) {
-      final addon = InstalledAddon(manifestUrl: url, manifest: manifest)
-        ..enabled = addons[existing].enabled;
+      final old = addons[existing];
+      final addon = InstalledAddon(
+        manifestUrl: url,
+        manifest: manifest,
+        ownerProfileId: old.ownerProfileId ?? activeProfileId,
+        shared: old.shared,
+        hiddenForProfiles: {...old.hiddenForProfiles}..remove(activeProfileId),
+      )..enabled = old.enabled;
       addons[existing] = addon;
       await _save();
       return (addon: addon, updated: true);
     }
-    final addon = InstalledAddon(manifestUrl: url, manifest: manifest);
+    final addon = InstalledAddon(
+      manifestUrl: url,
+      manifest: manifest,
+      ownerProfileId: activeProfileId,
+    );
     addons.add(addon);
     await _save();
     return (addon: addon, updated: false);
@@ -1944,8 +1995,20 @@ class AddonStore extends ChangeNotifier {
     await _save();
   }
 
+  /// Remover: dono apaga de verdade; quem só recebeu
+  /// compartilhada apaga só pra si (nunca pro dono).
   Future<void> remove(InstalledAddon addon) async {
-    addons.remove(addon);
+    if (addon.ownedBy(activeProfileId)) {
+      addons.remove(addon);
+    } else if (activeProfileId != null) {
+      addon.hiddenForProfiles.add(activeProfileId!);
+    }
+    await _save();
+  }
+
+  Future<void> setShared(InstalledAddon addon, bool value) async {
+    addon.shared = value;
+    if (value) addon.hiddenForProfiles.clear();
     await _save();
   }
 
@@ -2437,6 +2500,46 @@ int? _colorOf(Object? v) {
 
 /// Meta de catálogo de extensão vira item do app. O Simkl continua o
 /// centro; isto só existe pros carrosséis opt-in e esportes ao vivo.
+/// Episódios do meta completo de uma extensão (videos[] do
+/// protocolo Stremio): temporada/número/título/data/foto e o
+/// id do episódio pra pedir a fonte direto.
+List<EpisodeItem> episodesFromMeta(Map<String, dynamic> meta) {
+  final videos = (meta['videos'] as List?) ?? const [];
+  final out = <EpisodeItem>[];
+  for (final v in videos.whereType<Map>()) {
+    final j = v.cast<String, dynamic>();
+    int? intOf(Object? x) => x is num ? x.toInt() : int.tryParse('${x ?? ''}');
+    final season = intOf(j['season']);
+    var episode = intOf(j['episode'] ?? j['number']);
+    final id = j['id']?.toString();
+    if (episode == null && id != null) {
+      // id tipo tt123:1:5 / kitsu:123:5: último número é o episódio.
+      final parts = id.split(':');
+      episode = int.tryParse(parts.last);
+    }
+    if (episode == null) continue;
+    final released = DateTime.tryParse('${j['released'] ?? ''}');
+    out.add(
+      EpisodeItem(
+        number: episode,
+        season: season ?? 1,
+        title: (j['title'] ?? j['name'])?.toString(),
+        description: (j['overview'] ?? j['description'])?.toString(),
+        date: released?.toLocal(),
+        imgPath: (j['thumbnail'] ?? j['poster'])?.toString(),
+        isSpecial: season == 0,
+        aired: released == null || !released.isAfter(DateTime.now()),
+        sourceId: (id == null || id.isEmpty) ? null : id,
+      ),
+    );
+  }
+  out.sort((a, b) {
+    final bySeason = (a.season ?? 1).compareTo(b.season ?? 1);
+    return bySeason != 0 ? bySeason : a.number.compareTo(b.number);
+  });
+  return out;
+}
+
 MediaItem mediaItemFromMeta(
   Map<String, dynamic> meta, {
   bool sports = false,

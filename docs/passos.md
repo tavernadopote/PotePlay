@@ -1278,3 +1278,24 @@ celular/TV/PC ligáveis/desligáveis, engrenagem do player pra
 tela de atalhos com Voltar retornando ao vídeo.
 IPTV/Pluto de lado; outdoor não reintroduzido. Detalhe em
 `docs/levas.md`.
+
+## 0.0.57 (19/12/2026)
+
+Leva de 10 itens fechada pelo Leandro. Chave TMDB enxuta
+(link direto, campo menor, token sempre oculto, Salvar ao
+lado, lixeira com confirmação) e compartilhável por perfil,
+igual às extensões: compartilhar ou só meu, apagar só pra
+si. Selos na capa: lançamento/episódio novo embaixo (30
+dias), biblioteca some em Continuar/Minha Lista, todos
+ligáveis em Aparência. Histórico de pesquisa expansível com
+x por item e busca na Minha Lista. Organizar separado de
+filtrar no Descobrir (popularidade/recentes/antigos/nota),
+combinável com filtros e valendo na busca. Detalhe de origem
+TMDB/extensão puxa episódios do TMDB (todas as temporadas) e
+da extensão (videos[]), rastreio pela ponte Simkl. Sem
+extensão, clique no episódio abre menu de marcar; nota virou
+estrelinha ao lado do Salvar. Primeira abertura de app novo
+na escolha de usuário; criar usuário em janela flutuante
+compacta com conectar Simkl puxando o nome da conta.
+IPTV/Pluto de lado; outdoor não reintroduzido. Detalhe em
+`docs/levas.md`.

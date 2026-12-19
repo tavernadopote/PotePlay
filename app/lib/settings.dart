@@ -383,6 +383,13 @@ class AppSettings extends ChangeNotifier {
   /// automático (padrão) oculta; sempre visível mantém.
   bool alwaysShowSourceButtons = false;
 
+  /// Selos na capa, cada um ligável (Leandro, 19/12/2026):
+  /// biblioteca, fonte (Simkl/TMDB/extensão) e lançamento/
+  /// episódio novo embaixo dentro da capa.
+  bool showLibraryBadge = true;
+  bool showSourceBadge = true;
+  bool showReleaseBadge = true;
+
   /// Gestos/atalhos do player, cada um ligável (Leandro,
   /// 19/12/2026, modelo VLC mobile): brilho esquerda, volume
   /// direita, arrastar horizontal seek, duplo toque, teclado
@@ -680,6 +687,9 @@ class AppSettings extends ChangeNotifier {
     sourceMode = SourceSearchMode.sequential;
     autoPlayEpisode = true;
     alwaysShowSourceButtons = false;
+    showLibraryBadge = true;
+    showSourceBadge = true;
+    showReleaseBadge = true;
     gestureBrightness = true;
     gestureVolume = true;
     gestureSeek = true;
@@ -760,6 +770,9 @@ class AppSettings extends ChangeNotifier {
     autoPlayEpisode = p.getBool('${keyPrefix}auto_play_episode') ?? true;
     alwaysShowSourceButtons =
         p.getBool('${keyPrefix}always_show_source_buttons') ?? false;
+    showLibraryBadge = p.getBool('${keyPrefix}show_library_badge') ?? true;
+    showSourceBadge = p.getBool('${keyPrefix}show_source_badge') ?? true;
+    showReleaseBadge = p.getBool('${keyPrefix}show_release_badge') ?? true;
     gestureBrightness = p.getBool('${keyPrefix}gesture_brightness') ?? true;
     gestureVolume = p.getBool('${keyPrefix}gesture_volume') ?? true;
     gestureSeek = p.getBool('${keyPrefix}gesture_seek') ?? true;
@@ -1025,6 +1038,24 @@ class AppSettings extends ChangeNotifier {
   void setAlwaysShowSourceButtons(bool v) {
     alwaysShowSourceButtons = v;
     _save('always_show_source_buttons', v);
+    notifyListeners();
+  }
+
+  void setShowLibraryBadge(bool v) {
+    showLibraryBadge = v;
+    _save('show_library_badge', v);
+    notifyListeners();
+  }
+
+  void setShowSourceBadge(bool v) {
+    showSourceBadge = v;
+    _save('show_source_badge', v);
+    notifyListeners();
+  }
+
+  void setShowReleaseBadge(bool v) {
+    showReleaseBadge = v;
+    _save('show_release_badge', v);
     notifyListeners();
   }
 
@@ -1698,6 +1729,9 @@ class AppSettings extends ChangeNotifier {
     'source_mode',
     'auto_play_episode',
     'always_show_source_buttons',
+    'show_library_badge',
+    'show_source_badge',
+    'show_release_badge',
     'gesture_brightness',
     'gesture_volume',
     'gesture_seek',
@@ -1760,6 +1794,9 @@ class AppSettings extends ChangeNotifier {
     'source_mode': sourceMode.name,
     'auto_play_episode': autoPlayEpisode,
     'always_show_source_buttons': alwaysShowSourceButtons,
+    'show_library_badge': showLibraryBadge,
+    'show_source_badge': showSourceBadge,
+    'show_release_badge': showReleaseBadge,
     'gesture_brightness': gestureBrightness,
     'gesture_volume': gestureVolume,
     'gesture_seek': gestureSeek,
@@ -1868,6 +1905,9 @@ class AppSettings extends ChangeNotifier {
     enumKey('source_mode', {'sequential', 'simultaneous'});
     boolKey('auto_play_episode');
     boolKey('always_show_source_buttons');
+    boolKey('show_library_badge');
+    boolKey('show_source_badge');
+    boolKey('show_release_badge');
     boolKey('gesture_brightness');
     boolKey('gesture_volume');
     boolKey('gesture_seek');

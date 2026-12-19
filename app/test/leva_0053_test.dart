@@ -158,7 +158,7 @@ void main() {
       await tester.pumpWidget(const MaterialApp(home: ProfilesPage()));
       await tester.pumpAndSettle();
       expect(find.text('Quem vai assistir?'), findsWidgets);
-      final center = tester.getCenter(find.text('Novo perfil'));
+      final center = tester.getCenter(find.text('Novo usuário'));
       expect(center.dx, closeTo(960, 220));
       // PIN: diálogo sem campo de texto, teclas 0-9 na tela.
       final profile = Profile(

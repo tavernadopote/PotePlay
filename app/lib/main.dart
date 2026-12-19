@@ -49,7 +49,78 @@ import 'trailers.dart';
 final overviewLangNotifier = ValueNotifier<String>('auto');
 
 /// Chave TMDB do próprio usuário (opcional; sem ela, sinopse do Simkl).
+/// Valor efetivo pro perfil ativo (compartilhamento abaixo).
 final tmdbKeyNotifier = ValueNotifier<String>('');
+
+/// Compartilhar a chave TMDB por perfil (Leandro, 19/12/2026):
+/// caixa grande com caixinhas — dono compartilha ou guarda só
+/// pra si; quem recebe e apaga, apaga só pra si, nunca pro dono
+/// (a chave salva pode ser o que resta se perder a conta TMDB).
+class TmdbKeySharing {
+  String? ownerProfileId;
+  bool shared = true;
+  Set<String> hiddenForProfiles = {};
+  bool hasStoredKey = false;
+
+  bool get ownedByActive =>
+      ownerProfileId == null || ownerProfileId == profileStore.activeId;
+
+  bool visibleForActive() =>
+      hasStoredKey &&
+      !hiddenForProfiles.contains(profileStore.activeId) &&
+      (shared || ownedByActive);
+
+  Future<void> reload() async {
+    final prefs = await SharedPreferences.getInstance();
+    final stored = prefs.getString('tmdb_api_key') ?? '';
+    hasStoredKey = stored.trim().isNotEmpty;
+    ownerProfileId = prefs.getString('tmdb_owner_profile');
+    shared = prefs.getBool('tmdb_shared') ?? true;
+    hiddenForProfiles =
+        (prefs.getStringList('tmdb_hidden_profiles') ?? const []).toSet();
+    tmdbKeyNotifier.value = visibleForActive() ? stored : '';
+  }
+
+  Future<void> save(String value, {required bool share}) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('tmdb_api_key', value);
+    await prefs.setString('tmdb_owner_profile', profileStore.activeId);
+    await prefs.setBool('tmdb_shared', share);
+    await prefs.remove('tmdb_hidden_profiles');
+    await reload();
+  }
+
+  Future<void> setShared(bool value) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('tmdb_shared', value);
+    if (value) await prefs.remove('tmdb_hidden_profiles');
+    await reload();
+  }
+
+  /// Apagar: dono apaga a chave de verdade; quem só recebeu
+  /// compartilhada esconde só pra si. Retorna true se apagou
+  /// de verdade.
+  Future<bool> deleteForActive() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (ownedByActive) {
+      await prefs.remove('tmdb_api_key');
+      await prefs.remove('tmdb_owner_profile');
+      await prefs.remove('tmdb_shared');
+      await prefs.remove('tmdb_hidden_profiles');
+      await reload();
+      return true;
+    }
+    hiddenForProfiles.add(profileStore.activeId);
+    await prefs.setStringList(
+      'tmdb_hidden_profiles',
+      hiddenForProfiles.toList(),
+    );
+    await reload();
+    return false;
+  }
+}
+
+final tmdbKeySharing = TmdbKeySharing();
 
 /// O que o TMDB pode fazer no app (Contas → TMDB). Com a chave,
 /// tudo vem ativado por padrão; a pessoa desativa o que não quer
@@ -392,6 +463,10 @@ final profileStore = ProfileStore();
 /// entra direto no último perfil.
 final profilesOnStartupNotifier = ValueNotifier<bool>(false);
 
+/// Primeira abertura de app novo: abre direto na escolha de
+/// usuário, com criar novo visível (Leandro, 19/12/2026).
+bool firstRunProfiles = false;
+
 Future<void> setProfilesOnStartup(bool value) async {
   profilesOnStartupNotifier.value = value;
   final prefs = await SharedPreferences.getInstance();
@@ -596,6 +671,8 @@ Future<void> switchProfile(String id) async {
   await profileStore.setActive(id);
   await appSettings.loadForProfile(id);
   await simklAuth.loadForProfile(id);
+  addonStore.setActiveProfile(id);
+  await tmdbKeySharing.reload();
   unawaited(api.loadLocalLibrary());
 }
 
@@ -623,14 +700,26 @@ Future<void> main() async {
     percent: prefs.getInt('disk_cache_percent') ?? 5,
     capMb: prefs.getInt('disk_cache_cap_mb') ?? 50,
   );
-  tmdbKeyNotifier.value = prefs.getString('tmdb_api_key') ?? '';
   tmdbFeaturesNotifier.value = await TmdbFeatures.load(prefs);
   discoverSourceNotifier.value = prefs.getString('discover_source') ?? 'auto';
   profilesOnStartupNotifier.value =
       prefs.getBool('profiles_on_startup') ?? false;
+  // App novo de verdade (sem login, sem token, sem perfis
+  // criados): primeira abertura cai na escolha de usuário.
+  // Instalação existente só ganha a marca, sem interrupção.
+  if (prefs.getBool('first_run_done') != true) {
+    final fresh =
+        prefs.getString('simkl_refresh_token') == null &&
+        (prefs.getString('tmdb_api_key') ?? '').isEmpty &&
+        prefs.getString('profiles_v1') == null;
+    firstRunProfiles = fresh;
+    await prefs.setBool('first_run_done', true);
+  }
   await profileStore.load();
   await appSettings.loadForProfile(profileStore.activeId);
   await simklAuth.loadForProfile(profileStore.activeId);
+  addonStore.setActiveProfile(profileStore.activeId);
+  await tmdbKeySharing.reload();
   await addonStore.load();
   await LocalPoster.loadAspectCache();
   await channelStore.load();
@@ -767,7 +856,7 @@ class _ShellState extends State<Shell> {
     // sem escutar, o Shell só reconstruía quando o tema mudava
     // junto, e a troca parecia exigir sair e voltar do modo.
     appSettings.addListener(_onSettings);
-    if (profilesOnStartupNotifier.value) {
+    if (profilesOnStartupNotifier.value || firstRunProfiles) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) {
           Navigator.of(context)
@@ -1377,6 +1466,37 @@ class EpisodeProgressBar extends StatelessWidget {
 /// Selo de fontes na capa (Leandro, 19/12/2026): pílula com
 /// até 3 círculos sobrepostos tipo cartas na mão; o da frente
 /// (esquerda, por cima) é quem fornece o metadado exibido.
+/// Selo de lançamento/episódio novo (Leandro, 19/12/2026):
+/// só pra título salvo na biblioteca cuja estreia/episódio
+/// saiu nos últimos 30 dias — salvou antes de sair, acabou
+/// de lançar. Sem data exata conhecida, nenhum selo inventado.
+String? releaseBadgeLabel(
+  MediaItem item, {
+  required bool inLibrary,
+  DateTime? now,
+}) {
+  if (!inLibrary || item.isLive) return null;
+  final today = now ?? DateTime.now();
+  bool recent(DateTime? d) =>
+      d != null &&
+      !d.isAfter(today.add(const Duration(days: 1))) &&
+      today.difference(d).inDays <= 30;
+  if (item.endpointType == 'movies') {
+    return recent(item.released) ? 'Lançamento' : null;
+  }
+  if (recent(item.lastAired) || recent(item.airDate)) {
+    // Estreia da série inteira também é lançamento, não
+    // episódio novo solto.
+    if (recent(item.firstAired) &&
+        (item.lastAired == null ||
+            item.firstAired!.difference(item.lastAired!).inDays.abs() <= 1)) {
+      return 'Lançamento';
+    }
+    return 'Episódio novo';
+  }
+  return recent(item.firstAired) ? 'Lançamento' : null;
+}
+
 class SourcePill extends StatelessWidget {
   const SourcePill({super.key, required this.item});
   final MediaItem item;
@@ -1454,6 +1574,7 @@ class PosterCard extends StatefulWidget {
     this.onOpen,
     this.adaptiveWidth,
     this.gridWidth,
+    this.hideLibraryBadge = false,
   });
   final MediaItem item;
   final FocusNode? focusNode;
@@ -1469,6 +1590,11 @@ class PosterCard extends StatefulWidget {
   /// pra pôster) em vez de forçar vertical com cinza em
   /// cima/embaixo (Leandro, 18/12/2026).
   final double? gridWidth;
+
+  /// Contexto onde já é óbvio que está na biblioteca
+  /// (Continuar assistindo, Minha Lista): selo some pra não
+  /// poluir (Leandro, 19/12/2026).
+  final bool hideLibraryBadge;
 
   /// Abertura a partir de uma fileira (uso adaptativo).
   final VoidCallback? onOpen;
@@ -1654,7 +1780,9 @@ class _PosterCardState extends State<PosterCard> {
                         ),
                         // Selo redondo: já está na biblioteca
                         // (local ou Simkl — união).
-                        if (item.simklId != null || item.tmdbId != null)
+                        if ((item.simklId != null || item.tmdbId != null) &&
+                            appSettings.showLibraryBadge &&
+                            !widget.hideLibraryBadge)
                           Positioned(
                             top: 6,
                             right: 6,
@@ -1687,11 +1815,59 @@ class _PosterCardState extends State<PosterCard> {
                                   : const SizedBox.shrink(),
                             ),
                           ),
-                        Positioned(
-                          top: 6,
-                          left: 6,
-                          child: SourcePill(item: item),
-                        ),
+                        if (appSettings.showSourceBadge)
+                          Positioned(
+                            top: 6,
+                            left: 6,
+                            child: SourcePill(item: item),
+                          ),
+                        // Selo de lançamento/episódio novo:
+                        // embaixo, dentro da capa.
+                        if (appSettings.showReleaseBadge &&
+                            (item.simklId != null || item.tmdbId != null))
+                          Positioned(
+                            left: 6,
+                            bottom: 8,
+                            child: ValueListenableBuilder<Set<String>>(
+                              valueListenable: SimklApi.libraryKeysNotifier,
+                              builder: (context, keys, _) {
+                                final label = releaseBadgeLabel(
+                                  item,
+                                  inLibrary: SimklApi.isInLibrary(item, keys),
+                                );
+                                if (label == null) {
+                                  return const SizedBox.shrink();
+                                }
+                                return Container(
+                                  key: const ValueKey('poster-release-badge'),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 3,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: primary,
+                                    borderRadius: BorderRadius.circular(
+                                      appSettings.geoRadius(999),
+                                    ),
+                                    border: Border.all(
+                                      color: Colors.black54,
+                                      width: 1,
+                                    ),
+                                  ),
+                                  child: Text(
+                                    label,
+                                    style: TextStyle(
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w700,
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .onPrimary,
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+                          ),
                         // Progresso local (Continuar): barrinha na
                         // base da capa; 100% verde completo.
                         if (!item.isLive)
@@ -1832,6 +2008,7 @@ class PosterGrid extends StatefulWidget {
     this.footer,
     this.firstFocusNode,
     this.onNearEnd,
+    this.hideLibraryBadge = false,
   });
   final List<MediaItem> items;
   final Widget? footer;
@@ -1846,6 +2023,7 @@ class PosterGrid extends StatefulWidget {
 
   /// Foco do primeiro card (buscar no modo TV cai nele).
   final FocusNode? firstFocusNode;
+  final bool hideLibraryBadge;
 
   @override
   State<PosterGrid> createState() => _PosterGridState();
@@ -1898,6 +2076,7 @@ class _PosterGridState extends State<PosterGrid> {
                     key: ValueKey('poster|${mediaItemDedupeKey(items[i])}'),
                     item: items[i],
                     gridWidth: cellW,
+                    hideLibraryBadge: widget.hideLibraryBadge,
                     focusNode: i == 0 ? widget.firstFocusNode : null,
                   )
                 : widget.footer!,
@@ -2889,16 +3068,22 @@ void moveHomeRowInEffective(String row, int delta) {
 
 /// Grade completa de um carrossel (OK no cabeçalho lateral).
 class CarouselGridPage extends StatelessWidget {
-  const CarouselGridPage({super.key, required this.title, required this.items});
+  const CarouselGridPage({
+    super.key,
+    required this.title,
+    required this.items,
+    this.hideLibraryBadge = false,
+  });
   final String title;
   final List<MediaItem> items;
+  final bool hideLibraryBadge;
 
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: Text(title)),
     body: items.isEmpty
         ? const Center(child: Text('Nada por aqui ainda.'))
-        : PosterGrid(items: items),
+        : PosterGrid(items: items, hideLibraryBadge: hideLibraryBadge),
   );
 }
 
@@ -3605,8 +3790,13 @@ class _CarouselState extends State<_Carousel> {
     }
     Navigator.of(context).push(
       fadeSlideRoute(
-        builder: (_) =>
-            CarouselGridPage(title: widget.title, items: widget.items),
+        builder: (_) => CarouselGridPage(
+          title: widget.title,
+          items: widget.items,
+          hideLibraryBadge:
+              widget.rowKey == 'simkl:history' ||
+              widget.rowKey == 'simkl:library',
+        ),
       ),
     );
   }
@@ -3718,6 +3908,9 @@ class _CarouselState extends State<_Carousel> {
                         padding: const EdgeInsets.only(right: 12),
                         child: PosterCard(
                           adaptiveWidth: cardW,
+                          hideLibraryBadge:
+                              widget.rowKey == 'simkl:history' ||
+                              widget.rowKey == 'simkl:library',
                           item: widget.items[i],
                           onOpen: widget.rowKey == null
                               ? null
@@ -4568,6 +4761,58 @@ class _PersonPageState extends State<PersonPage> {
 /// pelos filtros do Simkl; com texto, busca títulos (Simkl) já
 /// filtrando o resultado pelos mesmos filtros, ou pessoas/estúdios/
 /// coleções/palavras-chave (TMDB, com chave + busca ampliada).
+/// Organizar (separado de filtrar — Leandro, 19/12/2026):
+/// reordena o que já carregou/passou nos filtros. Popularidade
+/// mantém a ordem da fonte (é ela que sabe); data/nota ordenam
+/// localmente, combinável com qualquer filtro.
+List<MediaItem> organizeItems(List<MediaItem> items, String sort) {
+  DateTime? dateOf(MediaItem i) => i.released ?? i.firstAired;
+  int byDate(MediaItem a, MediaItem b, {required bool newest}) {
+    final da = dateOf(a), db = dateOf(b);
+    if (da != null && db != null) {
+      return newest ? db.compareTo(da) : da.compareTo(db);
+    }
+    if (da != null) return -1;
+    if (db != null) return 1;
+    final ya = a.year ?? 0, yb = b.year ?? 0;
+    return newest ? yb.compareTo(ya) : ya.compareTo(yb);
+  }
+
+  final indexed = items.asMap().entries.toList();
+  int stable(int c, MapEntry<int, MediaItem> a, MapEntry<int, MediaItem> b) =>
+      c != 0 ? c : a.key.compareTo(b.key);
+  switch (sort) {
+    case 'release-date':
+      indexed.sort(
+        (a, b) => stable(byDate(a.value, b.value, newest: true), a, b),
+      );
+    case 'release-date-asc':
+      indexed.sort(
+        (a, b) => stable(byDate(a.value, b.value, newest: false), a, b),
+      );
+    case 'rank':
+      indexed.sort(
+        (a, b) =>
+            stable((b.value.rating ?? 0).compareTo(a.value.rating ?? 0), a, b),
+      );
+    default:
+      return items;
+  }
+  return [for (final e in indexed) e.value];
+}
+
+/// Histórico de pesquisa: mais nova primeiro, sem repetir,
+/// teto moderado (Leandro, 19/12/2026).
+List<String> addSearchHistory(List<String> history, String query) {
+  final q = query.trim();
+  if (q.isEmpty) return history;
+  return [
+    q,
+    for (final h in history)
+      if (h.toLowerCase() != q.toLowerCase()) h,
+  ].take(12).toList();
+}
+
 class DiscoverPage extends StatefulWidget {
   const DiscoverPage({
     super.key,
@@ -4692,6 +4937,22 @@ class _DiscoverPageState extends State<DiscoverPage> {
       widget.initialFilters == null && widget.initialMode == 'titles';
 
   String _activeQuery = '';
+  List<String> _history = const [];
+  bool _historyOpen = false;
+
+  String get _historyKey => '${appSettings.keyPrefix}search_history';
+
+  Future<void> _loadHistory() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!mounted) return;
+    setState(() => _history = prefs.getStringList(_historyKey) ?? const []);
+  }
+
+  Future<void> _saveHistory() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(_historyKey, _history);
+  }
+
   bool _activated = false;
   bool _started = false;
   bool _loading = false;
@@ -4929,11 +5190,12 @@ class _DiscoverPageState extends State<DiscoverPage> {
   };
 
   static const _sorts = [
-    ('popular-this-month', 'Populares do mês'),
-    ('popular-this-week', 'Populares da semana'),
-    ('popular-all-time', 'Populares de sempre'),
-    ('release-date', 'Data de lançamento'),
-    ('rank', 'Melhor avaliados'),
+    ('popular-this-month', 'Popularidade (mês)'),
+    ('popular-this-week', 'Popularidade (semana)'),
+    ('popular-all-time', 'Popularidade (sempre)'),
+    ('release-date', 'Mais recentes'),
+    ('release-date-asc', 'Mais antigos'),
+    ('rank', 'Melhor nota'),
     ('voted', 'Mais votados'),
     ('watched', 'Mais assistidos'),
   ];
@@ -4970,14 +5232,23 @@ class _DiscoverPageState extends State<DiscoverPage> {
     }
     shellProfileFocusNode.addListener(_onNavFocus);
     if (widget.initialItems.isNotEmpty) _started = true;
+    unawaited(_loadHistory());
+    _focusNode.addListener(_onSearchFocus);
     _activated = !widget.embedded || shellTabNotifier.value == 1;
     if (_activated) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _activate());
     }
   }
 
+  void _onSearchFocus() {
+    if (_focusNode.hasFocus && _history.isNotEmpty && !_historyOpen) {
+      setState(() => _historyOpen = true);
+    }
+  }
+
   @override
   void dispose() {
+    _focusNode.removeListener(_onSearchFocus);
     simklAuth.removeListener(_onAuth);
     searchFocusTick.removeListener(_onFocusRequest);
     shellTabNotifier.removeListener(_onTab);
@@ -5334,10 +5605,8 @@ class _DiscoverPageState extends State<DiscoverPage> {
     }
     if (_f.hideInLibrary) parts.add('Ocultando minha biblioteca');
     if (_f.localizedOnly) parts.add('Localizado');
-    if (!_searching) {
-      for (final s in _sorts) {
-        if (s.$1 == _f.sort) parts.add(s.$2);
-      }
+    for (final s in _sorts) {
+      if (s.$1 == _f.sort) parts.add(s.$2);
     }
     return parts.join(' · ');
   }
@@ -5667,6 +5936,8 @@ class _DiscoverPageState extends State<DiscoverPage> {
       return;
     }
     setState(() {
+      _history = addSearchHistory(_history, q);
+      _historyOpen = false;
       _activeQuery = q;
       if (!_genreOptions.any((g) => g.$1 == _f.genre)) {
         _f = _f.copyWith(genre: 'all');
@@ -5680,6 +5951,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
     if (tv) _closeFilters();
     // Busca nos catálogos das extensões em paralelo (não segura
     // a busca principal; grupo aparece quando chegar).
+    unawaited(_saveHistory());
     unawaited(_searchExtensions(q));
     await _search();
     if (!mounted || !tv) return;
@@ -6014,7 +6286,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
       final lang = localizationTarget.language;
       items = items.where((i) => i.hasLocalizedTitleFor(lang)).toList();
     }
-    return items;
+    return organizeItems(items, _f.sort);
   }
 
   bool _passesSearchFilters(MediaItem item) {
@@ -6046,9 +6318,11 @@ class _DiscoverPageState extends State<DiscoverPage> {
     final base = (forcedExt != null || source == 'extension')
         ? const <MediaItem>[]
         : _searchItems.where(_passesSearchFilters).toList();
-    if (source == 'simkl' || source == 'tmdb') return base;
+    if (source == 'simkl' || source == 'tmdb') {
+      return organizeItems(base, _f.sort);
+    }
     final ext = _extSearch;
-    if (ext == null || ext.isEmpty) return base;
+    if (ext == null || ext.isEmpty) return organizeItems(base, _f.sort);
     String keyOf(MediaItem i) {
       for (final k in ['imdb', 'kitsu', 'mal', 'tmdb']) {
         final v = i.ids[k];
@@ -6087,7 +6361,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
         }
       }
     }
-    return out;
+    return organizeItems(out, _f.sort);
   }
 
   /// Gêneros da busca: só os que existem nos dois serviços.
@@ -6458,14 +6732,28 @@ class _DiscoverPageState extends State<DiscoverPage> {
                           if (_draftSource.startsWith('ext:'))
                             ..._extExtraPanel(context),
                           const SizedBox(height: 8),
-                          _panelLabel(context, 'Refinar'),
-                          // Toggle primeiro: visível sem rolar no estreito.
-                          // Switches na mesma linha do rótulo,
-                          // compactos (Leandro, 19/12/2026).
+                          // Organizar é separado de filtrar
+                          // (rótulos próprios, mesma linha
+                          // compacta): combina com qualquer filtro.
                           Wrap(
                             spacing: 16,
                             runSpacing: 4,
+                            crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
+                              Text(
+                                'Organizar',
+                                style: Theme.of(context).textTheme.labelLarge,
+                              ),
+                              _dropdown<String>(
+                                value: f.sort,
+                                options: _sorts,
+                                onChanged: (v) =>
+                                    _updateDraft(f.copyWith(sort: v)),
+                              ),
+                              Text(
+                                'Filtrar',
+                                style: Theme.of(context).textTheme.labelLarge,
+                              ),
                               _panelSwitch(
                                 key: const ValueKey('hide-in-library-toggle'),
                                 label: 'Ocultar minha biblioteca',
@@ -6539,13 +6827,6 @@ class _DiscoverPageState extends State<DiscoverPage> {
                                     : f.copyWith(minRating: v),
                               ),
                             ),
-                            if (!_searching)
-                              _dropdown<String>(
-                                value: f.sort,
-                                options: _sorts,
-                                onChanged: (v) =>
-                                    _updateDraft(f.copyWith(sort: v)),
-                              ),
                           ]),
                           if (!searchAll &&
                               (!_searching || f.type == 'anime') &&
@@ -6812,6 +7093,59 @@ class _DiscoverPageState extends State<DiscoverPage> {
                     ],
                   ),
                 ),
+                if (_historyOpen && _history.isNotEmpty)
+                  Padding(
+                    // Dentro da janela, sem encostar na borda.
+                    padding: EdgeInsets.fromLTRB(pad, 0, pad, 10),
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(
+                          maxWidth: 560,
+                          maxHeight: 288,
+                        ),
+                        child: Material(
+                          elevation: 4,
+                          borderRadius: BorderRadius.circular(
+                            appSettings.geoRadius(12),
+                          ),
+                          clipBehavior: Clip.antiAlias,
+                          child: ListView(
+                            shrinkWrap: true,
+                            children: [
+                              for (final h in _history)
+                                ListTile(
+                                  dense: true,
+                                  leading: const Icon(Icons.history, size: 18),
+                                  title: Text(
+                                    h,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                  trailing: IconButton(
+                                    icon: const Icon(Icons.close, size: 16),
+                                    tooltip: 'Apagar do histórico',
+                                    onPressed: () {
+                                      setState(
+                                        () => _history = [
+                                          for (final e in _history)
+                                            if (e != h) e,
+                                        ],
+                                      );
+                                      unawaited(_saveHistory());
+                                    },
+                                  ),
+                                  onTap: () {
+                                    _controller.text = h;
+                                    _submitSearch();
+                                  },
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
                 if (narrow)
                   Padding(
                     padding: EdgeInsets.fromLTRB(pad, 0, pad, 10),
@@ -7080,6 +7414,28 @@ class _DiscoverPageState extends State<DiscoverPage> {
   }
 }
 
+/// Busca local na Minha Lista (título exibido/original/
+/// alternativos, sem acento/caixa).
+bool librarySearchMatches(MediaItem item, String query) {
+  String norm(String v) => v
+      .toLowerCase()
+      .replaceAll(RegExp(r'[àáâãä]'), 'a')
+      .replaceAll(RegExp(r'[èéêë]'), 'e')
+      .replaceAll(RegExp(r'[ìíîï]'), 'i')
+      .replaceAll(RegExp(r'[òóôõö]'), 'o')
+      .replaceAll(RegExp(r'[ùúûü]'), 'u')
+      .replaceAll('ç', 'c');
+  final q = norm(query.trim());
+  if (q.isEmpty) return true;
+  final names = [
+    item.title,
+    ?item.enTitle,
+    ?item.localizedTitle,
+    for (final a in item.altTitles) a.name,
+  ];
+  return names.any((n) => norm(n).contains(q));
+}
+
 /// Minha Lista: as listas do Simkl do usuário (status × tipo).
 class LibraryPage extends StatefulWidget {
   const LibraryPage({super.key});
@@ -7103,6 +7459,8 @@ class _LibraryPageState extends State<LibraryPage> {
   ];
 
   String _status = 'watching';
+  final _searchController = TextEditingController();
+  String _query = '';
   String _type = 'all';
   Future<List<MediaItem>>? _future;
 
@@ -7123,6 +7481,7 @@ class _LibraryPageState extends State<LibraryPage> {
 
   @override
   void dispose() {
+    _searchController.dispose();
     simklAuth.removeListener(_onAuth);
     shellTabNotifier.removeListener(_onTab);
     super.dispose();
@@ -7235,6 +7594,28 @@ class _LibraryPageState extends State<LibraryPage> {
               _chips(_statuses, _status, (v) => _status = v),
               const SizedBox(height: 8),
               _chips(_types, _type, (v) => _type = v),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
+                child: TextField(
+                  controller: _searchController,
+                  decoration: InputDecoration(
+                    hintText: 'Buscar na minha lista…',
+                    prefixIcon: const Icon(Icons.search),
+                    suffixIcon: _query.isEmpty
+                        ? null
+                        : IconButton(
+                            icon: const Icon(Icons.close),
+                            tooltip: 'Limpar busca',
+                            onPressed: () => setState(() {
+                              _searchController.clear();
+                              _query = '';
+                            }),
+                          ),
+                    isDense: true,
+                  ),
+                  onChanged: (v) => setState(() => _query = v.trim()),
+                ),
+              ),
               Expanded(
                 child: FutureBuilder<List<MediaItem>>(
                   future: _future,
@@ -7258,11 +7639,18 @@ class _LibraryPageState extends State<LibraryPage> {
                         onRetry: _load,
                       );
                     }
-                    final list = items ?? const <MediaItem>[];
+                    final all = items ?? const <MediaItem>[];
+                    final list = _query.isEmpty
+                        ? all
+                        : all
+                              .where((i) => librarySearchMatches(i, _query))
+                              .toList();
                     if (list.isEmpty) {
                       return _HomeMessage(
                         icon: Icons.bookmark_border,
-                        text: simklAuth.isLoggedIn
+                        text: _query.isNotEmpty
+                            ? 'Nada na lista para “$_query”.'
+                            : simklAuth.isLoggedIn
                             ? 'Nada nesta lista ainda.'
                             : 'Nada nesta lista ainda. Adicione pelo '
                                   'botão Minha lista no Detalhe — fica '
@@ -7283,7 +7671,12 @@ class _LibraryPageState extends State<LibraryPage> {
                             ),
                           ),
                         ),
-                        Expanded(child: PosterGrid(items: list)),
+                        Expanded(
+                          child: PosterGrid(
+                            items: list,
+                            hideLibraryBadge: true,
+                          ),
+                        ),
                       ],
                     );
                   },
@@ -8094,9 +8487,9 @@ class SettingsPage extends StatefulWidget {
 }
 
 class _SettingsPageState extends State<SettingsPage> {
-  late final TextEditingController _tmdbController = TextEditingController(
-    text: tmdbKeyNotifier.value,
-  );
+  // Token nunca exibido/copiável: campo nasce vazio; salvar
+  // substitui, lixeira apaga com confirmação.
+  final TextEditingController _tmdbController = TextEditingController();
   final _searchController = TextEditingController();
   String _query = '';
   int _selected = 0;
@@ -9314,6 +9707,47 @@ class _SettingsPageState extends State<SettingsPage> {
           onChanged: appSettings.setEconomicMode,
         ),
         const SizedBox(height: 24),
+        _sectionHeader(
+          Icons.bookmark_outline,
+          'Selos na capa',
+          subtitle: 'Cada selo liga e desliga sozinho.',
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          dense: true,
+          title: const Text('Selo de biblioteca'),
+          subtitle: const Text(
+            'Marca o que já está na sua lista (some no Continuar '
+            'assistindo e na Minha Lista, onde já é óbvio).',
+            style: TextStyle(fontSize: 12),
+          ),
+          value: appSettings.showLibraryBadge,
+          onChanged: appSettings.setShowLibraryBadge,
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          dense: true,
+          title: const Text('Selo de fonte'),
+          subtitle: const Text(
+            'Cartinhas Simkl/TMDB/extensão no canto da capa.',
+            style: TextStyle(fontSize: 12),
+          ),
+          value: appSettings.showSourceBadge,
+          onChanged: appSettings.setShowSourceBadge,
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          dense: true,
+          title: const Text('Selo de lançamento'),
+          subtitle: const Text(
+            'Avisa embaixo da capa quando um título salvo acabou '
+            'de lançar ou ganhou episódio novo.',
+            style: TextStyle(fontSize: 12),
+          ),
+          value: appSettings.showReleaseBadge,
+          onChanged: appSettings.setShowReleaseBadge,
+        ),
+        const SizedBox(height: 24),
         _sectionHeader(Icons.tab_outlined, 'Abas visíveis'),
         const Text(
           'Quais abas aparecem na navegação deste perfil. '
@@ -10495,7 +10929,6 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Widget _tmdbSection(BuildContext context) {
-    final theme = Theme.of(context);
     final features = tmdbFeaturesNotifier.value;
     final hasKey = tmdbAvailable;
     Future<void> update(TmdbFeatures f) async {
@@ -10516,75 +10949,131 @@ class _SettingsPageState extends State<SettingsPage> {
       onChanged: hasKey ? onChanged : null,
     );
 
+    final stored = tmdbKeySharing.hasStoredKey;
+    final mine = tmdbKeySharing.ownedByActive;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const Text(
-          'O Simkl é o centro do PotePlay (catálogo e rastreio), '
-          'mas ele só entrega sinopse em inglês, não tem elenco e '
-          'a busca dele é só por título. Com uma chave gratuita do '
-          'TMDB (themoviedb.org/settings/api), o app ganha:',
+          'Chave gratuita do TMDB: sinopse/títulos no seu idioma, '
+          'elenco, onde assistir e busca ampliada. Sem chave, o '
+          'app segue só com o Simkl.',
+          style: TextStyle(fontSize: 12),
         ),
         const SizedBox(height: 8),
-        for (final v in const [
-          'Sinopse e títulos no idioma escolhido em Localização',
-          'Elenco com foto e filmografia de cada pessoa',
-          'Onde assistir no Brasil, criação, coleção/franquia e '
-              'palavras-chave no Detalhe',
-          'Busca ampliada: pessoas, estúdios, coleções e '
-              'palavras-chave',
-          'Busca híbrida de filmes/séries pelo TMDB, poupando a '
-              'cota diária do Simkl (anime continua no Simkl) e '
-              'pré-carga da base local do aparelho',
-        ])
-          Padding(
-            padding: const EdgeInsets.only(bottom: 4),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Icon(Icons.check, size: 18, color: theme.colorScheme.primary),
-                const SizedBox(width: 8),
-                Expanded(child: Text(v)),
-              ],
-            ),
-          ),
-        const SizedBox(height: 8),
-        const Text(
-          'Sem chave, fica só o Simkl. Com a chave, tudo vem '
-          'ativado por padrão — desative abaixo o que não quiser '
-          'usar do TMDB. O rastreio é sempre do Simkl; e se a cota '
-          'dele acabar, o app segue com a base local de texto '
-          'salva no aparelho.',
-        ),
-        const SizedBox(height: 16),
-        TextField(
-          controller: _tmdbController,
-          obscureText: true,
-          decoration: const InputDecoration(
-            labelText: 'Chave do TMDB (opcional)',
-            isDense: true,
-          ),
-        ),
-        const SizedBox(height: 12),
         Align(
           alignment: Alignment.centerLeft,
-          child: FilledButton(
-            onPressed: () async {
-              final value = _tmdbController.text.trim();
-              final prefs = await SharedPreferences.getInstance();
-              await prefs.setString('tmdb_api_key', value);
-              tmdbKeyNotifier.value = value;
-              if (context.mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                    content: Text('Chave do TMDB salva neste aparelho.'),
-                  ),
-                );
-              }
-            },
-            child: const Text('Salvar chave'),
+          child: TextButton.icon(
+            onPressed: () =>
+                openExternalUrl('https://www.themoviedb.org/settings/api'),
+            icon: const Icon(Icons.open_in_new, size: 16),
+            label: const Text('Pegar meu token no TMDB'),
           ),
         ),
+        const Text(
+          'Entre na conta, peça uma chave de API (grátis) e cole '
+          'o token de leitura aqui embaixo.',
+          style: TextStyle(fontSize: 12),
+        ),
+        const SizedBox(height: 12),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Flexible(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 280),
+                child: TextField(
+                  controller: _tmdbController,
+                  obscureText: true,
+                  enableInteractiveSelection: false,
+                  decoration: InputDecoration(
+                    labelText: stored
+                        ? 'Token salvo (cole outro pra trocar)'
+                        : 'Token do TMDB',
+                    isDense: true,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            FilledButton(
+              onPressed: () async {
+                final value = _tmdbController.text.trim();
+                if (value.isEmpty) return;
+                await tmdbKeySharing.save(value, share: tmdbKeySharing.shared);
+                _tmdbController.clear();
+                if (context.mounted) {
+                  setState(() {});
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('Token do TMDB salvo neste aparelho.'),
+                    ),
+                  );
+                }
+              },
+              child: const Text('Salvar'),
+            ),
+            if (stored)
+              IconButton(
+                tooltip: mine ? 'Apagar token' : 'Remover só deste perfil',
+                icon: const Icon(Icons.delete_outline),
+                onPressed: () async {
+                  final ok = await showDialog<bool>(
+                    context: context,
+                    builder: (context) => AlertDialog(
+                      title: const Text('Apagar o token do TMDB?'),
+                      content: Text(
+                        mine
+                            ? 'Ele some de verdade deste aparelho. Se '
+                                  'você perder a conta do TMDB, este '
+                                  'token salvo pode ser o que resta — '
+                                  'apague só se tiver certeza.'
+                            : 'Ele some só deste perfil; o dono '
+                                  'continua com o token.',
+                      ),
+                      actions: [
+                        TextButton(
+                          onPressed: () => Navigator.pop(context, false),
+                          child: const Text('Cancelar'),
+                        ),
+                        FilledButton(
+                          onPressed: () => Navigator.pop(context, true),
+                          child: const Text('Apagar'),
+                        ),
+                      ],
+                    ),
+                  );
+                  if (ok != true) return;
+                  await tmdbKeySharing.deleteForActive();
+                  if (context.mounted) setState(() {});
+                },
+              ),
+          ],
+        ),
+        if (stored && mine)
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+            title: const Text('Compartilhar com os outros perfis'),
+            subtitle: const Text(
+              'Desligado, o token vale só neste perfil. Quem '
+              'recebe e apaga, apaga só pra si.',
+              style: TextStyle(fontSize: 12),
+            ),
+            value: tmdbKeySharing.shared,
+            onChanged: (v) async {
+              await tmdbKeySharing.setShared(v);
+              if (mounted) setState(() {});
+            },
+          )
+        else if (stored)
+          const Padding(
+            padding: EdgeInsets.only(top: 8),
+            child: Text(
+              'Token compartilhado por outro perfil.',
+              style: TextStyle(fontSize: 12),
+            ),
+          ),
         const SizedBox(height: 16),
         _fieldLabel('Usar do TMDB'),
         if (!hasKey)
@@ -11061,6 +11550,19 @@ class _CollapsibleChipsState extends State<_CollapsibleChips> {
   }
 }
 
+/// Episódio TMDB -> episódio do app (Detalhe sem Simkl).
+EpisodeItem episodeItemOfTmdb(TmdbEpisodeInfo e) => EpisodeItem(
+  number: e.episode,
+  season: e.season,
+  title: e.name,
+  description: e.overview,
+  runtime: e.runtime,
+  date: e.airDate,
+  imgPath: e.stillUrl,
+  isSpecial: e.season == 0,
+  aired: e.airDate == null || !e.airDate!.isAfter(DateTime.now()),
+);
+
 class DetailPage extends StatefulWidget {
   const DetailPage({
     super.key,
@@ -11312,6 +11814,24 @@ class _DetailPageState extends State<DetailPage> {
       if (mounted) setState(() => _loadingEps = false);
       await _enrichEpisodes();
     }
+    // Sem episódios do Simkl (origem TMDB/extensão sem ponte,
+    // JoJo/Dr. House 19/12/2026): puxa da extensão e/ou do
+    // TMDB. Rastreio continua pela ponte Simkl quando ela
+    // resolve; sem ela, episódio aparece e marca local.
+    if (_isSeries && _episodes.isEmpty && widget.initialEpisodes.isEmpty) {
+      setState(() => _loadingEps = true);
+      try {
+        final eps = await _fallbackEpisodes();
+        if (mounted && eps.isNotEmpty) {
+          setState(() {
+            _episodes = eps;
+            _epsError = null;
+          });
+        }
+      } catch (_) {}
+      if (mounted) setState(() => _loadingEps = false);
+      await _refreshEpisodeFractions();
+    }
     // Título no idioma escolhido (separado da sinopse): enriquece
     // o próprio item para card e Detalhe usarem a mesma fonte.
     try {
@@ -11334,6 +11854,50 @@ class _DetailPageState extends State<DetailPage> {
       } catch (_) {}
     }
     await _refreshEpisodeFractions();
+  }
+
+  Future<List<EpisodeItem>> _fallbackEpisodes() async {
+    final fromExtension =
+        _item.effectiveSources.contains('extension') || _item.sourceId != null;
+    Future<List<EpisodeItem>> fromExt() async {
+      final type = _item.sourceType ?? 'series';
+      final ids = <String>[
+        ?_item.sourceId,
+        ?_item.imdbId,
+        if (_item.kitsuId != null) 'kitsu:${_item.kitsuId}',
+        if (_item.malId != null) 'mal:${_item.malId}',
+      ];
+      for (final addon in addonStore.enabled) {
+        if (!addon.manifest.resources.any((r) => r.name == 'meta')) {
+          continue;
+        }
+        for (final id in ids) {
+          try {
+            final meta = await StremioClient().meta(addon, type, id);
+            if (meta == null) continue;
+            final eps = episodesFromMeta(meta);
+            if (eps.isNotEmpty) return eps;
+          } catch (_) {}
+        }
+      }
+      return const [];
+    }
+
+    Future<List<EpisodeItem>> fromTmdb() async {
+      if (_item.tmdbId == null || !tmdbAvailable) return const [];
+      final eps = await TmdbApi(tmdbKeyNotifier.value.trim())
+          .allEpisodes(_item.tmdbId!, language: tmdbLanguage);
+      return [for (final e in eps) episodeItemOfTmdb(e)];
+    }
+
+    final order = fromExtension ? [fromExt, fromTmdb] : [fromTmdb, fromExt];
+    for (final load in order) {
+      try {
+        final eps = await load();
+        if (eps.isNotEmpty) return eps;
+      } catch (_) {}
+    }
+    return const [];
   }
 
   /// Foto/sinopse do episódio via TMDB sobre a lista Simkl.
@@ -11455,22 +12019,33 @@ class _DetailPageState extends State<DetailPage> {
     await _setUserRating(result == -1 ? null : result);
   }
 
-  Widget _userRatingButton(BuildContext context) {
-    return FilledButton.tonalIcon(
-      onPressed: _busyRating ? null : _showRatingDialog,
-      style: FilledButton.styleFrom(minimumSize: const Size(0, 48)),
-      icon: _busyRating
-          ? const SizedBox(
-              width: 16,
-              height: 16,
-              child: CircularProgressIndicator(strokeWidth: 2),
-            )
-          : Icon(
-              _userRating == null ? Icons.star_border : Icons.star,
-              size: 18,
-            ),
-      label: Text(
-        _userRating == null ? 'Dar nota' : 'Sua nota: $_userRating/10',
+  /// Estrelinha compacta ao lado do Salvar (Leandro,
+  /// 19/12/2026): apagada sem nota, acesa com a nota.
+  Widget _ratingStar(BuildContext context) {
+    final theme = Theme.of(context);
+    return Tooltip(
+      message: _userRating == null ? 'Dar nota' : 'Sua nota: $_userRating/10',
+      child: TextButton.icon(
+        key: const ValueKey('detail-rating-star'),
+        onPressed: _busyRating ? null : _showRatingDialog,
+        style: TextButton.styleFrom(
+          minimumSize: const Size(0, 40),
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          foregroundColor: _userRating == null
+              ? theme.colorScheme.onSurfaceVariant
+              : theme.colorScheme.primary,
+        ),
+        icon: _busyRating
+            ? const SizedBox(
+                width: 16,
+                height: 16,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            : Icon(
+                _userRating == null ? Icons.star_border : Icons.star,
+                size: 20,
+              ),
+        label: Text(_userRating == null ? '—' : '$_userRating'),
       ),
     );
   }
@@ -12221,7 +12796,9 @@ class _DetailPageState extends State<DetailPage> {
                       watched: _watched,
                       busy: _busyEps,
                       loggedIn: _loggedIn,
-                      onTapEpisode: (ep) => _showSources(ep),
+                      onTapEpisode: (ep) => !showSourceButtons
+                          ? _episodeMenu(ep)
+                          : _showSources(ep),
                       onToggleEpisode: _toggleEpisode,
                       onLongPressEpisode: (ep, point) =>
                           _episodeMenu(ep, anchorPoint: point),
@@ -12574,7 +13151,7 @@ class _DetailPageState extends State<DetailPage> {
     final watched = _isSeries ? _watchedRegularCount() : 0;
     return [
       _listSplitButton(context),
-      _userRatingButton(context),
+      _ratingStar(context),
       if (_isSeries) _tvEpisodeStepper(context, watched, total),
     ];
   }
@@ -13007,6 +13584,8 @@ class _DetailPageState extends State<DetailPage> {
               },
         child: const Text('Salvar'),
       ),
+      const SizedBox(width: 4),
+      _ratingStar(context),
     ];
 
     return Card(
@@ -13021,7 +13600,16 @@ class _DetailPageState extends State<DetailPage> {
             LayoutBuilder(
               builder: (context, c) {
                 final split = _listSplitButton(context);
-                if (!_isSeries) return split;
+                if (!_isSeries) {
+                  return Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      split,
+                      const SizedBox(width: 4),
+                      _ratingStar(context),
+                    ],
+                  );
+                }
                 if (c.maxWidth < 430) {
                   return Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -13069,11 +13657,6 @@ class _DetailPageState extends State<DetailPage> {
                 borderRadius: BorderRadius.circular(appSettings.geoRadius(3)),
               ),
             ],
-            const SizedBox(height: 8),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: _userRatingButton(context),
-            ),
             if (!_loggedIn) ...[
               const SizedBox(height: 8),
               Text(
@@ -15311,7 +15894,7 @@ class _ExtensionsManagerState extends State<ExtensionsManager> {
             ),
           ],
           const SizedBox(height: 24),
-          if (addonStore.addons.isEmpty)
+          if (addonStore.visible.isEmpty)
             const Card(
               child: Padding(
                 padding: EdgeInsets.all(16),
@@ -15322,7 +15905,7 @@ class _ExtensionsManagerState extends State<ExtensionsManager> {
                 ),
               ),
             ),
-          for (final addon in addonStore.addons)
+          for (final addon in addonStore.visible)
             Card(
               margin: const EdgeInsets.only(bottom: 10),
               child: Padding(
@@ -15394,6 +15977,30 @@ class _ExtensionsManagerState extends State<ExtensionsManager> {
                         style: const TextStyle(fontSize: 12),
                       ),
                     ],
+                    if (addon.ownedBy(profileStore.activeId))
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        dense: true,
+                        title: const Text(
+                          'Compartilhar com os outros perfis',
+                          style: TextStyle(fontSize: 13),
+                        ),
+                        subtitle: const Text(
+                          'Desligado, vale só neste perfil. Quem '
+                          'recebe e remove, remove só pra si.',
+                          style: TextStyle(fontSize: 11),
+                        ),
+                        value: addon.shared,
+                        onChanged: (v) => addonStore.setShared(addon, v),
+                      )
+                    else
+                      const Padding(
+                        padding: EdgeInsets.only(top: 6),
+                        child: Text(
+                          'Compartilhada por outro perfil.',
+                          style: TextStyle(fontSize: 11),
+                        ),
+                      ),
                     const SizedBox(height: 4),
                     Row(
                       children: [
@@ -15441,7 +16048,37 @@ class _ExtensionsManagerState extends State<ExtensionsManager> {
                           label: const Text('Atualizar'),
                         ),
                         TextButton.icon(
-                          onPressed: () => addonStore.remove(addon),
+                          onPressed: () async {
+                            final mine = addon.ownedBy(profileStore.activeId);
+                            final ok = await showDialog<bool>(
+                              context: context,
+                              builder: (context) => AlertDialog(
+                                title: Text('Remover ${addon.manifest.name}?'),
+                                content: Text(
+                                  mine
+                                      ? 'A extensão some de verdade '
+                                            'deste aparelho.'
+                                      : 'Ela some só deste perfil; '
+                                            'o dono continua com ela.',
+                                ),
+                                actions: [
+                                  TextButton(
+                                    onPressed: () =>
+                                        Navigator.pop(context, false),
+                                    child: const Text('Cancelar'),
+                                  ),
+                                  FilledButton(
+                                    onPressed: () =>
+                                        Navigator.pop(context, true),
+                                    child: const Text('Remover'),
+                                  ),
+                                ],
+                              ),
+                            );
+                            if (ok == true) {
+                              await addonStore.remove(addon);
+                            }
+                          },
                           icon: const Icon(Icons.delete_outline, size: 16),
                           label: const Text('Remover'),
                         ),
@@ -17265,12 +17902,16 @@ class ProfilesPage extends StatelessWidget {
                       ),
                     _ProfileCard(
                       emoji: '➕',
-                      name: 'Novo perfil',
+                      name: 'Novo usuário',
                       subtitle: '',
                       selected: false,
-                      onTap: () => Navigator.of(context).push(
-                        fadeSlideRoute(builder: (_) => const ProfileEditPage()),
-                      ),
+                      onTap: () async {
+                        final created = await showCreateProfileDialog(context);
+                        if (created != null && context.mounted) {
+                          await switchProfile(created.id);
+                          if (context.mounted) Navigator.of(context).pop();
+                        }
+                      },
                     ),
                   ],
                 ),
@@ -17557,6 +18198,271 @@ class PinDialogState extends State<PinDialog> {
           onPressed: () => Navigator.of(context).pop(false),
           child: const Text('Cancelar'),
         ),
+      ],
+    );
+  }
+}
+
+/// Criar usuário em janela flutuante compacta (Leandro,
+/// 19/12/2026): não é tela inteira; conectar o Simkl já na
+/// criação puxa o nome da conta. O login fica num prefixo
+/// temporário e só vira do perfil novo ao salvar — cancelar
+/// não deixa token solto nem mexe no perfil atual.
+Future<Profile?> showCreateProfileDialog(BuildContext context) {
+  return showDialog<Profile>(
+    context: context,
+    builder: (_) => const _CreateProfileDialog(),
+  );
+}
+
+class _CreateProfileDialog extends StatefulWidget {
+  const _CreateProfileDialog();
+  @override
+  State<_CreateProfileDialog> createState() => _CreateProfileDialogState();
+}
+
+class _CreateProfileDialogState extends State<_CreateProfileDialog> {
+  static const _pendingPrefix = 'pending_profile_';
+  final _name = TextEditingController();
+  final _pin = TextEditingController();
+  String _emoji = '🍺';
+  bool _kid = false;
+  int _ageCeiling = 0;
+  bool _hideAdult = true;
+  bool _usePin = false;
+  String? _pinError;
+  bool _connecting = false;
+  bool _connected = false;
+  String? _connectError;
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _pin.dispose();
+    super.dispose();
+  }
+
+  Future<void> _restoreAuth() async {
+    await simklAuth.loadForProfile(profileStore.activeId);
+  }
+
+  Future<void> _clearPending() async {
+    final prefs = await SharedPreferences.getInstance();
+    for (final k in [
+      'simkl_access_token',
+      'simkl_refresh_token',
+      'simkl_token_expires_at',
+    ]) {
+      await prefs.remove('$_pendingPrefix$k');
+    }
+  }
+
+  Future<void> _connectSimkl() async {
+    setState(() {
+      _connecting = true;
+      _connectError = null;
+    });
+    try {
+      await _clearPending();
+      simklAuth.keyPrefix = _pendingPrefix;
+      await simklAuth.load();
+      await simklAuth.login(defaultClientId);
+      final name = await api.userDisplayName();
+      if (!mounted) return;
+      setState(() {
+        _connected = true;
+        if (name != null && _name.text.trim().isEmpty) {
+          _name.text = name;
+        }
+      });
+    } catch (e) {
+      await _clearPending();
+      if (mounted) setState(() => _connectError = e.toString());
+    } finally {
+      await _restoreAuth();
+      if (mounted) setState(() => _connecting = false);
+    }
+  }
+
+  Future<void> _cancel() async {
+    await _clearPending();
+    await _restoreAuth();
+    if (mounted) Navigator.of(context).pop();
+  }
+
+  Future<void> _save() async {
+    final pinText = _pin.text.trim();
+    if (_usePin && !isValidProfilePin(pinText)) {
+      setState(() => _pinError = 'PIN precisa ter de 4 a 8 números.');
+      return;
+    }
+    final profile = await profileStore.create(
+      name: _name.text,
+      emoji: _emoji,
+      kid: _kid,
+      ageCeiling: _ageCeiling,
+      pin: _usePin ? pinText : null,
+      hideAdult: _hideAdult,
+    );
+    if (_connected) {
+      // Token temporário vira do perfil novo.
+      final prefs = await SharedPreferences.getInstance();
+      final prefix = 'profile_${profile.id}_';
+      for (final k in [
+        'simkl_access_token',
+        'simkl_refresh_token',
+        'simkl_token_expires_at',
+      ]) {
+        final v = prefs.get('$_pendingPrefix$k');
+        if (v is String) await prefs.setString('$prefix$k', v);
+        if (v is int) await prefs.setInt('$prefix$k', v);
+      }
+      await _clearPending();
+    }
+    await _restoreAuth();
+    if (mounted) Navigator.of(context).pop(profile);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Novo usuário'),
+      content: SizedBox(
+        width: 400,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Center(child: Text(_emoji, style: const TextStyle(fontSize: 44))),
+              const SizedBox(height: 8),
+              Wrap(
+                alignment: WrapAlignment.center,
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final e in profileEmojis)
+                    ChoiceChip(
+                      label: Text(e, style: const TextStyle(fontSize: 17)),
+                      selected: _emoji == e,
+                      visualDensity: VisualDensity.compact,
+                      onSelected: (_) => setState(() => _emoji = e),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _name,
+                autofocus: true,
+                decoration: const InputDecoration(
+                  labelText: 'Nome',
+                  isDense: true,
+                ),
+              ),
+              const SizedBox(height: 12),
+              SegmentedButton<bool>(
+                segments: const [
+                  ButtonSegment(value: false, label: Text('Adulto')),
+                  ButtonSegment(value: true, label: Text('Infantil')),
+                ],
+                selected: {_kid},
+                onSelectionChanged: (v) => setState(() => _kid = v.first),
+              ),
+              if (_kid) ...[
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  children: [
+                    for (final age in [0, 10, 12, 14, 16])
+                      ChoiceChip(
+                        label: Text(age == 0 ? 'Livre' : '$age anos'),
+                        selected: _ageCeiling == age,
+                        visualDensity: VisualDensity.compact,
+                        onSelected: (_) => setState(() => _ageCeiling = age),
+                      ),
+                  ],
+                ),
+              ],
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                title: const Text(
+                  'Esconder conteúdo adulto das recomendações',
+                  style: TextStyle(fontSize: 13),
+                ),
+                value: _kid || _hideAdult,
+                onChanged: _kid ? null : (v) => setState(() => _hideAdult = v),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                title: const Text(
+                  'PIN para entrar neste perfil',
+                  style: TextStyle(fontSize: 13),
+                ),
+                value: _usePin,
+                onChanged: (v) => setState(() => _usePin = v),
+              ),
+              if (_usePin)
+                TextField(
+                  controller: _pin,
+                  obscureText: true,
+                  keyboardType: TextInputType.number,
+                  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                  maxLength: 8,
+                  decoration: InputDecoration(
+                    labelText: 'PIN (4 a 8 números)',
+                    errorText: _pinError,
+                    isDense: true,
+                  ),
+                ),
+              const SizedBox(height: 8),
+              if (_connected)
+                const Row(
+                  children: [
+                    Icon(Icons.check_circle_outline, size: 18),
+                    SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Simkl conectado — o nome veio da conta.',
+                        style: TextStyle(fontSize: 12),
+                      ),
+                    ),
+                  ],
+                )
+              else
+                OutlinedButton.icon(
+                  onPressed: _connecting ? null : _connectSimkl,
+                  icon: _connecting
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.key_outlined, size: 18),
+                  label: Text(
+                    _connecting
+                        ? 'Abrindo o navegador…'
+                        : 'Conectar Simkl já na criação',
+                  ),
+                ),
+              if (_connectError != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  _connectError!,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: Theme.of(context).colorScheme.error,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: _cancel, child: const Text('Cancelar')),
+        FilledButton(onPressed: _save, child: const Text('Criar usuário')),
       ],
     );
   }

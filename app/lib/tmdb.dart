@@ -515,11 +515,14 @@ class TmdbApi {
     params['sort_by'] = switch (sort) {
       'release-date' =>
         kind == 'movie' ? 'primary_release_date.desc' : 'first_air_date.desc',
+      'release-date-asc' =>
+        kind == 'movie' ? 'primary_release_date.asc' : 'first_air_date.asc',
       'rank' => 'vote_average.desc',
       'voted' => 'vote_count.desc',
       _ => 'popularity.desc',
     };
     if (sort == 'rank') params['vote_count.gte'] = '200';
+    if (sort == 'release-date-asc') params['vote_count.gte'] = '50';
     final data = await _getJson(
       'discover/$kind',
       params: params,
@@ -883,6 +886,44 @@ class TmdbApi {
     );
     if (data == null) return const [];
     return parseSeasonEpisodes(data, fallbackSeason: season);
+  }
+
+  /// Temporadas declaradas da série (season_number), sem a
+  /// temporada 0 de especiais quando há temporadas normais.
+  Future<List<int>> tvSeasonNumbers(String tmdbId) async {
+    final data = await _getJson('tv/$tmdbId');
+    if (data == null) return const [];
+    return parseSeasonNumbers(data);
+  }
+
+  static List<int> parseSeasonNumbers(Map<String, dynamic> j) {
+    final seasons = <int>[
+      for (final e in ((j['seasons'] as List?) ?? const []).whereType<Map>())
+        if (e['season_number'] is num) (e['season_number'] as num).toInt(),
+    ]..sort();
+    final normal = seasons.where((n) => n > 0).toList();
+    return normal.isNotEmpty ? normal : seasons;
+  }
+
+  /// Todos os episódios de todas as temporadas (Detalhe de
+  /// origem TMDB sem Simkl: episódios vêm daqui).
+  Future<List<TmdbEpisodeInfo>> allEpisodes(
+    String tmdbId, {
+    String language = 'pt-BR',
+  }) async {
+    final seasons = await tvSeasonNumbers(tmdbId);
+    if (seasons.isEmpty) {
+      return seasonEpisodes(tmdbId, 1, language: language);
+    }
+    final perSeason = await Future.wait([
+      for (final season in seasons)
+        seasonEpisodes(
+          tmdbId,
+          season,
+          language: language,
+        ).catchError((_) => const <TmdbEpisodeInfo>[]),
+    ]);
+    return [for (final eps in perSeason) ...eps];
   }
 
   static List<TmdbEpisodeInfo> parseSeasonEpisodes(
