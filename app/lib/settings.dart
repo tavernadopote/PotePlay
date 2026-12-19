@@ -470,6 +470,24 @@ class AppSettings extends ChangeNotifier {
   /// Ligada por padrão; desligar ajuda aparelho fraco.
   bool smoothScroll = true;
 
+  /// Modo econômico (Leandro, 18/12/2026): um interruptor só
+  /// ligando o pacote de economia — sem rolagem infinita
+  /// (volta o Carregar mais), capas menores, menos chamadas/
+  /// pré-carga desligada, cache mais agressivo, sem pré-busca
+  /// de fileira não vista, animações reduzidas e busca de
+  /// fontes sequencial. Não apaga a escolha individual de
+  /// cada ajuste: desligar o modo devolve tudo como estava.
+  bool economicMode = false;
+  bool get effectiveSmoothScroll => smoothScroll && !economicMode;
+  SourceSearchMode get effectiveSourceMode =>
+      economicMode ? SourceSearchMode.sequential : sourceMode;
+
+  /// Serviços de streaming favoritos (provider_id do TMDB):
+  /// lideram o carrossel da Home e ganham estrela.
+  Set<int> favoriteProviders = {};
+  bool isFavoriteProvider(int? id) =>
+      id != null && favoriteProviders.contains(id);
+
   /// Aba Canais/IPTV ligada (padrão) ou desligada: quem não
   /// usa canais não precisa passar por esse destino. Desligar
   /// só esconde o ícone — listas e ajustes ficam guardados.
@@ -521,6 +539,19 @@ class AppSettings extends ChangeNotifier {
   /// 18/12/2026). Acumula pelo fundo; a Home só reorganiza
   /// ao sair e voltar (Home estática).
   Map<String, int> watchedTypeUsage = {};
+
+  /// Semeadura da relevância (Minha Lista/histórico) já feita
+  /// neste perfil: só na primeira abertura.
+  bool relevanceSeeded = false;
+
+  /// Pesos dos sinais invisíveis de relevância (Leandro,
+  /// 18/12/2026): assistir vale mais que abrir a grade, que
+  /// vale mais que clicar num item. Clique conta porque
+  /// histórico não guarda canal de TV/jogo assistido — sem
+  /// ele, esporte/ao vivo perderia relevância.
+  static const relevanceClickPoints = 2;
+  static const relevanceGridPoints = 3;
+  static const relevanceWatchedPoints = 5;
   static const defaultHomeRows = [
     'simkl:history',
     'simkl:anime',
@@ -628,6 +659,8 @@ class AppSettings extends ChangeNotifier {
     homeSideHeader = true;
     hiddenHomeRows = {};
     smoothScroll = true;
+    economicMode = false;
+    favoriteProviders = {};
     channelsEnabled = true;
     channelsViewMode = ChannelsViewMode.list;
     channelsSourceFilter = null;
@@ -732,6 +765,13 @@ class AppSettings extends ChangeNotifier {
     hiddenHomeRows =
         (p.getStringList('${keyPrefix}home_hidden_rows') ?? const []).toSet();
     smoothScroll = p.getBool('${keyPrefix}smooth_scroll') ?? true;
+    economicMode = p.getBool('${keyPrefix}economic_mode') ?? false;
+    favoriteProviders = {
+      for (final e
+          in p.getStringList('${keyPrefix}favorite_providers') ??
+              const <String>[])
+        if (int.tryParse(e) != null) int.parse(e),
+    };
     channelsEnabled = p.getBool('${keyPrefix}channels_enabled') ?? true;
     channelsViewMode = switch (p.getString('${keyPrefix}channels_view')) {
       'grid' => ChannelsViewMode.grid,
@@ -760,23 +800,45 @@ class AppSettings extends ChangeNotifier {
       'alwaysRestart' => ResumeAskMode.alwaysRestart,
       _ => ResumeAskMode.ask,
     };
-    try {
-      final rawUsage = p.getString('${keyPrefix}home_row_usage');
-      homeRowUsage = rawUsage == null
-          ? {}
-          : {
-              for (final e in (jsonDecode(rawUsage) as Map).entries)
-                '${e.key}': (e.value as num?)?.toInt() ?? 0,
-            };
-    } catch (_) {
-      homeRowUsage = {};
-      final rawTypes = p.getString('${keyPrefix}watched_type_usage');
-      watchedTypeUsage = rawTypes == null
-          ? {}
-          : {
-              for (final e in (jsonDecode(rawTypes) as Map).entries)
-                '${e.key}': (e.value as num?)?.toInt() ?? 0,
-            };
+    Map<String, int> readPoints(String key) {
+      try {
+        final raw = p.getString('$keyPrefix$key');
+        if (raw == null) return {};
+        return {
+          for (final e in (jsonDecode(raw) as Map).entries)
+            '${e.key}': (e.value as num?)?.toInt() ?? 0,
+        };
+      } catch (_) {
+        return {};
+      }
+    }
+
+    homeRowUsage = readPoints('home_row_usage');
+    watchedTypeUsage = readPoints('watched_type_usage');
+    relevanceSeeded = p.getBool('${keyPrefix}relevance_seeded') ?? false;
+    // Decaimento: pontos caem pela metade a cada 30 dias sem
+    // uso registrado, pra gosto antigo não mandar pra sempre.
+    final lastDecay = p.getInt('${keyPrefix}relevance_decay_at');
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    if (lastDecay == null) {
+      p.setInt('${keyPrefix}relevance_decay_at', nowMs);
+    } else {
+      final periods = (nowMs - lastDecay) ~/ (30 * 24 * 3600 * 1000);
+      if (periods > 0) {
+        Map<String, int> decay(Map<String, int> m) => {
+          for (final e in m.entries)
+            if ((e.value >> periods.clamp(0, 10)) > 0)
+              e.key: e.value >> periods.clamp(0, 10),
+        };
+        homeRowUsage = decay(homeRowUsage);
+        watchedTypeUsage = decay(watchedTypeUsage);
+        p.setInt('${keyPrefix}relevance_decay_at', nowMs);
+        p.setString('${keyPrefix}home_row_usage', jsonEncode(homeRowUsage));
+        p.setString(
+          '${keyPrefix}watched_type_usage',
+          jsonEncode(watchedTypeUsage),
+        );
+      }
     }
     hwdec = p.getBool('${keyPrefix}hwdec') ?? true;
     decoder = switch (p.getString('${keyPrefix}decoder')) {
@@ -957,8 +1019,8 @@ class AppSettings extends ChangeNotifier {
   }
 
   /// Registra abertura de item/categoria da fileira (perfil).
-  void recordHomeRowUse(String row) {
-    homeRowUsage[row] = (homeRowUsage[row] ?? 0) + 1;
+  void recordHomeRowUse(String row, {int points = relevanceClickPoints}) {
+    homeRowUsage[row] = (homeRowUsage[row] ?? 0) + points;
     final prefix = keyPrefix;
     final saved = jsonEncode(homeRowUsage);
     SharedPreferences.getInstance().then(
@@ -966,13 +1028,13 @@ class AppSettings extends ChangeNotifier {
     );
   }
 
-  static int _tier(int n) => n >= 20
+  static int _tier(int n) => n >= 40
       ? 4
-      : n >= 10
+      : n >= 20
       ? 3
-      : n >= 5
+      : n >= 10
       ? 2
-      : n >= 2
+      : n >= 4
       ? 1
       : 0;
 
@@ -982,9 +1044,9 @@ class AppSettings extends ChangeNotifier {
 
   /// Registra mídia assistida por tipo (anime/movies/tv/
   /// sports/live) neste perfil.
-  void recordWatchedType(String type) {
+  void recordWatchedType(String type, {int points = relevanceWatchedPoints}) {
     if (type.isEmpty) return;
-    watchedTypeUsage[type] = (watchedTypeUsage[type] ?? 0) + 1;
+    watchedTypeUsage[type] = (watchedTypeUsage[type] ?? 0) + points;
     final prefix = keyPrefix;
     final saved = jsonEncode(watchedTypeUsage);
     SharedPreferences.getInstance().then(
@@ -993,6 +1055,32 @@ class AppSettings extends ChangeNotifier {
   }
 
   int watchedTypeRelevance(String type) => _tier(watchedTypeUsage[type] ?? 0);
+
+  /// Semeia a relevância da Minha Lista/histórico na primeira
+  /// abertura, pra Home já começar relevante: cada título
+  /// conta 1 ponto pro tipo (teto por tipo, sem dominar os
+  /// sinais reais que vêm depois). Só uma vez por perfil e
+  /// só se ainda não há sinal nenhum.
+  void seedRelevanceFromLibrary(Iterable<String> types) {
+    if (relevanceSeeded) return;
+    relevanceSeeded = true;
+    final prefix = keyPrefix;
+    SharedPreferences.getInstance().then(
+      (p) => p.setBool('${prefix}relevance_seeded', true),
+    );
+    if (homeRowUsage.isNotEmpty || watchedTypeUsage.isNotEmpty) return;
+    final counts = <String, int>{};
+    for (final t in types) {
+      if (t.isEmpty) continue;
+      counts[t] = ((counts[t] ?? 0) + 1).clamp(0, 20);
+    }
+    if (counts.isEmpty) return;
+    watchedTypeUsage = counts;
+    final saved = jsonEncode(watchedTypeUsage);
+    SharedPreferences.getInstance().then(
+      (p) => p.setString('${prefix}watched_type_usage', saved),
+    );
+  }
 
   /// Troca a fileira padrão do Simkl pela da extensão (mesmo
   /// conceito): a duplicada vira a oficial deste perfil.
@@ -1089,6 +1177,23 @@ class AppSettings extends ChangeNotifier {
   void setSmoothScroll(bool v) {
     smoothScroll = v;
     _save('smooth_scroll', v);
+    notifyListeners();
+  }
+
+  void setEconomicMode(bool v) {
+    economicMode = v;
+    _save('economic_mode', v);
+    notifyListeners();
+  }
+
+  void setFavoriteProvider(int id, bool favorite) {
+    favoriteProviders = {...favoriteProviders};
+    favorite ? favoriteProviders.add(id) : favoriteProviders.remove(id);
+    final prefix = keyPrefix;
+    final saved = favoriteProviders.map((e) => '$e').toList()..sort();
+    SharedPreferences.getInstance().then(
+      (p) => p.setStringList('${prefix}favorite_providers', saved),
+    );
     notifyListeners();
   }
 
@@ -1501,6 +1606,8 @@ class AppSettings extends ChangeNotifier {
     'home_side_header',
     'home_hidden_rows',
     'smooth_scroll',
+    'economic_mode',
+    'favorite_providers',
     'channels_enabled',
     'channels_view',
     'title_lang_ms',
@@ -1557,6 +1664,8 @@ class AppSettings extends ChangeNotifier {
     'home_side_header': homeSideHeader,
     'home_hidden_rows': hiddenHomeRows.toList(),
     'smooth_scroll': smoothScroll,
+    'economic_mode': economicMode,
+    'favorite_providers': favoriteProviders.map((e) => '$e').toList()..sort(),
     'channels_enabled': channelsEnabled,
     'channels_view': channelsViewMode.name,
     'title_lang_ms': titleLangMoviesSeries,
@@ -1661,7 +1770,7 @@ class AppSettings extends ChangeNotifier {
     final rows = strList('home_rows');
     if (rows != null) {
       final rowPattern = RegExp(
-        r'^(simkl:(history|library|anime|movies|tv|calendar)|ext:.+)$',
+        r'^(simkl:(history|library|anime|movies|tv|calendar)|tmdb:(streaming|popular-movies|popular-tv)|ext:.+)$',
       );
       out['home_rows'] = [
         for (final r in rows)
@@ -1682,6 +1791,18 @@ class AppSettings extends ChangeNotifier {
     final hidden = strList('home_hidden_rows');
     if (hidden != null) out['home_hidden_rows'] = hidden;
     boolKey('smooth_scroll');
+    boolKey('economic_mode');
+    final favProviders = strList(
+      'favorite_providers',
+      maxItems: 100,
+      maxLen: 12,
+    );
+    if (favProviders != null) {
+      out['favorite_providers'] = [
+        for (final e in favProviders)
+          if (int.tryParse(e) != null) e,
+      ];
+    }
     boolKey('channels_enabled');
     enumKey('channels_view', {for (final m in ChannelsViewMode.values) m.name});
     for (final key in const ['title_lang_ms', 'title_lang_anime']) {

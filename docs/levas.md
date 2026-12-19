@@ -26,13 +26,44 @@ modificações.
 
 ## Leva aberta
 
-Em coleta após a 0.0.53 (18/12/2026 à noite). IPTV/Pluto de
+Em coleta após a 0.0.54 (18/12/2026 à noite). IPTV/Pluto de
 lado a pedido do Leandro; outdoor não reintroduzir (conceito
 não rejeitado, implementação anterior é que falhou);
 LAN/Chromecast/nuvem/launcher futuros; temporadas unificadas
 de anime depois da 0.1.0. Antes de gerar a próxima build,
 perguntar "foi tudo pra fechar a próxima versão?" se ele não
 fechar a leva.
+
+### 0.0.54 (18/12/2026)
+
+Leva fechada pelo Leandro em 18/12/2026 à noite (feedback da
+0.0.53, 4 itens + grade de streamings cheia + molde da grade
+pelo formato predominante). Entrou tudo:
+
+- **Home com cache local (stale-while-revalidate)**:
+  conteúdo das fileiras de extensão/TMDB/streamings salvo
+  localmente por perfil; voltar pra Home mostra o salvo na
+  hora e só atualiza posição/ordem, conteúdo renova pelo
+  fundo sem esvaziar (TTL 30 min; 6 h no econômico); chaves
+  estáveis nas fileiras; imagem de extensão com timeout
+  curto e fallback com inicial, sem placeholder cinza
+  eterno; card quadrado de verdade (altura acompanha o
+  formato); título de Serviços de streaming com tag lateral
+  igual aos demais. Grade completa adapta o molde ao
+  formato predominante da fileira: horizontal pra capa
+  horizontal/esporte, quadrado pra ícone, pôster pra pôster.
+
+- **Filme Continuar**: botão de tamanho fixo (168) nos dois
+  estados, rótulo curto "Continuar" quando parado no meio,
+  barrinha de progresso embutida no botão e na capa,
+  retoma de onde parou; fração estima pelo runtime.
+- **Favoritar streaming + grade completa**: grade com todos
+  os serviços (busca + filtro tipo/favoritos), favoritar
+  pelo menu de opções em qualquer lugar e estrela à direita
+  dos filtros na página do serviço; favorito lidera o
+  carrossel (teto 20, "Ver tudo" quando passa). Bug da
+  0.0.53 corrigido: "abrir grade completa" dos três
+  pontinhos abre cheia, não "Nada por aqui ainda".
 
 ### 0.0.53 (18/12/2026)
 
@@ -396,6 +427,10 @@ continuam fora (futuro/descartado).
   esquerda diz o mesmo que a chave à direita, ocupa espaço sem
   relevância. Manter só a chave; botão de trocar fileira
   continua onde há duplicada.
+
+
+
+
 - **PotePlay como launcher de mídia (futuro distante, ideia do
   Leandro, 17/12/2026)**: depois da versão final planejada,
   opção de usar o app como home da TV — front-end de streaming
@@ -811,3 +846,4 @@ descrição, navegação sem barra solta, coluna × cabeçalho na TV.
 ### Anteriores
 
 Ver `docs/passos.md` (histórico completo por versão) e `MAPA.md`.
+- **Relevância por pontos invisíveis**: assistido 5, abrir grade/Ver tudo 3, clique no item 2 (clique conta porque histórico não guarda canal/jogo — esporte/ao vivo não perde relevância); semeadura da Minha Lista/histórico na primeira abertura (teto 20/tipo, uma vez por perfil); decaimento pela metade a cada 30 dias; fixados/manual respeitados, Home estática. Adicionar catálogo: espaço do ícone de trocar reservado mesmo sem ele, texto alinhado.

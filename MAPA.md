@@ -2,7 +2,7 @@
 
 Documento enxuto para qualquer IA/pessoa pegar o projeto sem reler tudo.
 Atualizar a cada mudança estrutural. Última atualização: 18/12/2026,
-versão **0.0.53** (`app/pubspec.yaml`, ver fim de `docs/passos.md`).
+versão **0.0.54** (`app/pubspec.yaml`, ver fim de `docs/passos.md`).
 
 ## O que é
 
@@ -460,3 +460,17 @@ opcional, cards centralizados, PIN com teclado próprio;
 busca em Adicionar catálogo/Carrosséis ativos; relevância
 dinâmica treinada pelo que assiste (tipo) + abertura.
 494/494. Detalhe em `docs/levas.md`.
+
+0.0.54 (18/12/2026): Home com cache local das fileiras
+(extensão/TMDB/streamings, stale-while-revalidate, chaves
+estáveis, fallback rápido de imagem, card quadrado de
+verdade, tag lateral nos streamings, grade com molde pelo
+formato predominante); carregamento automático nas grades +
+modo econômico (`economicMode`: sem rolagem infinita, capas
+w185, sem pré-carga, TTL de fileira 6 h, sem pré-busca,
+animações reduzidas, fontes sequenciais); respiro do
+destaque; filme Continuar (botão fixo 168 + barrinha);
+favoritar streaming (`favoriteProviders`, menu de opções,
+estrela na página do serviço, grade completa cheia com
+busca/filtros, favorito lidera o carrossel teto 20).
+Relevância 0.0.54: pontos invisíveis assistido 5/grade 3/clique 2, semeadura única da Minha Lista/histórico, decaimento 30 dias.

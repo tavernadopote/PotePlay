@@ -54,6 +54,11 @@ class PlaybackProgress {
     if (total <= 0 && episode?.runtime != null) {
       total = episode!.runtime! * 60;
     }
+    // Filme: runtime do próprio item estima a fração quando a
+    // duração do arquivo não foi salva (botão Continuar).
+    if (total <= 0 && episode == null && item.runtime != null) {
+      total = item.runtime! * 60;
+    }
     if (total <= 0) return null;
     return (secs / total).clamp(0.0, 1.0);
   }

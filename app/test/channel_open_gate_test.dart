@@ -11,6 +11,7 @@ import 'package:poteplay/channels.dart';
 import 'package:poteplay/extensions.dart';
 import 'package:poteplay/main.dart';
 import 'package:poteplay/player.dart';
+import 'package:poteplay/smart_logo.dart';
 import 'package:poteplay/simkl.dart';
 
 /// Store com resolução sob controle do teste: cada resolveUrl
@@ -148,12 +149,16 @@ void main() {
     await tester.pumpWidget(
       const MaterialApp(
         home: Scaffold(
-          body: SizedBox(width: 160, child: PosterCard(item: live)),
+          body: PosterCard(item: live, adaptiveWidth: 150),
         ),
       ),
     );
     await tester.pump();
-    final poster = tester.widget<LocalPoster>(find.byType(LocalPoster));
-    expect(poster.fit, BoxFit.contain);
+    // Logo contido (SmartLogo) e card quadrado de verdade:
+    // altura = largura + textos, não a do pôster 2:3.
+    expect(find.byType(SmartLogo), findsOneWidget);
+    final size = tester.getSize(find.byType(PosterCard));
+    expect(size.width, 150);
+    expect(size.height, 150 + 72);
   });
 }

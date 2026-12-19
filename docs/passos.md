@@ -1213,3 +1213,22 @@ teclado numérico próprio; busca em Adicionar catálogo/
 Carrosséis ativos e relevância treinada pelo que assiste.
 494/494 testes, analyze limpo. IPTV/Pluto de lado; outdoor
 não reintroduzido. Detalhe em `docs/levas.md`.
+
+## 0.0.54 (18/12/2026)
+
+Feedback da 0.0.53 fechado pelo Leandro à noite: Home com
+cache local das fileiras (extensão/TMDB/streamings) em
+stale-while-revalidate — voltar mostra o salvo e renova pelo
+fundo sem esvaziar; card quadrado de verdade e grade completa
+com molde pelo formato predominante (horizontal/quadrado/
+pôster); carregamento automático ao rolar nas grades e modo
+econômico de um interruptor só (sem rolagem infinita, capas
+menores, menos chamadas/pré-carga, cache mais longo, sem
+pré-busca, animações reduzidas, fontes sequenciais); respiro
+do destaque; filme com botão fixo Assistir/Continuar e
+barrinha embutida; favoritar streaming (menu de opções,
+estrela na página do serviço, favorito lidera o carrossel) e
+grade completa cheia com busca/filtros — corrigido o "abrir
+grade completa" vazio da 0.0.53. IPTV/Pluto de lado; outdoor
+não reintroduzido. Detalhe em `docs/levas.md`.
+Relevância por pontos invisíveis (assistido 5, grade 3, clique 2, semeadura da biblioteca, decaimento 30 dias) e alinhamento no Adicionar catálogo.

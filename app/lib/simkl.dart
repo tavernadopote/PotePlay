@@ -925,6 +925,14 @@ class MediaItem {
     ],
     'externalPosterUrl': externalPosterUrl,
     'externalFanartUrl': externalFanartUrl,
+    'sourceType': sourceType,
+    'sourceId': sourceId,
+    'isLive': isLive,
+    'liveScore': liveScore,
+    'homeCrest': homeCrest,
+    'awayCrest': awayCrest,
+    'homeColor': homeColor,
+    'awayColor': awayColor,
     'originalLanguage': originalLanguage,
     'rank': rank,
     'droprate': droprate,
@@ -1016,6 +1024,14 @@ class MediaItem {
       ],
       externalPosterUrl: j['externalPosterUrl']?.toString(),
       externalFanartUrl: j['externalFanartUrl']?.toString(),
+      sourceType: j['sourceType']?.toString(),
+      sourceId: j['sourceId']?.toString(),
+      isLive: j['isLive'] == true,
+      liveScore: j['liveScore']?.toString(),
+      homeCrest: j['homeCrest']?.toString(),
+      awayCrest: j['awayCrest']?.toString(),
+      homeColor: (j['homeColor'] as num?)?.toInt(),
+      awayColor: (j['awayColor'] as num?)?.toInt(),
       originalLanguage: j['originalLanguage']?.toString(),
       rank: (j['rank'] as num?)?.toInt(),
       droprate: j['droprate']?.toString(),
@@ -2949,7 +2965,17 @@ class SimklApi {
     _publishLibraryKeys();
   }
 
-  /// (total local, não pareados com a conta atual).
+  /// Títulos na cópia completa do Simkl salva neste aparelho
+  /// (personal_library) — número diferente das entradas
+  /// editadas localmente; a tela de Contas mostra os dois
+  /// com nomes claros (Leandro, 18/12/2026).
+  Future<int> simklCopyCount() async {
+    if (!_loggedIn) return 0;
+    final lib = await _loadLibrary();
+    return lib.entries.length;
+  }
+
+  /// (editados localmente, não pareados com a conta atual).
   Future<(int, int)> localLibraryStats() async {
     final local = await _loadLocal();
     final unpaired = _loggedIn

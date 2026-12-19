@@ -332,6 +332,8 @@ bool _preloadStarted = false;
 /// base se alimenta do CDN do Simkl (Home/calendário) e do uso,
 /// sem gastar cota.
 Future<void> preloadLocalBase() async {
+  // Modo econômico: pré-carga desligada (menos chamadas).
+  if (appSettings.economicMode) return;
   if (_preloadStarted) return;
   _preloadStarted = true;
   try {
@@ -655,7 +657,9 @@ class PotePlayApp extends StatelessWidget {
         theme: appSettings.theme(Brightness.light),
         darkTheme: appSettings.theme(Brightness.dark),
         themeMode: appSettings.themeMode,
-        scrollBehavior: PoteScrollBehavior(smooth: appSettings.smoothScroll),
+        scrollBehavior: PoteScrollBehavior(
+          smooth: appSettings.effectiveSmoothScroll,
+        ),
         builder: (context, child) {
           final mq = MediaQuery.of(context);
           return MediaQuery(
@@ -1331,6 +1335,7 @@ class PosterCard extends StatefulWidget {
     this.focusNode,
     this.onOpen,
     this.adaptiveWidth,
+    this.gridWidth,
   });
   final MediaItem item;
   final FocusNode? focusNode;
@@ -1339,6 +1344,13 @@ class PosterCard extends StatefulWidget {
   /// partir dela; pôster/quadrado ficam nela. Null = grade
   /// (célula fixa, imagem contida sem corte).
   final double? adaptiveWidth;
+
+  /// Largura exata da célula da grade completa: o molde
+  /// acompanha o formato predominante da fileira (horizontal
+  /// pra capa horizontal/esporte, quadrado pra ícone, pôster
+  /// pra pôster) em vez de forçar vertical com cinza em
+  /// cima/embaixo (Leandro, 18/12/2026).
+  final double? gridWidth;
 
   /// Abertura a partir de uma fileira (uso adaptativo).
   final VoidCallback? onOpen;
@@ -1368,9 +1380,14 @@ class _PosterCardState extends State<PosterCard> {
   Widget build(BuildContext context) {
     final item = widget.item;
     final shownTitle = displayTitleOf(item);
-    final url = item.posterUrl;
+    // Esporte/ao vivo com fanart: a capa é a horizontal,
+    // não o logo quadrado.
+    final useFanart = item.isLive && item.fanartUrl != null;
+    final url = useFanart ? item.fanartUrl : item.posterUrl;
     final primary = Theme.of(context).colorScheme.primary;
-    final format = classifyCardImage(_aspect, isLive: item.isLive);
+    final format = useFanart
+        ? CardImageFormat.horizontal
+        : classifyCardImage(_aspect, isLive: item.isLive);
     final card = Semantics(
       button: true,
       label:
@@ -1431,7 +1448,8 @@ class _PosterCardState extends State<PosterCard> {
                   width: 2,
                 ),
               ),
-              padding: const EdgeInsets.all(2),
+              // Respiro entre imagem e moldura do destaque.
+              padding: const EdgeInsets.all(6),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -1440,7 +1458,8 @@ class _PosterCardState extends State<PosterCard> {
                   // horizontal 16:9. Na grade (célula fixa)
                   // mantém 2:3 e contém sem cortar.
                   AspectRatio(
-                    aspectRatio: widget.adaptiveWidth == null
+                    aspectRatio:
+                        widget.adaptiveWidth == null && widget.gridWidth == null
                         ? 2 / 3
                         : switch (format) {
                             CardImageFormat.poster => 2 / 3,
@@ -1496,14 +1515,20 @@ class _PosterCardState extends State<PosterCard> {
                                           ? 14
                                           : 0,
                                       fit: BoxFit.contain,
-                                      fallback: LocalPoster(
-                                        url: url,
-                                        width: double.infinity,
-                                        height: double.infinity,
-                                        cacheWidth: 342,
-                                        expand: true,
-                                        fit: BoxFit.contain,
-                                        onAspect: _onAspect,
+                                      // Falha rápida com inicial,
+                                      // nunca placeholder cinza
+                                      // eterno (extensão humilde).
+                                      fallback: Center(
+                                        child: Text(
+                                          shownTitle
+                                              .replaceFirst('Exemplo: ', '')
+                                              .characters
+                                              .first,
+                                          style: TextStyle(
+                                            fontSize: 40,
+                                            color: primary,
+                                          ),
+                                        ),
                                       ),
                                     ),
                             ),
@@ -1604,17 +1629,77 @@ class _PosterCardState extends State<PosterCard> {
         ),
       ),
     );
+    final gridW = widget.gridWidth;
+    if (gridW != null) {
+      final imageH = switch (format) {
+        CardImageFormat.poster => gridW * 1.5,
+        CardImageFormat.square => gridW,
+        CardImageFormat.horizontal => gridW * 9 / 16,
+      };
+      return Align(
+        alignment: Alignment.topLeft,
+        widthFactor: 1,
+        heightFactor: 1,
+        child: SizedBox(width: gridW, height: imageH + 72, child: card),
+      );
+    }
     final base = widget.adaptiveWidth;
     if (base == null) return card;
-    return SizedBox(
-      width: format == CardImageFormat.horizontal ? base * 1.7 : base,
-      child: card,
+    // Card quadrado de verdade (não comprido tipo pôster): a
+    // altura acompanha o formato da imagem, alinhado no topo
+    // da fileira — a fileira reserva a altura do pôster, mas
+    // o card em si não estica até lá.
+    final imageH = switch (format) {
+      CardImageFormat.poster => base * 1.5,
+      CardImageFormat.square => base,
+      CardImageFormat.horizontal => base * 1.7 * 9 / 16,
+    };
+    return Align(
+      alignment: Alignment.topLeft,
+      widthFactor: 1,
+      heightFactor: 1,
+      child: SizedBox(
+        width: format == CardImageFormat.horizontal ? base * 1.7 : base,
+        height: imageH + 72,
+        child: card,
+      ),
     );
   }
 
   void _onAspect(double aspect) {
     if (mounted && _aspect != aspect) setState(() => _aspect = aspect);
   }
+}
+
+/// Formato predominante de uma fileira/grade: capa
+/// horizontal (fanart ou proporção conhecida) manda molde
+/// horizontal, ícone/logo ao vivo molde quadrado, resto
+/// pôster. A grade completa usa o mesmo molde da fileira.
+CardImageFormat predominantCardFormat(List<MediaItem> items) {
+  if (items.isEmpty) return CardImageFormat.poster;
+  var horizontal = 0;
+  var square = 0;
+  var poster = 0;
+  for (final item in items) {
+    final aspect = LocalPoster.aspectOf(item.posterUrl);
+    if (item.fanartUrl != null && item.isLive) {
+      horizontal++;
+    } else {
+      switch (classifyCardImage(aspect, isLive: item.isLive)) {
+        case CardImageFormat.horizontal:
+          horizontal++;
+        case CardImageFormat.square:
+          square++;
+        case CardImageFormat.poster:
+          poster++;
+      }
+    }
+  }
+  if (horizontal >= square && horizontal >= poster && horizontal > 0) {
+    return CardImageFormat.horizontal;
+  }
+  if (square > poster) return CardImageFormat.square;
+  return CardImageFormat.poster;
 }
 
 class PosterGrid extends StatefulWidget {
@@ -1651,7 +1736,14 @@ class _PosterGridState extends State<PosterGrid> {
     final items = widget.items;
     return LayoutBuilder(
       builder: (context, c) {
-        final cols = (c.maxWidth / 150).floor().clamp(2, 8);
+        final format = predominantCardFormat(items);
+        final targetW = switch (format) {
+          CardImageFormat.horizontal => 300.0,
+          CardImageFormat.square => 150.0,
+          CardImageFormat.poster => 150.0,
+        };
+        final cols = (c.maxWidth / targetW).floor().clamp(2, 8);
+        final cellW = (c.maxWidth - 24 - (cols - 1) * 12) / cols;
         return NotificationListener<ScrollNotification>(
           onNotification: (n) {
             if (widget.onNearEnd != null &&
@@ -1669,7 +1761,11 @@ class _PosterGridState extends State<PosterGrid> {
               crossAxisCount: cols,
               mainAxisSpacing: 14,
               crossAxisSpacing: 12,
-              childAspectRatio: 0.52,
+              childAspectRatio: switch (format) {
+                CardImageFormat.horizontal => 1.28,
+                CardImageFormat.square => 0.78,
+                CardImageFormat.poster => 0.52,
+              },
             ),
             itemCount: items.length + (widget.footer == null ? 0 : 1),
             itemBuilder: (context, i) => i < items.length
@@ -1678,9 +1774,334 @@ class _PosterGridState extends State<PosterGrid> {
                     // cards (capa/foco) que já estavam na tela.
                     key: ValueKey('poster|${mediaItemDedupeKey(items[i])}'),
                     item: items[i],
+                    gridWidth: cellW,
                     focusNode: i == 0 ? widget.firstFocusNode : null,
                   )
                 : widget.footer!,
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// Cache local do conteúdo de uma fileira da Home (extensão,
+/// TMDB, streamings): voltar pra Home mostra o salvo na hora
+/// e renova pelo fundo sem esvaziar — servidor humilde de
+/// extensão não faz a tela parecer vazia/bugada (Leandro,
+/// 18/12/2026). SharedPreferences, não o cache em disco:
+/// funciona mesmo com cache em disco desligado.
+Duration homeRowCacheTtl() => appSettings.economicMode
+    ? const Duration(hours: 6)
+    : const Duration(minutes: 30);
+
+bool homeRowCacheStale(DateTime? at, {DateTime? now}) =>
+    at == null || (now ?? DateTime.now()).difference(at) > homeRowCacheTtl();
+
+String encodeHomeRowItems(List<MediaItem> items) =>
+    jsonEncode([for (final i in items) i.toCacheJson()]);
+
+List<MediaItem> decodeHomeRowItems(String? raw) {
+  if (raw == null || raw.isEmpty) return const [];
+  try {
+    return [
+      for (final e in (jsonDecode(raw) as List).whereType<Map>())
+        MediaItem.fromCacheJson(e.cast<String, dynamic>()),
+    ];
+  } catch (_) {
+    return const [];
+  }
+}
+
+Future<({String? raw, DateTime? at})> loadHomeRowCache(String row) async {
+  try {
+    final prefs = await SharedPreferences.getInstance();
+    final key = '${appSettings.keyPrefix}home_row_cache|$row';
+    final at = prefs.getInt('$key|at');
+    return (
+      raw: prefs.getString(key),
+      at: at == null ? null : DateTime.fromMillisecondsSinceEpoch(at),
+    );
+  } catch (_) {
+    return (raw: null, at: null);
+  }
+}
+
+Future<void> saveHomeRowCache(String row, String raw) async {
+  try {
+    final prefs = await SharedPreferences.getInstance();
+    final key = '${appSettings.keyPrefix}home_row_cache|$row';
+    await prefs.setString(key, raw);
+    await prefs.setInt('$key|at', DateTime.now().millisecondsSinceEpoch);
+  } catch (_) {}
+}
+
+/// Favoritos primeiro, depois a ordem da fonte; teto da
+/// fileira da Home (20). Puro/testável.
+List<WatchProviderInfo> orderProvidersForHome(
+  List<WatchProviderInfo> providers,
+  Set<int> favorites, {
+  int limit = 20,
+}) {
+  final fav = [
+    for (final p in providers)
+      if (p.providerId != null && favorites.contains(p.providerId)) p,
+  ];
+  final rest = [
+    for (final p in providers)
+      if (p.providerId == null || !favorites.contains(p.providerId)) p,
+  ];
+  return [...fav, ...rest].take(limit).toList();
+}
+
+String encodeProviders(List<WatchProviderInfo> providers) => jsonEncode([
+  for (final p in providers)
+    {
+      'name': p.name,
+      'logoPath': p.logoPath,
+      'kind': p.kind,
+      'providerId': p.providerId,
+      'displayPriority': p.displayPriority,
+    },
+]);
+
+List<WatchProviderInfo> decodeProviders(String? raw) {
+  if (raw == null || raw.isEmpty) return const [];
+  try {
+    return [
+      for (final e in (jsonDecode(raw) as List).whereType<Map>())
+        WatchProviderInfo(
+          name: '${e['name'] ?? ''}',
+          logoPath: e['logoPath']?.toString(),
+          kind: e['kind']?.toString() ?? 'flatrate',
+          providerId: (e['providerId'] as num?)?.toInt(),
+          displayPriority: (e['displayPriority'] as num?)?.toInt(),
+        ),
+    ].where((p) => p.name.isNotEmpty).toList();
+  } catch (_) {
+    return const [];
+  }
+}
+
+/// Menu de opções de um serviço de streaming (segurar, botão
+/// direito, opções do controle): abrir e favoritar — em
+/// qualquer lugar onde o serviço aparece.
+Future<void> showProviderOptions(
+  BuildContext context,
+  WatchProviderInfo provider, {
+  Offset? anchorPoint,
+  Rect? anchor,
+}) async {
+  final id = provider.providerId;
+  final fav = appSettings.isFavoriteProvider(id);
+  final choice = await showAnchoredOptions<String>(
+    context,
+    anchor: anchor,
+    anchorPoint: anchorPoint,
+    options: [
+      const AnchoredOption(
+        value: 'open',
+        label: 'Abrir serviço',
+        icon: Icons.tv_outlined,
+      ),
+      if (id != null)
+        AnchoredOption(
+          value: 'fav',
+          label: fav ? 'Desfavoritar' : 'Favoritar',
+          icon: fav ? Icons.star : Icons.star_border,
+        ),
+    ],
+  );
+  if (!context.mounted || choice == null) return;
+  if (choice == 'open') {
+    await Navigator.of(context)
+        .push(fadeSlideRoute(builder: (_) => ProviderPage(provider: provider)));
+  } else if (choice == 'fav' && id != null) {
+    appSettings.setFavoriteProvider(id, !fav);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          fav
+              ? '${provider.name} saiu dos favoritos.'
+              : '${provider.name} favoritado: sempre no carrossel.',
+        ),
+      ),
+    );
+  }
+}
+
+/// Quadradinho de serviço (carrossel e grade): respiro entre
+/// ícone e moldura do destaque hover/foco, estrela de
+/// favorito, menu de opções.
+class ProviderTile extends StatelessWidget {
+  const ProviderTile({super.key, required this.provider, this.size = 88});
+  final WatchProviderInfo provider;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: appSettings,
+      builder: (context, _) {
+        final fav = appSettings.isFavoriteProvider(provider.providerId);
+        return SizedBox(
+          width: size + 16,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
+            onTap: () => Navigator.of(context).push(
+              fadeSlideRoute(builder: (_) => ProviderPage(provider: provider)),
+            ),
+            onLongPress: () => showProviderOptions(
+              context,
+              provider,
+              anchor: anchorRectOf(context),
+            ),
+            onSecondaryTapDown: (d) => showProviderOptions(
+              context,
+              provider,
+              anchorPoint: d.globalPosition,
+            ),
+            child: Padding(
+              // Respiro: ícone nunca encosta na borda do
+              // destaque (Leandro, 18/12/2026).
+              padding: const EdgeInsets.all(6),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Stack(
+                    children: [
+                      SmartLogo(
+                        url: provider.logoUrl,
+                        width: size,
+                        height: size,
+                        radius: appSettings.geoRadius(12),
+                        padding: 10,
+                        fallback: Icon(Icons.tv_outlined, size: size * 0.45),
+                      ),
+                      if (fav)
+                        Positioned(
+                          top: 2,
+                          right: 2,
+                          child: Icon(
+                            Icons.star,
+                            size: 18,
+                            color: Theme.of(context).colorScheme.primary,
+                          ),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    provider.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// Grade completa de serviços de streaming: todos os
+/// quadradinhos, busca e filtro por tipo/favoritos.
+class StreamingGridPage extends StatefulWidget {
+  const StreamingGridPage({super.key, required this.providers});
+  final List<WatchProviderInfo> providers;
+  @override
+  State<StreamingGridPage> createState() => _StreamingGridPageState();
+}
+
+class _StreamingGridPageState extends State<StreamingGridPage> {
+  String _query = '';
+  String _kind = 'all'; // all|flatrate|free|ads|fav
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: appSettings,
+      builder: (context, _) {
+        final ordered = orderProvidersForHome(
+          widget.providers,
+          appSettings.favoriteProviders,
+          limit: 10000,
+        );
+        final q = _query.trim().toLowerCase();
+        final visible = ordered.where((p) {
+          if (q.isNotEmpty && !p.name.toLowerCase().contains(q)) return false;
+          return switch (_kind) {
+            'fav' => appSettings.isFavoriteProvider(p.providerId),
+            'all' => true,
+            _ => p.kind == _kind,
+          };
+        }).toList();
+        Widget chip(String value, String label) => FilterChip(
+          label: Text(label, style: const TextStyle(fontSize: 12)),
+          selected: _kind == value,
+          visualDensity: VisualDensity.compact,
+          onSelected: (_) => setState(() => _kind = value),
+        );
+        return Scaffold(
+          appBar: AppBar(title: const Text('Serviços de streaming')),
+          body: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    SizedBox(
+                      width: 260,
+                      child: TextField(
+                        decoration: const InputDecoration(
+                          isDense: true,
+                          prefixIcon: Icon(Icons.search, size: 18),
+                          hintText: 'Buscar serviço',
+                          border: OutlineInputBorder(),
+                        ),
+                        onChanged: (v) => setState(() => _query = v),
+                      ),
+                    ),
+                    chip('all', 'Todos'),
+                    chip('flatrate', 'Streaming'),
+                    chip('free', 'Grátis'),
+                    chip('ads', 'Grátis com anúncios'),
+                    chip('fav', 'Favoritos'),
+                    Text(
+                      '${visible.length} serviços',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ],
+                ),
+              ),
+              Expanded(
+                child: visible.isEmpty
+                    ? const Center(
+                        child: Text('Nenhum serviço com esse filtro.'),
+                      )
+                    : GridView.builder(
+                        padding: const EdgeInsets.all(16),
+                        gridDelegate:
+                            const SliverGridDelegateWithMaxCrossAxisExtent(
+                              maxCrossAxisExtent: 132,
+                              mainAxisSpacing: 16,
+                              crossAxisSpacing: 12,
+                              childAspectRatio: 0.82,
+                            ),
+                        itemCount: visible.length,
+                        itemBuilder: (context, i) =>
+                            ProviderTile(provider: visible[i]),
+                      ),
+              ),
+            ],
           ),
         );
       },
@@ -1750,6 +2171,11 @@ class _HomePageState extends State<HomePage> {
     if (simklAuth.isLoggedIn) {
       unawaited(_checkEpisodeAlerts());
     }
+    // Relevância semeada da Minha Lista/histórico na
+    // primeira abertura (só uma vez por perfil).
+    appSettings.seedRelevanceFromLibrary([
+      for (final item in [...library, ...history]) watchedTypeOfItem(item),
+    ]);
     final data = (home, history, library);
     unawaited(_enrichHomeTitles(data));
     return data;
@@ -1885,6 +2311,9 @@ class _HomePageState extends State<HomePage> {
                     );
                   }
                   return ListView(
+                    scrollCacheExtent: appSettings.economicMode
+                        ? const ScrollCacheExtent.pixels(0)
+                        : null,
                     padding: const EdgeInsets.only(bottom: 24),
                     children: [
                       Card(
@@ -1920,7 +2349,10 @@ class _HomePageState extends State<HomePage> {
                           onTitleTap: goToLibrary,
                         ),
                       for (final row in extRows)
-                        _ExtensionCatalogRow(rowKey: row.substring(4)),
+                        _ExtensionCatalogRow(
+                          key: ValueKey('row|$row'),
+                          rowKey: row.substring(4),
+                        ),
                     ],
                   );
                 }
@@ -2014,16 +2446,21 @@ class _HomePageState extends State<HomePage> {
                           items: calendarAnime,
                           onTitleTap: goToCalendar,
                         ),
-                        'tmdb:streaming' => const _StreamingRow(),
+                        'tmdb:streaming' => const _StreamingRow(
+                          key: ValueKey('row|tmdb:streaming'),
+                        ),
                         'tmdb:popular-movies' => const _TmdbCatalogRow(
+                          key: ValueKey('row|tmdb:popular-movies'),
                           rowKey: 'tmdb:popular-movies',
                           kind: 'movie',
                         ),
                         'tmdb:popular-tv' => const _TmdbCatalogRow(
+                          key: ValueKey('row|tmdb:popular-tv'),
                           rowKey: 'tmdb:popular-tv',
                           kind: 'tv',
                         ),
                         _ when row.startsWith('ext:') => _ExtensionCatalogRow(
+                          key: ValueKey('row|$row'),
                           rowKey: row.substring(4),
                         ),
                         _ => const SizedBox.shrink(),
@@ -2319,6 +2756,7 @@ Future<void> showCarouselMenu(
   required List<MediaItem> items,
   Offset? anchorPoint,
   Rect? anchor,
+  VoidCallback? onOpenGrid,
 }) async {
   final fixed = pinnedHomeRows.contains(rowKey);
   final pinned = appSettings.isHomeRowPinned(rowKey);
@@ -2365,11 +2803,15 @@ Future<void> showCarouselMenu(
   if (!context.mounted || choice == null) return;
   switch (choice) {
     case 'grid':
-      await Navigator.of(context).push(
-        fadeSlideRoute(
-          builder: (_) => CarouselGridPage(title: title, items: items),
-        ),
-      );
+      if (onOpenGrid != null) {
+        onOpenGrid();
+      } else {
+        await Navigator.of(context).push(
+          fadeSlideRoute(
+            builder: (_) => CarouselGridPage(title: title, items: items),
+          ),
+        );
+      }
     case 'pin':
       appSettings.setHomeRowPinned(rowKey, !pinned, effectiveHomeRows());
       homeRowsExplicitTick.value++;
@@ -2771,7 +3213,7 @@ class _CarouselState extends State<_Carousel> {
       0.0,
       _controller.position.maxScrollExtent,
     );
-    if (appSettings.smoothScroll) {
+    if (appSettings.effectiveSmoothScroll) {
       _controller.animateTo(
         target,
         duration: const Duration(milliseconds: 350),
@@ -2788,12 +3230,21 @@ class _CarouselState extends State<_Carousel> {
     super.dispose();
   }
 
-  void _openGrid() => Navigator.of(context).push(
-    fadeSlideRoute(
-      builder: (_) =>
-          CarouselGridPage(title: widget.title, items: widget.items),
-    ),
-  );
+  void _openGrid() {
+    final row = widget.rowKey;
+    if (row != null) {
+      appSettings.recordHomeRowUse(
+        row,
+        points: AppSettings.relevanceGridPoints,
+      );
+    }
+    Navigator.of(context).push(
+      fadeSlideRoute(
+        builder: (_) =>
+            CarouselGridPage(title: widget.title, items: widget.items),
+      ),
+    );
+  }
 
   void _openMenu([Offset? anchorPoint, Rect? anchor]) {
     final row = widget.rowKey;
@@ -3278,6 +3729,23 @@ class _ProviderPageState extends State<ProviderPage> {
     if (mounted) setState(() => _loadingMore = false);
   }
 
+  Widget _favoriteStar() => ListenableBuilder(
+    listenable: appSettings,
+    builder: (context, _) {
+      final id = widget.provider.providerId;
+      final fav = appSettings.isFavoriteProvider(id);
+      return IconButton(
+        key: const ValueKey('provider-favorite-star'),
+        tooltip: fav ? 'Desfavoritar' : 'Favoritar',
+        icon: Icon(fav ? Icons.star : Icons.star_border, size: 28),
+        color: fav ? Theme.of(context).colorScheme.primary : null,
+        onPressed: id == null
+            ? null
+            : () => appSettings.setFavoriteProvider(id, !fav),
+      );
+    },
+  );
+
   @override
   Widget build(BuildContext context) {
     final provider = widget.provider;
@@ -3339,7 +3807,16 @@ class _ProviderPageState extends State<ProviderPage> {
                 if (c.maxWidth < 900) {
                   return Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [head, const SizedBox(height: 12), bar],
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(child: head),
+                          _favoriteStar(),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      bar,
+                    ],
                   );
                 }
                 return Row(
@@ -3348,6 +3825,8 @@ class _ProviderPageState extends State<ProviderPage> {
                     head,
                     const SizedBox(width: 24),
                     Expanded(child: bar),
+                    const SizedBox(width: 16),
+                    _favoriteStar(),
                   ],
                 );
               },
@@ -3365,9 +3844,21 @@ class _ProviderPageState extends State<ProviderPage> {
                 ? const Center(child: CircularProgressIndicator())
                 : filtered.isEmpty
                 ? const Center(child: Text('Nenhum título com esses filtros.'))
-                : PosterGrid(items: filtered),
+                : PosterGrid(
+                    items: filtered,
+                    // Automático ao rolar; no modo econômico
+                    // volta o botão Carregar mais abaixo.
+                    onNearEnd:
+                        _page < _totalPages &&
+                            !_loadingMore &&
+                            !appSettings.economicMode
+                        ? () => _load()
+                        : null,
+                  ),
           ),
-          if (_items != null && _page < _totalPages)
+          if (_items != null &&
+              _page < _totalPages &&
+              (appSettings.economicMode || _loadingMore))
             Padding(
               padding: const EdgeInsets.all(12),
               child: Center(
@@ -3380,7 +3871,7 @@ class _ProviderPageState extends State<ProviderPage> {
                           child: CircularProgressIndicator(strokeWidth: 2),
                         )
                       : const Icon(Icons.expand_more, size: 18),
-                  label: const Text('Carregar mais'),
+                  label: Text(_loadingMore ? 'Carregando…' : 'Carregar mais'),
                 ),
               ),
             ),
@@ -5806,41 +6297,60 @@ class _DiscoverPageState extends State<DiscoverPage> {
           onLoadMore: _searching && _searchHasMore ? _loadMoreSearch : null,
         );
       }
-      return ListView.builder(
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        itemCount: _refs.length + (_searchHasMore ? 1 : 0),
-        itemBuilder: (context, i) {
-          if (i >= _refs.length) {
-            return Center(
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: FilledButton.tonal(
-                  onPressed: _loading
-                      ? null
-                      : () {
-                          _searchMoreFailedPage = null;
-                          _search(more: true);
-                        },
-                  child: const Text('Carregar mais'),
-                ),
-              ),
-            );
+      return NotificationListener<ScrollNotification>(
+        onNotification: (n) {
+          if (_searchHasMore &&
+              !_loading &&
+              !appSettings.economicMode &&
+              n.metrics.axis == Axis.vertical &&
+              n.metrics.extentAfter < 800) {
+            _loadMoreSearch();
           }
-          final ref = _refs[i];
-          return ListTile(
-            focusNode: i == 0 ? _firstResultFocusNode : null,
-            minTileHeight: 56,
-            leading: ref.imageUrl == null
-                ? const CircleAvatar(child: Icon(Icons.label_outline))
-                : CircleAvatar(backgroundImage: NetworkImage(ref.imageUrl!)),
-            title: Text(ref.name),
-            subtitle: (ref.subtitle == null || ref.subtitle!.isEmpty)
-                ? null
-                : Text(ref.subtitle!),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () => _openRef(ref),
-          );
+          return false;
         },
+        child: ListView.builder(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          itemCount:
+              _refs.length +
+              ((_searchHasMore &&
+                      (appSettings.economicMode ||
+                          _loading ||
+                          _searchMoreFailedPage != null))
+                  ? 1
+                  : 0),
+          itemBuilder: (context, i) {
+            if (i >= _refs.length) {
+              return Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: FilledButton.tonal(
+                    onPressed: _loading
+                        ? null
+                        : () {
+                            _searchMoreFailedPage = null;
+                            _search(more: true);
+                          },
+                    child: const Text('Carregar mais'),
+                  ),
+                ),
+              );
+            }
+            final ref = _refs[i];
+            return ListTile(
+              focusNode: i == 0 ? _firstResultFocusNode : null,
+              minTileHeight: 56,
+              leading: ref.imageUrl == null
+                  ? const CircleAvatar(child: Icon(Icons.label_outline))
+                  : CircleAvatar(backgroundImage: NetworkImage(ref.imageUrl!)),
+              title: Text(ref.name),
+              subtitle: (ref.subtitle == null || ref.subtitle!.isEmpty)
+                  ? null
+                  : Text(ref.subtitle!),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => _openRef(ref),
+            );
+          },
+        ),
       );
     }
 
@@ -5864,13 +6374,16 @@ class _DiscoverPageState extends State<DiscoverPage> {
       return PosterGrid(
         items: items,
         firstFocusNode: _firstResultFocusNode,
-        onNearEnd: _searchHasMore && !_loading
+        onNearEnd: _searchHasMore && !_loading && !appSettings.economicMode
             ? () => _search(more: true)
             : null,
         footer: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (_searchHasMore)
+            if (_searchHasMore &&
+                (appSettings.economicMode ||
+                    _loading ||
+                    _searchMoreFailedPage != null))
               Center(
                 child: FilledButton.tonal(
                   onPressed: _loading
@@ -5879,7 +6392,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
                           _searchMoreFailedPage = null;
                           _search(more: true);
                         },
-                  child: const Text('Carregar mais'),
+                  child: Text(_loading ? 'Carregando…' : 'Carregar mais'),
                 ),
               ),
             _extensionSearchSection(context),
@@ -5906,10 +6419,14 @@ class _DiscoverPageState extends State<DiscoverPage> {
     return PosterGrid(
       items: visible,
       firstFocusNode: _firstResultFocusNode,
-      onNearEnd: _discoverHasMore && !_loading
+      onNearEnd: _discoverHasMore && !_loading && !appSettings.economicMode
           ? () => _loadDiscover(more: true)
           : null,
-      footer: _discoverHasMore
+      footer:
+          _discoverHasMore &&
+              (appSettings.economicMode ||
+                  _loading ||
+                  _discoverMoreFailedPage != null)
           ? Center(
               child: FilledButton.tonal(
                 onPressed: _loading
@@ -6215,12 +6732,15 @@ class LocalPoster extends StatefulWidget {
   /// via wsrv w=342 q=75, fanart w=960. URL de extensão sem
   /// tamanho conhecido fica como veio (não dá pra adivinhar).
   static String optimizedUrl(String url) {
+    // Modo econômico: capa menor (w185) — menos download,
+    // mesma leitura no card.
+    final w = appSettings.economicMode ? 185 : 342;
     var u = url.replaceFirst(
       RegExp(r'image\.tmdb\.org/t/p/(w\d+|original)/'),
-      'image.tmdb.org/t/p/w342/',
+      'image.tmdb.org/t/p/w$w/',
     );
     if (u.contains('wsrv.nl')) {
-      u = u.replaceFirstMapped(RegExp(r'([?&])w=\d+'), (m) => '${m[1]}w=342');
+      u = u.replaceFirstMapped(RegExp(r'([?&])w=\d+'), (m) => '${m[1]}w=$w');
       u = u.replaceFirstMapped(RegExp(r'([?&])q=\d+'), (m) => '${m[1]}q=75');
     }
     return u;
@@ -6278,7 +6798,7 @@ class _LocalPosterState extends State<LocalPoster> {
     try {
       final res = await http
           .get(Uri.parse(url))
-          .timeout(const Duration(seconds: 15));
+          .timeout(const Duration(seconds: 6));
       if (res.statusCode != 200 || res.bodyBytes.isEmpty) {
         throw Exception('${res.statusCode}');
       }
@@ -7598,22 +8118,24 @@ class _SettingsPageState extends State<SettingsPage> {
                           'Elas já valem aqui e sobem sozinhas quando '
                           'o Simkl voltar.',
               ),
-              FutureBuilder<(int, int)>(
-                future: api.localLibraryStats(),
+              FutureBuilder<(int, int, int)>(
+                future: () async {
+                  final stats = await api.localLibraryStats();
+                  final copy = await api.simklCopyCount();
+                  return (stats.$1, stats.$2, copy);
+                }(),
                 builder: (context, snap) {
                   final stats = snap.data;
-                  if (stats == null || stats.$1 == 0) {
+                  if (stats == null || (stats.$1 == 0 && stats.$3 == 0)) {
                     return const SizedBox.shrink();
                   }
                   return Padding(
                     padding: const EdgeInsets.only(top: 4),
                     child: Text(
-                      stats.$2 == 0
-                          ? 'Biblioteca local: ${stats.$1} título(s), '
-                                'todos pareados com o Simkl (backup).'
-                          : 'Biblioteca local: ${stats.$1} título(s), '
-                                '${stats.$2} ainda não pareado(s) com '
-                                'o Simkl.',
+                      'Cópia completa do Simkl neste aparelho: '
+                      '${stats.$3} título(s). '
+                      'Editados aqui: ${stats.$1}, '
+                      '${stats.$2 == 0 ? 'todos pareados (backup).' : '${stats.$2} ainda não pareado(s).'}',
                       style: Theme.of(context).textTheme.bodySmall,
                     ),
                   );
@@ -7993,6 +8515,21 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
           value: appSettings.smoothScroll,
           onChanged: appSettings.setSmoothScroll,
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          secondary: const Icon(Icons.eco_outlined),
+          title: const Text('Modo econômico'),
+          subtitle: const Text(
+            'Um interruptor só: sem rolagem infinita (volta o '
+            'botão Carregar mais), capas menores, menos '
+            'chamadas e sem pré-carga, cache reaproveitado por '
+            'mais tempo, sem pré-busca de fileira não vista, '
+            'animações reduzidas e busca de fontes uma por vez. '
+            'Desligar devolve cada ajuste como estava.',
+          ),
+          value: appSettings.economicMode,
+          onChanged: appSettings.setEconomicMode,
         ),
         const SizedBox(height: 24),
         _sectionHeader(Icons.tab_outlined, 'Abas visíveis'),
@@ -9103,8 +9640,11 @@ class _SettingsPageState extends State<SettingsPage> {
                               ),
                               // Sem check redundante: a chave já
                               // diz ativo/desativado (Leandro).
+                              // Espaço reservado mesmo sem trocar:
+                              // texto de todas as linhas alinhado
+                              // (Leandro, 18/12/2026).
                               secondary: dup == null
-                                  ? null
+                                  ? const SizedBox(width: 48)
                                   : IconButton(
                                       icon: const Icon(Icons.swap_horiz),
                                       tooltip: 'Trocar pela fileira padrão',
@@ -9619,7 +10159,7 @@ class _ArrowCarouselState extends State<ArrowCarousel> {
       0.0,
       pos.maxScrollExtent,
     );
-    if (appSettings.smoothScroll) {
+    if (appSettings.effectiveSmoothScroll) {
       _controller.animateTo(
         target,
         duration: const Duration(milliseconds: 350),
@@ -9786,6 +10326,9 @@ class _DetailPageState extends State<DetailPage> {
   final TextEditingController _countController = TextEditingController();
   bool _busyCount = false;
   Map<String, double> _episodeFractions = const {};
+
+  /// Fração do filme parado no meio (botão Continuar).
+  double? _movieFraction;
   int _playGeneration = 0;
 
   /// Nota do usuário (Simkl/local/fila), recomendados do TMDB
@@ -10129,7 +10672,16 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
+  Future<void> _refreshMovieFraction() async {
+    if (_isSeries) return;
+    try {
+      final f = await PlaybackProgress.loadFraction(_item, null);
+      if (mounted) setState(() => _movieFraction = f);
+    } catch (_) {}
+  }
+
   Future<void> _refreshEpisodeFractions() async {
+    await _refreshMovieFraction();
     if (_episodes.isEmpty) return;
     try {
       final fractions = await PlaybackProgress.loadEpisodeFractions(
@@ -10646,7 +11198,7 @@ class _DetailPageState extends State<DetailPage> {
       final result = await addonStore.fetchSources(
         _item,
         target,
-        appSettings.sourceMode,
+        appSettings.effectiveSourceMode,
       );
       if (!mounted || userCancelled || generation != _playGeneration) return;
       if (result.sources.isEmpty) {
@@ -11118,19 +11670,58 @@ class _DetailPageState extends State<DetailPage> {
       children: [
         Semantics(
           button: true,
-          label: 'Assistir $_displayTitle',
-          child: FilledButton.icon(
-            autofocus: tv,
-            style: tvButtonStyle,
-            onPressed: _busyPlay ? null : () => _play(),
-            icon: _busyPlay
-                ? const SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.play_arrow, size: 18),
-            label: Text(_busyPlay ? 'Procurando…' : 'Assistir'),
+          label: _movieFraction != null && !_isSeries
+              ? 'Continuar $_displayTitle'
+              : 'Assistir $_displayTitle',
+          child: SizedBox(
+            // Tamanho fixo nos dois estados: Assistir e
+            // Continuar ocupam o mesmo lugar, sem quebrar o
+            // layout (Leandro, 18/12/2026).
+            width: 168,
+            child: Stack(
+              children: [
+                FilledButton.icon(
+                  autofocus: tv,
+                  style: (tvButtonStyle ?? const ButtonStyle()).copyWith(
+                    minimumSize: WidgetStatePropertyAll(
+                      Size(168, tv ? 48 : 40),
+                    ),
+                    maximumSize: WidgetStatePropertyAll(
+                      Size(168, tv ? 48 : 40),
+                    ),
+                  ),
+                  onPressed: _busyPlay ? null : () => _play(),
+                  icon: _busyPlay
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.play_arrow, size: 18),
+                  label: Text(
+                    _busyPlay
+                        ? 'Procurando…'
+                        : (!_isSeries && _movieFraction != null)
+                        ? 'Continuar'
+                        : 'Assistir',
+                  ),
+                ),
+                // Barrinha de onde parou, embutida no botão.
+                if (!_isSeries && _movieFraction != null)
+                  Positioned(
+                    left: 12,
+                    right: 12,
+                    bottom: 4,
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(2),
+                      child: EpisodeProgressBar(
+                        key: const ValueKey('movie-progress'),
+                        fraction: _movieFraction!,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
           ),
         ),
         Semantics(
@@ -14497,7 +15088,7 @@ class _SourcesCacheEntry extends ChangeNotifier {
     }
     notifyListeners();
     _sub = addonStore
-        .fetchSourcesStream(item, episode, appSettings.sourceMode)
+        .fetchSourcesStream(item, episode, appSettings.effectiveSourceMode)
         .listen(
           (batch) {
             done = batch.done;
@@ -16249,114 +16840,192 @@ double homeRowPlaceholderHeight(BuildContext context) {
 }
 
 /// Carrossel de serviços de streaming da Home: logos do onde
-/// assistir (TMDB, Brasil); tocar abre a página do serviço.
+/// assistir (TMDB, Brasil), favoritos primeiro (teto 20),
+/// tag lateral igual aos demais carrosséis; clicar no título
+/// ou "abrir grade completa" abre a grade com TODOS.
 class _StreamingRow extends StatefulWidget {
-  const _StreamingRow();
+  const _StreamingRow({super.key});
   @override
   State<_StreamingRow> createState() => _StreamingRowState();
 }
 
 class _StreamingRowState extends State<_StreamingRow> {
-  late final Future<List<WatchProviderInfo>> _future = _load();
+  List<WatchProviderInfo>? _providers;
+  bool _done = false;
 
-  Future<List<WatchProviderInfo>> _load() async {
-    if (!tmdbAvailable) return const [];
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final cache = await loadHomeRowCache('tmdb:streaming');
+    final cached = decodeProviders(cache.raw);
+    if (mounted && cached.isNotEmpty) {
+      setState(() {
+        _providers = cached;
+        _done = true;
+      });
+    }
+    if (!homeRowCacheStale(cache.at) && cached.isNotEmpty) return;
+    if (!tmdbAvailable) {
+      if (mounted) setState(() => _done = true);
+      return;
+    }
     try {
       final providers = await TmdbApi(tmdbKeyNotifier.value.trim())
           .watchProviders(language: titleTmdbLanguage);
-      return providers.where((p) => p.providerId != null).take(30).toList();
+      final all = providers.where((p) => p.providerId != null).toList();
+      if (all.isNotEmpty) {
+        unawaited(saveHomeRowCache('tmdb:streaming', encodeProviders(all)));
+      }
+      if (mounted) {
+        setState(() {
+          if (all.isNotEmpty) _providers = all;
+          _done = true;
+        });
+      }
     } catch (_) {
-      return const [];
+      if (mounted) setState(() => _done = true);
     }
   }
 
+  void _openGrid() {
+    final all = _providers ?? const <WatchProviderInfo>[];
+    Navigator.of(
+      context,
+    ).push(fadeSlideRoute(builder: (_) => StreamingGridPage(providers: all)));
+  }
+
+  void _openMenu([Offset? point, Rect? anchor]) => showCarouselMenu(
+    context,
+    rowKey: 'tmdb:streaming',
+    title: 'Serviços de streaming',
+    items: const [],
+    anchorPoint: point,
+    anchor: anchor,
+    onOpenGrid: _openGrid,
+  );
+
   @override
   Widget build(BuildContext context) {
-    return FutureBuilder<List<WatchProviderInfo>>(
-      future: _future,
-      builder: (context, snap) {
-        final providers = snap.data;
-        if (providers == null) {
-          return SizedBox(height: homeRowPlaceholderHeight(context));
+    final providers = _providers;
+    if (providers == null) {
+      return _done
+          ? const SizedBox.shrink()
+          : SizedBox(height: homeRowPlaceholderHeight(context));
+    }
+    if (providers.isEmpty) return const SizedBox.shrink();
+    return ListenableBuilder(
+      listenable: appSettings,
+      builder: (context, _) {
+        final shown = orderProvidersForHome(
+          providers,
+          appSettings.favoriteProviders,
+        );
+        final wide = switch (appSettings.layout) {
+          LayoutMode.pc || LayoutMode.tv => true,
+          LayoutMode.phone => false,
+          LayoutMode.auto => MediaQuery.sizeOf(context).width >= 720,
+        };
+        final sideHeader = wide && appSettings.homeSideHeader;
+        final list = SizedBox(
+          height: 132,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            padding: EdgeInsets.symmetric(horizontal: sideHeader ? 4 : 12),
+            itemCount: shown.length + (providers.length > shown.length ? 1 : 0),
+            separatorBuilder: (_, _) => const SizedBox(width: 8),
+            itemBuilder: (context, i) {
+              if (i >= shown.length) {
+                return SizedBox(
+                  width: 104,
+                  child: Padding(
+                    padding: const EdgeInsets.all(6),
+                    child: Material(
+                      color: Theme.of(context)
+                          .colorScheme
+                          .surfaceContainerHighest,
+                      borderRadius: BorderRadius.circular(
+                        appSettings.geoRadius(12),
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: InkWell(
+                        key: const ValueKey('streaming-see-all'),
+                        onTap: _openGrid,
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(
+                              Icons.grid_view_outlined,
+                              size: 28,
+                              color: Theme.of(context).colorScheme.primary,
+                            ),
+                            const SizedBox(height: 6),
+                            const Text(
+                              'Ver tudo',
+                              style: TextStyle(fontWeight: FontWeight.w600),
+                            ),
+                            Text(
+                              '${providers.length} serviços',
+                              style: Theme.of(context).textTheme.labelSmall,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              }
+              return ProviderTile(provider: shown[i]);
+            },
+          ),
+        );
+        if (sideHeader) {
+          return Padding(
+            padding: const EdgeInsets.only(top: 14),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                CarouselSideHeader(
+                  title: 'Serviços de streaming',
+                  count: providers.length,
+                  pinned: appSettings.isHomeRowPinned('tmdb:streaming'),
+                  onOpen: _openGrid,
+                  onOptions: _openMenu,
+                ),
+                Expanded(child: list),
+              ],
+            ),
+          );
         }
-        if (providers.isEmpty) return const SizedBox.shrink();
-        final theme = Theme.of(context);
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
+              padding: const EdgeInsets.fromLTRB(12, 18, 12, 8),
+              child: InkWell(
+                onTap: _openGrid,
+                onLongPress: () => _openMenu(null, anchorRectOf(context)),
+                onSecondaryTapDown: (d) => _openMenu(d.globalPosition),
+                borderRadius: BorderRadius.circular(appSettings.geoRadius(6)),
+                child: const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
                       'Serviços de streaming',
-                      style: theme.textTheme.titleMedium?.copyWith(
+                      style: TextStyle(
+                        fontSize: 16,
                         fontWeight: FontWeight.w600,
                       ),
                     ),
-                  ),
-                  IconButton(
-                    tooltip: 'Opções do carrossel',
-                    icon: const Icon(Icons.more_vert, size: 20),
-                    onPressed: () => showCarouselMenu(
-                      context,
-                      rowKey: 'tmdb:streaming',
-                      title: 'Serviços de streaming',
-                      items: const [],
-                    ),
-                  ),
-                ],
+                    Icon(Icons.chevron_right, size: 18),
+                  ],
+                ),
               ),
             ),
-            SizedBox(
-              height: 132,
-              child: ListView.separated(
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                itemCount: providers.length,
-                separatorBuilder: (_, _) => const SizedBox(width: 12),
-                itemBuilder: (context, i) {
-                  final provider = providers[i];
-                  return SizedBox(
-                    width: 104,
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(
-                        appSettings.geoRadius(12),
-                      ),
-                      onTap: () {
-                        appSettings.recordHomeRowUse('tmdb:streaming');
-                        Navigator.of(context).push(
-                          fadeSlideRoute(
-                            builder: (_) => ProviderPage(provider: provider),
-                          ),
-                        );
-                      },
-                      child: Column(
-                        children: [
-                          SmartLogo(
-                            url: provider.logoUrl,
-                            width: 88,
-                            height: 88,
-                            radius: appSettings.geoRadius(12),
-                            padding: 10,
-                            fallback: const Icon(Icons.tv_outlined, size: 40),
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            provider.name,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            textAlign: TextAlign.center,
-                            style: const TextStyle(fontSize: 12),
-                          ),
-                        ],
-                      ),
-                    ),
-                  );
-                },
-              ),
-            ),
+            list,
           ],
         );
       },
@@ -16366,8 +17035,9 @@ class _StreamingRowState extends State<_StreamingRow> {
 
 /// Fileira de títulos via TMDB (Populares): mesmo molde das
 /// de extensão, título padronizado, só com chave.
+
 class _TmdbCatalogRow extends StatefulWidget {
-  const _TmdbCatalogRow({required this.rowKey, required this.kind});
+  const _TmdbCatalogRow({super.key, required this.rowKey, required this.kind});
   final String rowKey;
   final String kind; // movie | tv
   @override
@@ -16375,66 +17045,115 @@ class _TmdbCatalogRow extends StatefulWidget {
 }
 
 class _TmdbCatalogRowState extends State<_TmdbCatalogRow> {
-  late final Future<List<MediaItem>> _future = _load();
+  List<MediaItem>? _items;
+  bool _done = false;
 
-  Future<List<MediaItem>> _load() async {
-    if (!tmdbAvailable) return const [];
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final cache = await loadHomeRowCache(widget.rowKey);
+    final cached = decodeHomeRowItems(cache.raw);
+    if (mounted && cached.isNotEmpty) {
+      setState(() {
+        _items = cached;
+        _done = true;
+      });
+    }
+    if (!homeRowCacheStale(cache.at) && cached.isNotEmpty) return;
+    if (!tmdbAvailable) {
+      if (mounted) setState(() => _done = true);
+      return;
+    }
     try {
       final r = await TmdbApi(tmdbKeyNotifier.value.trim())
           .discoverPopular(widget.kind, language: titleTmdbLanguage);
       final items = r.titles.map(mediaItemOfTmdbTitle).take(30).toList();
-      unawaited(localBase.remember(items));
-      return items.where(profileStore.active.allowsInRecommendations).toList();
+      if (items.isNotEmpty) {
+        unawaited(saveHomeRowCache(widget.rowKey, encodeHomeRowItems(items)));
+        unawaited(localBase.remember(items));
+      }
+      if (mounted) {
+        setState(() {
+          if (items.isNotEmpty) _items = items;
+          _done = true;
+        });
+      }
     } catch (_) {
-      return const [];
+      if (mounted) setState(() => _done = true);
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    return FutureBuilder<List<MediaItem>>(
-      future: _future,
-      builder: (context, snap) {
-        final items = snap.data;
-        if (items == null) {
-          return SizedBox(height: homeRowPlaceholderHeight(context));
-        }
-        if (items.isEmpty) return const SizedBox.shrink();
-        return _Carousel(
-          title: tmdbRowLabels[widget.rowKey] ?? widget.rowKey,
-          rowKey: widget.rowKey,
-          items: items,
-        );
-      },
+    final items = _items;
+    if (items == null) {
+      return _done
+          ? const SizedBox.shrink()
+          : SizedBox(height: homeRowPlaceholderHeight(context));
+    }
+    final visible = items
+        .where(profileStore.active.allowsInRecommendations)
+        .toList();
+    if (visible.isEmpty) return const SizedBox.shrink();
+    return _Carousel(
+      title: tmdbRowLabels[widget.rowKey] ?? widget.rowKey,
+      rowKey: widget.rowKey,
+      items: visible,
     );
   }
 }
 
 class _ExtensionCatalogRow extends StatefulWidget {
-  const _ExtensionCatalogRow({required this.rowKey});
+  const _ExtensionCatalogRow({super.key, required this.rowKey});
   final String rowKey; // addonId|tipo|catalogo
   @override
   State<_ExtensionCatalogRow> createState() => _ExtensionCatalogRowState();
 }
 
 class _ExtensionCatalogRowState extends State<_ExtensionCatalogRow> {
-  late final Future<({String title, bool sports, List<MediaItem> items})?>
-  _future = _load();
+  ({String title, bool sports, List<MediaItem> items})? _row;
+  bool _done = false;
 
-  Future<({String title, bool sports, List<MediaItem> items})?> _load() async {
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    // Salvo localmente primeiro: voltar pra Home mostra na
+    // hora; a renovação roda pelo fundo e só troca o conteúdo
+    // quando chega — nunca esvazia a fileira.
+    final cache = await loadHomeRowCache('ext:${widget.rowKey}');
+    final cachedItems = decodeHomeRowItems(cache.raw);
     final parts = widget.rowKey.split('|');
-    if (parts.length != 3) return null;
+    if (parts.length != 3) {
+      if (mounted) setState(() => _done = true);
+      return;
+    }
     for (final addon in addonStore.enabled) {
       if (addon.manifest.id != parts[0]) continue;
       for (final catalog in addon.manifest.catalogs) {
         if (catalog.type != parts[1] || catalog.id != parts[2]) continue;
+        final title = '${addon.manifest.name} · ${catalog.name ?? catalog.id}';
+        final sports = isSportsCatalog(catalog);
+        if (mounted && cachedItems.isNotEmpty) {
+          setState(() {
+            _row = (title: title, sports: sports, items: cachedItems);
+            _done = true;
+          });
+        }
+        if (!homeRowCacheStale(cache.at) && cachedItems.isNotEmpty) return;
         try {
           final metas = await addonStore.client.catalog(
             addon,
             catalog.type,
             catalog.id,
           );
-          final sports = isSportsCatalog(catalog);
           final items = metas
               .map(
                 (m) => mediaItemFromMeta(
@@ -16446,54 +17165,51 @@ class _ExtensionCatalogRowState extends State<_ExtensionCatalogRow> {
               .where((i) => i.title.isNotEmpty)
               .take(30)
               .toList();
-          if (items.isEmpty) return null;
-          return (
-            title: '${addon.manifest.name} · ${catalog.name ?? catalog.id}',
-            sports: sports,
-            items: items,
-          );
+          if (items.isNotEmpty) {
+            unawaited(
+              saveHomeRowCache(
+                'ext:${widget.rowKey}',
+                encodeHomeRowItems(items),
+              ),
+            );
+          }
+          if (mounted) {
+            setState(() {
+              if (items.isNotEmpty) {
+                _row = (title: title, sports: sports, items: items);
+              }
+              _done = true;
+            });
+          }
         } catch (_) {
-          return null; // catálogo fora do ar não derruba a Home
+          // Catálogo fora do ar: fica o salvo localmente.
+          if (mounted) setState(() => _done = true);
         }
+        return;
       }
     }
-    return null;
+    if (mounted) setState(() => _done = true);
   }
 
   @override
   Widget build(BuildContext context) {
-    return FutureBuilder<({String title, bool sports, List<MediaItem> items})?>(
-      future: _future,
-      builder: (context, snap) {
-        final row = snap.data;
-        if (row == null) {
-          // Carregando: reserva a altura da fileira pra Home
-          // não pular quando o catálogo chega. Erro/vazio
-          // (future concluído sem dado) some de verdade.
-          if (snap.connectionState != ConnectionState.done) {
-            final wide = switch (appSettings.layout) {
-              LayoutMode.pc || LayoutMode.tv => true,
-              LayoutMode.phone => false,
-              LayoutMode.auto => MediaQuery.sizeOf(context).width >= 720,
-            };
-            final cardW = wide ? 150.0 : 118.0;
-            return SizedBox(height: cardW * 1.5 + 86);
-          }
-          return const SizedBox.shrink();
-        }
-        return row.sports
-            ? _SportsCarousel(
-                title: row.title,
-                items: row.items,
-                rowKey: 'ext:${widget.rowKey}',
-              )
-            : _Carousel(
-                title: row.title,
-                items: row.items,
-                rowKey: 'ext:${widget.rowKey}',
-              );
-      },
-    );
+    final row = _row;
+    if (row == null) {
+      return _done
+          ? const SizedBox.shrink()
+          : SizedBox(height: homeRowPlaceholderHeight(context));
+    }
+    return row.sports
+        ? _SportsCarousel(
+            title: row.title,
+            items: row.items,
+            rowKey: 'ext:${widget.rowKey}',
+          )
+        : _Carousel(
+            title: row.title,
+            items: row.items,
+            rowKey: 'ext:${widget.rowKey}',
+          );
   }
 }
 
