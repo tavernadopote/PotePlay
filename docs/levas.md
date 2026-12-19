@@ -846,4 +846,34 @@ descrição, navegação sem barra solta, coluna × cabeçalho na TV.
 ### Anteriores
 
 Ver `docs/passos.md` (histórico completo por versão) e `MAPA.md`.
-- **Relevância por pontos invisíveis**: assistido 5, abrir grade/Ver tudo 3, clique no item 2 (clique conta porque histórico não guarda canal/jogo — esporte/ao vivo não perde relevância); semeadura da Minha Lista/histórico na primeira abertura (teto 20/tipo, uma vez por perfil); decaimento pela metade a cada 30 dias; fixados/manual respeitados, Home estática. Adicionar catálogo: espaço do ícone de trocar reservado mesmo sem ele, texto alinhado.
+- **Relevância por pontos invisíveis**: assistido 5, abrir grade/Ver tudo 3, clique no item 2 (clique conta porque histórico não guarda canal/jogo — esporte/ao vivo não perde relevância); semeadura da Minha Lista/histórico na primeira abertura (teto 20/tipo, uma vez por perfil); decaimento pela metade a cada 30 dias; fixados/manual respeitados, Home estática. Adicionar catálogo: espaço do ícone de trocar reservado mesmo sem ele, texto alinhado. Player: setas do PC corrigidas (foco da barra consumia; handler global fora do modo TV/painel), scroll livre=volume, sobre barra do tempo=tempo, sobre barra de volume=volume, cursor some com o HUD. Contas: cópia completa do Simkl x editados aqui, números separados.
+
+### Proposta aguardando aprovação: utilidades de player (VLC/MPV)
+
+Pesquisa 18/12/2026, NÃO implementar sem o sim do Leandro.
+Já temos: play/pausa, seek ±5/10s, volume/mudo, tela cheia,
+velocidade, formato/zoom, faixas áudio/legenda + atraso,
+legenda externa/busca, pular abertura/encerramento, próximo/
+anterior, episódios, fontes, relógio/fim, downmix, atalhos.
+
+Falta e valeria (ordem sugerida):
+1. **Ir pra tempo específico** (Ctrl+T do VLC): digitar
+   42:10 e pular — barato, útil quando sabe onde parou.
+2. **Capítulos** (MPV PgUp/PgDn, VLC): navegar capítulos do
+   arquivo além de abertura/encerramento.
+3. **Loop A-B** (VLC/MPV): repetir trecho — estudo de cena/
+   idioma; barato com seek.
+4. **Foto do quadro** (MPV s, VLC Shift+S): salvar imagem da
+   cena; libmpv já sabe, falta destino/UI.
+5. **Atalhos de faixa** (MPV #/j, VLC B/V): trocar áudio/
+   legenda sem abrir painel.
+6. **Quadro a quadro** (MPV ./,, VLC E): pausado, avançar
+   1 frame — nicho, barato.
+7. **Equalizador/normalização de volume** (VLC): diálogo
+   baixo x explosão alta; médio, libmpv tem filtros.
+8. **Marcadores/bookmarks** (VLC Ctrl+B): guardar momentos
+   do título; médio (persistência por título).
+
+Não vale agora: conversão/gravação de stream, efeitos de
+vídeo (brilho/contraste já é do aparelho), playlist genérica
+(episódios já cumprem), skins.

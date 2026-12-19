@@ -1284,6 +1284,13 @@ class _PlayerPageState extends State<PlayerPage> {
   @override
   void initState() {
     super.initState();
+    // Setas do teclado do PC valem mesmo com botão/slider
+    // focado: sem isso, o foco da barra consumia ←/→/↑/↓
+    // (navegação/slider) e o atalho nunca chegava — espaço
+    // funcionava porque ativava o botão focado (Leandro,
+    // 18/12/2026). Handler global só pras setas, fora do
+    // modo TV (controle navega) e sem painel/pergunta abertos.
+    HardwareKeyboard.instance.addHandler(_arrowKeyHandler);
     _source = widget.source;
     _attemptQueue.addAll(
       widget.fallbackSources.where(
@@ -2309,6 +2316,7 @@ class _PlayerPageState extends State<PlayerPage> {
 
   @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_arrowKeyHandler);
     _openGeneration++;
     if (_resumeChoice != null && !_resumeChoice!.isCompleted) {
       _resumeChoice!.complete(false);
@@ -2472,6 +2480,69 @@ class _PlayerPageState extends State<PlayerPage> {
     }
   }
 
+  void _onScrollVolume(PointerSignalEvent event) {
+    if (event is! PointerScrollEvent ||
+        _panel != _PlayerPanel.none ||
+        _resumePromptAt != null) {
+      return;
+    }
+    GestureBinding.instance.pointerSignalResolver.register(event, (_) {
+      final up = event.scrollDelta.dy < 0;
+      _setVolume(_volume + (up ? 5 : -5));
+      _showFeedback(
+        up ? Icons.volume_up : Icons.volume_down,
+        '${(_volume + (up ? 5 : -5)).clamp(0, 100).round()}%',
+      );
+      _poke();
+    });
+  }
+
+  void _onScrollSeek(PointerSignalEvent event) {
+    if (event is! PointerScrollEvent ||
+        _panel != _PlayerPanel.none ||
+        _resumePromptAt != null ||
+        widget.item.isLive) {
+      return;
+    }
+    GestureBinding.instance.pointerSignalResolver.register(event, (_) {
+      _seekBy(event.scrollDelta.dy < 0 ? 5 : -5);
+      _poke();
+    });
+  }
+
+  bool _arrowKeyHandler(KeyEvent event) {
+    if (!mounted ||
+        appSettings.layout == LayoutMode.tv ||
+        _panel != _PlayerPanel.none ||
+        _resumePromptAt != null) {
+      return false;
+    }
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return false;
+    }
+    switch (event.logicalKey) {
+      case LogicalKeyboardKey.arrowLeft:
+        _seekBy(-5);
+      case LogicalKeyboardKey.arrowRight:
+        _seekBy(5);
+      case LogicalKeyboardKey.arrowUp:
+        _setVolume(_volume + 5);
+        _showFeedback(
+          Icons.volume_up,
+          '${(_volume + 5).clamp(0, 100).round()}%',
+        );
+      case LogicalKeyboardKey.arrowDown:
+        _setVolume(_volume - 5);
+        _showFeedback(
+          Icons.volume_down,
+          '${(_volume - 5).clamp(0, 100).round()}%',
+        );
+      default:
+        return false;
+    }
+    return true;
+  }
+
   KeyEventResult _onPlayerKey(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
       return KeyEventResult.ignored;
@@ -2560,171 +2631,185 @@ class _PlayerPageState extends State<PlayerPage> {
         autofocus: true,
         onKeyEvent: _onPlayerKey,
         child: MouseRegion(
+          // Cursor some junto com o HUD parado; mexer traz
+          // os dois de volta (Leandro, 18/12/2026).
+          cursor: _controlsVisible
+              ? SystemMouseCursors.basic
+              : SystemMouseCursors.none,
           onHover: (_) => _poke(),
-          child: GestureDetector(
-            // Simples: esquerdo do mouse pausa/toca, toque
-            // alterna controles, painel aberto fecha (ver
-            // singleTapAction). Com o duplo registrado junto,
-            // a arena segura o simples até descartar o duplo:
-            // tela cheia sem piscar play/pausa.
-            onTap: _onVideoTap,
-            // Dois cliques do mouse = tela cheia; toque duplo
-            // nos lados avança/volta 10s, no centro pausa.
-            onDoubleTapDown: _onDoubleTapDown,
-            onDoubleTap: () {},
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                RepaintBoundary(
-                  child: ClipRect(
-                    child: Transform.scale(
-                      scale: _aspectZoom,
-                      child: Video(
-                        controller: _controller,
-                        controls: NoVideoControls,
-                        fit: _aspectMode.boxFit,
-                        aspectRatio: _aspectMode.aspectRatio,
-                      ),
-                    ),
-                  ),
-                ),
-                if (_attemptNotice != null && _error == null)
-                  Positioned(
-                    top: 64,
-                    left: 0,
-                    right: 0,
-                    child: Center(
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 14,
-                          vertical: 8,
-                        ),
-                        decoration: BoxDecoration(
-                          color: Colors.black87,
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const SizedBox(
-                              width: 14,
-                              height: 14,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                color: Colors.white,
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Text(
-                              _attemptNotice!,
-                              style: const TextStyle(color: Colors.white),
-                            ),
-                          ],
+          child: Listener(
+            // Scroll livre sobre o vídeo = volume. Sobre a
+            // barra do tempo = tempo; sobre a de volume =
+            // volume (Listeners internos vencem). Painel
+            // aberto rola o painel, sem briga.
+            onPointerSignal: _onScrollVolume,
+            child: GestureDetector(
+              // Simples: esquerdo do mouse pausa/toca, toque
+              // alterna controles, painel aberto fecha (ver
+              // singleTapAction). Com o duplo registrado junto,
+              // a arena segura o simples até descartar o duplo:
+              // tela cheia sem piscar play/pausa.
+              onTap: _onVideoTap,
+              // Dois cliques do mouse = tela cheia; toque duplo
+              // nos lados avança/volta 10s, no centro pausa.
+              onDoubleTapDown: _onDoubleTapDown,
+              onDoubleTap: () {},
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  RepaintBoundary(
+                    child: ClipRect(
+                      child: Transform.scale(
+                        scale: _aspectZoom,
+                        child: Video(
+                          controller: _controller,
+                          controls: NoVideoControls,
+                          fit: _aspectMode.boxFit,
+                          aspectRatio: _aspectMode.aspectRatio,
                         ),
                       ),
                     ),
                   ),
-                if (_buffering && _error == null)
-                  Center(child: CircularProgressIndicator(color: accent)),
-                if (_error != null) _errorBox(),
-                AnimatedOpacity(
-                  opacity: _controlsVisible && _resumePromptAt == null ? 1 : 0,
-                  duration: const Duration(milliseconds: 250),
-                  child: IgnorePointer(
-                    ignoring: !_controlsVisible || _resumePromptAt != null,
-                    child: Column(
-                      children: [
-                        _topBar(accent),
-                        const Spacer(),
-                        if (_panel != _PlayerPanel.none) _panelBox(accent),
-                        _bottomBar(accent),
-                      ],
-                    ),
-                  ),
-                ),
-                if (appSettings.playbackDiagnostic && _diagnostic != null)
-                  Positioned(
-                    left: 12,
-                    top: 64,
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        color: Colors.black54,
-                        borderRadius: BorderRadius.circular(
-                          appSettings.geoRadius(6),
-                        ),
-                      ),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 4,
-                        ),
-                        child: Text(
-                          _diagnostic!,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 11,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                if (appSettings.skipMode == SkipMode.button &&
-                    _activeSegment != null)
-                  _skipButton(),
-                // Aviso rápido do gesto/atalho (±10s, mudo...).
-                if (_feedback != null)
-                  Center(
-                    child: IgnorePointer(
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          color: Colors.black54,
-                          borderRadius: BorderRadius.circular(
-                            appSettings.geoRadius(16),
-                          ),
-                        ),
-                        child: Padding(
+                  if (_attemptNotice != null && _error == null)
+                    Positioned(
+                      top: 64,
+                      left: 0,
+                      right: 0,
+                      child: Center(
+                        child: Container(
                           padding: const EdgeInsets.symmetric(
-                            horizontal: 20,
-                            vertical: 14,
+                            horizontal: 14,
+                            vertical: 8,
                           ),
-                          child: Column(
+                          decoration: BoxDecoration(
+                            color: Colors.black87,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Icon(
-                                _feedback!.$1,
-                                color: Colors.white,
-                                size: 40,
-                              ),
-                              const SizedBox(height: 4),
-                              Text(
-                                _feedback!.$2,
-                                style: const TextStyle(
+                              const SizedBox(
+                                width: 14,
+                                height: 14,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
                                   color: Colors.white,
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.w700,
                                 ),
+                              ),
+                              const SizedBox(width: 8),
+                              Text(
+                                _attemptNotice!,
+                                style: const TextStyle(color: Colors.white),
                               ),
                             ],
                           ),
                         ),
                       ),
                     ),
+                  if (_buffering && _error == null)
+                    Center(child: CircularProgressIndicator(color: accent)),
+                  if (_error != null) _errorBox(),
+                  AnimatedOpacity(
+                    opacity: _controlsVisible && _resumePromptAt == null
+                        ? 1
+                        : 0,
+                    duration: const Duration(milliseconds: 250),
+                    child: IgnorePointer(
+                      ignoring: !_controlsVisible || _resumePromptAt != null,
+                      child: Column(
+                        children: [
+                          _topBar(accent),
+                          const Spacer(),
+                          if (_panel != _PlayerPanel.none) _panelBox(accent),
+                          _bottomBar(accent),
+                        ],
+                      ),
+                    ),
                   ),
-                if (_resumePromptAt != null) _resumePrompt(),
-                // Só anota tipo/botão do pointer down pro
-                // onTap decidir (singleTapAction): translúcido,
-                // não rouba gesto de botão, painel nem slider.
-                Positioned.fill(
-                  child: Listener(
-                    behavior: HitTestBehavior.translucent,
-                    onPointerDown: (event) {
-                      _lastDownKind = event.kind;
-                      _lastDownButtons = event.buttons;
-                    },
-                    child: const SizedBox.expand(),
+                  if (appSettings.playbackDiagnostic && _diagnostic != null)
+                    Positioned(
+                      left: 12,
+                      top: 64,
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: Colors.black54,
+                          borderRadius: BorderRadius.circular(
+                            appSettings.geoRadius(6),
+                          ),
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
+                          child: Text(
+                            _diagnostic!,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 11,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  if (appSettings.skipMode == SkipMode.button &&
+                      _activeSegment != null)
+                    _skipButton(),
+                  // Aviso rápido do gesto/atalho (±10s, mudo...).
+                  if (_feedback != null)
+                    Center(
+                      child: IgnorePointer(
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: Colors.black54,
+                            borderRadius: BorderRadius.circular(
+                              appSettings.geoRadius(16),
+                            ),
+                          ),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 20,
+                              vertical: 14,
+                            ),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  _feedback!.$1,
+                                  color: Colors.white,
+                                  size: 40,
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  _feedback!.$2,
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  if (_resumePromptAt != null) _resumePrompt(),
+                  // Só anota tipo/botão do pointer down pro
+                  // onTap decidir (singleTapAction): translúcido,
+                  // não rouba gesto de botão, painel nem slider.
+                  Positioned.fill(
+                    child: Listener(
+                      behavior: HitTestBehavior.translucent,
+                      onPointerDown: (event) {
+                        _lastDownKind = event.kind;
+                        _lastDownButtons = event.buttons;
+                      },
+                      child: const SizedBox.expand(),
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ),
@@ -3096,22 +3181,25 @@ class _PlayerPageState extends State<PlayerPage> {
                 _toggleMute,
               ),
               if (MediaQuery.sizeOf(context).width >= 600)
-                SizedBox(
-                  width: 90,
-                  child: SliderTheme(
-                    data: SliderTheme.of(context).copyWith(
-                      trackHeight: 2,
-                      thumbShape: const RoundSliderThumbShape(
-                        enabledThumbRadius: 6,
+                Listener(
+                  onPointerSignal: _onScrollVolume,
+                  child: SizedBox(
+                    width: 90,
+                    child: SliderTheme(
+                      data: SliderTheme.of(context).copyWith(
+                        trackHeight: 2,
+                        thumbShape: const RoundSliderThumbShape(
+                          enabledThumbRadius: 6,
+                        ),
+                        activeTrackColor: accent,
+                        inactiveTrackColor: Colors.white24,
+                        thumbColor: accent,
                       ),
-                      activeTrackColor: accent,
-                      inactiveTrackColor: Colors.white24,
-                      thumbColor: accent,
-                    ),
-                    child: Slider(
-                      value: _volume.clamp(0.0, 100.0),
-                      max: 100,
-                      onChanged: (v) => _guard(() => _player.setVolume(v)),
+                      child: Slider(
+                        value: _volume.clamp(0.0, 100.0),
+                        max: 100,
+                        onChanged: (v) => _guard(() => _player.setVolume(v)),
+                      ),
                     ),
                   ),
                 ),
@@ -3134,7 +3222,12 @@ class _PlayerPageState extends State<PlayerPage> {
                   ),
                   style: const TextStyle(color: Colors.white70, fontSize: 11),
                 ),
-                Expanded(child: _timeline(accent, total, pos)),
+                Expanded(
+                  child: Listener(
+                    onPointerSignal: _onScrollSeek,
+                    child: _timeline(accent, total, pos),
+                  ),
+                ),
                 Text(
                   '-${_fmt(remaining < Duration.zero ? Duration.zero : remaining)}',
                   style: const TextStyle(color: Colors.white70, fontSize: 11),
