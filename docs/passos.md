@@ -1232,3 +1232,24 @@ grade completa cheia com busca/filtros — corrigido o "abrir
 grade completa" vazio da 0.0.53. IPTV/Pluto de lado; outdoor
 não reintroduzido. Detalhe em `docs/levas.md`.
 Relevância por pontos invisíveis (assistido 5, grade 3, clique 2, semeadura da biblioteca, decaimento 30 dias) e alinhamento no Adicionar catálogo.
+
+## 0.0.55 (19/12/2026)
+
+Leva fechada pelo Leandro: seletor de fonte dentro dos
+filtros (Mesclado padrão sempre/Simkl/TMDB/extensões), busca
+de extensão mesclada e unificada pelo ID com filtro completo
+e hierarquia de metadado TMDB→Simkl→extensão (anime Simkl na
+frente), conteúdo só da extensão com meta dela sem rastreio;
+tags do Simkl no Detalhe clicáveis pro Descobrir filtrado
+(API não expõe tags separadas além de `tags` defensivo —
+gêneros de anime já clicáveis fazem o papel); selo de fontes
+na capa (pílula, até 3 círculos sobrepostos, frente =
+metadado); cores do sistema (paleta Sistema, detecção
+automática Noctalia/pywal-wallust + dynamic_system_colors
+Android/Windows/GTK, watcher, caminho manual reserva);
+favoritos de streaming limitados a 20 com contadores à
+direita; páginas de conteúdo padronizadas (serviço/emissora/
+ator/estúdio/coleção/palavra-chave: busca + filtros numa
+linha, ano/nota precisos); emissora × onde assistir
+unificados embaixo no Detalhe, topo só gênero/tags.
+IPTV/Pluto de lado; outdoor não reintroduzido.

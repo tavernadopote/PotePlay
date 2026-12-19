@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'app_version.dart';
 import 'extensions.dart';
 import 'languages.dart';
+import 'system_colors.dart';
 
 /// Layout forçado ou automático pela largura da janela.
 enum LayoutMode { auto, pc, phone, tv }
@@ -290,6 +291,9 @@ class Palette {
 /// Verde padrão + paletas nomeadas (cores de destaque oficiais de cada tema).
 const palettes = <Palette>[
   Palette('verde', 'Verde PotePlay', Color(0xFF2ECC71)),
+  // Seed real vem de SystemColors (arquivo Noctalia/pywal ou
+  // pacote dynamic_system_colors); verde é só reserva.
+  Palette('sistema', 'Sistema', Color(0xFF2ECC71)),
   Palette('dracula', 'Dracula', Color(0xFFBD93F9), darkBg: Color(0xFF282A36)),
   Palette(
     'catppuccin',
@@ -628,8 +632,22 @@ class AppSettings extends ChangeNotifier {
   /// algumas telas, display-adrop descarta áudio pra acompanhar.
   String videoSync = 'audio';
 
-  Palette get palette =>
-      palettes.firstWhere((p) => p.id == paletteId, orElse: () => palettes[0]);
+  Palette get palette {
+    final base = palettes.firstWhere(
+      (p) => p.id == paletteId,
+      orElse: () => palettes[0],
+    );
+    if (base.id != 'sistema') return base;
+    final seed = SystemColors.instance.seed.value;
+    final bg = SystemColors.instance.background.value;
+    return Palette(
+      'sistema',
+      'Sistema',
+      seed ?? base.seed,
+      darkBg: bg,
+      lightBg: bg,
+    );
+  }
 
   Future<void> loadForProfile(String profileId) async {
     keyPrefix = profileId == 'padrao' ? '' : 'profile_${profileId}_';
@@ -1186,7 +1204,17 @@ class AppSettings extends ChangeNotifier {
     notifyListeners();
   }
 
-  void setFavoriteProvider(int id, bool favorite) {
+  /// Favorito existe pra aparecer no carrossel (um só, 20
+  /// itens): além de 20 nunca apareceria (Leandro, 19/12/2026).
+  static const maxFavoriteProviders = 20;
+
+  /// false = não entrou (limite cheio); quem chama avisa.
+  bool setFavoriteProvider(int id, bool favorite) {
+    if (favorite &&
+        !favoriteProviders.contains(id) &&
+        favoriteProviders.length >= maxFavoriteProviders) {
+      return false;
+    }
     favoriteProviders = {...favoriteProviders};
     favorite ? favoriteProviders.add(id) : favoriteProviders.remove(id);
     final prefix = keyPrefix;
@@ -1195,6 +1223,7 @@ class AppSettings extends ChangeNotifier {
       (p) => p.setStringList('${prefix}favorite_providers', saved),
     );
     notifyListeners();
+    return true;
   }
 
   void setChannelsEnabled(bool v) {

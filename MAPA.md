@@ -1,8 +1,8 @@
 # PotePlay — mapa do projeto (leia isto em vez do código inteiro)
 
 Documento enxuto para qualquer IA/pessoa pegar o projeto sem reler tudo.
-Atualizar a cada mudança estrutural. Última atualização: 18/12/2026,
-versão **0.0.54** (`app/pubspec.yaml`, ver fim de `docs/passos.md`).
+Atualizar a cada mudança estrutural. Última atualização: 19/12/2026,
+versão **0.0.55** (`app/pubspec.yaml`, ver fim de `docs/passos.md`).
 
 ## O que é
 
@@ -474,3 +474,10 @@ favoritar streaming (`favoriteProviders`, menu de opções,
 estrela na página do serviço, grade completa cheia com
 busca/filtros, favorito lidera o carrossel teto 20).
 Relevância 0.0.54: pontos invisíveis assistido 5/grade 3/clique 2, semeadura única da Minha Lista/histórico, decaimento 30 dias.
+
+0.0.55 (19/12/2026): Mesclado nos filtros + busca de extensão
+mesclada/unificada/filtrada, tags clicáveis, selo de fontes
+na capa, cores do sistema (`lib/system_colors.dart` +
+dynamic_system_colors), favoritos streaming teto 20 +
+contadores, páginas de conteúdo padronizadas busca+filtros,
+emissora×onde assistir unificados embaixo no Detalhe.

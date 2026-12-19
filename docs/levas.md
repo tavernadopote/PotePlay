@@ -26,7 +26,7 @@ modificações.
 
 ## Leva aberta
 
-Em coleta após a 0.0.54 (18/12/2026 à noite). IPTV/Pluto de
+Leva 0.0.55 fechada pelo Leandro em 19/12/2026 e gerada; itens novos depois disso vão pra build seguinte. IPTV/Pluto de
 lado a pedido do Leandro; outdoor não reintroduzir (conceito
 não rejeitado, implementação anterior é que falhou);
 LAN/Chromecast/nuvem/launcher futuros; temporadas unificadas
@@ -431,6 +431,118 @@ continuam fora (futuro/descartado).
 
 
 
+- **Seletor Simkl×TMDB mata a mesclagem** (dúvida do Leandro,
+  19/12/2026): só há dois botões e um fica sempre ativo; o
+  automático/mesclado existe por dentro mas não aparece nem
+  dá pra voltar a ele depois de tocar. Corrigir: terceiro
+  estado visível "Mesclado" como padrão (ou remover o seletor
+  da barra), forçar fonte só como escolha explícita. Desenho
+  do Leandro: seletor dentro dos filtros, três botões
+  Mesclado/Simkl/TMDB, padrão sempre Mesclado; e na mesma
+  brincadeira fontes de pesquisa das extensões como opção.
+  Busca de extensão também mescla/unifica pelo ID (IMDb/
+  Kitsu) com Simkl/TMDB e recebe o filtro completo do app por
+  cima (metadados da base local/cache primeiro, fora só o que
+  faltar, sem gastar cota à toa); filtro apertado busca mais
+  páginas da extensão até encher a grade. Conteúdo de
+  extensão sem metadado Simkl/TMDB também entra no resultado:
+  extensão de busca normalmente oferece o meta básico da
+  página, então o card/Detalhe nasce dele (honesto "sem
+  rastreio" até casar com o Simkl), em vez de sumir da busca.
+  Hierarquia de metadado (Leandro): TMDB → Simkl → extensão;
+  anime mantém Simkl na frente, como já decidido.
+- **Tags do Simkl (anime)** (dúvida do Leandro, 19/12/2026):
+  palavras-chave atuais são do TMDB (clicáveis e pesquisáveis
+  no Descobrir); tags de anime do Simkl ainda não são
+  puxadas. Investigar a API: mostrar no Detalhe e usar como
+  pesquisa/filtro se o Simkl deixar. Uso dele: clicando numa
+  tag (ex. num hentai) descobrir outras obras parecidas pelo
+  Descobrir filtrado, respeitando opt-in adulto/teto de idade
+  do perfil.
+- **Ícones de fonte na capa** (ideia do Leandro, 19/12/2026
+  madrugada): igual ao selo de biblioteca, pílula com até 3
+  círculos sobrepostos tipo cartas na mão, cada um ícone de
+  uma fonte (Simkl/TMDB/extensão com ícone próprio); o da
+  frente é quem fornece o metadado da página.
+- **Versão servidor LAN + navegador** (ideia antiga do Leandro,
+  retomada 19/12/2026 madrugada, futuro): além de PC/celular,
+  um app servidor cria host na rede local e os outros
+  aparelhos acessam pelo navegador, casando com o pareamento
+  LAN; é modelo de solução a mais, não tira o app de funcionar
+  sozinho em cada aparelho. Referência dele: Sea Anime ×
+  SeaAnime Seven — versão servidor fica ligada sempre num
+  PC/celular e serve o conteúdo como página web local.
+  Pareamento em teia de aranha (Leandro): app normal também
+  pode ser host (celular→TV); com server, configurações ficam
+  nele e ele hospeda todos (família inteira, dono fora de casa
+  não despareia); sem server, qualquer aparelho vira ponto da
+  teia e o sinal repassa de um pro próximo até todos na mesma
+  frequência/estado, sem depender de login em cada aparelho.
+  Dois apps de TV: cliente completo (roda tudo nela) e cliente
+  fino do server (só procura a rede e entra por endereço/IP,
+  atalho web pro servidor) pra otimizar ao máximo o consumo
+  na TV fraca. Três apps (Leandro): completo, servidor e
+  cliente do servidor. Mobile/Windows/Linux: completo +
+  servidor, cliente pelo navegador. TV: completo + cliente
+  do servidor. Interface do app servidor: só configurações,
+  com mapa 3D dos aparelhos conectados, cada um com seu visual
+  (celular, TV, PC).
+- **Cores do sistema** (Leandro, 19/12/2026, ao abrir a
+  0.0.54 pra testar): além das paletas do app, seguir o tema
+  do aparelho. Linux: ler arquivo de paleta JSON tipo Irori
+  (wallust/matugen ou ~/.cache/wal/colors.json do pywal;
+  Noctalia dele repassa cores e tem plugins), caminho
+  configurável e recarregar quando mudar. Sem ajuste manual:
+  ele teve de criar o colors.json via OpenBot pro Irori e não
+  quer isso pra ninguém — app detecta sozinho os lugares
+  conhecidos (Noctalia ~/.config/noctalia/colors.json,
+  pywal/wallust ~/.cache/wal/colors.json — conferido
+  19/12: wallust escreve no formato/caminho do pywal, não
+  existe ~/.cache/wallust/colors.json padrão; matugen não
+  tem arquivo de saída padrão, só via template configurado
+  pela pessoa, então não dá pra detectar sozinho — no
+  máximo oferecer template pronto de um clique, nunca
+  exigir ajuste manual), caminho manual só como reserva.
+  Android: cor dinâmica do Material You. Windows: cor de
+  destaque do sistema. Atalho conferido 19/12: pacote
+  Flutter dynamic_color (fork mantido:
+  dynamic_system_colors) já entrega Android 12+ (Material
+  You), Windows (accent) e Linux (GTK
+  @theme_selected_bg_color) num lugar só — usar como base
+  e somar a leitura dos JSON de Noctalia/pywal por cima no
+  Linux. Opção "Sistema" junto das paletas, por perfil.
+- **Limite de streamings favoritos = tamanho do carrossel**
+  (Leandro, 19/12/2026 testando a 0.0.54): favorito existe pra
+  aparecer no carrossel (um só, 20 itens), então limitar
+  favoritos a 20 e mostrar contador "X de 20 favoritos" na
+  grade de serviços, junto dos filtros/busca/contagem.
+  Contadores só-texto ("97 serviços", "X de 20 favoritos")
+  alinhados à direita na mesma linha da busca/filtros.
+- **Padronizar páginas de ator/serviço/emissora** (Leandro,
+  19/12/2026 testando): hoje são três layouts diferentes;
+  emissora (ex. Jiangsu Television, iQIYI) na cabeça dele é o
+  mesmo que serviço de streaming e deve abrir a mesma página
+  padronizada, com busca e filtros iguais aos do serviço;
+  página de ator também padronizar busca/filtros nesse molde.
+  Molde é o da grade de serviços: busca + filtros numa linha
+  só, organizado, bom de controle e mouse; vale pra serviço,
+  emissora, ator e toda página de conteúdo, com filtro preciso
+  (data/ano, tipo, nota, localizado) pra redescobrir obra
+  esquecida e ver obras recentes de um ator. Quebra de layout
+  prejudica navegação e qualidade de busca (Leandro).
+- **Unificar emissora × onde assistir no Detalhe** (Leandro,
+  19/12/2026, fila da build seguinte à 0.0.55): chips de
+  emissora no topo (Netflix/TOKYO MX/BS11 no JoJo) duplicam o
+  "Onde assistir" de baixo e abrem página diferente; jogar
+  tudo pra baixo numa coisa só, agrupado streaming/TV/grátis
+  com anúncios, sem perder emissora que só existe em cima;
+  topo fica só gênero numa linha, economiza espaço e clique.
+- **Fontes sem ID imdb/kitsu via TMDB** (Leandro, 19/12/2026,
+  build seguinte): JoJo aberto pela Crunchyroll (TMDB) diz
+  "não tem ID imdb/kitsu no Simkl" e não pede fontes, mesmo
+  tendo fontes; resolver IDs via ponte TMDB→Simkl antes das
+  fontes, com busca título+ano de reserva. Ligado à
+  unificação de temporadas de anime.
 - **PotePlay como launcher de mídia (futuro distante, ideia do
   Leandro, 17/12/2026)**: depois da versão final planejada,
   opção de usar o app como home da TV — front-end de streaming

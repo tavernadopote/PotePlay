@@ -621,7 +621,7 @@ void main() {
     expect(settings.palette.name, 'Dracula');
     expect(settings.themeMode.name, 'light');
     expect(settings.layout, LayoutMode.pc);
-    expect(palettes.length, 9);
+    expect(palettes.length, 10);
     final dark = settings.theme(Brightness.dark);
     expect(dark.scaffoldBackgroundColor, const Color(0xFF282A36));
     settings.setPalette('verde');
@@ -1032,7 +1032,7 @@ void main() {
     expect(src.contains("'video-sync': appSettings.videoSync"), isTrue);
   });
 
-  testWidgets('detalhe: sem outdoor, gêneros/emissoras ao lado do pôster', (
+  testWidgets('detalhe: sem outdoor, gênero ao lado do pôster, emissora embaixo', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(1280, 800);
@@ -1053,9 +1053,10 @@ void main() {
     expect(find.byKey(const ValueKey('detail-banner')), findsNothing);
     expect(find.byKey(const ValueKey('detail-banner-gradient')), findsNothing);
     final poster = tester.getRect(find.byKey(const ValueKey('detail-poster')));
-    // Emissora e gênero logo abaixo do nome/meta, ao lado
-    // do pôster (à direita dele, dentro da altura dele).
-    for (final label in ['SBS', 'Comedy']) {
+    // Gênero logo abaixo do nome/meta, ao lado do pôster;
+    // emissora desceu pra seção unificada Onde assistir
+    // (19/12/2026), fora do bloco do pôster.
+    for (final label in ['Comedy']) {
       final r = tester.getRect(find.text(label));
       expect(r.left, greaterThan(poster.right), reason: label);
       expect(r.top, greaterThan(poster.top), reason: label);

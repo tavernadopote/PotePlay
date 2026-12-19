@@ -2158,7 +2158,7 @@ class AddonStore extends ChangeNotifier {
                 meta,
                 sports: sports,
                 liveCatalog: isLiveCatalog(catalog),
-              );
+              ).withSources(const ['extension'], iconUrl: addon.manifest.logo);
               final key = '${item.sourceType}|${item.sourceId}';
               if (item.sourceId != null && !seen.add(key)) continue;
               items.add(item);
@@ -2407,6 +2407,7 @@ MediaItem mediaItemFromMeta(
     externalFanartUrl: str([meta['background'], meta['fanart']]),
     sourceType: type,
     sourceId: id.isEmpty ? null : id,
+    sources: const ['extension'],
     isLive: live,
     liveScore: str([
       meta['score'],

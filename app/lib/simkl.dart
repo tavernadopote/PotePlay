@@ -143,6 +143,9 @@ class MediaItem {
     this.usersPercent,
     this.usersCount,
     this.userRating,
+    this.tags = const [],
+    this.sources = const [],
+    this.extensionIconUrl,
   });
 
   final String title;
@@ -246,6 +249,35 @@ class MediaItem {
   /// Dado pessoal: não vai pra base local compartilhada
   /// ([withoutStatus] tira junto com o status).
   final int? userRating;
+
+  /// Tags do Simkl (anime): campo `tags` se a API entregar;
+  /// senão os gêneros de anime fazem esse papel no Detalhe.
+  final List<String> tags;
+
+  /// Fontes que conhecem este título, frente = quem fornece
+  /// o metadado exibido ('tmdb'|'simkl'|'extension', hierarquia
+  /// TMDB→Simkl→extensão; anime Simkl na frente). Vazio =
+  /// inferir dos ids. Selo na capa (cartas sobrepostas).
+  final List<String> sources;
+  final String? extensionIconUrl;
+
+  List<String> get effectiveSources {
+    if (sources.isNotEmpty) return sources.take(3).toList();
+    if (endpointType == 'anime' && simklId != null) return const ['simkl'];
+    if (tmdbId != null && simklId == null && sourceId == null) {
+      return const ['tmdb'];
+    }
+    if (simklId != null) return const ['simkl'];
+    if (sourceId != null) return const ['extension'];
+    return const [];
+  }
+
+  MediaItem withSources(List<String> newSources, {String? iconUrl}) =>
+      MediaItem.fromCacheJson({
+        ...toCacheJson(full: true),
+        'sources': newSources,
+        'extension_icon': iconUrl ?? extensionIconUrl,
+      });
 
   /// Parse defensivo de `user_rating`: número ou texto,
   /// só 1–10 vale (0/fora da faixa = sem nota).
@@ -412,6 +444,11 @@ class MediaItem {
       rating: rating,
       overview: j['overview']?.toString(),
       genres: asList(j['genres']).map((e) => e.toString()).toList(),
+      tags: asList(j['tags'])
+          .map((e) => e is Map ? '${e['name'] ?? e['title'] ?? ''}' : '$e')
+          .where((t) => t.isNotEmpty)
+          .toList(),
+      sources: const ['simkl'],
       epCount: asInt(j['ep_count']) ?? asInt(j['total_episodes']),
       status: j['status']?.toString(),
       ids: {
@@ -904,6 +941,9 @@ class MediaItem {
     'posterPath': posterPath,
     'rating': rating,
     'genres': genres,
+    'tags': tags,
+    'sources': sources,
+    'extension_icon': extensionIconUrl,
     'epCount': epCount,
     'status': status,
     'ids': ids,
@@ -996,6 +1036,9 @@ class MediaItem {
       posterPath: j['posterPath']?.toString(),
       rating: (j['rating'] as num?)?.toDouble(),
       genres: asList(j['genres']).map((e) => '$e').toList(),
+      tags: asList(j['tags']).map((e) => '$e').toList(),
+      sources: asList(j['sources']).map((e) => '$e').toList(),
+      extensionIconUrl: j['extension_icon']?.toString(),
       epCount: (j['epCount'] as num?)?.toInt(),
       status: j['status']?.toString(),
       ids: ((j['ids'] as Map?) ?? const {}).map((k, v) => MapEntry('$k', '$v')),
