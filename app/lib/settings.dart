@@ -379,6 +379,21 @@ class AppSettings extends ChangeNotifier {
   /// Busca de fontes: uma por vez (padrão) ou simultânea.
   SourceSearchMode sourceMode = SourceSearchMode.sequential;
 
+  /// Botões Assistir/Fontes sem extensão de fontes instalada:
+  /// automático (padrão) oculta; sempre visível mantém.
+  bool alwaysShowSourceButtons = false;
+
+  /// Gestos/atalhos do player, cada um ligável (Leandro,
+  /// 19/12/2026, modelo VLC mobile): brilho esquerda, volume
+  /// direita, arrastar horizontal seek, duplo toque, teclado
+  /// PC e atalhos de controle TV.
+  bool gestureBrightness = true;
+  bool gestureVolume = true;
+  bool gestureSeek = true;
+  bool gestureDoubleTap = true;
+  bool keyboardShortcutsEnabled = true;
+  bool remoteShortcutsEnabled = true;
+
   /// Assistir automático: OK rápido num episódio (TV) busca a
   /// fonte pelas configurações (modo/qualidade/prioridade) e
   /// reproduz direto. Desligado, OK abre a folha de Fontes.
@@ -664,6 +679,13 @@ class AppSettings extends ChangeNotifier {
     _seriesTracks.clear();
     sourceMode = SourceSearchMode.sequential;
     autoPlayEpisode = true;
+    alwaysShowSourceButtons = false;
+    gestureBrightness = true;
+    gestureVolume = true;
+    gestureSeek = true;
+    gestureDoubleTap = true;
+    keyboardShortcutsEnabled = true;
+    remoteShortcutsEnabled = true;
     allowedQualities = {...SourceQuality.values};
     sourcePriority = SourcePriority.quality;
     sourceHierarchy = hierarchyFromLegacyPriority(SourcePriority.quality);
@@ -736,6 +758,15 @@ class AppSettings extends ChangeNotifier {
         ? SourceSearchMode.simultaneous
         : SourceSearchMode.sequential;
     autoPlayEpisode = p.getBool('${keyPrefix}auto_play_episode') ?? true;
+    alwaysShowSourceButtons =
+        p.getBool('${keyPrefix}always_show_source_buttons') ?? false;
+    gestureBrightness = p.getBool('${keyPrefix}gesture_brightness') ?? true;
+    gestureVolume = p.getBool('${keyPrefix}gesture_volume') ?? true;
+    gestureSeek = p.getBool('${keyPrefix}gesture_seek') ?? true;
+    gestureDoubleTap = p.getBool('${keyPrefix}gesture_double_tap') ?? true;
+    keyboardShortcutsEnabled =
+        p.getBool('${keyPrefix}keyboard_shortcuts') ?? true;
+    remoteShortcutsEnabled = p.getBool('${keyPrefix}remote_shortcuts') ?? true;
     // Sem chave salva = tudo ligado. Lista salva vazia é escolha da
     // pessoa (desligou tudo) e é respeitada — a folha de Fontes e
     // o Assistir automático têm saída pra esse caso.
@@ -988,6 +1019,48 @@ class AppSettings extends ChangeNotifier {
   void setAutoPlayEpisode(bool v) {
     autoPlayEpisode = v;
     _save('auto_play_episode', v);
+    notifyListeners();
+  }
+
+  void setAlwaysShowSourceButtons(bool v) {
+    alwaysShowSourceButtons = v;
+    _save('always_show_source_buttons', v);
+    notifyListeners();
+  }
+
+  void setGestureBrightness(bool v) {
+    gestureBrightness = v;
+    _save('gesture_brightness', v);
+    notifyListeners();
+  }
+
+  void setGestureVolume(bool v) {
+    gestureVolume = v;
+    _save('gesture_volume', v);
+    notifyListeners();
+  }
+
+  void setGestureSeek(bool v) {
+    gestureSeek = v;
+    _save('gesture_seek', v);
+    notifyListeners();
+  }
+
+  void setGestureDoubleTap(bool v) {
+    gestureDoubleTap = v;
+    _save('gesture_double_tap', v);
+    notifyListeners();
+  }
+
+  void setKeyboardShortcutsEnabled(bool v) {
+    keyboardShortcutsEnabled = v;
+    _save('keyboard_shortcuts', v);
+    notifyListeners();
+  }
+
+  void setRemoteShortcutsEnabled(bool v) {
+    remoteShortcutsEnabled = v;
+    _save('remote_shortcuts', v);
     notifyListeners();
   }
 
@@ -1624,6 +1697,13 @@ class AppSettings extends ChangeNotifier {
     'visible_tabs',
     'source_mode',
     'auto_play_episode',
+    'always_show_source_buttons',
+    'gesture_brightness',
+    'gesture_volume',
+    'gesture_seek',
+    'gesture_double_tap',
+    'keyboard_shortcuts',
+    'remote_shortcuts',
     'source_qualities',
     'source_priority',
     'source_hierarchy',
@@ -1679,6 +1759,13 @@ class AppSettings extends ChangeNotifier {
     'visible_tabs': [for (final t in visibleTabsOrdered) t.name],
     'source_mode': sourceMode.name,
     'auto_play_episode': autoPlayEpisode,
+    'always_show_source_buttons': alwaysShowSourceButtons,
+    'gesture_brightness': gestureBrightness,
+    'gesture_volume': gestureVolume,
+    'gesture_seek': gestureSeek,
+    'gesture_double_tap': gestureDoubleTap,
+    'keyboard_shortcuts': keyboardShortcutsEnabled,
+    'remote_shortcuts': remoteShortcutsEnabled,
     'source_qualities': [
       for (final q in SourceQuality.values)
         if (allowedQualities.contains(q)) q.name,
@@ -1780,6 +1867,13 @@ class AppSettings extends ChangeNotifier {
     }
     enumKey('source_mode', {'sequential', 'simultaneous'});
     boolKey('auto_play_episode');
+    boolKey('always_show_source_buttons');
+    boolKey('gesture_brightness');
+    boolKey('gesture_volume');
+    boolKey('gesture_seek');
+    boolKey('gesture_double_tap');
+    boolKey('keyboard_shortcuts');
+    boolKey('remote_shortcuts');
     final qualities = strList('source_qualities');
     if (qualities != null) {
       out['source_qualities'] = [

@@ -1469,6 +1469,13 @@ class StremioClient {
     if (!url.contains('://')) url = 'https://$url';
     final uri = Uri.parse(url);
     var path = uri.path;
+    // Link de configuração colado de volta (.../configure ou
+    // .../configure/): a instalação mora no manifest irmão,
+    // com a mesma query (token da configuração) — reconhecer
+    // a mesma extensão e perguntar se atualiza.
+    if (path.endsWith('/configure') || path.endsWith('/configure/')) {
+      path = path.substring(0, path.lastIndexOf('/configure') + 1);
+    }
     if (!path.endsWith('manifest.json')) {
       if (!path.endsWith('/')) path = '$path/';
       path = '${path}manifest.json';
@@ -2123,6 +2130,7 @@ class AddonStore extends ChangeNotifier {
   Future<AddonCatalogSearchResult> searchCatalogs(
     String term, {
     int limitPerCatalog = 30,
+    Map<String, String> extraFilters = const {},
   }) async {
     final query = term.trim();
     if (query.isEmpty) {
@@ -2142,7 +2150,13 @@ class AddonStore extends ChangeNotifier {
               addon,
               catalog.type,
               catalog.id,
-              extra: {'search': query},
+              extra: {
+                'search': query,
+                // Filtros próprios da extensão (extra com
+                // opções) só entram se o catálogo os declara.
+                for (final e in extraFilters.entries)
+                  if (catalog.extra.any((x) => x.name == e.key)) e.key: e.value,
+              },
             );
             final sports = isSportsCatalog(catalog);
             final items = <MediaItem>[];
@@ -2189,6 +2203,89 @@ class AddonStore extends ChangeNotifier {
       }
     }
     return AddonCatalogSearchResult(groups: groups, errors: errors);
+  }
+
+  /// Catálogos das extensões pro Descobrir sem texto
+  /// (Leandro, 19/12/2026): app zerado, sem login Simkl e
+  /// sem chave TMDB, ainda descobre pelo que instalou.
+  /// Fora: loja de extensões e catálogo ao vivo/esporte
+  /// (isso é Canais). Extra obrigatório sem opção escolhida
+  /// pula o catálogo (não dá pra adivinhar o valor).
+  Future<List<MediaItem>> discoverCatalogItems({
+    String? addonName,
+    Map<String, String> extraFilters = const {},
+    int limitPerCatalog = 60,
+  }) async {
+    final targets = <(InstalledAddon, AddonCatalog)>[
+      for (final addon in enabled)
+        if (addonName == null || addon.manifest.name == addonName)
+          for (final catalog in addon.manifest.catalogs)
+            if (!catalogIsAddonStore(catalog) && !isLiveCatalog(catalog))
+              (addon, catalog),
+    ];
+    final perCatalog = await _runLimited([
+      for (final (addon, catalog) in targets)
+        () async {
+          final extra = <String, String>{
+            for (final e in extraFilters.entries)
+              if (catalog.extra.any((x) => x.name == e.key)) e.key: e.value,
+          };
+          final missingRequired = catalog.extra.any(
+            (x) =>
+                x.isRequired &&
+                x.name != 'search' &&
+                x.name != 'skip' &&
+                !extra.containsKey(x.name),
+          );
+          if (missingRequired) return const <MediaItem>[];
+          try {
+            final metas = await client.catalog(
+              addon,
+              catalog.type,
+              catalog.id,
+              extra: extra,
+            );
+            final items = <MediaItem>[];
+            final seen = <String>{};
+            for (final meta in metas) {
+              final hasName = '${meta['name'] ?? meta['title'] ?? ''}'
+                  .trim()
+                  .isNotEmpty;
+              final hasId = '${meta['id'] ?? ''}'.trim().isNotEmpty;
+              if (!hasName && !hasId) continue;
+              final item = mediaItemFromMeta(
+                meta,
+                sports: isSportsCatalog(catalog),
+              ).withSources(const ['extension'], iconUrl: addon.manifest.logo);
+              final key = '${item.sourceType}|${item.sourceId}';
+              if (item.sourceId != null && !seen.add(key)) continue;
+              items.add(item);
+              if (items.length >= limitPerCatalog) break;
+            }
+            return items;
+          } catch (_) {
+            return const <MediaItem>[];
+          }
+        },
+    ]);
+    final out = <MediaItem>[];
+    final seen = <String>{};
+    // Intercala catálogos pra grade não virar bloco de um só.
+    var i = 0;
+    var added = true;
+    while (added) {
+      added = false;
+      for (final list in perCatalog) {
+        if (i >= list.length) continue;
+        added = true;
+        final item = list[i];
+        final key =
+            '${item.ids['imdb'] ?? item.ids['kitsu'] ?? item.sourceId ?? item.title}|${item.year}';
+        if (seen.add(key)) out.add(item);
+      }
+      i++;
+    }
+    return out;
   }
 }
 

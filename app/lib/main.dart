@@ -43,8 +43,10 @@ import 'trailers.dart';
 // simkl.dart). Sem UI de troca — decisão do Leandro
 // (15/12/2026) pelo risco de uso mal-intencionado.
 
-/// Idioma da sinopse: pt (TMDB, exige chave do usuário) ou en (Simkl).
-final overviewLangNotifier = ValueNotifier<String>('pt');
+/// Idioma da sinopse TMDB: 'auto' (idioma do app/aparelho,
+/// padrão) ou código de idioma da lista completa (Leandro,
+/// 19/12/2026 — TMDB oferece muito mais que pt/en).
+final overviewLangNotifier = ValueNotifier<String>('auto');
 
 /// Chave TMDB do próprio usuário (opcional; sem ela, sinopse do Simkl).
 final tmdbKeyNotifier = ValueNotifier<String>('');
@@ -125,8 +127,21 @@ CardImageFormat classifyCardImage(double? aspect, {bool isLive = false}) {
 /// 'simkl' força Simkl, 'tmdb' força TMDB (híbrido: anime
 /// continua Simkl). Seletor visível na barra do Descobrir.
 final discoverSourceNotifier = ValueNotifier<String>('auto');
-String get tmdbLanguage =>
-    overviewLangNotifier.value == 'pt' ? 'pt-BR' : 'en-US';
+String get tmdbLanguage {
+  final v = overviewLangNotifier.value;
+  if (v == 'auto') {
+    final loc = deviceLocale;
+    final country = loc.countryCode;
+    return country == null || country.isEmpty
+        ? loc.languageCode
+        : '${loc.languageCode}-$country';
+  }
+  return switch (v) {
+    'pt' => 'pt-BR',
+    'en' => 'en-US',
+    _ => v,
+  };
+}
 
 /// Idioma do aparelho (padrão dos títulos e da localização).
 Locale get deviceLocale => PlatformDispatcher.instance.locale;
@@ -386,6 +401,17 @@ Future<void> setProfilesOnStartup(bool value) async {
 /// Extensões Stremio instaladas pelo usuário (global, sem loja).
 final addonStore = AddonStore();
 
+/// Há extensão ligada que oferece fontes (recurso stream)?
+bool get hasSourceExtensions => addonStore.enabled.any(
+  (a) => a.manifest.resources.any((r) => r.name == 'stream'),
+);
+
+/// Botões Assistir/Fontes visíveis: com extensão de fontes,
+/// ou sempre, se a pessoa configurou assim (Leandro,
+/// 19/12/2026 — app zerado não mostra botão sem destino).
+bool get showSourceButtons =>
+    hasSourceExtensions || appSettings.alwaysShowSourceButtons;
+
 /// Listas de canais do usuário (M3U, sem lista embutida).
 final channelStore = ChannelStore()..addonStore = addonStore;
 
@@ -419,6 +445,10 @@ const shellDestinations = [
 final shellNavFocusNodes = [
   for (final d in shellDestinations) FocusNode(debugLabel: 'nav-${d.$3}'),
 ];
+
+/// Botão de perfil do cabeçalho: também é navegação (subir
+/// da busca pode cair nele; voltar em 2 passos reconhece).
+final shellProfileFocusNode = FocusNode(debugLabel: 'shell-profile');
 
 /// Pedido de foco no campo de busca.
 final searchFocusTick = ValueNotifier<int>(0);
@@ -588,7 +618,7 @@ Future<void> main() async {
   final prefs = await SharedPreferences.getInstance();
   // Override antigo de client_id: ignorado e limpo.
   await prefs.remove('simkl_client_id');
-  overviewLangNotifier.value = prefs.getString('overview_lang') ?? 'pt';
+  overviewLangNotifier.value = prefs.getString('overview_lang') ?? 'auto';
   diskCacheConfigNotifier.value = DiskCacheConfig(
     percent: prefs.getInt('disk_cache_percent') ?? 5,
     capMb: prefs.getInt('disk_cache_cap_mb') ?? 50,
@@ -987,6 +1017,7 @@ class TvTopNavBar extends StatelessWidget {
             ListenableBuilder(
               listenable: profileStore,
               builder: (context, _) => _HeaderNavButton(
+                focusNode: focusNodes == null ? null : shellProfileFocusNode,
                 tooltip: 'Perfil: ${profileStore.active.name}',
                 label: showLabels ? profileStore.active.name : null,
                 leading: Text(
@@ -1192,9 +1223,7 @@ class LoginInvite extends StatelessWidget {
                 FilledButton.icon(
                   onPressed: simklAuth.busy ? null : () => loginSimkl(context),
                   icon: const Icon(Icons.key_outlined, size: 18),
-                  label: Text(
-                    simklAuth.busy ? 'Abrindo…' : 'Faça login no Simkl para ver seu histórico e favoritos',
-                  ),
+                  label: Text(simklAuth.busy ? 'Abrindo…' : 'Entrar no Simkl'),
                 ),
               ],
             ),
@@ -2479,22 +2508,34 @@ class _HomePageState extends State<HomePage> {
                 final trendingMovies = rec(home.trendingMovies);
                 final trendingTv = rec(home.trendingTv);
                 final calendarAnime = rec(home.calendarAnime);
-                final banner = [
-                  ...trendingAnime,
-                  ...trendingMovies,
-                  ...trendingTv,
-                ].where((e) => e.fanartUrl != null).firstOrNull;
+                // Destaques do banner: mistura anime/filme/série
+                // com fanart, sem repetir título.
+                final bannerItems = <MediaItem>[];
+                final seenBanner = <String>{};
+                for (var i = 0; bannerItems.length < 5 && i < 20; i++) {
+                  for (final list in [
+                    trendingAnime,
+                    trendingMovies,
+                    trendingTv,
+                  ]) {
+                    if (i >= list.length) continue;
+                    final item = list[i];
+                    if (item.fanartUrl == null) continue;
+                    if (!seenBanner.add(mediaItemDedupeKey(item))) continue;
+                    bannerItems.add(item);
+                    if (bannerItems.length >= 5) break;
+                  }
+                }
                 return ListView(
                   padding: const EdgeInsets.only(bottom: 24),
                   children: [
-                    if (banner != null) HomeBanner(item: banner),
-                    if (!simklAuth.isLoggedIn)
-                      const LoginInvite(
-                        text:
-                            'O catálogo em alta e o calendário são abertos, '
-                            'sem conta. Seu histórico e favoritos ficam '
-                            'guardados na sua conta do Simkl.',
-                      ),
+                    // Banner rolável: destaques em alta alternando
+                    // com o convite Simkl/TMDB enquanto não
+                    // conectado (troca a antiga caixa de aviso).
+                    if (bannerItems.isNotEmpty ||
+                        !simklAuth.isLoggedIn ||
+                        tmdbKeyNotifier.value.isEmpty)
+                      HomeBannerCarousel(items: bannerItems),
                     if (_episodeAlerts.isNotEmpty)
                       Card(
                         margin: const EdgeInsets.fromLTRB(12, 12, 12, 4),
@@ -3011,6 +3052,216 @@ class _HomeMessage extends StatelessWidget {
 /// em qualquer largura (sem faixa preta): escurece aos
 /// poucos desde o terço superior pra o título ficar legível
 /// sobre a imagem, como no estreito.
+/// Banner da Home rolável com timer (Leandro, 19/12/2026):
+/// alterna os destaques Em alta e, sem conexão, os convites
+/// Simkl/TMDB no mesmo molde. Arrastar troca na mão; modo
+/// econômico não gira sozinho.
+class HomeBannerCarousel extends StatefulWidget {
+  const HomeBannerCarousel({super.key, required this.items});
+  final List<MediaItem> items;
+  @override
+  State<HomeBannerCarousel> createState() => _HomeBannerCarouselState();
+}
+
+class _HomeBannerCarouselState extends State<HomeBannerCarousel> {
+  final _controller = PageController();
+  Timer? _timer;
+  int _page = 0;
+
+  int get _count =>
+      widget.items.length +
+      (simklAuth.isLoggedIn ? 0 : 1) +
+      (tmdbKeyNotifier.value.isEmpty ? 1 : 0);
+
+  @override
+  void initState() {
+    super.initState();
+    simklAuth.addListener(_restart);
+    tmdbKeyNotifier.addListener(_restart);
+    _restart();
+  }
+
+  void _restart() {
+    _timer?.cancel();
+    if (_count < 2 || appSettings.economicMode) return;
+    _timer = Timer.periodic(const Duration(seconds: 6), (_) {
+      if (!mounted || !_controller.hasClients) return;
+      final next = (_page + 1) % _count;
+      _controller.animateToPage(
+        next,
+        duration: const Duration(milliseconds: 450),
+        curve: Curves.easeOutCubic,
+      );
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    simklAuth.removeListener(_restart);
+    tmdbKeyNotifier.removeListener(_restart);
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final pages = <Widget>[
+      for (final item in widget.items) HomeBanner(item: item),
+      if (!simklAuth.isLoggedIn) const _PromoBanner.simkl(),
+      if (tmdbKeyNotifier.value.isEmpty) const _PromoBanner.tmdb(),
+    ];
+    if (pages.isEmpty) return const SizedBox.shrink();
+    final wide = switch (appSettings.layout) {
+      LayoutMode.pc || LayoutMode.tv => true,
+      LayoutMode.phone => false,
+      LayoutMode.auto => MediaQuery.sizeOf(context).width >= 720,
+    };
+    return Column(
+      children: [
+        SizedBox(
+          height: (wide ? 300 : 210) + 16,
+          child: PageView(
+            controller: _controller,
+            onPageChanged: (i) => setState(() => _page = i),
+            children: pages,
+          ),
+        ),
+        if (pages.length > 1)
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              for (var i = 0; i < pages.length; i++)
+                AnimatedContainer(
+                  duration: const Duration(milliseconds: 250),
+                  margin: const EdgeInsets.symmetric(horizontal: 3),
+                  width: i == _page ? 18 : 7,
+                  height: 7,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(999),
+                    color: i == _page
+                        ? Theme.of(context).colorScheme.primary
+                        : Theme.of(context).colorScheme.onSurfaceVariant
+                              .withValues(alpha: 0.35),
+                  ),
+                ),
+            ],
+          ),
+      ],
+    );
+  }
+}
+
+/// Convite Simkl/TMDB no molde do banner Em alta.
+class _PromoBanner extends StatelessWidget {
+  const _PromoBanner.simkl() : simkl = true;
+  const _PromoBanner.tmdb() : simkl = false;
+  final bool simkl;
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final wide = switch (appSettings.layout) {
+      LayoutMode.pc || LayoutMode.tv => true,
+      LayoutMode.phone => false,
+      LayoutMode.auto => MediaQuery.sizeOf(context).width >= 720,
+    };
+    return Container(
+      height: wide ? 300 : 210,
+      margin: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(appSettings.geoRadius(14)),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: simkl
+                      ? [const Color(0xFF123524), const Color(0xFF07130C)]
+                      : [const Color(0xFF0B2A3F), const Color(0xFF04121D)],
+                ),
+              ),
+            ),
+            Positioned(
+              right: 18,
+              top: 18,
+              child: Icon(
+                simkl ? Icons.cloud_sync_outlined : Icons.movie_filter_outlined,
+                size: wide ? 120 : 80,
+                color: scheme.primary.withValues(alpha: 0.28),
+              ),
+            ),
+            Positioned(
+              left: 16,
+              right: 16,
+              bottom: 14,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    simkl ? 'Simkl' : 'TMDB',
+                    style: TextStyle(
+                      color: scheme.primary,
+                      fontWeight: FontWeight.w700,
+                      fontSize: 12,
+                    ),
+                  ),
+                  Text(
+                    simkl
+                        ? 'Sua lista salva na nuvem'
+                        : 'Sinopses e elenco no seu idioma',
+                    style: const TextStyle(
+                      fontSize: 24,
+                      fontWeight: FontWeight.w700,
+                      color: Colors.white,
+                    ),
+                  ),
+                  Text(
+                    simkl
+                        ? 'Sem conta, tudo fica salvo neste aparelho. '
+                              'Conecte ao Simkl para sincronizar '
+                              'histórico, lista e episódios entre '
+                              'aparelhos.'
+                        : 'Com a sua chave gratuita do TMDB, o '
+                              'PotePlay busca sinopse, elenco, '
+                              'títulos e imagens extras. Sem ela, o '
+                              'catálogo do Simkl continua inteiro.',
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(color: Colors.white70, fontSize: 12),
+                  ),
+                  const SizedBox(height: 12),
+                  FilledButton.icon(
+                    onPressed: simkl
+                        ? (simklAuth.busy ? null : () => loginSimkl(context))
+                        : () => Navigator.of(context).push(
+                            fadeSlideRoute(
+                              builder: (_) =>
+                                  const SettingsPage(initialCategory: 'Contas'),
+                            ),
+                          ),
+                    icon: Icon(
+                      simkl ? Icons.key_outlined : Icons.vpn_key_outlined,
+                      size: 18,
+                    ),
+                    label: Text(
+                      simkl
+                          ? (simklAuth.busy ? 'Abrindo…' : 'Entrar no Simkl')
+                          : 'Adicionar chave do TMDB',
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class HomeBanner extends StatelessWidget {
   const HomeBanner({super.key, required this.item, this.imageProvider});
   final MediaItem item;
@@ -4214,10 +4465,8 @@ class _PersonPageState extends State<PersonPage> {
       return;
     }
     try {
-      final credits = await TmdbApi(key).personCredits(
-        widget.member.id!,
-        language: overviewLangNotifier.value == 'pt' ? 'pt-BR' : 'en-US',
-      );
+      final credits = await TmdbApi(key)
+          .personCredits(widget.member.id!, language: tmdbLanguage);
       if (mounted) setState(() => _credits = credits);
     } catch (e) {
       if (mounted) setState(() => _error = 'Não deu para carregar: $e');
@@ -4416,6 +4665,12 @@ class _DiscoverPageState extends State<DiscoverPage> {
   bool _draftSearchAll = false;
   String _draftMode = 'titles';
   String _draftSource = 'auto'; // auto=Mesclado | simkl | tmdb | ext:<nome>
+
+  /// Filtros próprios da extensão escolhida (extra com opções
+  /// do catálogo, ex.: genre) — só aparecem no painel quando
+  /// ela é a fonte, integrados ao sistema unificado.
+  Map<String, String> _draftExtExtra = {};
+  Map<String, String> _appliedExtExtra = {};
   DiscoverFilters get _panelFilters => _draft ?? _f;
   String get _panelMode => _tmdbSearch ? _draftMode : 'titles';
   bool get _draftDirty =>
@@ -4423,7 +4678,8 @@ class _DiscoverPageState extends State<DiscoverPage> {
       (_draft != _f ||
           _draftSearchAll != _searchAll ||
           _panelMode != _effectiveMode ||
-          _draftSource != discoverSourceNotifier.value);
+          _draftSource != discoverSourceNotifier.value ||
+          _draftExtExtra.toString() != _appliedExtExtra.toString());
 
   late String _mode = widget.initialMode;
 
@@ -4712,6 +4968,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
     for (final node in shellNavFocusNodes) {
       node.addListener(_onNavFocus);
     }
+    shellProfileFocusNode.addListener(_onNavFocus);
     if (widget.initialItems.isNotEmpty) _started = true;
     _activated = !widget.embedded || shellTabNotifier.value == 1;
     if (_activated) {
@@ -4727,6 +4984,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
     for (final node in shellNavFocusNodes) {
       node.removeListener(_onNavFocus);
     }
+    shellProfileFocusNode.removeListener(_onNavFocus);
     _controller.dispose();
     _focusNode.dispose();
     _filtersButtonFocusNode.dispose();
@@ -4756,7 +5014,9 @@ class _DiscoverPageState extends State<DiscoverPage> {
     if (mounted) setState(() {});
   }
 
-  bool get _navHasFocus => shellNavFocusNodes.any((n) => n.hasFocus);
+  bool get _navHasFocus =>
+      shellProfileFocusNode.hasFocus ||
+      shellNavFocusNodes.any((n) => n.hasFocus);
 
   /// Voltar em dois passos só na aba Descobrir do modo TV:
   /// painel aberto fecha primeiro; depois o foco vai pra
@@ -4801,6 +5061,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
         _draftSearchAll = _searchAll;
         _draftMode = _mode;
         _draftSource = discoverSourceNotifier.value;
+        _draftExtExtra = {..._appliedExtExtra};
         _filtersOpen = true;
       });
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -4824,6 +5085,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
     _draftSearchAll = _searchAll;
     _draftMode = _mode;
     _draftSource = discoverSourceNotifier.value;
+    _draftExtExtra = {..._appliedExtExtra};
   }
 
   /// Fecha o painel; se o foco estava dentro dele, volta pro
@@ -4893,6 +5155,9 @@ class _DiscoverPageState extends State<DiscoverPage> {
         (prefs) => prefs.setString('discover_source', _draftSource),
       );
     }
+    final extExtraChanged =
+        _draftExtExtra.toString() != _appliedExtExtra.toString();
+    _appliedExtExtra = {..._draftExtExtra};
     setState(() {
       _f = draft;
       _searchAll = draftAll;
@@ -4911,7 +5176,12 @@ class _DiscoverPageState extends State<DiscoverPage> {
       if (_searching) {
         // Gênero/ano/país/nota/formato filtram localmente na
         // hora; troca de escopo ou de fonte busca de novo.
-        if (scopeChanged || sourceChanged) _search();
+        if (scopeChanged || sourceChanged || extExtraChanged) {
+          if (extExtraChanged && _activeQuery.isNotEmpty) {
+            unawaited(_searchExtensions(_activeQuery));
+          }
+          _search();
+        }
       } else if (draftMode != 'titles') {
         // Modo TMDB sem texto: só o convite de busca.
       } else if (!onlyHideChanged) {
@@ -4957,6 +5227,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
     _draftSearchAll = true;
     _draftMode = 'titles';
     _draftSource = 'auto'; // Mesclado é o padrão, sempre
+    _draftExtExtra = {};
   });
 
   /// Direcional preso no painel de filtros: setas andam só
@@ -5105,6 +5376,38 @@ class _DiscoverPageState extends State<DiscoverPage> {
   /// Base local NÃO entra aqui — só quando tudo falha.
   Future<({List<MediaItem> items, bool hasMore, int? total, String? warning})>
   _discoverPage(DiscoverFilters filters, bool all, int page) async {
+    // Fonte forçada = extensão, ou app zerado (sem login
+    // Simkl, sem chave TMDB) com extensão instalada: o
+    // Descobrir vem dos catálogos dela, filtrado pelo
+    // sistema unificado (Leandro, 19/12/2026).
+    final source = discoverSourceNotifier.value;
+    final forcedExt = source.startsWith('ext:') ? source.substring(4) : null;
+    final extOnly =
+        forcedExt != null ||
+        (!simklAuth.isLoggedIn &&
+            !_tmdbSearch &&
+            addonStore.enabled.isNotEmpty);
+    if (extOnly) {
+      if (page > 1) {
+        return (
+          items: const <MediaItem>[],
+          hasMore: false,
+          total: 0,
+          warning: null,
+        );
+      }
+      final items = await addonStore.discoverCatalogItems(
+        addonName: forcedExt,
+        extraFilters: _appliedExtExtra,
+      );
+      final filtered = items.where(_passesSearchFilters).toList();
+      return (
+        items: filtered,
+        hasMore: false,
+        total: filtered.length,
+        warning: null,
+      );
+    }
     final types = all ? const ['movie', 'tv', 'anime'] : [filters.type];
     final perType = <String, List<MediaItem>>{};
     var hasMore = false;
@@ -5229,7 +5532,12 @@ class _DiscoverPageState extends State<DiscoverPage> {
   }
 
   Future<void> _loadDiscover({bool more = false}) async {
-    if (!simklAuth.isLoggedIn && !_tmdbSearch) return;
+    if (!simklAuth.isLoggedIn &&
+        !_tmdbSearch &&
+        addonStore.enabled.isEmpty &&
+        !discoverSourceNotifier.value.startsWith('ext:')) {
+      return;
+    }
     if (_loading) {
       if (!more) _pendingDiscover = true;
       return;
@@ -5419,7 +5727,10 @@ class _DiscoverPageState extends State<DiscoverPage> {
           } catch (_) {}
         }
       }
-      final result = await addonStore.searchCatalogs(q);
+      final result = await addonStore.searchCatalogs(
+        q,
+        extraFilters: _appliedExtExtra,
+      );
       if (!mounted || q != _activeQuery) return;
       setState(() => _extSearch = result);
     } catch (_) {
@@ -5946,7 +6257,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
   /// Formato): varredura rápida a 3 m da TV, sem virar outra
   /// tela — referência Stremio/Plex de filtros agrupados.
   Widget _panelLabel(BuildContext context, String text) => Padding(
-    padding: const EdgeInsets.only(bottom: 8),
+    padding: const EdgeInsets.only(bottom: 4),
     child: Text(
       text,
       style: Theme.of(context).textTheme.labelLarge
@@ -5958,6 +6269,87 @@ class _DiscoverPageState extends State<DiscoverPage> {
   /// resultados logo abaixo da barra fixa, sem empurrar o
   /// conteúdo. Abre/fecha só pelo botão Filtros, voltar ou
   /// tocar fora — nada automático ao rolar/navegar.
+  /// Switch compacto do painel: rótulo e switch na mesma
+  /// linha, sem subtítulo ocupando outra.
+  Widget _panelSwitch({
+    required Key key,
+    required String label,
+    required bool value,
+    required ValueChanged<bool> onChanged,
+  }) {
+    return InkWell(
+      key: key,
+      borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
+      onTap: () => onChanged(!value),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(label, style: const TextStyle(fontSize: 13)),
+            const SizedBox(width: 6),
+            Switch(
+              value: value,
+              onChanged: onChanged,
+              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Filtros próprios da extensão fonte (extra com opções
+  /// declaradas nos catálogos dela, fora search/skip): cada
+  /// um vira dropdown no mesmo painel unificado.
+  List<Widget> _extExtraPanel(BuildContext context) {
+    final name = _draftSource.substring(4);
+    InstalledAddon? addon;
+    for (final a in addonStore.enabled) {
+      if (a.manifest.name == name) addon = a;
+    }
+    if (addon == null) return const [];
+    final extras = <String, List<String>>{};
+    for (final catalog in addon.manifest.catalogs) {
+      if (catalogIsAddonStore(catalog)) continue;
+      for (final extra in catalog.extra) {
+        if (extra.name == 'search' || extra.name == 'skip') continue;
+        if (extra.options.isEmpty) continue;
+        final list = extras.putIfAbsent(extra.name, () => []);
+        for (final o in extra.options) {
+          if (!list.contains(o)) list.add(o);
+        }
+      }
+    }
+    if (extras.isEmpty) return const [];
+    return [
+      const SizedBox(height: 8),
+      _panelLabel(context, 'Filtros de $name'),
+      Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          for (final entry in extras.entries)
+            _dropdown<String>(
+              value: _draftExtExtra[entry.key] ?? '',
+              options: [
+                ('', '${entry.key}: todos'),
+                for (final o in entry.value) (o, o),
+              ],
+              onChanged: (v) => setState(() {
+                if (v.isEmpty) {
+                  _draftExtExtra.remove(entry.key);
+                } else {
+                  _draftExtExtra[entry.key] = v;
+                }
+              }),
+            ),
+        ],
+      ),
+    ];
+  }
+
   Widget _filtersPanel(
     BuildContext context,
     String mode,
@@ -5992,7 +6384,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
               children: [
                 Flexible(
                   child: SingleChildScrollView(
-                    padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+                    padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -6026,7 +6418,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
                               ),
                         ]),
                         if (mode == 'titles') ...[
-                          const SizedBox(height: 12),
+                          const SizedBox(height: 8),
                           _panelLabel(context, 'Fonte de pesquisa'),
                           // Mesclado é o padrão sempre; forçar uma
                           // fonte é escolha explícita aqui dentro
@@ -6061,40 +6453,36 @@ class _DiscoverPageState extends State<DiscoverPage> {
                                   ),
                                 ),
                           ]),
-                          const SizedBox(height: 12),
+                          // Filtros próprios da extensão: só
+                          // quando ela é a fonte escolhida.
+                          if (_draftSource.startsWith('ext:'))
+                            ..._extExtraPanel(context),
+                          const SizedBox(height: 8),
                           _panelLabel(context, 'Refinar'),
                           // Toggle primeiro: visível sem rolar no estreito.
-                          SwitchListTile(
-                            key: const ValueKey('hide-in-library-toggle'),
-                            contentPadding: EdgeInsets.zero,
-                            dense: true,
-                            title: const Text(
-                              'Ocultar o que já está na minha biblioteca',
-                            ),
-                            subtitle: const Text(
-                              'Vale na busca e no Descobrir, com a '
-                              'biblioteca local e do Simkl.',
-                            ),
-                            value: f.hideInLibrary,
-                            onChanged: (v) =>
-                                _updateDraft(f.copyWith(hideInLibrary: v)),
+                          // Switches na mesma linha do rótulo,
+                          // compactos (Leandro, 19/12/2026).
+                          Wrap(
+                            spacing: 16,
+                            runSpacing: 4,
+                            children: [
+                              _panelSwitch(
+                                key: const ValueKey('hide-in-library-toggle'),
+                                label: 'Ocultar minha biblioteca',
+                                value: f.hideInLibrary,
+                                onChanged: (v) =>
+                                    _updateDraft(f.copyWith(hideInLibrary: v)),
+                              ),
+                              _panelSwitch(
+                                key: const ValueKey('localized-only-toggle'),
+                                label: 'Localizado (${localizationTarget.tag})',
+                                value: f.localizedOnly,
+                                onChanged: (v) =>
+                                    _updateDraft(f.copyWith(localizedOnly: v)),
+                              ),
+                            ],
                           ),
-                          SwitchListTile(
-                            key: const ValueKey('localized-only-toggle'),
-                            contentPadding: EdgeInsets.zero,
-                            dense: true,
-                            title: const Text('Localizado'),
-                            subtitle: Text(
-                              'Nome localizado para '
-                              '${localizationTarget.tag}: pista, não '
-                              'garante dublagem/legenda. Ajuste em '
-                              'Localização.',
-                              style: const TextStyle(fontSize: 12),
-                            ),
-                            value: f.localizedOnly,
-                            onChanged: (v) =>
-                                _updateDraft(f.copyWith(localizedOnly: v)),
-                          ),
+                          const SizedBox(height: 8),
                           wrap([
                             _dropdown<String>(
                               value: genreOptions.any((g) => g.$1 == f.genre)
@@ -6204,23 +6592,30 @@ class _DiscoverPageState extends State<DiscoverPage> {
                 // Rodapé fixo: Aplicar sempre visível, mesmo no
                 // compacto com o painel rolando.
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      const Divider(height: 28),
-                      Text(
-                        _draftDirty
-                            ? 'Alterações pendentes: só valem ao aplicar.'
-                            : 'Mexa nos filtros e aplique quando terminar.',
-                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: Theme.of(context).colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                      const SizedBox(height: 8),
+                      const Divider(height: 16),
+                      // Rodapé numa linha só: estado à esquerda,
+                      // ações à direita.
                       Row(
-                        mainAxisAlignment: MainAxisAlignment.end,
                         children: [
+                          Expanded(
+                            child: Text(
+                              _draftDirty
+                                  ? 'Alterações pendentes'
+                                  : 'Sem alterações pendentes',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.bodySmall
+                                  ?.copyWith(
+                                    color: Theme.of(context)
+                                        .colorScheme
+                                        .onSurfaceVariant,
+                                  ),
+                            ),
+                          ),
                           TextButton(
                             onPressed: _clearDraft,
                             style: TextButton.styleFrom(
@@ -6298,11 +6693,18 @@ class _DiscoverPageState extends State<DiscoverPage> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 if (mode == 'titles')
-                  const LoginInvite(
-                    text:
-                        'Buscar e descobrir pedem login no Simkl (regra '
-                        'atual do Simkl). Em alta e calendário na Início '
-                        'são abertos.',
+                  LoginInvite(
+                    text: addonStore.enabled.isEmpty
+                        ? 'Buscar e descobrir no Simkl pedem login '
+                              '(regra atual do Simkl). Com uma '
+                              'extensão instalada, a busca dela '
+                              'funciona sem login e sem chave. Em '
+                              'alta e calendário na Início são '
+                              'abertos.'
+                        : 'Você já busca e descobre pelas suas '
+                              'extensões, sem login e sem chave. '
+                              'Entrar no Simkl soma o catálogo '
+                              'dele e sincroniza sua lista.',
                   ),
                 Padding(
                   padding: EdgeInsets.fromLTRB(pad, 10, pad, 10),
@@ -6587,8 +6989,11 @@ class _DiscoverPageState extends State<DiscoverPage> {
       final items = _filteredSearchItems;
       if (items.isEmpty) {
         return _empty(
-          !simklAuth.isLoggedIn
-              ? 'Entre com sua conta do Simkl para buscar.'
+          !simklAuth.isLoggedIn && addonStore.enabled.isEmpty
+              ? 'Entre com sua conta do Simkl para buscar — ou '
+                    'instale uma extensão, que busca sem login.'
+              : _extSearching || _loading
+              ? 'Buscando…'
               : _loading
               ? 'Buscando…'
               : _searchItems.isEmpty
@@ -6637,8 +7042,11 @@ class _DiscoverPageState extends State<DiscoverPage> {
             ? 'Tudo que carregou ficou fora dos filtros ativos '
                   '(biblioteca/Localizado). Carregue mais ou '
                   'desligue o filtro nos Filtros.'
-            : !simklAuth.isLoggedIn && !_tmdbSearch
-            ? 'Entre com sua conta do Simkl para descobrir.'
+            : !simklAuth.isLoggedIn &&
+                  !_tmdbSearch &&
+                  addonStore.enabled.isEmpty
+            ? 'Entre com sua conta do Simkl para descobrir — ou '
+                  'instale uma extensão, que descobre sem login.'
             : _loading || !_started
             ? 'Carregando…'
             : 'Nada com esses filtros. Tente afrouxar um pouco.',
@@ -6785,31 +7193,44 @@ class _LibraryPageState extends State<LibraryPage> {
       appBar: AppBar(
         title: const Text('Minha Lista'),
         actions: [
-          if (simklAuth.isLoggedIn)
-            IconButton(
-              icon: const Icon(Icons.refresh),
-              tooltip: 'Atualizar',
-              onPressed: () => _load(force: true),
-            ),
+          IconButton(
+            icon: const Icon(Icons.refresh),
+            tooltip: 'Atualizar',
+            onPressed: () => _load(force: true),
+          ),
         ],
       ),
       body: ListenableBuilder(
         listenable: simklAuth,
         builder: (context, _) {
-          if (!simklAuth.isLoggedIn) {
-            return ListView(
-              children: const [
-                LoginInvite(
-                  text:
-                      'Suas listas ficam na sua conta do Simkl: '
-                      'assistindo, quero assistir, assistidos e mais.',
-                ),
-              ],
-            );
-          }
+          // Sem login a lista local funciona inteira
+          // (Leandro, 19/12/2026): aviso agradável no topo,
+          // sem bloquear; ao conectar, o pareamento junta
+          // local e nuvem (mais novo atualiza, falta adiciona).
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              if (!simklAuth.isLoggedIn)
+                Card(
+                  margin: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+                  child: ListTile(
+                    leading: const Icon(Icons.bookmark_added_outlined),
+                    title: const Text('Sua lista neste aparelho'),
+                    subtitle: const Text(
+                      'Funciona sem conta. Conecte ao Simkl para '
+                      'salvar na nuvem e sincronizar — o que já '
+                      'está aqui é juntado, nada se perde.',
+                    ),
+                    trailing: FilledButton.tonal(
+                      onPressed: simklAuth.busy
+                          ? null
+                          : () => loginSimkl(context),
+                      child: Text(
+                        simklAuth.busy ? 'Abrindo…' : 'Entrar no Simkl',
+                      ),
+                    ),
+                  ),
+                ),
               const SizedBox(height: 8),
               _chips(_statuses, _status, (v) => _status = v),
               const SizedBox(height: 8),
@@ -6839,9 +7260,13 @@ class _LibraryPageState extends State<LibraryPage> {
                     }
                     final list = items ?? const <MediaItem>[];
                     if (list.isEmpty) {
-                      return const _HomeMessage(
+                      return _HomeMessage(
                         icon: Icons.bookmark_border,
-                        text: 'Nada nesta lista ainda.',
+                        text: simklAuth.isLoggedIn
+                            ? 'Nada nesta lista ainda.'
+                            : 'Nada nesta lista ainda. Adicione pelo '
+                                  'botão Minha lista no Detalhe — fica '
+                                  'salvo neste aparelho.',
                       );
                     }
                     return Column(
@@ -7577,8 +8002,93 @@ class _SettingsCategory {
 /// Configurações em categorias: lista com ícone, título e resumo;
 /// cada categoria abre sua subpágina limpa. Janela larga (PC): duas
 /// colunas, categorias à esquerda e conteúdo à direita.
+/// Atalhos e gestos do player (celular/TV/PC), todos
+/// ligáveis/desligáveis (Leandro, 19/12/2026, modelo VLC).
+class ShortcutSettingsContent extends StatelessWidget {
+  const ShortcutSettingsContent({super.key});
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: appSettings,
+      builder: (context, _) => Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Gestos no celular (como o VLC): toque mostra/oculta '
+            'os controles, arrastar à esquerda muda o brilho, à '
+            'direita o volume, na horizontal busca no vídeo e '
+            'toque duplo nas laterais avança/volta 10s.',
+          ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Arrastar à esquerda: brilho'),
+            value: appSettings.gestureBrightness,
+            onChanged: appSettings.setGestureBrightness,
+          ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Arrastar à direita: volume'),
+            value: appSettings.gestureVolume,
+            onChanged: appSettings.setGestureVolume,
+          ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Arrastar na horizontal: buscar'),
+            value: appSettings.gestureSeek,
+            onChanged: appSettings.setGestureSeek,
+          ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Toque duplo nas laterais: ±10s'),
+            value: appSettings.gestureDoubleTap,
+            onChanged: appSettings.setGestureDoubleTap,
+          ),
+          const SizedBox(height: 8),
+          const Text(
+            'PC: espaço/K pausa, setas buscam e mudam volume, '
+            'F tela cheia, M mudo. TV: OK pausa/mostra, setas '
+            'buscam, Voltar fecha os controles.',
+          ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Atalhos de teclado (PC)'),
+            value: appSettings.keyboardShortcutsEnabled,
+            onChanged: appSettings.setKeyboardShortcutsEnabled,
+          ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Atalhos do controle (TV)'),
+            subtitle: const Text(
+              'Desligado, o controle só navega nos botões da tela.',
+            ),
+            value: appSettings.remoteShortcutsEnabled,
+            onChanged: appSettings.setRemoteShortcutsEnabled,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Tela de atalhos aberta de dentro do player: Voltar retorna
+/// direto ao vídeo.
+class ShortcutSettingsPage extends StatelessWidget {
+  const ShortcutSettingsPage({super.key});
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Atalhos e gestos')),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: const [ShortcutSettingsContent()],
+      ),
+    );
+  }
+}
+
 class SettingsPage extends StatefulWidget {
-  const SettingsPage({super.key});
+  const SettingsPage({super.key, this.initialCategory});
+  final String? initialCategory;
   @override
   State<SettingsPage> createState() => _SettingsPageState();
 }
@@ -7593,6 +8103,20 @@ class _SettingsPageState extends State<SettingsPage> {
 
   /// No estreito, null = mostrando a lista; senão, a categoria aberta.
   int? _openNarrow;
+
+  @override
+  void initState() {
+    super.initState();
+    final wanted = widget.initialCategory;
+    if (wanted != null) {
+      final i = _categories.indexWhere((c) => c.title == wanted);
+      if (i >= 0) {
+        _selected = i;
+        _openNarrow = i;
+      }
+    }
+  }
+
   String? _liftedHomeRow;
   final _homeRowSearchController = TextEditingController();
   String _homeRowSearch = '';
@@ -8872,6 +9396,17 @@ class _SettingsPageState extends State<SettingsPage> {
         const SizedBox(height: 8),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
+          title: const Text('Mostrar Assistir/Fontes sempre'),
+          subtitle: const Text(
+            'Automático (desligado): sem extensão de fontes, '
+            'os botões somem do Detalhe e do menu do episódio '
+            '(Trailer fica). Ligado: aparecem sempre.',
+          ),
+          value: appSettings.alwaysShowSourceButtons,
+          onChanged: appSettings.setAlwaysShowSourceButtons,
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
           title: const Text('Assistir automático'),
           subtitle: const Text(
             'OK rápido num episódio (TV) busca a fonte pelas '
@@ -8881,6 +9416,13 @@ class _SettingsPageState extends State<SettingsPage> {
           value: appSettings.autoPlayEpisode,
           onChanged: appSettings.setAutoPlayEpisode,
         ),
+        const SizedBox(height: 16),
+        _sectionHeader(
+          Icons.gesture_outlined,
+          'Atalhos e gestos do player',
+          subtitle: 'Celular, TV e PC — cada um liga e desliga.',
+        ),
+        const ShortcutSettingsContent(),
         const SizedBox(height: 12),
         _fieldLabel('Qualidades das fontes'),
         const Text(
@@ -9348,17 +9890,20 @@ class _SettingsPageState extends State<SettingsPage> {
           'Títulos e sinopse',
           subtitle: 'O mesmo título no card, no Detalhe e em todo o app.',
         ),
-        _fieldLabel('Idioma da sinopse (TMDB)'),
-        SegmentedButton<String>(
-          segments: const [
-            ButtonSegment(value: 'pt', label: Text('Português')),
-            ButtonSegment(value: 'en', label: Text('Inglês')),
+        _choiceTile(
+          label: 'Idioma da sinopse (TMDB)',
+          value: overviewLangNotifier.value,
+          shown: overviewLangNotifier.value == 'auto'
+              ? 'Automático ($tmdbLanguage)'
+              : '${languageByCode(overviewLangNotifier.value)?.name ?? overviewLangNotifier.value} (${overviewLangNotifier.value})',
+          options: [
+            ('auto', 'Automático (idioma do app)'),
+            for (final l in appLanguages) (l.code, '${l.name} (${l.code})'),
           ],
-          selected: {overviewLangNotifier.value},
-          onSelectionChanged: (v) async {
-            overviewLangNotifier.value = v.first;
+          onChanged: (v) async {
+            overviewLangNotifier.value = v;
             final prefs = await SharedPreferences.getInstance();
-            await prefs.setString('overview_lang', v.first);
+            await prefs.setString('overview_lang', v);
             if (mounted) setState(() {});
           },
         ),
@@ -10722,7 +11267,7 @@ class _DetailPageState extends State<DetailPage> {
         final extras = await TmdbApi(tmdbKey).extras(
           _item.endpointType,
           _item.tmdbId!,
-          language: overviewLangNotifier.value == 'pt' ? 'pt-BR' : 'en-US',
+          language: tmdbLanguage,
           animeType: _item.animeType,
         );
         if (mounted && extras != null) setState(() => _extras = extras);
@@ -10812,7 +11357,7 @@ class _DetailPageState extends State<DetailPage> {
         final eps = await tmdb.seasonEpisodes(
           _item.tmdbId!,
           season,
-          language: overviewLangNotifier.value == 'pt' ? 'pt-BR' : 'en-US',
+          language: tmdbLanguage,
         );
         for (final e in eps) {
           byKey['${e.season}|${e.episode}'] = e;
@@ -11052,18 +11597,20 @@ class _DetailPageState extends State<DetailPage> {
       anchor: anchor,
       anchorPoint: anchorPoint,
       options: [
-        AnchoredOption(
-          value: 'play',
-          label: 'Assistir este episódio',
-          icon: Icons.play_arrow,
-          enabled: ep.aired,
-        ),
-        AnchoredOption(
-          value: 'sources',
-          label: 'Fontes deste episódio',
-          icon: Icons.list,
-          enabled: ep.aired,
-        ),
+        if (showSourceButtons)
+          AnchoredOption(
+            value: 'play',
+            label: 'Assistir este episódio',
+            icon: Icons.play_arrow,
+            enabled: ep.aired,
+          ),
+        if (showSourceButtons)
+          AnchoredOption(
+            value: 'sources',
+            label: 'Fontes deste episódio',
+            icon: Icons.list,
+            enabled: ep.aired,
+          ),
         AnchoredOption(
           value: 'toggle',
           label: watched
@@ -11260,7 +11807,16 @@ class _DetailPageState extends State<DetailPage> {
   /// Fontes com a lista de episódios junto: o player aberto
   /// daqui ganha botão Próximo e painel Episódios, e o
   /// episódio escolhido lá volta pra tocar pelo _play.
+  Future<void> _ensureSourceIds() async {
+    final resolved = await api.resolveIdsForSources(_item);
+    if (mounted && !identical(resolved, _item)) {
+      setState(() => _item = _item.mergedWith(resolved));
+    }
+  }
+
   Future<void> _showSources(EpisodeItem? episode) async {
+    await _ensureSourceIds();
+    if (!mounted) return;
     final source = await showSourcesSheet(context, _item, episode);
     if (source == null || !mounted) return;
     final next = await openPlayer(
@@ -11326,6 +11882,7 @@ class _DetailPageState extends State<DetailPage> {
             source: source,
             ephemeral: true,
             titleOverride: trailer.name,
+            onOpenShortcutSettings: () => openShortcutSettings(context),
           ),
         ),
       );
@@ -11453,6 +12010,8 @@ class _DetailPageState extends State<DetailPage> {
         }
         return;
       }
+      await _ensureSourceIds();
+      if (!mounted || userCancelled || generation != _playGeneration) return;
       final result = await addonStore.fetchSources(
         _item,
         target,
@@ -11924,72 +12483,74 @@ class _DetailPageState extends State<DetailPage> {
       runSpacing: 8,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        Semantics(
-          button: true,
-          label: _movieFraction != null && !_isSeries
-              ? 'Continuar $_displayTitle'
-              : 'Assistir $_displayTitle',
-          child: SizedBox(
-            // Tamanho fixo nos dois estados: Assistir e
-            // Continuar ocupam o mesmo lugar, sem quebrar o
-            // layout (Leandro, 18/12/2026).
-            width: 168,
-            child: Stack(
-              children: [
-                FilledButton.icon(
-                  autofocus: tv,
-                  style: (tvButtonStyle ?? const ButtonStyle()).copyWith(
-                    minimumSize: WidgetStatePropertyAll(
-                      Size(168, tv ? 48 : 40),
-                    ),
-                    maximumSize: WidgetStatePropertyAll(
-                      Size(168, tv ? 48 : 40),
-                    ),
-                  ),
-                  onPressed: _busyPlay ? null : () => _play(),
-                  icon: _busyPlay
-                      ? const SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.play_arrow, size: 18),
-                  label: Text(
-                    _busyPlay
-                        ? 'Procurando…'
-                        : (!_isSeries && _movieFraction != null)
-                        ? 'Continuar'
-                        : 'Assistir',
-                  ),
-                ),
-                // Barrinha de onde parou, embutida no botão.
-                if (!_isSeries && _movieFraction != null)
-                  Positioned(
-                    left: 12,
-                    right: 12,
-                    bottom: 4,
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(2),
-                      child: EpisodeProgressBar(
-                        key: const ValueKey('movie-progress'),
-                        fraction: _movieFraction!,
+        if (showSourceButtons) ...[
+          Semantics(
+            button: true,
+            label: _movieFraction != null && !_isSeries
+                ? 'Continuar $_displayTitle'
+                : 'Assistir $_displayTitle',
+            child: SizedBox(
+              // Tamanho fixo nos dois estados: Assistir e
+              // Continuar ocupam o mesmo lugar, sem quebrar o
+              // layout (Leandro, 18/12/2026).
+              width: 168,
+              child: Stack(
+                children: [
+                  FilledButton.icon(
+                    autofocus: tv,
+                    style: (tvButtonStyle ?? const ButtonStyle()).copyWith(
+                      minimumSize: WidgetStatePropertyAll(
+                        Size(168, tv ? 48 : 40),
+                      ),
+                      maximumSize: WidgetStatePropertyAll(
+                        Size(168, tv ? 48 : 40),
                       ),
                     ),
+                    onPressed: _busyPlay ? null : () => _play(),
+                    icon: _busyPlay
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.play_arrow, size: 18),
+                    label: Text(
+                      _busyPlay
+                          ? 'Procurando…'
+                          : (!_isSeries && _movieFraction != null)
+                          ? 'Continuar'
+                          : 'Assistir',
+                    ),
                   ),
-              ],
+                  // Barrinha de onde parou, embutida no botão.
+                  if (!_isSeries && _movieFraction != null)
+                    Positioned(
+                      left: 12,
+                      right: 12,
+                      bottom: 4,
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(2),
+                        child: EpisodeProgressBar(
+                          key: const ValueKey('movie-progress'),
+                          fraction: _movieFraction!,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
             ),
           ),
-        ),
-        Semantics(
-          button: true,
-          label: 'Ver fontes de $_displayTitle',
-          child: FilledButton.tonalIcon(
-            style: tvButtonStyle,
-            onPressed: () => _showSources(_targetEpisode),
-            icon: const Icon(Icons.list, size: 18),
-            label: const Text('Fontes'),
+          Semantics(
+            button: true,
+            label: 'Ver fontes de $_displayTitle',
+            child: FilledButton.tonalIcon(
+              style: tvButtonStyle,
+              onPressed: () => _showSources(_targetEpisode),
+              icon: const Icon(Icons.list, size: 18),
+              label: const Text('Fontes'),
+            ),
           ),
-        ),
+        ],
         if (_item.trailers.isNotEmpty)
           OutlinedButton.icon(
             style: tv
@@ -12073,8 +12634,11 @@ class _DetailPageState extends State<DetailPage> {
                 autoPlay: appSettings.autoPlayEpisode,
                 // OK rápido: assistir automático reproduz direto
                 // (fonte pelas configurações); senão, Fontes.
-                onTapEpisode: (ep) =>
-                    appSettings.autoPlayEpisode ? _play(ep) : _showSources(ep),
+                onTapEpisode: (ep) => !showSourceButtons
+                    ? _episodeMenu(ep)
+                    : appSettings.autoPlayEpisode
+                    ? _play(ep)
+                    : _showSources(ep),
                 onMenuEpisode: (ep, point, anchor) =>
                     _episodeMenu(ep, anchorPoint: point, anchor: anchor),
                 fractions: _episodeFractions,
@@ -12513,9 +13077,18 @@ class _DetailPageState extends State<DetailPage> {
             if (!_loggedIn) ...[
               const SizedBox(height: 8),
               Text(
-                'Entre com sua conta do Simkl para sincronizar.',
+                'Salvo neste aparelho. Conecte ao Simkl para '
+                'salvar na nuvem e sincronizar entre aparelhos.',
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  onPressed: simklAuth.busy ? null : () => loginSimkl(context),
+                  icon: const Icon(Icons.key_outlined, size: 16),
+                  label: Text(simklAuth.busy ? 'Abrindo…' : 'Entrar no Simkl'),
                 ),
               ),
             ],
@@ -14713,11 +15286,6 @@ class _ExtensionsManagerState extends State<ExtensionsManager> {
                     labelText: 'Endereço da extensão',
                     hintText: 'https://…/manifest.json',
                     isDense: true,
-                    suffixIcon: qrIconButton(
-                      context,
-                      title: 'Endereço da extensão em QR',
-                      textOf: () => _controller.text,
-                    ),
                   ),
                 ),
               ),
@@ -14829,13 +15397,34 @@ class _ExtensionsManagerState extends State<ExtensionsManager> {
                     const SizedBox(height: 4),
                     Row(
                       children: [
-                        if (addon.manifest.configurable)
+                        if (addon.manifest.configurable) ...[
                           TextButton.icon(
                             onPressed: () =>
                                 openExternalUrl(addon.configureUrl),
                             icon: const Icon(Icons.tune_outlined, size: 16),
                             label: const Text('Configurar'),
                           ),
+                          // QR da configuração ao lado do botão
+                          // (Leandro, 19/12/2026): escanear no
+                          // celular, configurar lá e colar o
+                          // link de volta — o app reconhece a
+                          // mesma extensão e pergunta se atualiza.
+                          IconButton(
+                            tooltip: 'QR da configuração',
+                            visualDensity: VisualDensity.compact,
+                            icon: const Icon(
+                              Icons.qr_code_2_outlined,
+                              size: 20,
+                            ),
+                            onPressed: () => showQrTextDialog(
+                              context,
+                              title:
+                                  'Configurar ${addon.manifest.name} '
+                                  'pelo celular',
+                              text: addon.configureUrl,
+                            ),
+                          ),
+                        ],
                         TextButton.icon(
                           onPressed: () async {
                             try {
@@ -16230,6 +16819,13 @@ class _SourcesPanelState extends State<SourcesPanel> {
 /// assistido no Simkl se estiver logado. Um player por vez:
 /// com um já aberto/abrindo, a chamada é ignorada (PlayerGate).
 /// [replaceCurrent] troca a rota do topo (a tela de
+/// Engrenagem do player: pula direto pra tela de atalhos e
+/// gestos; Voltar retorna ao vídeo (Leandro, 19/12/2026).
+void openShortcutSettings(BuildContext context) {
+  Navigator.of(context)
+      .push(fadeSlideRoute(builder: (_) => const ShortcutSettingsPage()));
+}
+
 /// carregamento do _play) pelo player, sem empilhar.
 Future<EpisodeItem?> openPlayer(
   BuildContext context,
@@ -16358,6 +16954,7 @@ Future<EpisodeItem?> _openPlayerInner(
         lastSourceCache.rememberFor(item, chosen, episode: episode),
       ),
       displayTitle: displayTitleOf(item),
+      onOpenShortcutSettings: () => openShortcutSettings(context),
       episode: episode,
       episodes: episodes,
       watchedEpisodes: watchedEpisodes,

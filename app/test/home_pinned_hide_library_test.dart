@@ -263,7 +263,7 @@ void main() {
       final toggle = find.byKey(const ValueKey('hide-in-library-toggle'));
       expect(toggle, findsOneWidget);
       expect(
-        find.text('Ocultar o que já está na minha biblioteca'),
+        find.text('Ocultar minha biblioteca'),
         findsOneWidget,
       );
       await tester.tap(toggle);

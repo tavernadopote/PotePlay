@@ -19,6 +19,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   setUp(() {
+    appSettings.alwaysShowSourceButtons = true;
     SharedPreferences.setMockInitialValues({});
     appSettings.economicMode = false;
     appSettings.favoriteProviders = {};

@@ -1253,3 +1253,28 @@ ator/estúdio/coleção/palavra-chave: busca + filtros numa
 linha, ano/nota precisos); emissora × onde assistir
 unificados embaixo no Detalhe, topo só gênero/tags.
 IPTV/Pluto de lado; outdoor não reintroduzido.
+
+## 0.0.56 (19/12/2026)
+
+Leva de 10 itens fechada pelo Leandro: app zerado utilizável.
+Sem extensão de fontes, Assistir/Fontes somem do Detalhe e do
+menu do episódio (Trailer fica; opção automático/sempre em
+Player e fontes) e a caixa de rastreio sem login só avisa que
+está salvo no aparelho e conectar sincroniza. IDs resolvidos
+via ponte TMDB→Simkl (+ detalhe + título/ano validado) antes
+de pedir fontes. Banner da Home rolável com timer alternando
+destaques Em alta e, sem conexão, convites Simkl/TMDB no
+mesmo molde — caixa de aviso saiu. Minha Lista local liberada
+sem login com aviso agradável; pareamento mais-novo-vence.
+Descobrir e busca por extensão funcionam sem login Simkl e
+sem chave TMDB, aviso atualizado. Painel de filtros compacto
+(switches na linha, rodapé uma linha) e filtros próprios da
+extensão só quando ela é a fonte. QR ao lado de Configurar;
+link /configure colado reconhece e pergunta se atualiza.
+Sinopse TMDB com lista completa de idiomas + Automático
+padrão. Gestos mobile do player no modelo VLC (brilho é do
+mpv + véu, não do aparelho), todos os atalhos
+celular/TV/PC ligáveis/desligáveis, engrenagem do player pra
+tela de atalhos com Voltar retornando ao vídeo.
+IPTV/Pluto de lado; outdoor não reintroduzido. Detalhe em
+`docs/levas.md`.

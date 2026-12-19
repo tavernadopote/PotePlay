@@ -787,14 +787,19 @@ class WindowFullscreen {
 /// O que o toque/clique duplo faz (Leandro, 16/12/2026):
 /// mouse = tela cheia; toque nos lados = voltar/avançar 10s
 /// (gesto de celular); toque no centro = pausar/tocar.
-enum DoubleTapAction { fullscreen, seekBack, seekForward, playPause }
+enum DoubleTapAction { fullscreen, seekBack, seekForward, playPause, ignore }
 
 DoubleTapAction doubleTapAction({
   required PointerDeviceKind kind,
   required double x,
   required double width,
+  bool doubleTapEnabled = true,
 }) {
   if (kind == PointerDeviceKind.mouse) return DoubleTapAction.fullscreen;
+  // Duplo toque desligado nas configurações (0.0.56): toque
+  // duplo não faz nada; o simples segue alternando o HUD.
+  // Mouse não entra aqui: duplo clique = tela cheia é do PC.
+  if (!doubleTapEnabled) return DoubleTapAction.ignore;
   if (width <= 0) return DoubleTapAction.playPause;
   final frac = x / width;
   if (frac < 0.35) return DoubleTapAction.seekBack;
@@ -833,6 +838,129 @@ SingleTapAction singleTapAction({
   }
   return SingleTapAction.toggleControls;
 }
+
+/// Gestos de arrastar no celular (0.0.56, modelo VLC Android):
+/// vertical na metade esquerda = brilho, vertical na direita =
+/// volume, horizontal = buscar no tempo. Cada um liga/desliga
+/// nas configurações; desligado, o arrasto não vira outro gesto
+/// (horizontal sem seek não cai pra brilho/volume e vice-versa).
+enum PlayerDragGesture { brightness, volume, seek }
+
+PlayerDragGesture? playerDragGesture({
+  required double dx,
+  required double dy,
+  required double startX,
+  required double width,
+  required bool brightnessEnabled,
+  required bool volumeEnabled,
+  required bool seekEnabled,
+  bool isLive = false,
+}) {
+  if (width <= 0) return null;
+  if (dx.abs() > dy.abs()) {
+    // Live não busca: só reconecta (mesma regra do _seekBy).
+    return seekEnabled && !isLive ? PlayerDragGesture.seek : null;
+  }
+  if (startX < width / 2) {
+    return brightnessEnabled ? PlayerDragGesture.brightness : null;
+  }
+  return volumeEnabled ? PlayerDragGesture.volume : null;
+}
+
+/// Valor 0–100 depois de arrastar [dy] pixels na vertical
+/// (pra cima aumenta, pra baixo diminui; altura cheia da tela
+/// = 100 pontos, como no VLC).
+double playerGestureValue({
+  required double startValue,
+  required double dy,
+  required double height,
+}) {
+  if (height <= 0) return startValue.clamp(0, 100);
+  return (startValue - dy / height * 100).clamp(0, 100);
+}
+
+/// Tempo alvo do arrasto horizontal: largura cheia vale um
+/// quarto da duração, entre 30s e 3min — filme longo não pula
+/// meia hora num arrasto e clipe curto não fica grosseiro.
+/// Aplica só ao soltar (ver _onDragPointerUp).
+Duration playerSeekTarget({
+  required Duration start,
+  required Duration duration,
+  required double dx,
+  required double width,
+}) {
+  if (width <= 0 || duration <= Duration.zero) return start;
+  final spanSeconds = (duration.inSeconds * 0.25).clamp(30.0, 180.0);
+  final delta = Duration(
+    milliseconds: (dx / width * spanSeconds * 1000).round(),
+  );
+  final target = start + delta;
+  if (target < Duration.zero) return Duration.zero;
+  if (target > duration) return duration;
+  return target;
+}
+
+/// Brilho do gesto em %: 50 é o neutro. Não há mecanismo de
+/// brilho da janela/aparelho no app (sem pacote nem canal
+/// nativo pra isso), então o ajuste é no vídeo: propriedade
+/// `brightness` do mpv (-40..40) + um véu visual leve por cima
+/// do vídeo, pra funcionar mesmo onde o mpv ignora a
+/// propriedade. Não muda o brilho do aparelho.
+double playerBrightnessMpvValue(double percent) =>
+    (percent.clamp(0, 100) - 50) / 50 * 40;
+
+/// Véu do brilho: negativo = véu preto (escurece), positivo =
+/// véu branco (clareia), 0 no neutro. Modesto de propósito:
+/// ele cobre também a legenda embutida no vídeo.
+double playerBrightnessVeilAlpha(double percent) {
+  final p = percent.clamp(0, 100);
+  if (p < 50) return -(50 - p) / 50 * 0.45;
+  if (p > 50) return (p - 50) / 50 * 0.14;
+  return 0;
+}
+
+/// Layout compacto do player (celular em pé ou deitado, janela
+/// estreita no PC): lado menor abaixo de 600 ganha os botões
+/// grandes no centro quando o HUD aparece.
+bool playerCompactLayout(Size size) => size.shortestSide < 600;
+
+/// Quem pode arrastar gesto: dedo/caneta sempre; mouse só no
+/// layout compacto (janela estreita simulando celular — é
+/// assim que o Leandro testa sem APK). PC em tela larga não
+/// muda: clique pausa, duplo tela cheia, scroll volume/seek.
+bool playerDragPointerAllowed({
+  required PointerDeviceKind kind,
+  required bool compact,
+}) {
+  if (kind == PointerDeviceKind.touch ||
+      kind == PointerDeviceKind.stylus ||
+      kind == PointerDeviceKind.invertedStylus) {
+    return true;
+  }
+  return kind == PointerDeviceKind.mouse && compact;
+}
+
+/// Atalhos valem? PC/celular = interruptor do teclado; modo
+/// TV = interruptor do controle. Desligado não quebra a
+/// navegação básica (D-pad, OK no botão focado, voltar e Esc
+/// fechando painel/tela cheia seguem valendo).
+bool playerShortcutsAllowed({
+  required bool tvLayout,
+  required bool keyboardEnabled,
+  required bool remoteEnabled,
+}) => tvLayout ? remoteEnabled : keyboardEnabled;
+
+/// Tecla de opções do controle (menu contextual).
+bool isPlayerRemoteOptionsKey(LogicalKeyboardKey key) =>
+    key == LogicalKeyboardKey.contextMenu ||
+    key == LogicalKeyboardKey.gameButtonStart;
+
+/// OK do controle (segurar abre opções; toque curto toca/pausa
+/// quando nenhum botão está focado).
+bool isPlayerRemoteOkKey(LogicalKeyboardKey key) =>
+    key == LogicalKeyboardKey.select ||
+    key == LogicalKeyboardKey.enter ||
+    key == LogicalKeyboardKey.gameButtonA;
 
 /// Atalhos de teclado do player. No modo TV as setas NÃO entram
 /// aqui: elas navegam nos controles com o controle remoto.
@@ -962,6 +1090,7 @@ class PlayerPage extends StatefulWidget {
     this.onPlaybackPosition,
     this.simklResumePercent,
     this.displayTitle,
+    this.onOpenShortcutSettings,
   });
 
   final MediaItem item;
@@ -1070,6 +1199,12 @@ class PlayerPage extends StatefulWidget {
   /// Fonte trocou (manual ou automática): quem abriu guarda
   /// como última usada do episódio.
   final void Function(StreamSource source)? onSourceChanged;
+
+  /// Abre as configurações de atalhos/gestos por cima do vídeo
+  /// (botão de engrenagem no HUD; opções/segurar OK no
+  /// controle). Quem chama empilha a tela e voltar retorna ao
+  /// vídeo, que segue tocando. Null = sem engrenagem.
+  final VoidCallback? onOpenShortcutSettings;
 
   @override
   State<PlayerPage> createState() => _PlayerPageState();
@@ -1231,6 +1366,32 @@ class _PlayerPageState extends State<PlayerPage> {
   PointerDeviceKind _lastDownKind = PointerDeviceKind.touch;
   int _lastDownButtons = kPrimaryButton;
   final FocusNode _playerFocusNode = FocusNode(debugLabel: 'player-keys');
+
+  /// Brilho do gesto em % (50 = neutro; ver
+  /// [playerBrightnessMpvValue]). Só desta abertura do player:
+  /// fechar e abrir volta ao neutro, como no VLC.
+  double _brightness = 50;
+  int? _brightnessApplied;
+
+  /// Arrasto de gesto em andamento (0.0.56). Manual via
+  /// Listener, fora da arena de gestos: assim slider da
+  /// timeline, rolagem dos painéis, scroll do mouse e
+  /// toque/duplo toque seguem exatamente como eram. Um dedo
+  /// só; segundo dedo cancela. [_dragGesture] trava no eixo
+  /// dominante ao passar do limiar e não troca no meio.
+  int? _dragPointer;
+  Offset? _dragStart;
+  PlayerDragGesture? _dragGesture;
+  double _dragStartValue = 0;
+  double _dragValue = 0;
+  Duration _dragStartPosition = Duration.zero;
+  Duration? _dragSeekTarget;
+
+  /// Segurar OK no controle (modo TV): timer do toque longo;
+  /// [_okHoldFired] separa "abriu opções" de toque curto
+  /// (tocar/pausar ao soltar).
+  Timer? _okHoldTimer;
+  bool _okHoldFired = false;
   final GlobalKey _currentEpisodeKey = GlobalKey();
 
   /// Textura do vídeo no máximo no tamanho físico da janela:
@@ -2322,6 +2483,7 @@ class _PlayerPageState extends State<PlayerPage> {
       _resumeChoice!.complete(false);
     }
     if (_fullscreen) unawaited(WindowFullscreen.set(false));
+    _okHoldTimer?.cancel();
     _feedbackTimer?.cancel();
     _playerFocusNode.dispose();
     _diagTimer?.cancel();
@@ -2468,6 +2630,7 @@ class _PlayerPageState extends State<PlayerPage> {
       kind: details.kind ?? PointerDeviceKind.touch,
       x: details.globalPosition.dx,
       width: width,
+      doubleTapEnabled: appSettings.gestureDoubleTap,
     )) {
       case DoubleTapAction.fullscreen:
         _toggleFullscreen();
@@ -2477,6 +2640,168 @@ class _PlayerPageState extends State<PlayerPage> {
         _seekBy(10);
       case DoubleTapAction.playPause:
         _togglePlayPauseWithFeedback();
+      case DoubleTapAction.ignore:
+        break;
+    }
+  }
+
+  /// Aplica o brilho do gesto no mpv (só quando o valor
+  /// arredondado muda, pra não inundar o motor a cada pixel
+  /// do arrasto). O véu visual acompanha no build.
+  void _applyBrightness() {
+    final value = playerBrightnessMpvValue(_brightness).round();
+    if (value == _brightnessApplied) return;
+    _brightnessApplied = value;
+    _setMpvProperty('brightness', '$value');
+  }
+
+  /// Arrasto pode começar aqui? Dedo/caneta sempre, mouse só
+  /// no compacto (ver [playerDragPointerAllowed]), sem
+  /// painel/pergunta/erro na frente e fora das barras do
+  /// topo/rodapé — arrastar na timeline, no slider de volume
+  /// ou rolando painel não vira gesto.
+  bool _dragEligible(PointerDownEvent event, Size size) {
+    if (!playerDragPointerAllowed(
+      kind: event.kind,
+      compact: playerCompactLayout(MediaQuery.sizeOf(context)),
+    )) {
+      return false;
+    }
+    if (_panel != _PlayerPanel.none ||
+        _resumePromptAt != null ||
+        _error != null) {
+      return false;
+    }
+    final topZone = size.height * 0.18 < 64 ? size.height * 0.18 : 64.0;
+    final bottomZone = size.height * 0.28 < 110 ? size.height * 0.28 : 110.0;
+    final y = event.localPosition.dy;
+    return y >= topZone && y <= size.height - bottomZone;
+  }
+
+  void _onDragPointerDown(PointerDownEvent event) {
+    _lastDownKind = event.kind;
+    _lastDownButtons = event.buttons;
+    if (_dragPointer != null) {
+      // Segundo dedo: cancela o gesto em andamento.
+      _cancelDrag();
+      return;
+    }
+    // Tamanho do player, não da tela: embutido nos canais ele
+    // ocupa só o topo da página.
+    final size = context.size ?? MediaQuery.sizeOf(context);
+    if (!_dragEligible(event, size)) return;
+    _dragPointer = event.pointer;
+    _dragStart = event.localPosition;
+    _dragGesture = null;
+    _dragSeekTarget = null;
+    _dragStartPosition = _position;
+  }
+
+  void _onDragPointerMove(PointerMoveEvent event) {
+    if (event.pointer != _dragPointer || _dragStart == null) return;
+    final size = context.size ?? MediaQuery.sizeOf(context);
+    final delta = event.localPosition - _dragStart!;
+    if (_dragGesture == null) {
+      // Limiar antes de decidir: toque com tremidinha não
+      // vira gesto, e o eixo dominante trava o tipo.
+      if (delta.distance < 28) return;
+      final gesture = playerDragGesture(
+        dx: delta.dx,
+        dy: delta.dy,
+        startX: _dragStart!.dx,
+        width: size.width,
+        brightnessEnabled: appSettings.gestureBrightness,
+        volumeEnabled: appSettings.gestureVolume,
+        seekEnabled: appSettings.gestureSeek,
+        isLive: widget.item.isLive,
+      );
+      if (gesture == null) {
+        // Eixo/gesto desligado: desiste deste arrasto inteiro.
+        _cancelDrag();
+        return;
+      }
+      _dragGesture = gesture;
+      _dragStartValue = gesture == PlayerDragGesture.brightness
+          ? _brightness
+          : _volume;
+      _dragValue = _dragStartValue;
+      // Gesto manda no centro da tela: aviso rápido sai.
+      _feedbackTimer?.cancel();
+      _feedback = null;
+    }
+    switch (_dragGesture!) {
+      case PlayerDragGesture.brightness:
+        final value = playerGestureValue(
+          startValue: _dragStartValue,
+          dy: delta.dy,
+          height: size.height,
+        );
+        setState(() {
+          _dragValue = value;
+          _brightness = value;
+        });
+        _applyBrightness();
+      case PlayerDragGesture.volume:
+        final value = playerGestureValue(
+          startValue: _dragStartValue,
+          dy: delta.dy,
+          height: size.height,
+        );
+        setState(() => _dragValue = value);
+        // Direto no motor, sem _poke: arrastar não acende o
+        // HUD inteiro, só o aviso do gesto.
+        _guard(() => _player.setVolume(value));
+      case PlayerDragGesture.seek:
+        setState(() {
+          _dragSeekTarget = playerSeekTarget(
+            start: _dragStartPosition,
+            duration: _duration,
+            dx: delta.dx,
+            width: size.width,
+          );
+        });
+    }
+  }
+
+  void _onDragPointerUp(PointerUpEvent event) {
+    if (event.pointer != _dragPointer) return;
+    final gesture = _dragGesture;
+    final target = _dragSeekTarget;
+    _cancelDrag();
+    // Seek só aplica ao soltar, no tempo que o aviso mostrou.
+    if (gesture == PlayerDragGesture.seek &&
+        target != null &&
+        target != _dragStartPosition &&
+        !widget.item.isLive) {
+      _guard(() => _player.seek(target));
+      _poke();
+    } else if (_controlsVisible) {
+      _scheduleHide();
+    }
+  }
+
+  void _cancelDrag() {
+    if (_dragPointer == null && _dragGesture == null) return;
+    setState(() {
+      _dragPointer = null;
+      _dragStart = null;
+      _dragGesture = null;
+      _dragSeekTarget = null;
+    });
+  }
+
+  /// Opções do controle / segurar OK: configurações de
+  /// atalhos se quem abriu ofereceu; senão, painel de Fontes
+  /// (o menu que faz sentido sem sair do vídeo).
+  void _openRemoteOptions() {
+    final open = widget.onOpenShortcutSettings;
+    if (open != null) {
+      open();
+      _poke();
+    } else if (widget.sourcesPanelBuilder != null) {
+      _togglePanel(_PlayerPanel.sources);
+    } else {
+      _poke();
     }
   }
 
@@ -2513,6 +2838,9 @@ class _PlayerPageState extends State<PlayerPage> {
   bool _arrowKeyHandler(KeyEvent event) {
     if (!mounted ||
         appSettings.layout == LayoutMode.tv ||
+        // Atalhos do teclado desligados: setas voltam a ser
+        // só navegação entre os controles focados.
+        !appSettings.keyboardShortcutsEnabled ||
         _panel != _PlayerPanel.none ||
         _resumePromptAt != null) {
       return false;
@@ -2544,13 +2872,60 @@ class _PlayerPageState extends State<PlayerPage> {
   }
 
   KeyEventResult _onPlayerKey(FocusNode node, KeyEvent event) {
+    final tvLayout = appSettings.layout == LayoutMode.tv;
+    // Controle da TV (0.0.56), só com o interruptor ligado e
+    // sem painel/pergunta na frente: opções ou segurar OK
+    // abrem as configurações de atalhos (ou Fontes); OK curto
+    // sem botão focado toca/pausa ao soltar. Com botão focado
+    // o OK ativa o botão antes de chegar aqui, e o D-pad nem
+    // passa por este handler — navegação básica intacta.
+    if (tvLayout &&
+        appSettings.remoteShortcutsEnabled &&
+        _panel == _PlayerPanel.none &&
+        _resumePromptAt == null) {
+      if (isPlayerRemoteOptionsKey(event.logicalKey)) {
+        if (event is KeyDownEvent) _openRemoteOptions();
+        return KeyEventResult.handled;
+      }
+      if (isPlayerRemoteOkKey(event.logicalKey)) {
+        if (event is KeyDownEvent) {
+          _okHoldFired = false;
+          _okHoldTimer?.cancel();
+          _okHoldTimer = Timer(const Duration(milliseconds: 600), () {
+            _okHoldFired = true;
+            if (mounted) _openRemoteOptions();
+          });
+        } else if (event is KeyUpEvent) {
+          _okHoldTimer?.cancel();
+          if (!_okHoldFired) _togglePlayPauseWithFeedback();
+          _okHoldFired = false;
+        }
+        return KeyEventResult.handled;
+      }
+    }
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
       return KeyEventResult.ignored;
     }
-    final shortcut = playerShortcutFor(
-      event.logicalKey,
-      tvLayout: appSettings.layout == LayoutMode.tv,
-    );
+    if (!playerShortcutsAllowed(
+      tvLayout: tvLayout,
+      keyboardEnabled: appSettings.keyboardShortcutsEnabled,
+      remoteEnabled: appSettings.remoteShortcutsEnabled,
+    )) {
+      // Atalhos desligados: só o básico de sair — Esc fecha
+      // painel ou sai da tela cheia, como o voltar.
+      if (event.logicalKey == LogicalKeyboardKey.escape) {
+        if (_panel != _PlayerPanel.none) {
+          _closePanel();
+          return KeyEventResult.handled;
+        }
+        if (_fullscreen) {
+          _toggleFullscreen();
+          return KeyEventResult.handled;
+        }
+      }
+      return KeyEventResult.ignored;
+    }
+    final shortcut = playerShortcutFor(event.logicalKey, tvLayout: tvLayout);
     if (shortcut == null) return KeyEventResult.ignored;
     switch (shortcut) {
       case PlayerShortcut.playPause:
@@ -2623,6 +2998,13 @@ class _PlayerPageState extends State<PlayerPage> {
   @override
   Widget build(BuildContext context) {
     final accent = Theme.of(context).colorScheme.primary;
+    final compact = playerCompactLayout(MediaQuery.sizeOf(context));
+    // Duplo toque desligado no compacto: nem registra o
+    // reconhecedor, e o toque simples alterna o HUD na hora
+    // (sem esperar descartar o duplo). Fora do compacto o
+    // duplo fica pelo mouse (tela cheia); toque duplo com o
+    // interruptor desligado cai no ignore do doubleTapAction.
+    final doubleTapRegistered = appSettings.gestureDoubleTap || !compact;
     return Scaffold(
       // Fundo escuro fixo: não segue o tema claro/escuro.
       backgroundColor: Colors.black,
@@ -2652,8 +3034,8 @@ class _PlayerPageState extends State<PlayerPage> {
               onTap: _onVideoTap,
               // Dois cliques do mouse = tela cheia; toque duplo
               // nos lados avança/volta 10s, no centro pausa.
-              onDoubleTapDown: _onDoubleTapDown,
-              onDoubleTap: () {},
+              onDoubleTapDown: doubleTapRegistered ? _onDoubleTapDown : null,
+              onDoubleTap: doubleTapRegistered ? () {} : null,
               child: Stack(
                 fit: StackFit.expand,
                 children: [
@@ -2670,6 +3052,25 @@ class _PlayerPageState extends State<PlayerPage> {
                       ),
                     ),
                   ),
+                  // Véu do brilho do gesto (ver
+                  // playerBrightnessVeilAlpha): só sobre o
+                  // vídeo, HUD e painéis ficam por cima.
+                  if (playerBrightnessVeilAlpha(_brightness) != 0)
+                    Positioned.fill(
+                      child: IgnorePointer(
+                        child: ColoredBox(
+                          color:
+                              (playerBrightnessVeilAlpha(_brightness) < 0
+                                      ? Colors.black
+                                      : Colors.white)
+                                  .withValues(
+                                    alpha: playerBrightnessVeilAlpha(
+                                      _brightness,
+                                    ).abs(),
+                                  ),
+                        ),
+                      ),
+                    ),
                   if (_attemptNotice != null && _error == null)
                     Positioned(
                       top: 64,
@@ -2726,6 +3127,20 @@ class _PlayerPageState extends State<PlayerPage> {
                       ),
                     ),
                   ),
+                  // Botões grandes no centro (compacto, HUD
+                  // visível): anterior/play/próximo com
+                  // episódios, senão -10/play/+10; live só play.
+                  if (compact && _panel == _PlayerPanel.none && _error == null)
+                    AnimatedOpacity(
+                      opacity: _controlsVisible && _resumePromptAt == null
+                          ? 1
+                          : 0,
+                      duration: const Duration(milliseconds: 250),
+                      child: IgnorePointer(
+                        ignoring: !_controlsVisible || _resumePromptAt != null,
+                        child: Center(child: _centerControls()),
+                      ),
+                    ),
                   if (appSettings.playbackDiagnostic && _diagnostic != null)
                     Positioned(
                       left: 12,
@@ -2755,8 +3170,12 @@ class _PlayerPageState extends State<PlayerPage> {
                   if (appSettings.skipMode == SkipMode.button &&
                       _activeSegment != null)
                     _skipButton(),
+                  // Aviso do arrasto em andamento (brilho/
+                  // volume com %, seek com o tempo alvo).
+                  if (_dragGesture != null)
+                    Center(child: IgnorePointer(child: _dragOverlay(accent))),
                   // Aviso rápido do gesto/atalho (±10s, mudo...).
-                  if (_feedback != null)
+                  if (_feedback != null && _dragGesture == null)
                     Center(
                       child: IgnorePointer(
                         child: DecoratedBox(
@@ -2795,15 +3214,19 @@ class _PlayerPageState extends State<PlayerPage> {
                       ),
                     ),
                   if (_resumePromptAt != null) _resumePrompt(),
-                  // Só anota tipo/botão do pointer down pro
-                  // onTap decidir (singleTapAction): translúcido,
-                  // não rouba gesto de botão, painel nem slider.
+                  // Anota tipo/botão do pointer down pro onTap
+                  // decidir (singleTapAction) e acompanha o
+                  // arrasto dos gestos: translúcido, fora da
+                  // arena, não rouba gesto de botão, painel,
+                  // slider nem scroll.
                   Positioned.fill(
                     child: Listener(
                       behavior: HitTestBehavior.translucent,
-                      onPointerDown: (event) {
-                        _lastDownKind = event.kind;
-                        _lastDownButtons = event.buttons;
+                      onPointerDown: _onDragPointerDown,
+                      onPointerMove: _onDragPointerMove,
+                      onPointerUp: _onDragPointerUp,
+                      onPointerCancel: (event) {
+                        if (event.pointer == _dragPointer) _cancelDrag();
                       },
                       child: const SizedBox.expand(),
                     ),
@@ -2815,6 +3238,156 @@ class _PlayerPageState extends State<PlayerPage> {
         ),
       ),
     );
+  }
+
+  /// Botões grandes do centro no compacto (0.0.56): com
+  /// episódio anterior/próximo, eles ladeiam o play; sem
+  /// episódios, -10/+10; live, só o play. Alvo de toque
+  /// generoso, fundo translúcido como o resto do HUD.
+  Widget _centerControls() {
+    final previous = _previousEpisode;
+    final next = _nextEpisode;
+    final hasEpisodes = previous != null || next != null;
+    Widget side(IconData icon, String tooltip, VoidCallback? onPressed) {
+      return IconButton(
+        icon: Icon(icon, color: Colors.white, size: 34),
+        style: IconButton.styleFrom(
+          backgroundColor: Colors.black45,
+          fixedSize: const Size(64, 64),
+        ),
+        tooltip: tooltip,
+        onPressed: onPressed == null
+            ? null
+            : () {
+                onPressed();
+                _poke();
+              },
+      );
+    }
+
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (hasEpisodes)
+          side(
+            Icons.skip_previous,
+            'Episódio anterior',
+            previous == null ? null : () => _chooseEpisode(previous),
+          )
+        else if (!widget.item.isLive)
+          side(Icons.replay_10, 'Voltar 10s', () {
+            final target = _position - const Duration(seconds: 10);
+            _guard(
+              () =>
+                  _player.seek(target < Duration.zero ? Duration.zero : target),
+            );
+          }),
+        const SizedBox(width: 28),
+        IconButton(
+          icon: Icon(
+            _playing ? Icons.pause : Icons.play_arrow,
+            color: Colors.white,
+            size: 44,
+          ),
+          style: IconButton.styleFrom(
+            backgroundColor: Colors.black54,
+            fixedSize: const Size(76, 76),
+          ),
+          tooltip: _playing ? 'Pausar' : 'Tocar',
+          onPressed: () {
+            if (_playing) unawaited(_save(report: true));
+            _guard(_player.playOrPause);
+            _poke();
+          },
+        ),
+        const SizedBox(width: 28),
+        if (hasEpisodes)
+          side(
+            Icons.skip_next,
+            'Próximo episódio',
+            next == null ? null : () => _chooseEpisode(next),
+          )
+        else if (!widget.item.isLive)
+          side(Icons.forward_10, 'Avançar 10s', () {
+            var target = _position + const Duration(seconds: 10);
+            if (_duration > Duration.zero && target > _duration) {
+              target = _duration;
+            }
+            _guard(() => _player.seek(target));
+          }),
+      ],
+    );
+  }
+
+  /// Aviso central do arrasto: ícone + valor; brilho/volume
+  /// com barrinha, seek com tempo alvo e o salto (+/-).
+  Widget _dragOverlay(Color accent) {
+    final (icon, label, fraction) = switch (_dragGesture!) {
+      PlayerDragGesture.brightness => (
+        Icons.brightness_6_outlined,
+        'Brilho ${_dragValue.round()}%',
+        _dragValue / 100,
+      ),
+      PlayerDragGesture.volume => (
+        _dragValue == 0 ? Icons.volume_off : Icons.volume_up,
+        'Volume ${_dragValue.round()}%',
+        _dragValue / 100,
+      ),
+      PlayerDragGesture.seek => (
+        (_dragSeekTarget ?? _position) >= _dragStartPosition
+            ? Icons.fast_forward
+            : Icons.fast_rewind,
+        '${_fmt(_dragSeekTarget ?? _position)}'
+            '${_duration > Duration.zero ? ' / ${_fmt(_duration)}' : ''}'
+            '  (${_seekDeltaLabel()})',
+        _duration > Duration.zero
+            ? (_dragSeekTarget ?? _position).inMilliseconds /
+                  _duration.inMilliseconds
+            : 0.0,
+      ),
+    };
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: Colors.black54,
+        borderRadius: BorderRadius.circular(appSettings.geoRadius(16)),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, color: Colors.white, size: 36),
+            const SizedBox(height: 4),
+            Text(
+              label,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 14,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 8),
+            SizedBox(
+              width: 160,
+              child: LinearProgressIndicator(
+                value: fraction.clamp(0.0, 1.0),
+                minHeight: 4,
+                backgroundColor: Colors.white24,
+                valueColor: AlwaysStoppedAnimation(accent),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  String _seekDeltaLabel() {
+    final delta =
+        (_dragSeekTarget ?? _position).inSeconds - _dragStartPosition.inSeconds;
+    if (delta == 0) return '0s';
+    final sign = delta > 0 ? '+' : '−';
+    return '$sign${_fmt(Duration(seconds: delta.abs()))}';
   }
 
   /// Pergunta continuar/começar do início, dentro do player
@@ -3014,6 +3587,27 @@ class _PlayerPageState extends State<PlayerPage> {
               shadows: [Shadow(blurRadius: 6, color: Colors.black)],
             ),
           ),
+          // Engrenagem: atalhos/gestos por cima do vídeo
+          // (quem abriu empilha a tela; voltar retorna aqui).
+          // No topo pra não estourar a barra de baixo no
+          // compacto. Sem callback, sem botão.
+          if (widget.onOpenShortcutSettings != null) ...[
+            const SizedBox(width: 4),
+            IconButton(
+              icon: const Icon(
+                Icons.settings_outlined,
+                color: Colors.white,
+                size: 20,
+              ),
+              style: IconButton.styleFrom(backgroundColor: Colors.black38),
+              tooltip: 'Atalhos e gestos',
+              visualDensity: VisualDensity.compact,
+              onPressed: () {
+                widget.onOpenShortcutSettings!();
+                _poke();
+              },
+            ),
+          ],
         ],
       ),
     );

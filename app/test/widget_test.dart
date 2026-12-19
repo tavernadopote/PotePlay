@@ -24,6 +24,7 @@ http.Response _json(Object body, [int status = 200]) =>
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() {
+    appSettings.alwaysShowSourceButtons = true;
     SharedPreferences.setMockInitialValues({});
     SimklApi.clearCachesForTest();
     LocalBase.clearForTest();
@@ -237,17 +238,16 @@ void main() {
     expect(find.byTooltip('Atualizar'), findsNothing);
     expect(find.byTooltip('Busca'), findsNothing);
     expect(find.byTooltip('Calendário da semana'), findsNothing);
-    // Catálogo padrão é anônimo; busca pede login com convite, sem erro.
-    await tester.scrollUntilVisible(
-      find.text('Faça login no Simkl para ver seu histórico e favoritos'),
-      300,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await tester.pump();
+    // Catálogo padrão é anônimo; convite Simkl/TMDB mora no
+    // banner rolável da Home (0.0.56), sem caixa de aviso.
+    expect(find.text('Em alta'), findsOneWidget);
     expect(
       find.text('Faça login no Simkl para ver seu histórico e favoritos'),
-      findsWidgets,
+      findsNothing,
     );
+    await tester.pump(const Duration(seconds: 6));
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(find.text('Entrar no Simkl'), findsOneWidget);
     // Barra inferior só com ícones (texto comprimia com 6 destinos).
     final bar = tester.widget<NavigationBar>(find.byType(NavigationBar));
     expect(bar.labelBehavior, NavigationDestinationLabelBehavior.alwaysHide);

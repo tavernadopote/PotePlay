@@ -26,13 +26,72 @@ modificações.
 
 ## Leva aberta
 
-Leva 0.0.55 fechada pelo Leandro em 19/12/2026 e gerada; itens novos depois disso vão pra build seguinte. IPTV/Pluto de
+Leva 0.0.56 fechada pelo Leandro em 19/12/2026 (10 itens, regra
+de ~10 por build) e gerada; itens novos depois disso vão pra
+build seguinte. IPTV/Pluto de
 lado a pedido do Leandro; outdoor não reintroduzir (conceito
 não rejeitado, implementação anterior é que falhou);
 LAN/Chromecast/nuvem/launcher futuros; temporadas unificadas
 de anime depois da 0.1.0. Antes de gerar a próxima build,
 perguntar "foi tudo pra fechar a próxima versão?" se ele não
 fechar a leva.
+
+### 0.0.56 (19/12/2026)
+
+Leva fechada pelo Leandro em 19/12/2026, 10 itens — app zerado
+utilizável sem login/chave/extensão. Entrou tudo:
+
+- **Sem extensão de fontes**: Assistir/Fontes somem do Detalhe
+  e do menu do episódio (Trailer fica; tocar episódio abre o
+  menu de marcar); opção "Mostrar Assistir/Fontes sempre" em
+  Player e fontes (automático é o padrão). Caixa de rastreio
+  sem login não bloqueia: legenda "salvo neste aparelho,
+  conecte ao Simkl pra nuvem/sincronizar" + botão Entrar.
+- **Ponte de IDs antes das fontes**: `resolveIdsForSources`
+  resolve TMDB→Simkl + detalhe completo + busca título+ano
+  validada (tipo/ano/nome) antes de Assistir/Fontes — caso
+  JoJo via Crunchyroll sem imdb/kitsu.
+- **Banner rolável da Home**: destaques Em alta (mistura
+  anime/filme/série, até 5) alternando a cada 6 s com
+  pontinhos; sem conexão, convites Simkl e TMDB no mesmo
+  molde entram na rotação (botões Entrar/Adicionar chave →
+  Contas). Caixa de aviso de login da Home saiu. Modo
+  econômico não gira sozinho.
+- **Minha Lista offline liberada**: lista local com chips e
+  aviso agradável sem bloquear; pareamento ao conectar agora
+  respeita "mais novo atualiza, falta adiciona" (data local ×
+  last_watched/added do Simkl; nota idem). Continuar/Minha
+  Lista da Home já eram locais e só aparecem com conteúdo.
+- **Descobrir/busca por extensão sem login/chave**: sem
+  Simkl/TMDB, Descobrir vem dos catálogos das extensões
+  (fora loja e ao vivo), filtrado pelo sistema unificado;
+  fonte forçada = extensão também no Descobrir sem texto.
+  Aviso do Descobrir atualizado (extensão busca sem login).
+- **Painel de filtros compacto**: switches na linha do
+  rótulo, rodapé numa linha (estado + Limpar/Aplicar), menos
+  respiro redundante. Filtros próprios da extensão (extra
+  com opções, ex. genre) só aparecem com ela como fonte,
+  como dropdowns no mesmo painel, e valem na busca e no
+  Descobrir.
+- **QR de configuração**: ícone ao lado de Configurar em
+  cada extensão configurável (saiu da barra de endereço);
+  colar link /configure de volta normaliza pro manifest
+  irmão com a query, reconhece a mesma extensão e pergunta
+  se atualiza.
+- **Sinopse TMDB em qualquer idioma**: seletor com lista
+  completa + Automático (idioma do app/aparelho) padrão pra
+  instalação nova; escolha antiga pt/en preservada.
+- **Gestos mobile do player (modelo VLC)**: toque
+  mostra/oculta HUD com botões grandes no centro no
+  compacto; arrastar esquerda=brilho (mpv + véu visual,
+  não é o brilho do aparelho), direita=volume,
+  horizontal=seek aplicado ao soltar, duplo toque ±10 s.
+  Todos os atalhos celular/TV/PC ligáveis/desligáveis em
+  Player e fontes; engrenagem no player pula pra tela de
+  atalhos e Voltar retorna ao vídeo. Opções/segurar OK na
+  TV também abrem atalhos.
+- Foco do perfil no cabeçalho reconhecido pela navegação
+  (subir da busca pode cair nele).
 
 ### 0.0.54 (18/12/2026)
 
@@ -537,12 +596,28 @@ continuam fora (futuro/descartado).
   tudo pra baixo numa coisa só, agrupado streaming/TV/grátis
   com anúncios, sem perder emissora que só existe em cima;
   topo fica só gênero numa linha, economiza espaço e clique.
-- **Fontes sem ID imdb/kitsu via TMDB** (Leandro, 19/12/2026,
-  build seguinte): JoJo aberto pela Crunchyroll (TMDB) diz
-  "não tem ID imdb/kitsu no Simkl" e não pede fontes, mesmo
-  tendo fontes; resolver IDs via ponte TMDB→Simkl antes das
-  fontes, com busca título+ano de reserva. Ligado à
-  unificação de temporadas de anime.
+- **Chave TMDB enxuta e segura** (Leandro, 19/12/2026, fila
+  seguinte): link direto pra pegar o token + textinho curto
+  ensinando; campo menor, token sempre oculto (sem visualizar/
+  copiar), botão salvar ao lado e lixeira pra apagar com
+  confirmação (ação destrutiva sempre confirma).
+- **Selo de lançamento na capa** (Leandro, 19/12/2026, fila
+  seguinte): embaixo da capa, tipo selo de biblioteca, aviso
+  de lançamento/episódio novo pra filme, série e anime que a
+  pessoa salvou antes de sair e acabou de lançar. Selo de
+  biblioteca some onde já é óbvio (Continuar assistindo,
+  Minha Lista) e fica nos outros carrosséis/Descobrir; todos
+  os selos (biblioteca, fonte, lançamento) ligáveis/
+  desligáveis nas configurações.
+- **Histórico de pesquisa + busca na Minha Lista** (Leandro,
+  19/12/2026, fila seguinte): barra de busca expande com
+  lista moderada de pesquisas anteriores, x pra apagar cada
+  uma, sem estourar janela nem encostar na borda. Minha Lista
+  ganha barra de busca (lista enorme sem busca não dá).
+- **Organizar separado de filtrar** (Leandro, 19/12/2026,
+  fila seguinte): opção de ordenação própria no Descobrir
+  (mais recentes/antigos, nota, popularidade), combinável com
+  qualquer filtro — filtrar por ano e organizar por nota etc.
 - **PotePlay como launcher de mídia (futuro distante, ideia do
   Leandro, 17/12/2026)**: depois da versão final planejada,
   opção de usar o app como home da TV — front-end de streaming

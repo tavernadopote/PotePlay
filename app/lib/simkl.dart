@@ -2236,6 +2236,94 @@ class SimklApi {
     return null;
   }
 
+  /// Candidato da busca título+ano é a mesma obra? Título
+  /// normalizado igual (principal ou alternativo) e ano a no
+  /// máximo 1 de distância quando os dois lados têm ano.
+  static bool titleYearMatches(
+    MediaItem candidate, {
+    required String title,
+    int? year,
+    required String endpointType,
+  }) {
+    if (candidate.simklId == null) return false;
+    final typeOk = switch (endpointType) {
+      'movies' => candidate.endpointType == 'movies',
+      'anime' => candidate.endpointType == 'anime',
+      _ => candidate.endpointType == 'tv' || candidate.endpointType == 'anime',
+    };
+    if (!typeOk) return false;
+    if (year != null &&
+        candidate.year != null &&
+        (candidate.year! - year).abs() > 1) {
+      return false;
+    }
+    String norm(String v) =>
+        v.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
+    final wanted = norm(title);
+    if (wanted.isEmpty) return false;
+    final names = [
+      candidate.title,
+      candidate.enTitle ?? '',
+      for (final a in candidate.altTitles) a.name,
+    ];
+    return names.any((n) => norm(n) == wanted);
+  }
+
+  bool _hasSourceIds(MediaItem item) =>
+      (item.imdbId?.isNotEmpty ?? false) ||
+      (item.kitsuId?.isNotEmpty ?? false) ||
+      (item.malId?.isNotEmpty ?? false);
+
+  /// Resolve os IDs que as extensões pedem (imdb/kitsu/mal)
+  /// antes de buscar fontes (Leandro, 19/12/2026): página
+  /// nascida do TMDB (ex.: JoJo pela Crunchyroll) chegava sem
+  /// o mapa de IDs do Simkl e a folha dizia "não tem ID".
+  /// Ponte TMDB→Simkl primeiro, detalhe completo depois;
+  /// reserva é busca título+ano validada. Falha devolve o
+  /// item como estava, sem inventar ID.
+  Future<MediaItem> resolveIdsForSources(MediaItem item) async {
+    if (_hasSourceIds(item)) return item;
+    var current = item;
+    try {
+      if (current.simklId == null && current.tmdbId != null) {
+        final resolved = await byTmdbId(
+          current.tmdbId!,
+          endpointType: current.endpointType,
+          year: current.year,
+        );
+        if (resolved != null) current = current.mergedWith(resolved);
+      }
+      if (!_hasSourceIds(current) && current.simklId != null) {
+        final full = await detail(current);
+        if (full != null) current = current.mergedWith(full);
+      }
+      if (_hasSourceIds(current)) return current;
+      final type = switch (current.endpointType) {
+        'movies' => 'movie',
+        'anime' => 'anime',
+        _ => 'tv',
+      };
+      final results = await search(type, current.title);
+      for (final candidate in results) {
+        if (!titleYearMatches(
+          candidate,
+          title: current.title,
+          year: current.year,
+          endpointType: current.endpointType,
+        )) {
+          continue;
+        }
+        var merged = current.mergedWith(candidate);
+        if (!_hasSourceIds(merged)) {
+          final full = await detail(merged);
+          if (full != null) merged = merged.mergedWith(full);
+        }
+        if (_hasSourceIds(merged)) return merged;
+      }
+    } catch (_) {}
+    return current;
+  }
+
   /// Sobrepõe a nota conhecida localmente (biblioteca do
   /// aparelho) num item: o detalhe público do Simkl não traz
   /// `user_rating`, mas a tela do título mostra a nota sem
@@ -3117,10 +3205,11 @@ class SimklApi {
     return out;
   }
 
-  /// Pareamento automático ao conectar/sincronizar: o que está
-  /// só no local (ou com status diferente do Simkl) sobe pela
-  /// fila; o que já está igual lá só marca pareado. Devolve
-  /// quantos continuam não pareados.
+  /// Pareamento automático ao conectar/sincronizar (Leandro,
+  /// 19/12/2026): o que falta no Simkl adiciona; o que existe
+  /// nos dois, o mais novo atualiza (data local contra
+  /// last_watched/added de lá) — local velho não sobrescreve
+  /// nuvem nova. Devolve quantos continuam não pareados.
   Future<int> pairLocalWithSimkl() async {
     if (!_loggedIn) return (await localLibraryStats()).$2;
     final local = await _loadLocal();
@@ -3134,6 +3223,10 @@ class SimklApi {
     final remote = <String, MediaItem>{
       for (final e in lib.entries)
         if (e.$2.simklId != null) libraryKeyOf(e.$2): e.$2,
+    };
+    final remoteWhen = <String, DateTime>{
+      for (final e in lib.entries)
+        if (e.$2.simklId != null) libraryKeyOf(e.$2): e.$1,
     };
     var queued = false;
     final alreadyPending = {
@@ -3149,7 +3242,9 @@ class SimklApi {
         '${_titleKey(e.item)}|status',
       );
       final statusSame = there != null && there.status == e.status;
-      if (e.status != null && !statusPending && !statusSame) {
+      final remoteNewer =
+          there != null && (remoteWhen[e.key]?.isAfter(e.updatedAt) ?? false);
+      if (e.status != null && !statusPending && !statusSame && !remoteNewer) {
         await _enqueuePending(
           PendingSyncChange(
             dedupeKey: '${_titleKey(e.item)}|status',
@@ -3218,6 +3313,7 @@ class SimklApi {
       // está lá: nota nunca tocada não apaga a do Simkl, e
       // nota igual não gasta chamada.
       if (e.userRatingKnown &&
+          !remoteNewer &&
           e.userRating != there?.userRating &&
           !alreadyPending.contains('${_titleKey(e.item)}|rating')) {
         await _enqueuePending(

@@ -101,6 +101,7 @@ const _extras = TmdbExtras(
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() {
+    appSettings.alwaysShowSourceButtons = true;
     SharedPreferences.setMockInitialValues({});
     appSettings.layout = LayoutMode.tv;
   });

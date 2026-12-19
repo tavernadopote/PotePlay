@@ -2,7 +2,7 @@
 
 Documento enxuto para qualquer IA/pessoa pegar o projeto sem reler tudo.
 Atualizar a cada mudança estrutural. Última atualização: 19/12/2026,
-versão **0.0.55** (`app/pubspec.yaml`, ver fim de `docs/passos.md`).
+versão **0.0.56** (`app/pubspec.yaml`, ver fim de `docs/passos.md`).
 
 ## O que é
 
@@ -481,3 +481,17 @@ na capa, cores do sistema (`lib/system_colors.dart` +
 dynamic_system_colors), favoritos streaming teto 20 +
 contadores, páginas de conteúdo padronizadas busca+filtros,
 emissora×onde assistir unificados embaixo no Detalhe.
+
+0.0.56 (19/12/2026): app zerado utilizável — sem extensão
+somem Assistir/Fontes (opção sempre visível), ponte
+TMDB→Simkl+título/ano antes das fontes, banner rolável da
+Home com convites Simkl/TMDB na rotação, Minha Lista local
+sem login (pareamento mais-novo-vence), Descobrir/busca por
+extensão sem login/chave, painel de filtros compacto +
+filtros próprios da extensão só com ela como fonte, QR ao
+lado de Configurar (+ /configure colado reconhece/atualiza),
+sinopse TMDB lista completa + Automático padrão, gestos
+mobile VLC + todos os atalhos ligáveis/desligáveis e
+engrenagem do player pra tela de atalhos.
+
+- Regra de leva (Leandro, 19/12/2026): margem de ~10 itens por build; ao fechar 10, lembrar de iniciar; muito mais que isso, separar em levas de 10 (alicerce primeiro); muito menos, juntar mais antes de gerar.

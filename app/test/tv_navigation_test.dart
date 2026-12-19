@@ -98,6 +98,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(_loadFont);
   setUp(() {
+    appSettings.alwaysShowSourceButtons = true;
     SharedPreferences.setMockInitialValues({});
     appSettings.layout = LayoutMode.tv;
     appSettings.navPlacement = NavPlacement.side;
@@ -484,7 +485,11 @@ void main() {
     );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
-    expect(find.textContaining('Progresso salvo'), findsWidgets, reason: 'snack');
+    expect(
+      find.textContaining('Progresso salvo'),
+      findsWidgets,
+      reason: 'snack',
+    );
     expect(find.text('3 de 16'), findsOneWidget);
 
     // ↓ sai do stepper (não prende).
@@ -572,9 +577,23 @@ void main() {
         FocusManager.instance.primaryFocus?.debugLabel,
         isNot('discover-search'),
       );
-      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
-      await tester.pump();
-      expect(shellNavFocusNodes.any((n) => n.hasFocus), isTrue);
+      // Até 2 subidas (convite de login no caminho ou direto):
+      // o destino é o cabeçalho, sem prender no campo.
+      for (
+        var i = 0;
+        i < 2 &&
+            !shellProfileFocusNode.hasFocus &&
+            !shellNavFocusNodes.any((n) => n.hasFocus);
+        i++
+      ) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+        await tester.pump();
+      }
+      expect(
+        shellProfileFocusNode.hasFocus ||
+            shellNavFocusNodes.any((n) => n.hasFocus),
+        isTrue,
+      );
 
       // Rolar/navegar nos resultados NÃO abre nem fecha nada
       // sozinho: barra fixa, painel continua fechado.

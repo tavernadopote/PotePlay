@@ -29,6 +29,7 @@ Future<void> _loadFont() async {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => SharedPreferences.setMockInitialValues({}));
+  setUp(() => appSettings.alwaysShowSourceButtons = true);
 
   const item = MediaItem(
     title: 'Black Clover 2nd Season',
