@@ -141,9 +141,15 @@ void main() {
         ),
       );
       expect(find.byKey(const ValueKey('content-page-search')), findsOneWidget);
+      // 0.0.58: um botão Filtros; os chips moram no pop-up.
+      expect(find.text('Filtros'), findsOneWidget);
+      expect(find.text('Tudo'), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('content-page-filters')));
+      await tester.pumpAndSettle();
       expect(find.text('Tudo'), findsOneWidget);
       expect(find.text('Lançamento'), findsOneWidget);
       expect(find.text('Localizado'), findsOneWidget);
+      expect(find.text('Aplicar filtros'), findsOneWidget);
     });
   });
 

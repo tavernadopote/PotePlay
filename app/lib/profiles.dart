@@ -118,13 +118,35 @@ const profileEmojis = [
   '👾',
 ];
 
+/// Rostinhos de pessoa pros avatares (Leandro, 19/12/2026):
+/// dois rostos base (masculino/feminino) que abrem variações
+/// de idade × cor de pele. Minimizado: só rosto, sem variação
+/// inútil de roupa/cabelo. Guardado no mesmo campo emoji.
+const profileFaceTones = ['🏻', '🏼', '🏽', '🏾', '🏿'];
+final profileFacesMale = [
+  for (final base in ['👦', '👨', '👴'])
+    for (final tone in profileFaceTones) '$base$tone',
+];
+final profileFacesFemale = [
+  for (final base in ['👧', '👩', '👵'])
+    for (final tone in profileFaceTones) '$base$tone',
+];
+
 /// Lista de perfis + perfil ativo, persistidos localmente.
-/// Primeira abertura: perfil padrão adulto, sem fricção — ele herda as
-/// configurações e o login que já existiam (chaves legadas sem prefixo).
+/// App zerado NÃO nasce com usuário fantasma (Leandro,
+/// 19/12/2026): [needsFirstProfile] fica ligado até a pessoa
+/// criar o primeiro usuário — que vira o perfil padrão e herda
+/// as chaves legadas sem prefixo. Instalação existente (com
+/// perfis salvos) nunca vê isso.
 class ProfileStore extends ChangeNotifier {
   static const defaultId = 'padrao';
   List<Profile> profiles = const [Profile(id: defaultId, name: 'Principal')];
   String activeId = defaultId;
+
+  /// Verdadeiro só no app zerado, antes do primeiro usuário
+  /// ser criado de verdade. Não persiste o fantasma: fechar e
+  /// abrir de novo continua pedindo a criação.
+  bool needsFirstProfile = false;
 
   Profile get active => profiles.firstWhere(
     (p) => p.id == activeId,
@@ -135,10 +157,14 @@ class ProfileStore extends ChangeNotifier {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString('profiles_v1');
     if (raw == null || raw.isEmpty) {
+      // Zerado: placeholder só em memória (o resto do app
+      // precisa de um ativo), nada salvo — sem usuário
+      // fantasma pra voltar entrar sem criar.
       profiles = const [Profile(id: defaultId, name: 'Principal')];
       activeId = defaultId;
-      await _save();
+      needsFirstProfile = true;
     } else {
+      needsFirstProfile = false;
       // JSON corrompido (gravação interrompida, edição manual)
       // não derruba a abertura: item ilegível é pulado e, se
       // nada sobrar, cai no perfil padrão em memória — o bruto
@@ -163,6 +189,10 @@ class ProfileStore extends ChangeNotifier {
   }
 
   Future<void> _save() async {
+    // Salvar perfis = eles existem de verdade (importar config
+    // no app zerado atualiza o placeholder e ele vira real;
+    // sem isto o próximo create substituiria todo mundo).
+    needsFirstProfile = false;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(
       'profiles_v1',
@@ -191,7 +221,9 @@ class ProfileStore extends ChangeNotifier {
     String? pin,
     bool hideAdult = true,
   }) async {
-    final id = _newId();
+    // Primeiro usuário do app zerado substitui o placeholder
+    // e vira o padrão (herda chaves legadas sem prefixo).
+    final id = needsFirstProfile ? defaultId : _newId();
     final profile = Profile(
       id: id,
       name: name.trim().isEmpty ? 'Perfil' : name.trim(),
@@ -201,7 +233,9 @@ class ProfileStore extends ChangeNotifier {
       pinHash: (pin == null || pin.isEmpty) ? null : Profile.hashPin(id, pin),
       hideAdult: hideAdult,
     );
-    profiles = [...profiles, profile];
+    profiles = needsFirstProfile ? [profile] : [...profiles, profile];
+    needsFirstProfile = false;
+    if (id == defaultId) activeId = defaultId;
     await _save();
     notifyListeners();
     return profile;

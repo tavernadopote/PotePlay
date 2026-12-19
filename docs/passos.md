@@ -1299,3 +1299,23 @@ na escolha de usuário; criar usuário em janela flutuante
 compacta com conectar Simkl puxando o nome da conta.
 IPTV/Pluto de lado; outdoor não reintroduzido. Detalhe em
 `docs/levas.md`.
+
+## 0.0.58 (19/12/2026)
+
+Leva de 5 itens fechada pelo Leandro (+ rostinhos e âncora
+do menu de episódio, mesmo conteúdo). Fallback automático
+de fonte também em queda durante a reprodução, seguindo a
+hierarquia e mantendo a posição (manual idem, nunca do
+zero). Compartilhar com outros perfis compacto
+(Compartilhado/Só meu, sem interruptor). Páginas de
+conteúdo (ator/streaming/emissora/estúdio/coleção/
+palavra-chave) com botão Filtros em pop-up numa linha —
+modelo PaginaDeConteudo nomeado no código e no MAPA.
+Primeira abertura sem usuário fantasma: zerado pede criar,
+sem voltar. Novo usuário polido (círculos com borda verde,
+idades numa linha, Simkl grande puxando nome/maioridade,
+rostinhos masculino/feminino por idade/cor) e editar
+perfil reusando a mesma tela sem título, botão Salvar —
+modelo FormularioDePerfil. Menu de episódio ancora no
+mouse nos dois cliques. IPTV/Pluto de lado; outdoor não
+reintroduzido. Detalhe em `docs/levas.md`.

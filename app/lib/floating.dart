@@ -114,11 +114,15 @@ Future<T?> showAnchoredOptions<T>(
   required List<AnchoredOption<T>> options,
 }) {
   final overlay = Overlay.of(context).context.findRenderObject() as RenderBox;
-  final rect =
-      anchor ??
-      (anchorPoint != null
-          ? anchorPoint & const Size(1, 1)
-          : Offset.zero & const Size(1, 1));
+  // Ponto do mouse/toque manda sobre o retângulo do item:
+  // clique direito abre onde o mouse está, igual ao esquerdo
+  // (Leandro, 19/12/2026). Sem âncora nenhuma, centro da
+  // tela — nunca o canto superior esquerdo.
+  final rect = anchorPoint != null
+      ? anchorPoint & const Size(1, 1)
+      : anchor ??
+            (Offset(overlay.size.width / 2, overlay.size.height / 2) &
+                const Size(1, 1));
   final position = RelativeRect.fromRect(rect, Offset.zero & overlay.size);
   return showMenu<T>(
     context: context,

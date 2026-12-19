@@ -26,15 +26,37 @@ modificações.
 
 ## Leva aberta
 
-Leva 0.0.57 fechada pelo Leandro em 19/12/2026 (10 itens, regra
-de ~10 por build) e gerada; itens novos depois disso vão pra
-build seguinte. IPTV/Pluto de
+Leva 0.0.58 fechada pelo Leandro em 19/12/2026 (5 itens +
+rostinhos no item 5 + âncora do menu de episódio, mesmo
+conteúdo) e gerada; itens novos depois disso vão pra build
+seguinte. IPTV/Pluto de
 lado a pedido do Leandro; outdoor não reintroduzir (conceito
 não rejeitado, implementação anterior é que falhou);
 LAN/Chromecast/nuvem/launcher futuros; temporadas unificadas
 de anime depois da 0.1.0. Antes de gerar a próxima build,
 perguntar "foi tudo pra fechar a próxima versão?" se ele não
 fechar a leva.
+
+### 0.0.58 (19/12/2026)
+
+Leva fechada pelo Leandro em 19/12/2026, 5 itens (ele quis
+menos itens pra sair do alfa/entrar no beta). Entrou tudo:
+
+- **Fallback automático em queda durante a reprodução**:
+  sinal caiu no meio, app tenta a próxima fonte sozinho
+  seguindo a hierarquia (erro de stream/abertura, travamento
+  VOD sem avançar, fim prematuro); fila vazia busca fontes
+  alternativas na hora. Troca manual ou automática mantém a
+  posição (maior posição conhecida vence o zero do erro),
+  nunca recomeça do zero nem perde o Continuar.
+
+
+
+
+- **Menu de episódio ancorado no mouse** (bug do mesmo
+  conteúdo): clique direito e esquerdo abrem o menu de
+  marcar onde o mouse está, nunca no canto superior
+  esquerdo; sem âncora, centro da tela.
 
 ### 0.0.57 (19/12/2026)
 
@@ -634,11 +656,39 @@ continuam fora (futuro/descartado).
   tudo pra baixo numa coisa só, agrupado streaming/TV/grátis
   com anúncios, sem perder emissora que só existe em cima;
   topo fica só gênero numa linha, economiza espaço e clique.
-- **Fallback automático de fonte** (Leandro, 19/12/2026,
-  fila seguinte): sinal caiu no meio e app só mostrou trocar
-  fonte/tentar novamente/voltar, sem tentar a próxima fonte
-  sozinho seguindo hierarquia. Garantir tentativa automática
-  também em queda durante reprodução, não só na abertura.
+
+- **Compartilhar compacto** (Leandro, 19/12/2026, fila
+  seguinte): botão compartilhar com outros perfis enorme;
+  menor, na mesma linha de remover/atualizar/configurar, e
+  visual diferente do liga/desliga pra não confundir.
+- **Filtros das páginas de conteúdo em pop-up** (Leandro,
+  19/12/2026, fila seguinte): botões quebram pra segunda
+  linha desalinhados; trocar por um botão Filtros com janela
+  pop-up igual Descobrir, uma linha só, padronizado pra
+  ator/streaming/emissora/estúdio/coleção/palavra-chave.
+  Nomear/identificar os modelos de página no código e no
+  MAPA pra modificação num modelo valer pra todos os usos.
+- **Primeira abertura sem usuário fantasma** (Leandro,
+  19/12/2026, fila seguinte): app zerado já nasce com um
+  usuário e botão voltar entra nele sem criar; primeira vez
+  deve pedir criar usuário, sem voltar pra usuário não
+  criado. Opção iniciar sempre na escolha de usuário.
+- **Novo usuário polido** (Leandro, 19/12/2026, fila
+  seguinte): ícones em círculos, selecionado com borda verde
+  destacada sem setinha; idades infantil numa linha só (só
+  números se preciso); conectar Simkl maior, acima do nome e
+  abaixo dos ícones, puxando nome e maioridade da conta.
+  Editar perfil reusa a mesma tela (descarta a antiga), sem
+  linha de título, botão vira Salvar.
+- **Categorias da extensão no Descobrir** (Leandro,
+  19/12/2026, fila seguinte): além da fonte, selecionar
+  catálogo/categoria que a extensão oferece como filtro do
+  Descobrir (conteúdo só dela, sem TMDB/Simkl, ex. privado/
+  local), sem precisar pôr carrossel na Home. Fonte escolhida
+  vale pro Descobrir inteiro, não só pesquisa: FenixFlix no
+  Descobrir mostra catálogo dela, categoria dentro dela ou
+  Todos. Tipo/categoria/extra da extensão unificados por
+  sinônimo/idioma com os nossos (filme=Filmes etc.).
 - **PotePlay como launcher de mídia (futuro distante, ideia do
   Leandro, 17/12/2026)**: depois da versão final planejada,
   opção de usar o app como home da TV — front-end de streaming

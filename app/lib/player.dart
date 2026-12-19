@@ -146,6 +146,44 @@ Duration? resumeFromPercent(double? percent, Duration duration) {
 bool resumeSeekLanded(Duration position, Duration target) =>
     position >= target - const Duration(seconds: 5);
 
+/// Posição que a troca de fonte (manual ou automática) deve
+/// manter: a maior conhecida. Depois do erro o motor para e a
+/// posição volta a zero — usar só ela recomeçava o episódio
+/// do início (Leandro, 19/12/2026). Null = nada a retomar.
+Duration? fallbackResumePosition({
+  Duration? explicit,
+  required Duration position,
+  required Duration lastPosition,
+  Duration? errorResumeAt,
+}) {
+  var best = Duration.zero;
+  for (final d in [explicit, position, lastPosition, errorResumeAt]) {
+    if (d != null && d > best) best = d;
+  }
+  return best > Duration.zero ? best : null;
+}
+
+/// VOD travado de verdade: aberto, tocando (não pausado pela
+/// pessoa), carregando e sem avançar há [stallFor]. Pausa do
+/// usuário não é queda de sinal.
+bool vodStalled({
+  required bool opened,
+  required bool playing,
+  required bool buffering,
+  required Duration sinceAdvance,
+  Duration stallFor = const Duration(seconds: 20),
+}) => opened && playing && buffering && sinceAdvance >= stallFor;
+
+/// Stream "terminou" muito antes do fim = sinal caiu, não
+/// episódio acabado.
+bool completedPrematurely({
+  required Duration position,
+  required Duration duration,
+}) =>
+    duration > const Duration(seconds: 60) &&
+    position > Duration.zero &&
+    position.inMilliseconds < duration.inMilliseconds * 0.95;
+
 /// Faixas lembradas por série/filme: o que o usuário escolheu
 /// manualmente da última vez (idioma + título da faixa — título
 /// desempata quando há duas do mesmo idioma, ex.: "Forçada" ×
@@ -1086,6 +1124,7 @@ class PlayerPage extends StatefulWidget {
     this.subtitlesSearch,
     this.liveUrlRefresher,
     this.fallbackSources = const [],
+    this.fallbackLoader,
     this.onSourceChanged,
     this.onPlaybackPosition,
     this.simklResumePercent,
@@ -1195,6 +1234,13 @@ class PlayerPage extends StatefulWidget {
   /// falhou fica marcada morta na sessão. Vazia = sem fallback
   /// (escolha manual, trailer).
   final List<StreamSource> fallbackSources;
+
+  /// Busca preguiçosa de alternativas quando a fila nasce
+  /// vazia (link reusado, escolha manual em Fontes): só é
+  /// chamada se a fonte cair, aí o player tenta a próxima da
+  /// hierarquia sozinho em vez de só mostrar o erro
+  /// (Leandro, 19/12/2026).
+  final Future<List<StreamSource>> Function()? fallbackLoader;
 
   /// Fonte trocou (manual ou automática): quem abriu guarda
   /// como última usada do episódio.
@@ -1323,6 +1369,58 @@ class _PlayerPageState extends State<PlayerPage> {
 
   /// Aviso "tentando outra fonte…" enquanto a próxima abre.
   String? _attemptNotice;
+
+  bool _fallbackLoadTried = false;
+  bool _handlingFailure = false;
+
+  Duration? get _resumePosition => fallbackResumePosition(
+    position: _position,
+    lastPosition: _lastPosition,
+    errorResumeAt: _errorResumeAt,
+  );
+
+  /// Fonte caiu (erro, travamento ou fim prematuro): desce a
+  /// fila da hierarquia; fila vazia busca alternativas uma vez
+  /// pelo [PlayerPage.fallbackLoader]. True se tentou outra.
+  Future<bool> _handleSourceFailure({Duration? resumeAt}) async {
+    if (widget.ephemeral || _handlingFailure) return false;
+    final at = fallbackResumePosition(
+      explicit: resumeAt,
+      position: _position,
+      lastPosition: _lastPosition,
+      errorResumeAt: _errorResumeAt,
+    );
+    if (_tryNextSource(resumeAt: at)) return true;
+    final loader = widget.fallbackLoader;
+    if (loader == null || _fallbackLoadTried) return false;
+    _fallbackLoadTried = true;
+    _handlingFailure = true;
+    if (mounted) {
+      setState(() {
+        _error = null;
+        _buffering = true;
+        _attemptNotice = 'O sinal caiu — procurando outra fonte…';
+        _controlsVisible = true;
+      });
+    }
+    try {
+      final loaded = await loader().timeout(const Duration(seconds: 30));
+      if (!mounted) return true;
+      _attemptQueue.addAll(
+        loaded.where(
+          (src) =>
+              !sameSourceIdentity(src, _source) &&
+              !deadSourceKeys.contains(sourceAttemptKey(src)),
+        ),
+      );
+    } catch (_) {
+      // Sem alternativa buscável: cai no erro amigável.
+    } finally {
+      _handlingFailure = false;
+    }
+    if (!mounted) return true;
+    return _tryNextSource(resumeAt: at);
+  }
 
   /// Desce pra próxima fonte da fila. True se havia próxima.
   bool _tryNextSource({Duration? resumeAt}) {
@@ -1497,12 +1595,10 @@ class _PlayerPageState extends State<PlayerPage> {
       Duration(seconds: widget.item.isLive ? 5 : 2),
       (_) => _collectDiagnostic(),
     );
-    if (widget.item.isLive) {
-      _stallTimer = Timer.periodic(
-        const Duration(seconds: 5),
-        (_) => _checkLiveStall(),
-      );
-    }
+    _stallTimer = Timer.periodic(
+      const Duration(seconds: 5),
+      (_) => widget.item.isLive ? _checkLiveStall() : _checkVodStall(),
+    );
     if (!widget.item.isLive) {
       _saveTimer = Timer.periodic(const Duration(seconds: 5), (_) => _save());
     }
@@ -1677,6 +1773,13 @@ class _PlayerPageState extends State<PlayerPage> {
       _player.stream.position.listen((v) {
         if (!mounted) return;
         _position = v;
+        if (_opened &&
+            _error == null &&
+            v < _lastPosition - const Duration(seconds: 2)) {
+          // Voltou no vídeo: vigia de travamento parte daqui.
+          _lastPosition = v;
+          _lastAdvance = DateTime.now();
+        }
         if (v > _lastPosition) {
           _lastPosition = v;
           _lastAdvance = DateTime.now();
@@ -1728,26 +1831,20 @@ class _PlayerPageState extends State<PlayerPage> {
         if (_engineLog.length > 30) _engineLog.removeAt(0);
       }, onError: (_) {}),
       _player.stream.error.listen((e) {
-        // Erro de stream nunca derruba o app: live tenta
-        // reconectar; senão vira tela amigável com tentar de novo.
-        if (!mounted || _error != null) return;
+        // Erro de stream nunca derruba o app: live reconecta;
+        // VOD desce pra próxima fonte da hierarquia sozinho
+        // (também em queda no meio, Leandro 19/12/2026); sem
+        // alternativa, tela amigável com a posição preservada.
+        if (!mounted || _error != null || _handlingFailure) return;
         if (widget.item.isLive && _opened) {
           _reconnectLive();
-        } else if (_tryNextSource(
-          resumeAt: _position >= const Duration(seconds: 30)
-              ? _position
-              : _errorResumeAt,
-        )) {
-          // Caiu: desceu pra próxima fonte da hierarquia.
           return;
-        } else {
-          // VOD que já tinha aberto também: erro no meio do
-          // filme era engolido e a tela congelava sem saída.
-          // Preserva a posição pro retry e marca não-aberto pra
-          // o save não gravar a posição resetada por cima.
-          if (_position >= const Duration(seconds: 30)) {
-            _errorResumeAt = _position;
-          }
+        }
+        final at = _resumePosition;
+        unawaited(() async {
+          if (await _handleSourceFailure(resumeAt: at)) return;
+          if (!mounted || _error != null) return;
+          _errorResumeAt = at;
           if (_opened) {
             unawaited(_player.stop().catchError((_) {}));
           }
@@ -1756,14 +1853,37 @@ class _PlayerPageState extends State<PlayerPage> {
             _error = _friendlyError(e);
             _opened = false;
             _buffering = false;
+            _attemptNotice = null;
           });
-        }
+        }());
       }, onError: (_) {}),
       _player.stream.completed.listen((done) {
+        if (!done || !mounted || !_opened) return;
         // Live "terminar" = stream caiu (Pluto troca de anúncio/
         // sessão): reconecta em vez de fechar/congelar.
-        if (done && mounted && widget.item.isLive && _opened) {
+        if (widget.item.isLive) {
           _reconnectLive();
+          return;
+        }
+        // VOD terminando muito antes do fim = sinal caiu:
+        // tenta a próxima fonte mantendo a posição.
+        if (!widget.ephemeral &&
+            _error == null &&
+            completedPrematurely(position: _position, duration: _duration)) {
+          final at = _resumePosition;
+          unawaited(() async {
+            if (await _handleSourceFailure(resumeAt: at)) return;
+            if (!mounted || _error != null) return;
+            setState(() {
+              _errorResumeAt = at;
+              _error =
+                  'O sinal desta fonte caiu no meio.\n'
+                  'stream terminou antes do fim';
+              _opened = false;
+              _buffering = false;
+              _attemptNotice = null;
+            });
+          }());
         }
       }, onError: (_) {}),
     ]);
@@ -1911,7 +2031,7 @@ class _PlayerPageState extends State<PlayerPage> {
     bool stale() => gen != _openGeneration || !mounted;
     final url = _source.url;
     if (url == null || url.isEmpty) {
-      if (_tryNextSource(resumeAt: resumeAt)) return;
+      if (await _handleSourceFailure(resumeAt: resumeAt)) return;
       if (mounted) {
         setState(() {
           _error = 'Esta fonte não tem endereço de vídeo.';
@@ -1950,11 +2070,12 @@ class _PlayerPageState extends State<PlayerPage> {
     // dele pode disparar.
     final watchdogSecs = widget.item.isLive ? 60 : 25;
     _watchdog?.cancel();
-    _watchdog = Timer(Duration(seconds: watchdogSecs), () {
+    _watchdog = Timer(Duration(seconds: watchdogSecs), () async {
       if (gen != _openGeneration || !mounted) return;
       if (!_opened && _error == null) {
         _saveEngineLogDiagnostic('Timeout de abertura (${watchdogSecs}s)');
-        if (_tryNextSource(resumeAt: resumeAt)) return;
+        if (await _handleSourceFailure(resumeAt: resumeAt)) return;
+        if (gen != _openGeneration || !mounted || _error != null) return;
         setState(
           () => _error =
               'A fonte demorou demais pra começar.\n'
@@ -2093,7 +2214,8 @@ class _PlayerPageState extends State<PlayerPage> {
       if (stale()) return;
       _watchdog?.cancel();
       _saveEngineLogDiagnostic('Erro ao abrir: $e');
-      if (_tryNextSource(resumeAt: resumeAt)) return;
+      if (await _handleSourceFailure(resumeAt: resumeAt)) return;
+      if (stale()) return;
       if (mounted) {
         setState(() {
           _error = _friendlyError(e);
@@ -2339,6 +2461,41 @@ class _PlayerPageState extends State<PlayerPage> {
       _lastAdvance = DateTime.now();
       _reconnectLive();
     }
+  }
+
+  /// VOD travado carregando sem avançar: sinal caiu no meio.
+  /// Tenta a próxima fonte sozinho mantendo a posição; sem
+  /// alternativa, erro amigável com Continuar preservado.
+  void _checkVodStall() {
+    if (!mounted || _error != null || _handlingFailure) return;
+    if (_resumePromptAt != null || _seeking || _panel != _PlayerPanel.none) {
+      return;
+    }
+    if (!vodStalled(
+      opened: _opened,
+      playing: _playing,
+      buffering: _buffering,
+      sinceAdvance: DateTime.now().difference(_lastAdvance),
+    )) {
+      return;
+    }
+    _lastAdvance = DateTime.now();
+    final at = _resumePosition;
+    unawaited(() async {
+      if (await _handleSourceFailure(resumeAt: at)) return;
+      if (!mounted || _error != null) return;
+      _saveEngineLogDiagnostic('VOD travado sem avançar (sinal caiu)');
+      unawaited(_player.stop().catchError((_) {}));
+      setState(() {
+        _errorResumeAt = at;
+        _error =
+            'O sinal desta fonte caiu no meio.\n'
+            'carregando sem avançar';
+        _opened = false;
+        _buffering = false;
+        _attemptNotice = null;
+      });
+    }());
   }
 
   /// Toda chamada ao motor passa por aqui: exceção do media_kit
@@ -4297,7 +4454,14 @@ class _PlayerPageState extends State<PlayerPage> {
     }
     _attemptQueue.removeWhere((s) => sameSourceIdentity(s, chosen));
     widget.onSourceChanged?.call(chosen);
-    final at = resumeAt ?? _position;
+    // Maior posição conhecida: depois do erro _position zera
+    // e a troca manual recomeçava do início.
+    final at = fallbackResumePosition(
+      explicit: resumeAt,
+      position: _position,
+      lastPosition: _lastPosition,
+      errorResumeAt: _errorResumeAt,
+    );
     await _save();
     if (!mounted) return;
     setState(() {

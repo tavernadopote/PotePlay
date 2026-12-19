@@ -295,7 +295,8 @@ void main() {
     );
     await tester.tap(find.text('abrir'));
     await tester.pumpAndSettle();
-    expect(find.text('Novo usuário'), findsOneWidget);
+    // 0.0.58: sem linha de título, o botão diz o que é.
+    expect(find.text('Novo usuário'), findsNothing);
     expect(find.text('Conectar Simkl já na criação'), findsOneWidget);
     expect(find.text('Criar usuário'), findsOneWidget);
     // Janela, não tela inteira.

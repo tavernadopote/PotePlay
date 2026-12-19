@@ -345,7 +345,7 @@ void main() {
     await tester.pump();
     // Campo do PIN é o último TextField (nome é o primeiro).
     await tester.enterText(find.byType(TextField).last, '12');
-    await tester.tap(find.text('Salvar perfil'));
+    await tester.tap(find.text('Criar usuário'));
     await tester.pump();
     expect(find.text('PIN precisa ter de 4 a 8 números.'), findsOneWidget);
     expect(find.byType(ProfileEditPage), findsOneWidget);

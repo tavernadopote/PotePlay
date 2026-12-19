@@ -2201,14 +2201,66 @@ class SimklApi {
     return pick(j['name']) ?? pick(j['username']) ?? pick(j['display_name']);
   }
 
-  Future<String?> userDisplayName() async {
+  Future<String?> userDisplayName() async => (await userAccountInfo())?.name;
+
+  /// Nome + maioridade da conta (criar usuário conectando o
+  /// Simkl já aplica os dois — Leandro, 19/12/2026). Parse
+  /// defensivo: idade/data de nascimento/adulto em formatos
+  /// variados; sem sinal conhecido, maioridade fica null e
+  /// nada é inventado.
+  static ({String? name, bool? adult, int? age})? parseUserAccountInfo(
+    Object? j, {
+    DateTime? now,
+  }) {
+    if (j is! Map) return null;
+    final maps = <Map>[
+      j,
+      for (final k in ['user', 'account', 'profile'])
+        if (j[k] is Map) j[k] as Map,
+    ];
+    int? age;
+    bool? adult;
+    for (final m in maps) {
+      for (final k in ['age', 'idade']) {
+        final v = m[k];
+        age ??= v is num ? v.toInt() : int.tryParse('${v ?? ''}');
+      }
+      for (final k in [
+        'birthdate',
+        'birthday',
+        'date_of_birth',
+        'birth_date',
+        'dob',
+      ]) {
+        final v = m[k]?.toString();
+        if (v == null || age != null) continue;
+        final born = DateTime.tryParse(v);
+        if (born == null) continue;
+        final today = now ?? DateTime.now();
+        var years = today.year - born.year;
+        if (today.month < born.month ||
+            (today.month == born.month && today.day < born.day)) {
+          years--;
+        }
+        if (years >= 0 && years < 130) age = years;
+      }
+      for (final k in ['adult', 'is_adult', 'over_18', 'maior_de_idade']) {
+        final v = m[k];
+        if (v is bool) adult ??= v;
+      }
+    }
+    if (age != null) adult = age >= 18;
+    return (name: parseUserDisplayName(j), adult: adult, age: age);
+  }
+
+  Future<({String? name, bool? adult, int? age})?> userAccountInfo() async {
     final res = await _send(
       (headers) => _client.get(_uri('/users/settings'), headers: headers),
       needsAuth: true,
     );
     if (res.statusCode != 200) return null;
     try {
-      return parseUserDisplayName(jsonDecode(res.body));
+      return parseUserAccountInfo(jsonDecode(res.body));
     } catch (_) {
       return null;
     }

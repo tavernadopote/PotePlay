@@ -2,7 +2,7 @@
 
 Documento enxuto para qualquer IA/pessoa pegar o projeto sem reler tudo.
 Atualizar a cada mudança estrutural. Última atualização: 19/12/2026,
-versão **0.0.57** (`app/pubspec.yaml`, ver fim de `docs/passos.md`).
+versão **0.0.58** (`app/pubspec.yaml`, ver fim de `docs/passos.md`).
 
 ## O que é
 
@@ -145,6 +145,31 @@ Dependências (`app/pubspec.yaml`): `http`, `shared_preferences`,
    valores em `settings.dart`; playlists de canais moram em
    Configurações → Canais, carrosséis em → Tela inicial, Extensões =
    gerenciar + Loja.
+
+## Modelos de página (nomear pra mudar num lugar só)
+
+Pedido do Leandro (19/12/2026): página repetida vira modelo
+nomeado no código e aqui — modificação no modelo vale pra
+todos os usos, sem caçar tela por tela.
+
+- **PaginaDeConteudo** (`main.dart`, comentários `MODELO:`):
+  ator/atriz/diretor, streaming, emissora/rede, estúdio,
+  coleção e palavra-chave. Molde único: identidade
+  (ícone/foto + nome + subtítulo), busca na página e um
+  botão **Filtros** (badge de ativos) abrindo pop-up igual
+  ao Descobrir — rascunho, Limpar/Aplicar, fechar descarta —
+  tudo numa linha só, sem botão quebrando pra segunda linha.
+  Peças: `TitleListFilters` (+`activeCount`),
+  `TitleListFiltersBar`, `_TitleListFiltersPanel`,
+  `ContentPageHeader`.
+- **FormularioDePerfil** (`main.dart`, comentário `MODELO:`):
+  criar usuário e editar perfil são a MESMA tela flutuante
+  (`ProfileEditPage`), sem linha de título; botão
+  Criar usuário/Salvar. Ícones em círculos (borda verde no
+  selecionado, sem setinha), rostinhos masculino/feminino
+  atrás de dois botões-base (idade × cor de pele, só rosto),
+  conectar Simkl grande acima do nome puxando nome e
+  maioridade, idades do infantil numa linha.
 
 ## Build, teste e entrega
 
@@ -508,3 +533,19 @@ filtrar, episódios TMDB/extensão no Detalhe, clique sem
 extensão abre menu de marcar, nota em estrelinha ao lado do
 Salvar, primeira abertura na escolha de usuário e criar
 usuário flutuante com Simkl puxando o nome.
+
+0.0.58 (19/12/2026): fallback automático também em queda
+durante a reprodução (erro, travamento VOD, fim prematuro),
+seguindo a hierarquia e mantendo a posição — troca manual
+idem, nunca recomeça do zero; compartilhar com outros
+perfis virou chip compacto Compartilhado/Só meu na mesma
+linha das ações; páginas de conteúdo com botão Filtros em
+pop-up numa linha (modelo PaginaDeConteudo); primeira
+abertura sem usuário fantasma (zerado pede criar, sem
+voltar; opção de sempre abrir na escolha de usuário);
+novo usuário polido + rostinhos masculino/feminino e
+editar reusando a mesma tela sem título com Salvar (modelo
+FormularioDePerfil); menu de episódio ancora no ponto do
+mouse nos dois cliques, nunca no canto.
+
+- Item novo durante build: se ainda desenvolvendo funcionalidades, pode entrar na mesma; se já em testes/finalizando, vai pra próxima pra não refazer bateria (Leandro, 19/12/2026).

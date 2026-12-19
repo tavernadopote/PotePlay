@@ -633,10 +633,20 @@ void main() {
   test(
     'perfis: padrão adulto, criar infantil com PIN, filtro e troca',
     () async {
+      // Instalação existente (perfil salvo): app zerado sem
+      // usuário fantasma é a leva 0.0.58, testada à parte —
+      // aqui o primeiro create é o segundo usuário.
+      SharedPreferences.setMockInitialValues({
+        'profiles_v1': jsonEncode([
+          const Profile(id: 'padrao', name: 'Principal').toJson(),
+        ]),
+        'active_profile': 'padrao',
+      });
       final store = ProfileStore();
-      await store.load(); // primeira abertura, sem fricção
+      await store.load();
       expect(store.profiles.length, 1);
       expect(store.active.kid, isFalse);
+      expect(store.needsFirstProfile, isFalse);
 
       final kid = await store.create(
         name: 'Filha',
@@ -1237,7 +1247,7 @@ void detailEpisodeColumnTests() {
                 watched: const {},
                 busy: const {},
                 loggedIn: false,
-                onTapEpisode: (_) {},
+                onTapEpisode: (_, [_, _]) {},
                 onToggleEpisode: (_) {},
               ),
             ),
