@@ -11942,6 +11942,7 @@ class _DetailPageState extends State<DetailPage> {
   String? _season; // temporada selecionada no carrossel de episódios
   final TextEditingController _countController = TextEditingController();
   bool _busyCount = false;
+  Timer? _countDebounce;
   Map<String, double> _episodeFractions = const {};
 
   /// Fração do filme parado no meio (botão Continuar).
@@ -12026,6 +12027,7 @@ class _DetailPageState extends State<DetailPage> {
 
   @override
   void dispose() {
+    _countDebounce?.cancel();
     _countController.dispose();
     _countFocusNode.dispose();
     for (final nodes in _belowCarouselNodes.values) {
@@ -12153,10 +12155,14 @@ class _DetailPageState extends State<DetailPage> {
       }
     } catch (_) {}
     if (!mounted) return;
-    if (_item.simklId != null) {
+    {
       try {
         final state = await a.watchState(_item);
-        if (mounted) {
+        if (mounted &&
+            (state.list != null ||
+                state.watchedEpisodes.isNotEmpty ||
+                _loggedIn ||
+                _item.simklId != null)) {
           setState(() {
             _listStatus = state.list;
             _watched = state.watchedEpisodes;
@@ -12384,10 +12390,14 @@ class _DetailPageState extends State<DetailPage> {
   }
 
   Future<void> _refreshAfterPlayer() async {
-    if (_item.simklId != null) {
+    {
       try {
         final state = await api.watchState(_item);
-        if (mounted) {
+        if (mounted &&
+            (state.list != null ||
+                state.watchedEpisodes.isNotEmpty ||
+                _loggedIn ||
+                _item.simklId != null)) {
           setState(() {
             _listStatus = state.list;
             _watched = state.watchedEpisodes;
@@ -12561,6 +12571,22 @@ class _DetailPageState extends State<DetailPage> {
     try {
       if (!_isSeries && status == 'completed') {
         await api.setMovieWatched(_item, true);
+      } else if (_isSeries && status == 'completed') {
+        // Assistido = todos os episódios exibidos marcados
+        // (Leandro, 19/12/2026), local primeiro.
+        final all = _regularEpisodes.where((e) => e.aired).toList();
+        await api.setEpisodesWatched(
+          _item,
+          all.where((e) => !_watched.contains(e.key)).toList(),
+          true,
+        );
+        await api.setListStatus(_item, status);
+        if (mounted) {
+          setState(() {
+            _watched = {..._watched, ...all.map((e) => e.key)};
+            _countController.text = '${_watchedRegularCount()}';
+          });
+        }
       } else {
         await api.setListStatus(_item, status);
       }
@@ -13868,7 +13894,17 @@ class _DetailPageState extends State<DetailPage> {
           keyboardType: TextInputType.number,
           textAlign: TextAlign.center,
           decoration: const InputDecoration(isDense: true),
+          // Salvamento automático (Leandro, 19/12/2026): sem
+          // botão Salvar — digitar e parar salva sozinho.
+          onChanged: (v) {
+            _countDebounce?.cancel();
+            _countDebounce = Timer(const Duration(milliseconds: 700), () {
+              final n = int.tryParse(v.trim());
+              if (n != null && mounted) _applyWatchedCount(n);
+            });
+          },
           onSubmitted: (v) {
+            _countDebounce?.cancel();
             final n = int.tryParse(v.trim());
             if (n != null) _applyWatchedCount(n);
           },
@@ -13888,15 +13924,6 @@ class _DetailPageState extends State<DetailPage> {
         Text('de $total'),
         const SizedBox(width: 12),
       ],
-      FilledButton.tonal(
-        onPressed: _busyCount
-            ? null
-            : () {
-                final n = int.tryParse(_countController.text.trim());
-                if (n != null) _applyWatchedCount(n);
-              },
-        child: const Text('Salvar'),
-      ),
       const SizedBox(width: 4),
       _ratingStar(context),
     ];
@@ -13934,16 +13961,7 @@ class _DetailPageState extends State<DetailPage> {
                         alignment: Alignment.centerLeft,
                         child: Row(
                           children: [
-                            for (final w in stepper)
-                              if (w is FilledButton)
-                                IconButton.filledTonal(
-                                  tooltip: 'Salvar',
-                                  visualDensity: VisualDensity.compact,
-                                  onPressed: w.onPressed,
-                                  icon: const Icon(Icons.check, size: 18),
-                                )
-                              else
-                                w,
+                            for (final w in stepper) w,
                           ],
                         ),
                       ),

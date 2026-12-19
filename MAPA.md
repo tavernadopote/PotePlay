@@ -2,7 +2,7 @@
 
 Documento enxuto para qualquer IA/pessoa pegar o projeto sem reler tudo.
 Atualizar a cada mudança estrutural. Última atualização: 19/12/2026,
-versão **0.0.60** (`app/pubspec.yaml`, ver fim de `docs/passos.md`).
+versão **0.0.61** (`app/pubspec.yaml`, ver fim de `docs/passos.md`).
 
 ## O que é
 
@@ -571,3 +571,9 @@ ZIP Windows, release em tag v*) pronto pra Leandro subir
 uma vez (`docs/beta-010.md`); guia completo
 (`docs/guia.md`) e página de apresentação (`site/`, prints
 com HOME limpo/demo, sem login nem chave).
+
+- Meta beta: instável ~10 modificações/versão; estável fecha a cada ~30–50 modificações estabilizadas (0.1→0.2→0.3), Leandro 19/12/2026.
+
+- Fila com prioridade (Leandro, 19/12/2026): bugs primeiro, depois adições; metas por prioridade na lista de levas.
+
+0.0.61 (19/12/2026): bug severo — status/episódios de TMDB/extensão sem simklId não persistiam (biblioteca local exigia simklId; nota vazava pelo cache de estado com chave nula). Identidade local por qualquer ID/alias, local primeiro e Simkl backup; Assistido marca todos; salvamento automático sem botão Salvar.

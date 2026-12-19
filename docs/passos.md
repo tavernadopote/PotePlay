@@ -1332,3 +1332,5 @@ filtrado) e colar token TMDB liberado (menu só Colar).
 Cor Sistema com variante clara/escura e contraste garantido;
 preparação da beta 0.1.0 (Windows, workflow completo, guia e
 site). Passo do Leandro em `docs/beta-010.md`.
+
+- 0.0.61: persistência local p/ qualquer origem (status/episódios/nota), Assistido marca todos, salvamento automático.

@@ -1570,7 +1570,7 @@ class LocalLibraryEntry {
   int? userRating;
   bool userRatingKnown;
 
-  String get key => '${item.endpointType}|${item.simklId}';
+  String get key => SimklApi.libraryKeyOf(item);
 
   Map<String, dynamic> toJson() => {
     'item': item.toCacheJson(),
@@ -1588,7 +1588,6 @@ class LocalLibraryEntry {
     final itemRaw = j['item'];
     if (itemRaw is! Map) return null;
     final item = MediaItem.fromCacheJson(itemRaw.cast<String, dynamic>());
-    if (item.simklId == null) return null;
     return LocalLibraryEntry(
       item: item,
       status: j['status']?.toString(),
@@ -1673,8 +1672,39 @@ class SimklApi {
   static final _localLoads = <String, Future<Map<String, LocalLibraryEntry>>>{};
   static final libraryKeysNotifier = ValueNotifier<Set<String>>(const {});
 
-  static String libraryKeyOf(MediaItem item) =>
-      '${item.endpointType}|${item.simklId}';
+  /// Identidade local de QUALQUER origem (Leandro, 19/12/2026):
+  /// salvar local primeiro sempre — TMDB/extensão sem ponte
+  /// Simkl também persistem status/episódios/nota. Prioridade
+  /// de IDs estáveis; título+ano só como último recurso.
+  static Set<String> libraryKeysOf(MediaItem item) {
+    final t = item.endpointType;
+    String norm(String v) => v.trim().toLowerCase();
+    return {
+      if (item.simklId != null) '$t|${item.simklId}',
+      if (item.tmdbId != null) 'tmdb|$t|${item.tmdbId}',
+      if (item.imdbId != null) 'imdb|$t|${norm(item.imdbId!)}',
+      for (final k in ['kitsu', 'mal', 'anidb', 'anilist', 'tvdb'])
+        if (item.ids[k] != null) '$k|$t|${norm(item.ids[k]!)}',
+      if (item.sourceId != null)
+        'source|${item.sourceType ?? t}|${norm(item.sourceId!)}',
+      'title|$t|${norm(item.title)}|${item.year ?? ''}',
+    };
+  }
+
+  static String libraryKeyOf(MediaItem item) => libraryKeysOf(item).first;
+
+  /// Entrada local da mesma obra por qualquer ID conhecido:
+  /// TMDB e extensão da mesma série caem na mesma entrada.
+  static LocalLibraryEntry? findLocalEntry(
+    Map<String, LocalLibraryEntry> local,
+    MediaItem item,
+  ) {
+    final keys = libraryKeysOf(item);
+    for (final e in local.values) {
+      if (libraryKeysOf(e.item).intersection(keys).isNotEmpty) return e;
+    }
+    return null;
+  }
 
   /// Chave TMDB da biblioteca: resultado da busca híbrida vem do
   /// TMDB sem simklId, mas a obra na biblioteca guarda o id TMDB
@@ -1687,8 +1717,7 @@ class SimklApi {
   /// Está na biblioteca (união local+Simkl)? Mesma fonte do selo
   /// redondo da capa ([libraryKeysNotifier]).
   static bool isInLibrary(MediaItem item, Set<String> keys) =>
-      (item.simklId != null && keys.contains(libraryKeyOf(item))) ||
-      (libraryTmdbKeyOf(item) != null && keys.contains(libraryTmdbKeyOf(item)));
+      libraryKeysOf(item).intersection(keys).isNotEmpty;
 
   /// Remove da lista o que já está na biblioteca (filtro do
   /// Descobrir/busca). Pura: quem chama decide quando aplicar.
@@ -2428,9 +2457,8 @@ class SimklApi {
   /// chamada extra. Nota apagada conhecida também sobrepõe
   /// (apaga a velha que o item carregava).
   Future<MediaItem> _withKnownRating(MediaItem item) async {
-    if (item.simklId == null) return item;
     final local = await _loadLocal();
-    final entry = local[libraryKeyOf(item)];
+    final entry = findLocalEntry(local, item);
     if (entry == null || !entry.userRatingKnown) return item;
     return item.withUserRating(entry.userRating);
   }
@@ -3173,15 +3201,10 @@ class SimklApi {
           in (_localLibraries[_profilePrefix] ??
                   const <String, LocalLibraryEntry>{})
               .values)
-        if (e.status != null || e.watched.isNotEmpty) ...[
-          e.key,
-          ?libraryTmdbKeyOf(e.item),
-        ],
+        if (e.status != null || e.watched.isNotEmpty)
+          ...libraryKeysOf(e.item),
       for (final e in simklEntries ?? _libraries[_scope]?.entries ?? const [])
-        if (e.$2.simklId != null) ...[
-          libraryKeyOf(e.$2),
-          ?libraryTmdbKeyOf(e.$2),
-        ],
+        ...libraryKeysOf(e.$2),
     };
     libraryKeysNotifier.value = keys;
   }
@@ -3225,19 +3248,21 @@ class SimklApi {
     int? userRating,
     bool updateUserRating = false,
   }) async {
-    if (item.simklId == null) return;
     final local = await _loadLocal();
-    final key = libraryKeyOf(item);
+    final existing = findLocalEntry(local, item);
     if (remove) {
-      local.remove(key);
+      if (existing != null) local.remove(existing.key);
       await _saveLocal();
       return;
     }
-    final entry = local.putIfAbsent(
-      key,
-      () => LocalLibraryEntry(item: item, updatedAt: _clock()),
-    );
-    entry.item = item;
+    final entry =
+        existing ??
+        LocalLibraryEntry(item: item, updatedAt: _clock());
+    // Funde IDs das origens (TMDB+extensão+Simkl) sem perder
+    // nenhum: é o que faz a mesma obra ser uma entrada só.
+    entry.item = entry.item.mergedWith(item);
+    local.removeWhere((k, v) => identical(v, entry));
+    local[entry.key] = entry;
     if (updateUserRating) {
       // Nota dada/apagada aqui: vale na hora, com ou sem
       // login, e o item guardado reflete a nota nova.
@@ -3281,21 +3306,42 @@ class SimklApi {
       }
     }
     for (final e in local.values) {
-      final existing = merged[e.key];
+      final existingKey = merged.keys
+          .where(
+            (k) => libraryKeysOf(
+              merged[k]!.$2,
+            ).intersection(libraryKeysOf(e.item)).isNotEmpty,
+          )
+          .firstOrNull;
+      final existing = existingKey == null ? null : merged[existingKey];
       final localWins =
           existing == null ||
           e.pairedScope != _scope ||
           e.updatedAt.isAfter(existing.$1);
       if (localWins && e.status != null) {
-        merged[e.key] = (e.updatedAt, e.item.withStatus(e.status));
+        if (existingKey != null) merged.remove(existingKey);
+        merged[e.key] = (
+          e.updatedAt,
+          e.item.mergedWith(existing?.$2 ?? e.item).withStatus(e.status),
+        );
       }
       // Nota local conhecida manda sobre a cópia do Simkl
       // (que pode estar velha: rated_at não dispara delta, e
       // nota dada offline ainda nem subiu). Nota sozinha não
       // põe o título na lista — só sobrepõe se ele já está.
-      final current = merged[e.key];
+      final currentKey = merged.keys
+          .where(
+            (k) => libraryKeysOf(
+              merged[k]!.$2,
+            ).intersection(libraryKeysOf(e.item)).isNotEmpty,
+          )
+          .firstOrNull;
+      final current = currentKey == null ? null : merged[currentKey];
       if (current != null && e.userRatingKnown) {
-        merged[e.key] = (current.$1, current.$2.withUserRating(e.userRating));
+        merged[currentKey!] = (
+          current.$1,
+          current.$2.withUserRating(e.userRating),
+        );
       }
     }
     final out = merged.values.toList()..sort((a, b) => b.$1.compareTo(a.$1));
@@ -3332,7 +3378,18 @@ class SimklApi {
     };
     for (final e in local.values) {
       if (e.pairedScope == _scope) continue;
-      final there = remote[e.key];
+      // Sem ID que o Simkl reconheça: fica local (backup só
+      // quando uma ponte resolver), nunca some nem finge parear.
+      if (_idsPayload(e.item).isEmpty) continue;
+      final there =
+          remote[e.key] ??
+          remote.values
+              .where(
+                (r) => libraryKeysOf(
+                  r,
+                ).intersection(libraryKeysOf(e.item)).isNotEmpty,
+              )
+              .firstOrNull;
       // Status já na fila (edição offline) ou já igual lá:
       // não reenvia o status — mas episódios e nota abaixo
       // ainda podem precisar subir, então nada de continue.
@@ -3831,7 +3888,7 @@ class SimklApi {
   }
 
   String _watchKey(MediaItem item) =>
-      'watch|$_scope|${item.endpointType}|${item.simklId}';
+      'watch|$_scope|${libraryKeyOf(item)}';
 
   Future<void> _saveWatchState(
     String key,
@@ -3860,9 +3917,9 @@ class SimklApi {
     // Biblioteca local manda: é o que o usuário marcou aqui
     // (com ou sem login) e nunca depende de cache/cota.
     LocalLibraryEntry? localEntry;
-    if (item.simklId != null) {
+    {
       final local = await _loadLocal();
-      localEntry = local[libraryKeyOf(item)];
+      localEntry = findLocalEntry(local, item);
       if (localEntry != null &&
           (localEntry.status != null || localEntry.watched.isNotEmpty)) {
         return WatchState(
@@ -3884,6 +3941,11 @@ class SimklApi {
           ? localEntry!.userRating
           : (state.userRating ?? item.userRating),
     );
+    // Sem ponte Simkl e sem entrada local: estado vazio, sem
+    // rede — a edição nasce local via _afterWrite.
+    if (!_loggedIn || (item.simklId == null && _idsPayload(item).isEmpty)) {
+      return withKnownRating(const WatchState());
+    }
     final key = _watchKey(item);
     final hit = _watchStateCache[key];
     if (hit != null && _clock().difference(hit.$1) < _watchStateFreshFor) {
@@ -3927,7 +3989,7 @@ class SimklApi {
             status: state.list,
           );
           final local = await _loadLocal();
-          local[libraryKeyOf(item)]?.pairedScope = _scope;
+          findLocalEntry(local, item)?.pairedScope = _scope;
           await _saveLocal();
         }
         return state;
@@ -3980,7 +4042,7 @@ class SimklApi {
           watchedAdd: watched,
         );
         final local = await _loadLocal();
-        local[libraryKeyOf(item)]?.pairedScope = _scope;
+        findLocalEntry(local, item)?.pairedScope = _scope;
         await _saveLocal();
       }
       return state;
@@ -4210,6 +4272,15 @@ class SimklApi {
   }) async {
     // Sem login: só biblioteca local; pareia ao conectar.
     if (!_loggedIn) return;
+    // Sem ID reconhecível pelo Simkl: edição é só local por
+    // enquanto (backup quando a ponte resolver), sem POST
+    // condenado a not_found nem fila fantasma.
+    final blocks = body.values.whereType<List>().expand((l) => l);
+    if (blocks.every(
+      (e) => e is! Map || (e['ids'] as Map?)?.isEmpty != false,
+    )) {
+      return;
+    }
     try {
       await _postSync(path, body);
     } on SimklException catch (e) {
@@ -4254,8 +4325,7 @@ class SimklApi {
     _ => status,
   };
 
-  String _titleKey(MediaItem item) =>
-      '${item.endpointType}|${item.simklId ?? item.title}';
+  String _titleKey(MediaItem item) => libraryKeyOf(item);
 
   Future<void> _postSync(String path, Map<String, dynamic> body) async {
     final res = await _send(
@@ -4297,9 +4367,8 @@ class SimklApi {
   Future<(bool, String?)> _knownListStatus(MediaItem item) async {
     final cached = _watchStateCache[_watchKey(item)]?.$2;
     if (cached != null) return (true, cached.list);
-    if (item.simklId == null) return (false, null);
     final local = await _loadLocal();
-    final entry = local[libraryKeyOf(item)];
+    final entry = findLocalEntry(local, item);
     if (entry != null) return (true, entry.status);
     final lib = _libraries[_scope];
     if (lib != null) {
@@ -4483,10 +4552,12 @@ class SimklApi {
   /// cópia da biblioteca do Simkl já carregada. Null = sem
   /// nota conhecida (não é chamada disfarçada).
   int? knownUserRating(MediaItem item) {
-    if (item.simklId != null) {
-      final entry =
-          (_localLibraries[_profilePrefix] ??
-          const <String, LocalLibraryEntry>{})[libraryKeyOf(item)];
+    {
+      final entry = findLocalEntry(
+        _localLibraries[_profilePrefix] ??
+            const <String, LocalLibraryEntry>{},
+        item,
+      );
       if (entry != null && entry.userRatingKnown) return entry.userRating;
     }
     if (item.userRating != null) return item.userRating;
@@ -4508,7 +4579,7 @@ class SimklApi {
   /// biblioteca local do aparelho (disco, não Simkl) e
   /// devolve a nota conhecida — ver [knownUserRating].
   Future<int?> userRatingOf(MediaItem item) async {
-    if (item.simklId != null) await _loadLocal();
+    await _loadLocal();
     return knownUserRating(item);
   }
 

@@ -726,6 +726,22 @@ continuam fora (futuro/descartado).
   19/12/2026, 0.0.60): capturar cor sistema e gerar variante
   clara e escura; tema escuro usa escura mesmo sistema claro,
   contraste garantido. 0.0.60 fecha pra beta 0.1.0 APK/EXE.
+- **Canais estável/instável + update** (Leandro, 19/12/2026,
+  beta): app identifica se tem atualização; vertente instável
+  (terceiro dígito, acesso antecipado, mais bugs) e estável
+  beta fechada; 0.0.60 foi a instável, 0.1.0 primeira estável.
+  Configurações com opção de receber instáveis e atualizar pelo
+  próprio app pra testar no aparelho. Desenho pronto em
+  `docs/canais-atualizacao.md` (GitHub Releases: estável normal,
+  instável pre-release com tag `-instavel`; assets padronizados;
+  repo público + keystore antes do APK público). **O verificador
+  entra antes da tag v0.1.0**, senão a primeira estável nasce
+  sem caminho de update.
+
+- **Contas em cards** (Leandro, 19/12/2026, futuro): cada
+  conta vira card amigável, card próprio de sincronização
+  local × Simkl com validação/detalhes, visual dinâmico
+  menos bruto que Material puro.
 - **PotePlay como launcher de mídia (futuro distante, ideia do
   Leandro, 17/12/2026)**: depois da versão final planejada,
   opção de usar o app como home da TV — front-end de streaming
@@ -1172,3 +1188,6 @@ Falta e valeria (ordem sugerida):
 Não vale agora: conversão/gravação de stream, efeitos de
 vídeo (brilho/contraste já é do aparelho), playlist genérica
 (episódios já cumprem), skins.
+
+## 0.0.61 (19/12/2026) — bug severo status
+- Identidade local por qualquer ID (Simkl/TMDB/IMDb/extensão/título+ano): status/episódios/nota persistem local primeiro p/ TMDB/extensão sem ponte; Simkl é backup quando reconhece. Assistido marca todos exibidos. Salvamento automático, botão Salvar removido.
