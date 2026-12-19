@@ -542,7 +542,9 @@ perfis virou chip compacto Compartilhado/Só meu na mesma
 linha das ações; páginas de conteúdo com botão Filtros em
 pop-up numa linha (modelo PaginaDeConteudo); primeira
 abertura sem usuário fantasma (zerado pede criar, sem
-voltar; opção de sempre abrir na escolha de usuário);
+voltar; "sempre abrir perfis" ligada por padrão, pergunta
+só com 2+ usuários, 1 só pula, desligada entra no
+anterior);
 novo usuário polido + rostinhos masculino/feminino e
 editar reusando a mesma tela sem título com Salvar (modelo
 FormularioDePerfil); menu de episódio ancora no ponto do

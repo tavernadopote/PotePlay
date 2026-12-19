@@ -398,4 +398,43 @@ void main() {
       expect(rect.top, greaterThan(300));
     });
   });
+
+  group('abertura na tela de perfis', () {
+    test('padrão ligada, pergunta só com 2+ usuários', () {
+      expect(
+        shouldOpenProfilesOnStartup(
+          setting: true,
+          needsFirstProfile: false,
+          profileCount: 2,
+        ),
+        isTrue,
+      );
+      expect(
+        shouldOpenProfilesOnStartup(
+          setting: true,
+          needsFirstProfile: false,
+          profileCount: 1,
+        ),
+        isFalse,
+      );
+      expect(
+        shouldOpenProfilesOnStartup(
+          setting: false,
+          needsFirstProfile: false,
+          profileCount: 3,
+        ),
+        isFalse,
+      );
+      // Sem usuário: sempre abre a criação, opção não manda.
+      expect(
+        shouldOpenProfilesOnStartup(
+          setting: false,
+          needsFirstProfile: true,
+          profileCount: 1,
+        ),
+        isTrue,
+      );
+      expect(profilesOnStartupNotifier.value, isTrue);
+    });
+  });
 }

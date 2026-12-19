@@ -459,9 +459,21 @@ final simklAuth = SimklAuth();
 final profileStore = ProfileStore();
 
 /// Sempre abrir "Quem vai assistir?" ao iniciar (global, não
-/// por perfil — Leandro, 18/12/2026). Desligado por padrão:
-/// entra direto no último perfil.
-final profilesOnStartupNotifier = ValueNotifier<bool>(false);
+/// por perfil — Leandro, 18/12/2026). LIGADO por padrão
+/// (refino 19/12/2026): com 2+ usuários pergunta quem vai
+/// assistir; com 1 só pula direto nele; desligado entra no
+/// usuário anterior. Sem usuário nenhum, sempre abre a
+/// criação, independente da opção.
+final profilesOnStartupNotifier = ValueNotifier<bool>(true);
+
+/// Regra da abertura (pura, testável): sem usuário criado
+/// sempre abre; opção ligada só pergunta com 2+ usuários;
+/// desligada entra direto no anterior.
+bool shouldOpenProfilesOnStartup({
+  required bool setting,
+  required bool needsFirstProfile,
+  required int profileCount,
+}) => needsFirstProfile || (setting && profileCount >= 2);
 
 /// Primeira abertura de app novo: abre direto na escolha de
 /// usuário, com criar novo visível (Leandro, 19/12/2026).
@@ -705,7 +717,7 @@ Future<void> main() async {
   tmdbFeaturesNotifier.value = await TmdbFeatures.load(prefs);
   discoverSourceNotifier.value = prefs.getString('discover_source') ?? 'auto';
   profilesOnStartupNotifier.value =
-      prefs.getBool('profiles_on_startup') ?? false;
+      prefs.getBool('profiles_on_startup') ?? true;
   await profileStore.load();
   await appSettings.loadForProfile(profileStore.activeId);
   await simklAuth.loadForProfile(profileStore.activeId);
@@ -847,7 +859,11 @@ class _ShellState extends State<Shell> {
     // sem escutar, o Shell só reconstruía quando o tema mudava
     // junto, e a troca parecia exigir sair e voltar do modo.
     appSettings.addListener(_onSettings);
-    if (profilesOnStartupNotifier.value || firstRunProfiles) {
+    if (shouldOpenProfilesOnStartup(
+      setting: profilesOnStartupNotifier.value,
+      needsFirstProfile: firstRunProfiles,
+      profileCount: profileStore.profiles.length,
+    )) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) {
           Navigator.of(context)
@@ -9212,8 +9228,9 @@ class _SettingsPageState extends State<SettingsPage> {
             contentPadding: EdgeInsets.zero,
             title: const Text('Sempre abrir a tela de perfis ao iniciar'),
             subtitle: const Text(
-              'Ao abrir o app, pergunta "Quem vai assistir?" antes '
-              'de entrar. Desligado, entra direto no último perfil.',
+              'Ligado (padrão): com 2 ou mais usuários, pergunta '
+              '"Quem vai assistir?" ao abrir; com 1 só, entra '
+              'direto nele. Desligado, entra no usuário anterior.',
             ),
             value: on,
             onChanged: setProfilesOnStartup,

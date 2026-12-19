@@ -689,6 +689,14 @@ continuam fora (futuro/descartado).
   Descobrir mostra catálogo dela, categoria dentro dela ou
   Todos. Tipo/categoria/extra da extensão unificados por
   sinônimo/idioma com os nossos (filme=Filmes etc.).
+- **Múltiplos rastreadores** (Leandro, 19/12/2026, fila
+  seguinte/futuro): AniList/MAL/Trakt/Kitsu além do Simkl;
+  prioridade sempre o mais avançado (episódio/status/nota
+  maior atualiza o menor; nota diferente nos dois pode subir
+  pra maior ou manter). Caixa de rastreio ganha linha de
+  abas por fonte de rastreio, incluindo aba Local. Futuro,
+  foco atual Simkl; prioridade total às funções híbridas,
+  nichadas de cada serviço em segundo plano.
 - **PotePlay como launcher de mídia (futuro distante, ideia do
   Leandro, 17/12/2026)**: depois da versão final planejada,
   opção de usar o app como home da TV — front-end de streaming
