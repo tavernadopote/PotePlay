@@ -2194,6 +2194,8 @@ class AddonStore extends ChangeNotifier {
     String term, {
     int limitPerCatalog = 30,
     Map<String, String> extraFilters = const {},
+    String? addonName,
+    String? categoryKey,
   }) async {
     final query = term.trim();
     if (query.isEmpty) {
@@ -2201,9 +2203,13 @@ class AddonStore extends ChangeNotifier {
     }
     final targets = <(InstalledAddon, AddonCatalog)>[
       for (final addon in enabled)
-        for (final catalog in addon.manifest.catalogs)
-          if (catalog.supportsSearch && !catalogIsAddonStore(catalog))
-            (addon, catalog),
+        if (addonName == null || addon.manifest.name == addonName)
+          for (final catalog in addon.manifest.catalogs)
+            if (catalog.supportsSearch &&
+                !catalogIsAddonStore(catalog) &&
+                (categoryKey == null ||
+                    catalogCategoryKey(catalog) == categoryKey))
+              (addon, catalog),
     ];
     final perCatalog = await _runLimited([
       for (final (addon, catalog) in targets)
@@ -2278,12 +2284,18 @@ class AddonStore extends ChangeNotifier {
     String? addonName,
     Map<String, String> extraFilters = const {},
     int limitPerCatalog = 60,
+    String? categoryKey,
+    String? type,
   }) async {
     final targets = <(InstalledAddon, AddonCatalog)>[
       for (final addon in enabled)
         if (addonName == null || addon.manifest.name == addonName)
           for (final catalog in addon.manifest.catalogs)
-            if (!catalogIsAddonStore(catalog) && !isLiveCatalog(catalog))
+            if (!catalogIsAddonStore(catalog) &&
+                !isLiveCatalog(catalog) &&
+                (categoryKey == null ||
+                    catalogCategoryKey(catalog) == categoryKey) &&
+                (type == null || unifiedCatalogType(catalog.type) == type))
               (addon, catalog),
     ];
     final perCatalog = await _runLimited([
@@ -2357,6 +2369,51 @@ class AddonStore extends ChangeNotifier {
 /// "novas séries", "lançamentos"... são o MESMO conceito que as
 /// fileiras padrão do Simkl já mostram — catálogo de extensão
 /// repetido é descartado, prioridade ao padrão do app.
+/// Tipo de catálogo unificado por sinônimo/idioma (Leandro,
+/// 19/12/2026): movie/movies/filme são o mesmo tipo, idem
+/// series/tv/show/série — filtro de tipo do app vale pra
+/// extensão sem duplicar opção. Tipo desconhecido fica ele
+/// mesmo (conteúdo só da extensão não some).
+String unifiedCatalogType(String raw) {
+  final t = raw.trim().toLowerCase();
+  return switch (t) {
+    'movie' || 'movies' || 'filme' || 'filmes' || 'film' || 'films' =>
+      'movie',
+    'series' || 'serie' || 'série' || 'séries' || 'tv' || 'show' ||
+    'shows' || 'tvshow' || 'tvshows' =>
+      'tv',
+    'anime' || 'animes' => 'anime',
+    _ => t,
+  };
+}
+
+/// Rótulo do tipo unificado pra categoria da extensão.
+String unifiedCatalogTypeLabel(String raw) =>
+    switch (unifiedCatalogType(raw)) {
+      'movie' => 'Filmes',
+      'tv' => 'Séries',
+      'anime' => 'Anime',
+      final other => other.isEmpty ? 'Outros' : other,
+    };
+
+/// Chave da categoria (catálogo) dentro da extensão: tipo
+/// unificado + id. Selecionar categoria no Descobrir filtra
+/// só aquele catálogo; Todos = sem chave.
+String catalogCategoryKey(AddonCatalog c) =>
+    '${unifiedCatalogType(c.type)}|${c.id}';
+
+/// Nome de extra unificado: genre/gênero/categoria são o
+/// mesmo filtro que o app já tem — não duplica no painel.
+String unifiedExtraName(String raw) {
+  final n = raw.trim().toLowerCase();
+  return switch (n) {
+    'genre' || 'genero' || 'gênero' || 'genres' || 'category' ||
+    'categoria' || 'categories' =>
+      'genre',
+    _ => n,
+  };
+}
+
 String? catalogConcept(AddonCatalog c) {
   final text = '${c.type} ${c.id} ${c.name ?? ''}'.toLowerCase();
   final type = c.type.toLowerCase();

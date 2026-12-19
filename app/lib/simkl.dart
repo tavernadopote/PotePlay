@@ -3656,7 +3656,7 @@ class SimklApi {
     final entries = await _unionEntries();
     return [
       for (final e in entries)
-        if (e.$2.status == status &&
+        if ((status == 'all' || e.$2.status == status) &&
             (type == 'all' || e.$2.endpointType == type))
           e.$2,
     ];
@@ -3675,7 +3675,7 @@ class SimklApi {
         if ((e.$2.endpointType != 'movies' && e.$2.status == 'watching') ||
             (e.$2.endpointType == 'movies' && e.$2.status == 'completed'))
           e.$2,
-    ].take(100).toList();
+    ];
   }
 
   /// Minha Lista da Home (carrossel fixo, segundo do topo):
@@ -3690,7 +3690,7 @@ class SimklApi {
       } catch (_) {}
     }
     final entries = await _unionEntries();
-    return [for (final e in entries) e.$2].take(100).toList();
+    return [for (final e in entries) e.$2];
   }
 
   /// Escrita própria refletida na cópia local na hora: abrir Minha

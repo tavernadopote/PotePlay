@@ -180,7 +180,7 @@ void main() {
       );
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.text('Sua lista neste aparelho'), findsOneWidget);
-      expect(find.text('Assistindo'), findsWidgets);
+      expect(find.byKey(const ValueKey('content-page-filters')), findsOneWidget);
       expect(find.text('Entrar no Simkl'), findsOneWidget);
     });
   });
@@ -224,7 +224,7 @@ void main() {
       await tester.tap(find.text('Filtros'));
       await tester.pump(const Duration(milliseconds: 300));
       // Filtros da extensão ainda não: fonte é Mesclado.
-      expect(find.text('Filtros de ExtTeste'), findsNothing);
+      expect(find.text('Categoria de ExtTeste'), findsNothing);
       // Switch e rótulo na mesma linha (centros próximos).
       final label = tester.getCenter(
         find.text('Ocultar minha biblioteca'),
@@ -245,8 +245,9 @@ void main() {
       // Escolher a extensão como fonte revela os filtros dela.
       await tester.tap(find.text('ExtTeste'));
       await tester.pump(const Duration(milliseconds: 300));
-      expect(find.text('Filtros de ExtTeste'), findsOneWidget);
-      expect(find.text('genre: todos'), findsOneWidget);
+      expect(find.text('Categoria de ExtTeste'), findsOneWidget);
+      // Gênero da extensão é o filtro do app: sem duplicar.
+      expect(find.text('genre: todos'), findsNothing);
     });
   });
 

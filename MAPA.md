@@ -2,7 +2,7 @@
 
 Documento enxuto para qualquer IA/pessoa pegar o projeto sem reler tudo.
 Atualizar a cada mudança estrutural. Última atualização: 19/12/2026,
-versão **0.0.58** (`app/pubspec.yaml`, ver fim de `docs/passos.md`).
+versão **0.0.59** (`app/pubspec.yaml`, ver fim de `docs/passos.md`).
 
 ## O que é
 
@@ -154,7 +154,10 @@ todos os usos, sem caçar tela por tela.
 
 - **PaginaDeConteudo** (`main.dart`, comentários `MODELO:`):
   ator/atriz/diretor, streaming, emissora/rede, estúdio,
-  coleção e palavra-chave. Molde único: identidade
+  coleção, palavra-chave e Minha Lista (Status/Todos dentro
+  do pop-up, contagem real). Descobrir segue o mesmo molde
+  (busca + botão Filtros com badge + painel rascunho/
+  Aplicar numa linha) com filtros próprios dele. Molde único: identidade
   (ícone/foto + nome + subtítulo), busca na página e um
   botão **Filtros** (badge de ativos) abrindo pop-up igual
   ao Descobrir — rascunho, Limpar/Aplicar, fechar descarta —
@@ -551,3 +554,11 @@ FormularioDePerfil); menu de episódio ancora no ponto do
 mouse nos dois cliques, nunca no canto.
 
 - Item novo durante build: se ainda desenvolvendo funcionalidades, pode entrar na mesma; se já em testes/finalizando, vai pra próxima pra não refazer bateria (Leandro, 19/12/2026).
+
+0.0.59 (19/12/2026): categorias da extensão no Descobrir
+(fonte vale pro Descobrir inteiro, categoria/Todos, tipo e
+gênero unificados por sinônimo sem duplicar filtro); Minha
+Lista no PaginaDeConteudo (busca+Filtros, Status com Todos,
+contagem real sem teto 100, Continuar abre Assistindo e
+Minha Lista abre Todos); colar token TMDB funciona
+(Ctrl+V e menu só Colar; copiar/visualizar salvo não).

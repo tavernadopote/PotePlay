@@ -26,16 +26,34 @@ modificações.
 
 ## Leva aberta
 
-Leva 0.0.58 fechada pelo Leandro em 19/12/2026 (5 itens +
-rostinhos no item 5 + âncora do menu de episódio, mesmo
-conteúdo) e gerada; itens novos depois disso vão pra build
-seguinte. IPTV/Pluto de
+Leva 0.0.59 fechada pelo Leandro em 19/12/2026 (3 itens)
+e gerada; itens novos depois disso vão pra build seguinte
+(0.0.60: bug de contraste da paleta Sistema, depois beta
+0.1.0 com APK/Windows). IPTV/Pluto de
 lado a pedido do Leandro; outdoor não reintroduzir (conceito
 não rejeitado, implementação anterior é que falhou);
 LAN/Chromecast/nuvem/launcher futuros; temporadas unificadas
 de anime depois da 0.1.0. Antes de gerar a próxima build,
 perguntar "foi tudo pra fechar a próxima versão?" se ele não
 fechar a leva.
+
+### 0.0.59 (19/12/2026)
+
+Leva fechada pelo Leandro em 19/12/2026, 3 itens. Entrou tudo:
+
+- **Categorias da extensão no Descobrir**: fonte escolhida
+  vale pro Descobrir inteiro (não só pesquisa); categoria
+  (catálogo da extensão) selecionável ou Todos; tipo
+  unificado por sinônimo/idioma (movies/filme=Filmes,
+  series/série=Séries) e extra genre/gênero/categoria é o
+  mesmo filtro de gênero do app, sem duplicar dropdown.
+- **Minha Lista no modelo novo**: PaginaDeConteudo (busca +
+  botão Filtros), Status com Todos no pop-up, contagem real
+  (sem teto de 100 no carrossel/grade); Continuar abre
+  filtrado Assistindo, Minha Lista abre Todos. Descobrir
+  conferido no mesmo molde busca+Filtros.
+- **Colar token TMDB**: Ctrl+V e menu Colar funcionam;
+  segurança continua só não copiar/visualizar o salvo.
 
 ### 0.0.58 (19/12/2026)
 
@@ -680,15 +698,6 @@ continuam fora (futuro/descartado).
   abaixo dos ícones, puxando nome e maioridade da conta.
   Editar perfil reusa a mesma tela (descarta a antiga), sem
   linha de título, botão vira Salvar.
-- **Categorias da extensão no Descobrir** (Leandro,
-  19/12/2026, fila seguinte): além da fonte, selecionar
-  catálogo/categoria que a extensão oferece como filtro do
-  Descobrir (conteúdo só dela, sem TMDB/Simkl, ex. privado/
-  local), sem precisar pôr carrossel na Home. Fonte escolhida
-  vale pro Descobrir inteiro, não só pesquisa: FenixFlix no
-  Descobrir mostra catálogo dela, categoria dentro dela ou
-  Todos. Tipo/categoria/extra da extensão unificados por
-  sinônimo/idioma com os nossos (filme=Filmes etc.).
 - **Múltiplos rastreadores** (Leandro, 19/12/2026, fila
   seguinte/futuro): AniList/MAL/Trakt/Kitsu além do Simkl;
   prioridade sempre o mais avançado (episódio/status/nota
@@ -697,6 +706,18 @@ continuam fora (futuro/descartado).
   abas por fonte de rastreio, incluindo aba Local. Futuro,
   foco atual Simkl; prioridade total às funções híbridas,
   nichadas de cada serviço em segundo plano.
+- **Temporadas de anime por relacionados** (Leandro,
+  19/12/2026, futuro pós-beta): ícones Temporada 1/2/3
+  ligando pras entradas relacionadas do Simkl
+  (continuação/prequela), sem remover nada do que já existe.
+- **Beta 0.1.0** (Leandro, 19/12/2026): se 0.0.59 validar
+  sem erro, ela vira cópia renomeada 0.1.0 publicada no
+  GitHub com AppImage + APK celular/TV + EXE; daí 0.1.1 em
+  diante até 0.2. APK depende workflow que ele sobe uma vez.
+- **Cor Sistema variante clara/escura** (Leandro,
+  19/12/2026, 0.0.60): capturar cor sistema e gerar variante
+  clara e escura; tema escuro usa escura mesmo sistema claro,
+  contraste garantido. 0.0.60 fecha pra beta 0.1.0 APK/EXE.
 - **PotePlay como launcher de mídia (futuro distante, ideia do
   Leandro, 17/12/2026)**: depois da versão final planejada,
   opção de usar o app como home da TV — front-end de streaming

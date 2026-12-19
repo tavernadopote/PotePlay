@@ -650,8 +650,14 @@ void goToCalendar() {
   shellTabNotifier.value = 3;
 }
 
+/// Pedido de status ao abrir Minha Lista pelo carrossel:
+/// Continuar abre filtrado Assistindo, Minha Lista abre
+/// Todos (Leandro, 19/12/2026).
+final libraryStatusRequest = ValueNotifier<String?>(null);
+
 /// Minha Lista é destino da navegação (índice 2).
-void goToLibrary() {
+void goToLibrary({String status = 'all'}) {
+  libraryStatusRequest.value = status;
   shellTabNotifier.value = 2;
 }
 
@@ -2669,6 +2675,8 @@ class _HomePageState extends State<HomePage> {
                           title: 'Continuar assistindo',
                           rowKey: 'simkl:history',
                           items: history,
+                          onTitleTap: () =>
+                              goToLibrary(status: 'watching'),
                         ),
                       if (library.isNotEmpty)
                         _Carousel(
@@ -2759,6 +2767,8 @@ class _HomePageState extends State<HomePage> {
                           title: 'Continuar assistindo',
                           rowKey: 'simkl:history',
                           items: history,
+                          onTitleTap: () =>
+                              goToLibrary(status: 'watching'),
                         ),
                         'simkl:library' when library.isNotEmpty => _Carousel(
                           title: 'Minha Lista',
@@ -4139,7 +4149,7 @@ class _TmdbRefPageState extends State<TmdbRefPage> {
 /// Filtros básicos das páginas de ator e de serviço de
 /// streaming (Leandro, 18/12/2026): tipo, ordenação e
 /// localização, no espaço vazio do cabeçalho.
-enum TitleKindFilter { all, movies, series }
+enum TitleKindFilter { all, movies, series, anime }
 
 enum TitleSortFilter { popularity, release, rating }
 
@@ -4152,6 +4162,8 @@ class TitleListFilters {
     this.minYear,
     this.maxYear,
     this.minRating,
+    this.status = 'all',
+    this.showStatus = false,
   });
   final TitleKindFilter kind;
   final TitleSortFilter sort;
@@ -4165,6 +4177,11 @@ class TitleListFilters {
   final int? maxYear;
   final double? minRating;
 
+  /// Status da Minha Lista ('all' = Todos) e se o painel
+  /// mostra a seção Status (só Minha Lista usa).
+  final String status;
+  final bool showStatus;
+
   /// Quantos filtros fora do padrão (badge do botão Filtros;
   /// busca não conta, ela já está visível no campo).
   int get activeCount =>
@@ -4172,7 +4189,8 @@ class TitleListFilters {
       (sort != TitleSortFilter.popularity ? 1 : 0) +
       (localizedOnly ? 1 : 0) +
       (minYear != null || maxYear != null ? 1 : 0) +
-      (minRating != null ? 1 : 0);
+      (minRating != null ? 1 : 0) +
+      (status != 'all' ? 1 : 0);
 
   TitleListFilters copyWith({
     TitleKindFilter? kind,
@@ -4185,6 +4203,8 @@ class TitleListFilters {
     bool clearMaxYear = false,
     double? minRating,
     bool clearMinRating = false,
+    String? status,
+    bool? showStatus,
   }) => TitleListFilters(
     kind: kind ?? this.kind,
     sort: sort ?? this.sort,
@@ -4193,6 +4213,8 @@ class TitleListFilters {
     minYear: clearMinYear ? null : (minYear ?? this.minYear),
     maxYear: clearMaxYear ? null : (maxYear ?? this.maxYear),
     minRating: clearMinRating ? null : (minRating ?? this.minRating),
+    status: status ?? this.status,
+    showStatus: showStatus ?? this.showStatus,
   );
 }
 
@@ -4213,18 +4235,17 @@ List<MediaItem> applyTitleListFilters(
     final kindOk = switch (f.kind) {
       TitleKindFilter.all => true,
       TitleKindFilter.movies => i.endpointType == 'movies',
-      TitleKindFilter.series => i.endpointType != 'movies',
+      TitleKindFilter.series => i.endpointType == 'tv',
+      TitleKindFilter.anime => i.endpointType == 'anime',
     };
-    final queryOk =
-        q.isEmpty ||
-        i.title.toLowerCase().contains(q) ||
-        (i.localizedTitle?.toLowerCase().contains(q) ?? false) ||
-        (i.enTitle?.toLowerCase().contains(q) ?? false);
+    final statusOk = f.status == 'all' || i.status == f.status;
+    final queryOk = q.isEmpty || librarySearchMatches(i, f.query);
     final yearOk =
         (f.minYear == null || (i.year ?? 0) >= f.minYear!) &&
         (f.maxYear == null || (i.year ?? 9999) <= f.maxYear!);
     final ratingOk = f.minRating == null || (i.rating ?? 0) >= f.minRating!;
     return kindOk &&
+        statusOk &&
         queryOk &&
         yearOk &&
         ratingOk &&
@@ -4398,8 +4419,37 @@ class _TitleListFiltersPanelState extends State<_TitleListFiltersPanel> {
                           kind: TitleKindFilter.series,
                         ),
                       ),
+                      _chip(
+                        'Anime',
+                        _draft.kind == TitleKindFilter.anime,
+                        () => _draft = _draft.copyWith(
+                          kind: TitleKindFilter.anime,
+                        ),
+                      ),
                     ],
                   ),
+                  if (_draft.showStatus) ...[
+                    _label('Status'),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        for (final st in const [
+                          ('all', 'Todos'),
+                          ('watching', 'Assistindo'),
+                          ('plantowatch', 'Quero assistir'),
+                          ('completed', 'Assistido'),
+                          ('hold', 'Em pausa'),
+                          ('dropped', 'Abandonado'),
+                        ])
+                          _chip(
+                            st.$2,
+                            _draft.status == st.$1,
+                            () => _draft = _draft.copyWith(status: st.$1),
+                          ),
+                      ],
+                    ),
+                  ],
                   _label('Organizar'),
                   Wrap(
                     spacing: 8,
@@ -4512,7 +4562,10 @@ class _TitleListFiltersPanelState extends State<_TitleListFiltersPanel> {
               const SizedBox(width: 8),
               TextButton(
                 onPressed: () => setState(
-                  () => _draft = TitleListFilters(query: _draft.query),
+                  () => _draft = TitleListFilters(
+                        query: _draft.query,
+                        showStatus: _draft.showStatus,
+                      ),
                 ),
                 child: const Text('Limpar'),
               ),
@@ -5085,6 +5138,11 @@ class _DiscoverPageState extends State<DiscoverPage> {
   /// ela é a fonte, integrados ao sistema unificado.
   Map<String, String> _draftExtExtra = {};
   Map<String, String> _appliedExtExtra = {};
+
+  /// Categoria (catálogo) da extensão fonte: '' = Todos.
+  /// Fonte vale pro Descobrir inteiro, não só pesquisa.
+  String _draftExtCategory = '';
+  String _appliedExtCategory = '';
   DiscoverFilters get _panelFilters => _draft ?? _f;
   String get _panelMode => _tmdbSearch ? _draftMode : 'titles';
   bool get _draftDirty =>
@@ -5093,7 +5151,8 @@ class _DiscoverPageState extends State<DiscoverPage> {
           _draftSearchAll != _searchAll ||
           _panelMode != _effectiveMode ||
           _draftSource != discoverSourceNotifier.value ||
-          _draftExtExtra.toString() != _appliedExtExtra.toString());
+          _draftExtExtra.toString() != _appliedExtExtra.toString() ||
+          _draftExtCategory != _appliedExtCategory);
 
   late String _mode = widget.initialMode;
 
@@ -5502,6 +5561,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
         _draftMode = _mode;
         _draftSource = discoverSourceNotifier.value;
         _draftExtExtra = {..._appliedExtExtra};
+        _draftExtCategory = _appliedExtCategory;
         _filtersOpen = true;
       });
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -5526,6 +5586,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
     _draftMode = _mode;
     _draftSource = discoverSourceNotifier.value;
     _draftExtExtra = {..._appliedExtExtra};
+    _draftExtCategory = _appliedExtCategory;
   }
 
   /// Fecha o painel; se o foco estava dentro dele, volta pro
@@ -5596,8 +5657,10 @@ class _DiscoverPageState extends State<DiscoverPage> {
       );
     }
     final extExtraChanged =
-        _draftExtExtra.toString() != _appliedExtExtra.toString();
+        _draftExtExtra.toString() != _appliedExtExtra.toString() ||
+        _draftExtCategory != _appliedExtCategory;
     _appliedExtExtra = {..._draftExtExtra};
+    _appliedExtCategory = _draftExtCategory;
     setState(() {
       _f = draft;
       _searchAll = draftAll;
@@ -5668,6 +5731,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
     _draftMode = 'titles';
     _draftSource = 'auto'; // Mesclado é o padrão, sempre
     _draftExtExtra = {};
+    _draftExtCategory = '';
   });
 
   /// Direcional preso no painel de filtros: setas andam só
@@ -5774,6 +5838,12 @@ class _DiscoverPageState extends State<DiscoverPage> {
     }
     if (_f.hideInLibrary) parts.add('Ocultando minha biblioteca');
     if (_f.localizedOnly) parts.add('Localizado');
+    if (discoverSourceNotifier.value.startsWith('ext:')) {
+      parts.add(discoverSourceNotifier.value.substring(4));
+      if (_appliedExtCategory.isNotEmpty) {
+        parts.add(_appliedExtCategory.split('|').last);
+      }
+    }
     for (final s in _sorts) {
       if (s.$1 == _f.sort) parts.add(s.$2);
     }
@@ -5836,7 +5906,11 @@ class _DiscoverPageState extends State<DiscoverPage> {
       }
       final items = await addonStore.discoverCatalogItems(
         addonName: forcedExt,
-        extraFilters: _appliedExtExtra,
+        extraFilters: _extExtraWithGenre(),
+        categoryKey: _appliedExtCategory.isEmpty
+            ? null
+            : _appliedExtCategory,
+        type: _searchAll ? null : _f.type,
       );
       final filtered = items.where(_passesSearchFilters).toList();
       return (
@@ -6168,9 +6242,17 @@ class _DiscoverPageState extends State<DiscoverPage> {
           } catch (_) {}
         }
       }
+      final source = discoverSourceNotifier.value;
+      final forcedExt = source.startsWith('ext:')
+          ? source.substring(4)
+          : null;
       final result = await addonStore.searchCatalogs(
         q,
-        extraFilters: _appliedExtExtra,
+        extraFilters: _extExtraWithGenre(),
+        addonName: forcedExt,
+        categoryKey: forcedExt == null || _appliedExtCategory.isEmpty
+            ? null
+            : _appliedExtCategory,
       );
       if (!mounted || q != _activeQuery) return;
       setState(() => _extSearch = result);
@@ -6573,6 +6655,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
     required ValueChanged<T> onChanged,
   }) {
     return Container(
+      constraints: const BoxConstraints(maxWidth: 300),
       padding: const EdgeInsets.symmetric(horizontal: 10),
       decoration: BoxDecoration(
         border: Border.all(
@@ -6584,6 +6667,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
       child: DropdownButton<T>(
         value: value,
         isDense: true,
+        isExpanded: true,
         underline: const SizedBox.shrink(),
         style: TextStyle(
           fontSize: 13,
@@ -6629,6 +6713,8 @@ class _DiscoverPageState extends State<DiscoverPage> {
     _f.minRating != null,
     _f.hideInLibrary,
     _f.localizedOnly,
+    discoverSourceNotifier.value != 'auto',
+    _appliedExtCategory.isNotEmpty,
   ].where((active) => active).length;
 
   /// Contagem de resultados, discreta na linha do topo (antes
@@ -6742,9 +6828,62 @@ class _DiscoverPageState extends State<DiscoverPage> {
     );
   }
 
-  /// Filtros próprios da extensão fonte (extra com opções
-  /// declaradas nos catálogos dela, fora search/skip): cada
-  /// um vira dropdown no mesmo painel unificado.
+  /// Extra da extensão com o gênero do app já mapeado: extra
+  /// genre/gênero/categoria é o MESMO filtro do painel, então
+  /// não duplica dropdown — o gênero escolhido vira valor do
+  /// extra quando a extensão declara opção equivalente
+  /// (sinônimo/idioma: action = Ação).
+  Map<String, String> _extExtraWithGenre() {
+    final out = {..._appliedExtExtra};
+    if (_f.genre == 'all') return out;
+    const genreLabels = {
+      'action': ['action', 'ação', 'acao'],
+      'adventure': ['adventure', 'aventura'],
+      'animation': ['animation', 'animação', 'animacao'],
+      'comedy': ['comedy', 'comédia', 'comedia'],
+      'crime': ['crime'],
+      'documentary': ['documentary', 'documentário', 'documentario'],
+      'drama': ['drama'],
+      'family': ['family', 'família', 'familia'],
+      'fantasy': ['fantasy', 'fantasia'],
+      'history': ['history', 'história', 'historia'],
+      'horror': ['horror', 'terror'],
+      'music': ['music', 'música', 'musica'],
+      'mystery': ['mystery', 'mistério', 'misterio'],
+      'romance': ['romance'],
+      'science-fiction': [
+        'science-fiction',
+        'science fiction',
+        'sci-fi',
+        'ficção científica',
+        'ficcao cientifica',
+      ],
+      'sci-fi': ['sci-fi', 'science-fiction', 'ficção científica'],
+      'thriller': ['thriller', 'suspense'],
+      'war': ['war', 'guerra'],
+      'western': ['western', 'faroeste'],
+    };
+    final wanted = genreLabels[_f.genre] ?? [_f.genre];
+    for (final addon in addonStore.enabled) {
+      for (final catalog in addon.manifest.catalogs) {
+        for (final extra in catalog.extra) {
+          if (unifiedExtraName(extra.name) != 'genre') continue;
+          for (final option in extra.options) {
+            if (wanted.contains(option.trim().toLowerCase())) {
+              out[extra.name] = option;
+              return out;
+            }
+          }
+        }
+      }
+    }
+    return out;
+  }
+
+  /// Categoria + filtros próprios da extensão fonte: categoria
+  /// é o catálogo que ela oferece (Todos ou um só, tipo
+  /// unificado no rótulo); extra com opções vira dropdown no
+  /// mesmo painel, fora o que já é filtro do app (gênero).
   List<Widget> _extExtraPanel(BuildContext context) {
     final name = _draftSource.substring(4);
     InstalledAddon? addon;
@@ -6752,11 +6891,19 @@ class _DiscoverPageState extends State<DiscoverPage> {
       if (a.manifest.name == name) addon = a;
     }
     if (addon == null) return const [];
+    final categories = <String, String>{};
     final extras = <String, List<String>>{};
     for (final catalog in addon.manifest.catalogs) {
-      if (catalogIsAddonStore(catalog)) continue;
+      if (catalogIsAddonStore(catalog) || isLiveCatalog(catalog)) {
+        continue;
+      }
+      final label =
+          '${catalog.name ?? catalog.id} · '
+          '${unifiedCatalogTypeLabel(catalog.type)}';
+      categories.putIfAbsent(catalogCategoryKey(catalog), () => label);
       for (final extra in catalog.extra) {
         if (extra.name == 'search' || extra.name == 'skip') continue;
+        if (unifiedExtraName(extra.name) == 'genre') continue;
         if (extra.options.isEmpty) continue;
         final list = extras.putIfAbsent(extra.name, () => []);
         for (final o in extra.options) {
@@ -6764,15 +6911,26 @@ class _DiscoverPageState extends State<DiscoverPage> {
         }
       }
     }
-    if (extras.isEmpty) return const [];
+    if (categories.isEmpty && extras.isEmpty) return const [];
     return [
       const SizedBox(height: 8),
-      _panelLabel(context, 'Filtros de $name'),
+      _panelLabel(context, 'Categoria de $name'),
       Wrap(
         spacing: 8,
         runSpacing: 8,
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
+          if (categories.isNotEmpty)
+            _dropdown<String>(
+              value: categories.containsKey(_draftExtCategory)
+                  ? _draftExtCategory
+                  : '',
+              options: [
+                ('', 'Todos'),
+                for (final e in categories.entries) (e.key, e.value),
+              ],
+              onChanged: (v) => setState(() => _draftExtCategory = v),
+            ),
           for (final entry in extras.entries)
             _dropdown<String>(
               value: _draftExtExtra[entry.key] ?? '',
@@ -6884,16 +7042,16 @@ class _DiscoverPageState extends State<DiscoverPage> {
                               () => setState(() => _draftSource = 'tmdb'),
                             ),
                             for (final addon in addonStore.enabled)
-                              if (addon.manifest.catalogs.any(
-                                (c) => c.supportsSearch,
-                              ))
+                              if (addon.manifest.catalogs.isNotEmpty)
                                 _choice(
                                   addon.manifest.name,
                                   _draftSource == 'ext:${addon.manifest.name}',
-                                  () => setState(
-                                    () => _draftSource =
-                                        'ext:${addon.manifest.name}',
-                                  ),
+                                  () => setState(() {
+                                    _draftSource =
+                                        'ext:${addon.manifest.name}';
+                                    _draftExtCategory = '';
+                                    _draftExtExtra = {};
+                                  }),
                                 ),
                           ]),
                           // Filtros próprios da extensão: só
@@ -7605,7 +7763,11 @@ bool librarySearchMatches(MediaItem item, String query) {
   return names.any((n) => norm(n).contains(q));
 }
 
-/// Minha Lista: as listas do Simkl do usuário (status × tipo).
+/// Minha Lista no modelo PaginaDeConteudo (Leandro,
+/// 19/12/2026): mesma identidade + busca + botão Filtros
+/// das páginas de ator/streaming/emissora, com Status
+/// (Todos incluso) dentro do pop-up e contagem real —
+/// nada de layout antigo com chips soltos nem teto de 100.
 class LibraryPage extends StatefulWidget {
   const LibraryPage({super.key});
   @override
@@ -7613,30 +7775,9 @@ class LibraryPage extends StatefulWidget {
 }
 
 class _LibraryPageState extends State<LibraryPage> {
-  static const _statuses = [
-    ('watching', 'Assistindo'),
-    ('plantowatch', 'Quero assistir'),
-    ('completed', 'Assistido'),
-    ('hold', 'Em pausa'),
-    ('dropped', 'Abandonado'),
-  ];
-  static const _types = [
-    ('all', 'Todos'),
-    ('movies', 'Filmes'),
-    ('tv', 'Séries'),
-    ('anime', 'Anime'),
-  ];
-
-  String _status = 'watching';
-  final _searchController = TextEditingController();
-  String _query = '';
-  String _type = 'all';
+  TitleListFilters _filters = const TitleListFilters(showStatus: true);
   Future<List<MediaItem>>? _future;
-
-  /// Última lista boa (mesmo filtro): atualizar atrás sem
-  /// spinner; trocar filtro limpa pra não mostrar lista errada.
   List<MediaItem>? _lastItems;
-  String _lastItemsFor = '';
   bool _wasLoggedIn = simklAuth.isLoggedIn;
 
   @override
@@ -7644,16 +7785,24 @@ class _LibraryPageState extends State<LibraryPage> {
     super.initState();
     simklAuth.addListener(_onAuth);
     shellTabNotifier.addListener(_onTab);
+    libraryStatusRequest.addListener(_onStatusRequest);
     _load();
     unawaited(api.loadLocalLibrary());
   }
 
   @override
   void dispose() {
-    _searchController.dispose();
     simklAuth.removeListener(_onAuth);
     shellTabNotifier.removeListener(_onTab);
+    libraryStatusRequest.removeListener(_onStatusRequest);
     super.dispose();
+  }
+
+  void _onStatusRequest() {
+    final status = libraryStatusRequest.value;
+    if (status == null || !mounted) return;
+    libraryStatusRequest.value = null;
+    setState(() => _filters = _filters.copyWith(status: status));
   }
 
   void _onTab() {
@@ -7667,16 +7816,15 @@ class _LibraryPageState extends State<LibraryPage> {
     final logged = simklAuth.isLoggedIn;
     if (logged != _wasLoggedIn) {
       _wasLoggedIn = logged;
-      setState(() {
-        _future = _libraryFuture();
-      });
+      _load();
       if (logged) unawaited(api.pairLocalWithSimkl());
     }
   }
 
   Future<List<MediaItem>> _libraryFuture({bool force = false}) async {
-    final items = await api.library(_status, _type, force: force);
-    // Biblioteca também alimenta a base local de texto.
+    // Tudo de uma vez da cópia local (união local+Simkl):
+    // status/tipo/busca filtram aqui, contagem é a real.
+    final items = await api.library('all', 'all', force: force);
     unawaited(localBase.remember(items));
     return items;
   }
@@ -7687,171 +7835,151 @@ class _LibraryPageState extends State<LibraryPage> {
     });
   }
 
-  Widget _chips(
-    List<(String, String)> options,
-    String selected,
-    ValueChanged<String> onPick,
-  ) {
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      padding: const EdgeInsets.symmetric(horizontal: 12),
-      child: Row(
-        children: [
-          for (final o in options)
-            Padding(
-              padding: const EdgeInsets.only(right: 8),
-              child: ChoiceChip(
-                label: Text(o.$2),
-                selected: selected == o.$1,
-                visualDensity: VisualDensity.compact,
-                onSelected: (_) {
-                  onPick(o.$1);
-                  _load();
-                },
-              ),
-            ),
-        ],
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Minha Lista'),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.refresh),
-            tooltip: 'Atualizar',
-            onPressed: () => _load(force: true),
-          ),
-        ],
-      ),
       body: ListenableBuilder(
         listenable: simklAuth,
         builder: (context, _) {
-          // Sem login a lista local funciona inteira
-          // (Leandro, 19/12/2026): aviso agradável no topo,
-          // sem bloquear; ao conectar, o pareamento junta
-          // local e nuvem (mais novo atualiza, falta adiciona).
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (!simklAuth.isLoggedIn)
-                Card(
-                  margin: const EdgeInsets.fromLTRB(12, 12, 12, 4),
-                  child: ListTile(
-                    leading: const Icon(Icons.bookmark_added_outlined),
-                    title: const Text('Sua lista neste aparelho'),
-                    subtitle: const Text(
-                      'Funciona sem conta. Conecte ao Simkl para '
-                      'salvar na nuvem e sincronizar — o que já '
-                      'está aqui é juntado, nada se perde.',
-                    ),
-                    trailing: FilledButton.tonal(
-                      onPressed: simklAuth.busy
-                          ? null
-                          : () => loginSimkl(context),
-                      child: Text(
-                        simklAuth.busy ? 'Abrindo…' : 'Entrar no Simkl',
-                      ),
-                    ),
-                  ),
-                ),
-              const SizedBox(height: 8),
-              _chips(_statuses, _status, (v) => _status = v),
-              const SizedBox(height: 8),
-              _chips(_types, _type, (v) => _type = v),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
-                child: TextField(
-                  controller: _searchController,
-                  decoration: InputDecoration(
-                    hintText: 'Buscar na minha lista…',
-                    prefixIcon: const Icon(Icons.search),
-                    suffixIcon: _query.isEmpty
-                        ? null
-                        : IconButton(
-                            icon: const Icon(Icons.close),
-                            tooltip: 'Limpar busca',
-                            onPressed: () => setState(() {
-                              _searchController.clear();
-                              _query = '';
-                            }),
-                          ),
-                    isDense: true,
-                  ),
-                  onChanged: (v) => setState(() => _query = v.trim()),
-                ),
-              ),
-              Expanded(
-                child: FutureBuilder<List<MediaItem>>(
-                  future: _future,
-                  builder: (context, snap) {
-                    final filterKey = '$_status|$_type';
-                    if (snap.hasData) {
-                      _lastItems = snap.data;
-                      _lastItemsFor = filterKey;
-                    }
-                    final items =
-                        snap.data ??
-                        (_lastItemsFor == filterKey ? _lastItems : null);
-                    if (items == null &&
-                        snap.connectionState != ConnectionState.done) {
-                      return const Center(child: CircularProgressIndicator());
-                    }
-                    if (items == null && snap.hasError) {
-                      return _HomeMessage(
-                        icon: Icons.cloud_off_outlined,
-                        text: '${snap.error}',
-                        onRetry: _load,
-                      );
-                    }
-                    final all = items ?? const <MediaItem>[];
-                    final list = _query.isEmpty
-                        ? all
-                        : all
-                              .where((i) => librarySearchMatches(i, _query))
-                              .toList();
-                    if (list.isEmpty) {
-                      return _HomeMessage(
-                        icon: Icons.bookmark_border,
-                        text: _query.isNotEmpty
-                            ? 'Nada na lista para “$_query”.'
-                            : simklAuth.isLoggedIn
-                            ? 'Nada nesta lista ainda.'
-                            : 'Nada nesta lista ainda. Adicione pelo '
-                                  'botão Minha lista no Detalhe — fica '
-                                  'salvo neste aparelho.',
-                      );
-                    }
-                    return Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+          return FutureBuilder<List<MediaItem>>(
+            future: _future,
+            builder: (context, snap) {
+              if (snap.hasData) _lastItems = snap.data;
+              final all = snap.data ?? _lastItems;
+              final list = all == null
+                  ? null
+                  : applyTitleListFilters(all, _filters);
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  ContentPageHeader(
+                    identity: Row(
+                      mainAxisSize: MainAxisSize.min,
                       children: [
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
-                          child: Text(
-                            '${list.length} '
-                            '${list.length == 1 ? 'título' : 'títulos'}',
-                            style: TextStyle(
-                              color: Theme.of(context).colorScheme.onSurface
-                                  .withValues(alpha: 0.6),
-                            ),
-                          ),
+                        Icon(
+                          Icons.bookmark,
+                          size: 40,
+                          color: Theme.of(context).colorScheme.primary,
                         ),
-                        Expanded(
-                          child: PosterGrid(
-                            items: list,
-                            hideLibraryBadge: true,
-                          ),
+                        const SizedBox(width: 16),
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              'Minha Lista',
+                              style: Theme.of(context).textTheme.titleLarge,
+                            ),
+                            Text(
+                              'Sua biblioteca',
+                              style: Theme.of(context).textTheme.bodyMedium,
+                            ),
+                          ],
                         ),
                       ],
-                    );
-                  },
-                ),
-              ),
-            ],
+                    ),
+                    filters: _filters,
+                    onChanged: (f) => setState(() => _filters = f),
+                    searchHint: 'Buscar na minha lista…',
+                    counterText: list == null
+                        ? null
+                        : '${list.length} '
+                              '${list.length == 1 ? 'título' : 'títulos'}',
+                    trailing: IconButton(
+                      icon: const Icon(Icons.refresh),
+                      tooltip: 'Atualizar',
+                      onPressed: () => _load(force: true),
+                    ),
+                  ),
+                  if (!simklAuth.isLoggedIn)
+                    Card(
+                      margin: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+                      child: Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: LayoutBuilder(
+                          builder: (context, c) {
+                            final text = Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Text(
+                                  'Sua lista neste aparelho',
+                                  style: TextStyle(
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  'Funciona sem conta. Conecte ao Simkl '
+                                  'para salvar na nuvem e sincronizar — '
+                                  'o que já está aqui é juntado, nada '
+                                  'se perde.',
+                                  style: Theme.of(context).textTheme.bodyMedium,
+                                ),
+                              ],
+                            );
+                            final button = FilledButton.tonal(
+                              onPressed: simklAuth.busy
+                                  ? null
+                                  : () => loginSimkl(context),
+                              child: Text(
+                                simklAuth.busy
+                                    ? 'Abrindo…'
+                                    : 'Entrar no Simkl',
+                              ),
+                            );
+                            if (c.maxWidth < 560) {
+                              return Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  text,
+                                  const SizedBox(height: 12),
+                                  button,
+                                ],
+                              );
+                            }
+                            return Row(
+                              children: [
+                                const Icon(Icons.bookmark_added_outlined),
+                                const SizedBox(width: 16),
+                                Expanded(child: text),
+                                const SizedBox(width: 16),
+                                button,
+                              ],
+                            );
+                          },
+                        ),
+                      ),
+                    ),
+                  Expanded(
+                    child: list == null
+                        ? (snap.hasError
+                              ? _HomeMessage(
+                                  icon: Icons.cloud_off_outlined,
+                                  text: '${snap.error}',
+                                  onRetry: _load,
+                                )
+                              : const Center(
+                                  child: CircularProgressIndicator(),
+                                ))
+                        : list.isEmpty
+                        ? _HomeMessage(
+                            icon: Icons.bookmark_border,
+                            text: _filters.query.isNotEmpty ||
+                                    _filters.activeCount > 0
+                                ? 'Nada na lista com esses filtros.'
+                                : simklAuth.isLoggedIn
+                                ? 'Nada nesta lista ainda.'
+                                : 'Nada nesta lista ainda. Adicione pelo '
+                                      'botão Minha lista no Detalhe — fica '
+                                      'salvo neste aparelho.',
+                          )
+                        : PosterGrid(items: list, hideLibraryBadge: true),
+                  ),
+                ],
+              );
+            },
           );
         },
       ),
@@ -11155,7 +11283,26 @@ class _SettingsPageState extends State<SettingsPage> {
                 child: TextField(
                   controller: _tmdbController,
                   obscureText: true,
-                  enableInteractiveSelection: false,
+                  // Colar pra salvar funciona (Ctrl+V e menu);
+                  // segurança é não copiar/visualizar o salvo:
+                  // campo nasce vazio e o menu só oferece Colar.
+                  enableInteractiveSelection: true,
+                  contextMenuBuilder: (context, state) {
+                    // Só Colar, sempre oferecido: copiar/recortar
+                    // o token não entra, colar pra salvar sim.
+                    return AdaptiveTextSelectionToolbar.buttonItems(
+                      anchors: state.contextMenuAnchors,
+                      buttonItems: [
+                        ContextMenuButtonItem(
+                          type: ContextMenuButtonType.paste,
+                          onPressed: () {
+                            state.pasteText(SelectionChangedCause.toolbar);
+                            state.hideToolbar();
+                          },
+                        ),
+                      ],
+                    );
+                  },
                   decoration: InputDecoration(
                     labelText: stored
                         ? 'Token salvo (cole outro pra trocar)'

@@ -1319,3 +1319,10 @@ perfil reusando a mesma tela sem título, botão Salvar —
 modelo FormularioDePerfil. Menu de episódio ancora no
 mouse nos dois cliques. IPTV/Pluto de lado; outdoor não
 reintroduzido. Detalhe em `docs/levas.md`.
+
+## 0.0.59 (19/12/2026)
+
+Categorias da extensão no Descobrir (fonte pro Descobrir
+inteiro, categoria/Todos, tipo/gênero unificados), Minha
+Lista no PaginaDeConteudo (Todos, contagem real, carrossel
+filtrado) e colar token TMDB liberado (menu só Colar).
