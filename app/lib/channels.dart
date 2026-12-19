@@ -4383,6 +4383,9 @@ Future<void> openChannelPlayer(
     );
     if (resolved == null || !context.mounted) return;
     if (store != null) unawaited(store.recordRecentChannel(channel));
+    // Treina a relevância dinâmica: canal ao vivo/esporte
+    // sobe fileiras ao vivo/esporte na próxima volta à Home.
+    appSettings.recordWatchedType(channel.isSports ? 'sports' : 'live');
     await _openChannelPlayerInner(
       context,
       resolved.channel,

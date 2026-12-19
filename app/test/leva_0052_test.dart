@@ -53,12 +53,12 @@ void main() {
     test('foco/hover bem visíveis nos dois layouts', () {
       appSettings.layout = LayoutMode.tv;
       final tv = appSettings.theme(Brightness.dark);
-      expect(tv.focusColor!.a, greaterThanOrEqualTo(0.4));
-      expect(tv.hoverColor!.a, greaterThanOrEqualTo(0.25));
+      expect(tv.focusColor.a, greaterThanOrEqualTo(0.4));
+      expect(tv.hoverColor.a, greaterThanOrEqualTo(0.25));
       appSettings.layout = LayoutMode.pc;
       final pc = appSettings.theme(Brightness.light);
-      expect(pc.focusColor!.a, greaterThanOrEqualTo(0.3));
-      expect(pc.hoverColor!.a, greaterThanOrEqualTo(0.15));
+      expect(pc.focusColor.a, greaterThanOrEqualTo(0.3));
+      expect(pc.hoverColor.a, greaterThanOrEqualTo(0.15));
       appSettings.layout = LayoutMode.auto;
     });
 

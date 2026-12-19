@@ -2,7 +2,7 @@
 
 Documento enxuto para qualquer IA/pessoa pegar o projeto sem reler tudo.
 Atualizar a cada mudança estrutural. Última atualização: 18/12/2026,
-versão **0.0.52** (`app/pubspec.yaml`, ver fim de `docs/passos.md`).
+versão **0.0.53** (`app/pubspec.yaml`, ver fim de `docs/passos.md`).
 
 ## O que é
 
@@ -444,3 +444,19 @@ espaçamentos grade 4/8; Detalhe TV com títulos
 alternativos/TMDB em linhas embaixo e painel só informações;
 D-pad ↑ de similares por relacionados; destaque hover/foco
 forte com geometria no tema (`strongOverlay`).
+
+0.0.53 (18/12/2026): clique esquerdo pausa/reproduz (duplo =
+tela cheia sem piscar); Home estática (ordem congelada nela,
+reorganiza ao sair/voltar; menu do carrossel na hora); card
+pela proporção real da imagem (pôster 2:3 × logo quadrado
+contain+placa × capa horizontal, cache de proporção);
+streamings na Home + página do serviço (molde do ator,
+filtros tipo/ordenação/localização nos dois, ícone do
+Detalhe clicável); nota do usuário Simkl/local/fila;
+recomendações mescladas Simkl+TMDB; foto/sinopse de episódio
+TMDB sobre lista Simkl (só TV); carrosséis TMDB no
+gerenciador com dedup por sinônimo; perfis: abrir ao iniciar
+opcional, cards centralizados, PIN com teclado próprio;
+busca em Adicionar catálogo/Carrosséis ativos; relevância
+dinâmica treinada pelo que assiste (tipo) + abertura.
+494/494. Detalhe em `docs/levas.md`.

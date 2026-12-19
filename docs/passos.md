@@ -44,11 +44,21 @@ por último Android/APK.
 - [x] TV aberta como ponte (PC explica; Android abre o app de TV
       do sistema via intent)
 
-## Fase 4 — Android e distribuição
-- [ ] APK celular e TV (armeabi-v7a), testes na TCL de 1 GB
+## Fase 4 — Android e distribuição (rumo à 0.1.0)
+- [ ] APK celular instalável (workflow do GitHub Actions enviado
+      uma vez pelo Leandro) e player Android validado
+- [ ] APK na TV fraca (armeabi-v7a), testes na TCL de 1 GB,
+      navegação de controle de verdade
 - [ ] Login por código na TV (registro Simkl tipo TV)
-- [ ] Keystore próprio, releases no GitHub, AppImage/Flatpak
+- [ ] Executável Windows (.exe) compilando no GitHub
+- [ ] Keystore próprio, release 0.1.0 no GitHub com
+      APK + AppImage + EXE e changelog curto
 - [ ] Abrir o repositório ao público
+- [ ] Depois da 0.1.0: pareamento/sincronização por rede local
+      (LAN, sem internet/nuvem; tela de Aparelhos conectados) e,
+      em seguida, Chromecast (celular vira controle, app em
+      segundo plano) — ideias do Leandro em 18/12/2026, detalhe
+      na fila em docs/levas.md
 
 ## Fase 5 — Sustentação (futuro, ideia do Leandro em 17/12/2026)
 
@@ -64,9 +74,13 @@ aí pensar nos upgrades pra o projeto não morrer.
 - [ ] Com o financiamento, quem sabe uma versão no navegador
       (começando como painel de conta/catálogo sincronizado).
 
-## Versionamento
-Beta em **0.0.xxx**, subindo o xxx a cada entrega (AppImage). **1.0 só
-quando tudo estiver pronto, incluindo APK.**
+## Versionamento (regra do Leandro, 18/12/2026)
+A faixa **0.0.5x é polimento final** no PC; depois pula pra
+**0.1.0** (não 0.0.60), a versão que sai com os executáveis
+(APK, AppImage e EXE) nas releases do GitHub. Dígitos: primeiro
+= versão completa, app 100% fechado e perfeitamente usável em
+qualquer plataforma (0→1); segundo = grandes updates/adições;
+terceiro = correções e pequenas modificações.
 
 ## Notas 0.0.15
 - AppImage volta a embutir libmpv + ffmpeg/codecs completos e prefere
@@ -1180,3 +1194,22 @@ alternativos + Mais do TMDB em linhas largura cheia embaixo
 recortado na geometria (pílula sem sombra quadrada).
 IPTV/Pluto de lado; outdoor não reintroduzido. Detalhe em
 `docs/levas.md`.
+
+## 0.0.53 (18/12/2026)
+
+Leva de 9 itens + 2 extras fechada pelo Leandro à noite:
+clique esquerdo pausa/reproduz convivendo com duplo tela
+cheia; Home estática (organização só ao sair/voltar, menu do
+carrossel na hora, altura reservada carregando); card pelo
+formato real da imagem (pôster/quadrado-logo/horizontal sem
+corte); carrossel de streamings + página do serviço no molde
+do ator com filtros básicos nos dois; check redundante fora
+do Adicionar catálogo; nota do usuário 1–10 no Simkl/local/
+fila; recomendações mescladas Simkl+TMDB sem duplicar;
+foto/sinopse de episódio TMDB sobre lista Simkl; carrosséis
+TMDB no gerenciador com dedup por sinônimo; perfis com
+abertura opcional ao iniciar, cards centralizados e PIN com
+teclado numérico próprio; busca em Adicionar catálogo/
+Carrosséis ativos e relevância treinada pelo que assiste.
+494/494 testes, analyze limpo. IPTV/Pluto de lado; outdoor
+não reintroduzido. Detalhe em `docs/levas.md`.

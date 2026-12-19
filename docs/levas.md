@@ -11,9 +11,88 @@ atualizou à tarde — considerar que a atualização é por volta
 das 17h America/Fortaleza (painel: limite redefinido em 25 de
 dez, 0% usado, reserva de 2,9 bi intacta).
 
+## Versionamento (decisão do Leandro, 18/12/2026)
+
+A faixa 0.0.5x é polimento final no PC. Depois dela pula pra
+**0.1.0** — não 0.0.60: a 0.1.0 é a versão que sai com os
+executáveis (APK, AppImage e EXE) e releases no GitHub.
+Roteiro combinado: APK instalável no celular → APK na TV
+fraca → EXE Windows → release 0.1.0 → pareamento LAN →
+Chromecast depois. Regra dos dígitos (Leandro): primeiro =
+versão completa, app 100% fechado e perfeitamente usável em
+qualquer plataforma (0→1); segundo = grandes updates/adições
+(0.0→0.1 nos executáveis); terceiro = correções e pequenas
+modificações.
+
 ## Leva aberta
 
-(nenhuma — 0.0.52 fechada em 18/12/2026; IPTV/Pluto de lado a pedido do Leandro.)
+Em coleta após a 0.0.53 (18/12/2026 à noite). IPTV/Pluto de
+lado a pedido do Leandro; outdoor não reintroduzir (conceito
+não rejeitado, implementação anterior é que falhou);
+LAN/Chromecast/nuvem/launcher futuros; temporadas unificadas
+de anime depois da 0.1.0. Antes de gerar a próxima build,
+perguntar "foi tudo pra fechar a próxima versão?" se ele não
+fechar a leva.
+
+### 0.0.53 (18/12/2026)
+
+Leva fechada pelo Leandro em 18/12/2026 à noite (9 itens +
+2 extras que couberam). Entrou tudo:
+
+- **Clique esquerdo pausa/reproduz**: simples do mouse alterna
+  play/pausa com feedback Pausado/Tocando e controles ao
+  pausar; duplo continua tela cheia sem piscar (arena de
+  gestos segura o simples); toque alterna controles; painel
+  aberto, clique só fecha; pergunta continuar/erro bloqueia.
+- **Home estática**: ordem congelada enquanto está nela;
+  uso/relevância acumulam pelo fundo e a nova organização só
+  aplica ao atualizar, sair e voltar ou reabrir. Organizar
+  pelo menu do carrossel (mover/ocultar/fixar) reflete na
+  hora. Fileira carregando reserva altura (não pula).
+- **Formato do card pela imagem real**: proporção detectada
+  (cache persistido por URL, teto 600) escolhe pôster 2:3,
+  quadrado/logo sem corte (contain + placa de contraste) ou
+  capa horizontal 16:9 mais larga no carrossel; grade mantém
+  célula fixa com imagem contida. Sem espremer/borrar.
+- **Streamings na Home + página do serviço**: carrossel de
+  logos do onde assistir (TMDB Brasil, só com chave, entra
+  sozinho e sai pelo gerenciador); ícone do streaming no
+  Detalhe clicável abrindo a página do serviço no molde da
+  do ator (ícone topo esquerdo, nome, filtros básicos no
+  espaço vazio: Tudo/Filmes/Séries, Populares/Lançamento/
+  Nota, Localizado); mesmos filtros na página do ator. Sem
+  chave, explica o limite e a rede do Simkl segue no Detalhe.
+- **Check redundante fora** em Adicionar catálogo (só a
+  chave; trocar fileira continua onde duplicada; olho
+  cortado de ocultar permanece).
+- **Nota do usuário**: botão Dar nota/Sua nota no Detalhe
+  (card e linha TV), estrelas 1–10 + remover; salva no Simkl
+  (`/sync/ratings`, remover `/sync/ratings/remove`), local
+  sem login e fila pendente como demais edições; pareia ao
+  conectar; nota conhecida lida sem rede extra.
+- **Recomendações mescladas Simkl+TMDB** no Detalhe
+  (recomendados e similares, Simkl primeiro, sem duplicar
+  nem repetir o próprio título).
+- **Episódios enriquecidos via TMDB**: foto/sinopse do
+  episódio sobre a lista Simkl (card PC e TV), só série de
+  TV; numeração/marcação 100% Simkl.
+- **Carrosséis TMDB no gerenciador** (por último, reusando a
+  base): Serviços de streaming + Populares Filmes/Séries,
+  ativar/desativar/pinar/ordenar igual aos outros, dedup por
+  sinônimo com Em alta do Simkl/extensões (trocar fileira
+  vale), título padronizado, só com chave TMDB.
+- **Extra perfis**: opção em Configurações → Perfis de
+  sempre abrir "Quem vai assistir?" ao iniciar; cards
+  centralizados estilo streaming profissional (tile grande,
+  nome embaixo, foco/hover com borda+escala); PIN com teclado
+  numérico próprio 0–9 na tela (bolinhas, apagar, confirmar,
+  D-pad e teclado físico), sem abrir teclado da TV.
+- **Extra organização**: busca/filtro no Adicionar catálogo
+  e nos Carrosséis ativos; relevância dinâmica treinada pela
+  mídia assistida (anime/filme/série/esporte/ao vivo sobem
+  fileiras daquele tipo mesmo sem abrir por elas, somando com
+  abertura pela fileira; fixados e ordem manual respeitados;
+  só aplica ao sair/voltar, combinando com a Home estática).
 
 ### 0.0.52 (18/12/2026)
 
@@ -259,6 +338,64 @@ continuam fora (futuro/descartado).
 
 ## Fila (próximas levas, sem ordem fechada)
 
+- **Sincronização por rede local (LAN)** (ideia do Leandro,
+  18/12/2026, futuro): aparelhos na mesma rede se descobrem
+  (mDNS), pareiam por QR/código e sincronizam configurações/
+  perfis/extensões e biblioteca local sem internet nem nuvem,
+  reusando a lógica local-primeiro + fila de pendências que já
+  existe pro Simkl. Tela de "Aparelhos conectados" estilo
+  Telegram/WhatsApp nas Configurações, mostrando aparelho
+  visível/pareado na rede. Cuidados: pareamento autenticado e
+  criptografado, mescla sem atropelar edição dos dois lados,
+  TV/celular com app fechado não sincroniza até abrir.
+- **Chromecast: jogar pra TV + celular vira controle** (ideia
+  do Leandro, 18/12/2026, futuro): nem toda TV instala app, mas
+  a pessoa pode ter Chromecast — botão de transmitir encontra
+  o aparelho e joga o vídeo pra TV; o celular não fica sem
+  função, vira interface de controle da reprodução (play/
+  pausa, avançar/voltar, legenda/áudio, fila/próximo episódio,
+  informações da mídia) sem reproduzir o vídeo localmente.
+  Cuidados: fonte precisa ser acessível pelo Chromecast
+  (URL pública/headers), codec compatível, DRM não vai. Com o
+  vídeo na TV, o app pode ir pra segundo plano e a pessoa usa
+  o celular como quiser. São dois sistemas diferentes e ambos
+  relevantes: pareamento/sincronização LAN × Chromecast.
+- **Clique esquerdo no vídeo pausa/reproduz** (pedido do
+  Leandro, 18/12/2026): um clique simples na área do vídeo
+  alterna play/pausa, convivendo com o clique duplo de tela
+  cheia sem piscar play/pausa à toa.
+- **Home estática enquanto está nela** (feedback do Leandro,
+  18/12/2026): carrosséis dinâmicos ficam pulando na frente
+  durante a rolagem. Ajustes de organização só pelo fundo:
+  enquanto está na tela inicial nada se move, os valores que
+  definem os carrosséis só acumulam; a nova organização entra
+  ao atualizar, sair e voltar de aba, ou fechar e abrir.
+- **Formato do card pela imagem real** (feedback do Leandro,
+  18/12/2026, print): carrossel com logo de canal espremido em
+  pôster vertical e capa de esporte horizontal cortada/
+  borrada. Detectar a proporção real da imagem e escolher o
+  formato do card — pôster 2:3, capa horizontal, logo quadrado
+  sem corte (contain + placa de contraste) — em vez de forçar
+  tudo no mesmo molde; pode ser culpa da extensão, mas o app
+  se adapta.
+- **Categoria/carrossel de serviços de streaming** (ideia do
+  Leandro, 18/12/2026): carrossel só com os streamings (Prime
+  Video, Prime com anúncios etc., do "onde assistir" do TMDB);
+  clicar num serviço abre um Descobrir já filtrado só com o
+  conteúdo dele, com filtros de lançamento, série/filme,
+  categorias. Categoria especial do app; sem chave TMDB,
+  explicar o limite ou usar emissora/rede do Simkl onde der.
+  O ícone do streaming na página da mídia também vira clicável
+  (hoje não é) e abre a página do serviço no mesmo molde da
+  página do ator: ícone no topo esquerdo, nome, e o espaço
+  vazio da linha do cabeçalho vira filtros básicos (tipo
+  série/filme, ordenação por lançamento, localização). Os
+  mesmos filtros entram na página do ator.
+- **Remover check redundante em Adicionar catálogo** (feedback
+  do Leandro, 18/12/2026, print Sports Streams): o ✓ à
+  esquerda diz o mesmo que a chave à direita, ocupa espaço sem
+  relevância. Manter só a chave; botão de trocar fileira
+  continua onde há duplicada.
 - **PotePlay como launcher de mídia (futuro distante, ideia do
   Leandro, 17/12/2026)**: depois da versão final planejada,
   opção de usar o app como home da TV — front-end de streaming
@@ -281,9 +418,9 @@ continuam fora (futuro/descartado).
 - **APK via GitHub Actions**: subir o workflow
   `.github/workflows/build.yml` (o Leandro precisa enviar uma vez,
   a integração não tem permissão de workflow) e validar APK no
-  celular + TV armeabi-v7a. Pré-requisito da primeira release
-  pública (pre-release `v0.1.0-beta` com AppImage + APKs quando:
-  vídeo interno ok no PC ✓, APK instalando, repo público).
+  celular + TV armeabi-v7a. Pré-requisito da 0.1.0 (executáveis
+  APK + AppImage + EXE nas releases do GitHub; vídeo interno no
+  PC já ok ✓, falta APK instalando e repo público).
 - **Player Android/TV**: motor Media3/ExoPlayer como padrão no
   APK com libmpv de reserva (pesquisa de 16/12/2026), cache/
   demuxer menores pra TV de ~1 GB.

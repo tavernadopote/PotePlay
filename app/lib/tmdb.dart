@@ -77,10 +77,20 @@ class WatchProviderInfo {
     required this.name,
     this.logoPath,
     required this.kind,
+    this.providerId,
+    this.displayPriority,
   });
   final String name;
   final String? logoPath;
   final String kind; // flatrate|free|ads|rent|buy
+
+  /// Id do serviço no TMDB (`provider_id`): é o que abre a
+  /// página do streaming (discover com with_watch_providers).
+  /// Null só em dado antigo/sem id — aí o ícone não é clicável.
+  final int? providerId;
+
+  /// Prioridade de exibição do TMDB na região (menor = antes).
+  final int? displayPriority;
   String? get logoUrl =>
       logoPath == null ? null : 'https://image.tmdb.org/t/p/w92$logoPath';
   String get kindLabel => switch (kind) {
@@ -91,6 +101,55 @@ class WatchProviderInfo {
     'buy' => 'Compra',
     _ => kind,
   };
+}
+
+/// Um episódio de temporada vindo do TMDB
+/// (GET /tv/{id}/season/{n}): foto/sinopse pra enriquecer a
+/// lista do Simkl — numeração e marcação continuam Simkl.
+class TmdbEpisodeInfo {
+  const TmdbEpisodeInfo({
+    required this.season,
+    required this.episode,
+    this.id,
+    this.name,
+    this.overview,
+    this.stillPath,
+    this.airDate,
+    this.runtime,
+  });
+  final int season;
+  final int episode;
+  final int? id; // id do episódio no TMDB
+  final String? name;
+  final String? overview;
+  final String? stillPath;
+  final DateTime? airDate;
+  final int? runtime; // minutos
+
+  /// Foto do episódio em w300 (leveza na TV de 1 GB).
+  String? get stillUrl =>
+      stillPath == null ? null : 'https://image.tmdb.org/t/p/w300$stillPath';
+
+  static TmdbEpisodeInfo? fromTmdb(
+    Map<String, dynamic> j, {
+    int? fallbackSeason,
+  }) {
+    int? intOf(dynamic v) => v is num ? v.toInt() : int.tryParse('${v ?? ''}');
+    final episode = intOf(j['episode_number']);
+    if (episode == null) return null;
+    final name = j['name']?.toString().trim();
+    final overview = j['overview']?.toString().trim();
+    return TmdbEpisodeInfo(
+      season: intOf(j['season_number']) ?? fallbackSeason ?? 1,
+      episode: episode,
+      id: intOf(j['id']),
+      name: (name == null || name.isEmpty) ? null : name,
+      overview: (overview == null || overview.isEmpty) ? null : overview,
+      stillPath: j['still_path']?.toString(),
+      airDate: DateTime.tryParse(j['air_date']?.toString() ?? ''),
+      runtime: intOf(j['runtime']),
+    );
+  }
 }
 
 /// Extras do TMDB que o Simkl não entrega: sinopse localizada e elenco.
@@ -553,6 +612,296 @@ class TmdbApi {
     return parseTitleResult(data, mediaType: kind);
   }
 
+  /// Serviços de streaming da região (categoria/carrossel de
+  /// streamings da Home): watch/providers/movie + tv mesclados
+  /// sem duplicar por id, ordenados pela prioridade de
+  /// exibição do TMDB na região. Quando a resposta indica o
+  /// tipo de monetização, só entra flatrate/free/ads (aluguel
+  /// e compra não são streaming); sem essa indicação, entra
+  /// tudo como flatrate — a lista do TMDB já é de serviços.
+  Future<List<WatchProviderInfo>> watchProviders({
+    String region = 'BR',
+    String language = 'pt-BR',
+  }) async {
+    final responses = await Future.wait([
+      for (final kind in const ['movie', 'tv'])
+        _getJson(
+          'watch/providers/$kind',
+          params: {'watch_region': region},
+          language: language,
+        ),
+    ]);
+    return parseWatchProviders(responses, region: region);
+  }
+
+  /// Parse+mescla das respostas de watch/providers (filme e
+  /// série): dedupe por provider_id (sem id, pelo nome),
+  /// ficando a menor prioridade e o logo que existir.
+  static List<WatchProviderInfo> parseWatchProviders(
+    Iterable<dynamic> responses, {
+    String region = 'BR',
+  }) {
+    int? intOf(dynamic v) => v is num ? v.toInt() : int.tryParse('${v ?? ''}');
+    const streamingKinds = ['flatrate', 'free', 'ads'];
+    final byKey = <String, WatchProviderInfo>{};
+    for (final response in responses) {
+      final results = response is Map
+          ? response['results']
+          : response is List
+          ? response
+          : null;
+      for (final e in ((results as List?) ?? const []).whereType<Map>()) {
+        final j = e.cast<String, dynamic>();
+        final name = (j['provider_name'] ?? j['name'] ?? '').toString().trim();
+        if (name.isEmpty) continue;
+        // Monetização só filtra quando a API a indica
+        // (monetization_types: lista, ou monetization_type).
+        final rawKinds = j['monetization_types'] ?? j['monetization_type'];
+        final kinds = switch (rawKinds) {
+          final List list => [for (final k in list) '$k'.toLowerCase()],
+          final String s when s.isNotEmpty => [s.toLowerCase()],
+          _ => const <String>[],
+        };
+        final kind = kinds.isEmpty
+            ? 'flatrate'
+            : streamingKinds.where(kinds.contains).firstOrNull;
+        if (kind == null) continue; // só rent/buy: fora
+        final id = intOf(j['provider_id'] ?? j['id']);
+        final priorities = (j['display_priorities'] as Map?)
+            ?.cast<String, dynamic>();
+        final priority =
+            intOf(priorities?[region]) ?? intOf(j['display_priority']);
+        final info = WatchProviderInfo(
+          name: name,
+          logoPath: j['logo_path']?.toString(),
+          kind: kind,
+          providerId: id,
+          displayPriority: priority,
+        );
+        final key = id != null ? 'id:$id' : 'name:${name.toLowerCase()}';
+        final existing = byKey[key];
+        if (existing == null) {
+          byKey[key] = info;
+        } else {
+          // Mesmo serviço nos dois lados: menor prioridade,
+          // logo de quem tiver, flatrate vence free/ads.
+          final keepPriority = switch ((
+            existing.displayPriority,
+            info.displayPriority,
+          )) {
+            (final int a, final int b) => a < b ? a : b,
+            (final int a, null) => a,
+            (null, final int b) => b,
+            _ => null,
+          };
+          byKey[key] = WatchProviderInfo(
+            name: existing.name,
+            logoPath: existing.logoPath ?? info.logoPath,
+            kind: existing.kind == 'flatrate' ? existing.kind : info.kind,
+            providerId: existing.providerId ?? info.providerId,
+            displayPriority: keepPriority,
+          );
+        }
+      }
+    }
+    final out = byKey.values.toList()
+      ..sort((a, b) {
+        final pa = a.displayPriority;
+        final pb = b.displayPriority;
+        if (pa != null && pb != null && pa != pb) return pa.compareTo(pb);
+        if (pa != null && pb == null) return -1;
+        if (pa == null && pb != null) return 1;
+        return a.name.toLowerCase().compareTo(b.name.toLowerCase());
+      });
+    return out;
+  }
+
+  /// Títulos de um serviço de streaming (página do serviço):
+  /// discover com with_watch_providers na região, só
+  /// flatrate/free/ads. [kind]: movie | tv | all (all mescla
+  /// filme+série da mesma página, ordenado). [sort]:
+  /// popularity | release (lançamento, mais novo primeiro).
+  Future<TmdbTitleResult> providerTitles(
+    int providerId, {
+    String kind = 'all',
+    String sort = 'popularity',
+    int page = 1,
+    String language = 'pt-BR',
+    String region = 'BR',
+  }) async {
+    final normalizedKind = switch (kind) {
+      'movie' || 'movies' => 'movie',
+      'tv' || 'series' => 'tv',
+      'all' => 'all',
+      _ => throw ArgumentError.value(kind, 'kind', 'use movie, tv ou all'),
+    };
+    final byRelease = switch (sort) {
+      'popularity' || 'popularity.desc' => false,
+      'release' || 'release-date' || 'release_date' => true,
+      _ => throw ArgumentError.value(sort, 'sort', 'use popularity ou release'),
+    };
+    Future<TmdbTitleResult> fetch(String k) async {
+      final data = await _getJson(
+        'discover/$k',
+        params: {
+          'with_watch_providers': '$providerId',
+          'watch_region': region,
+          'with_watch_monetization_types': 'flatrate|free|ads',
+          'sort_by': byRelease
+              ? (k == 'movie'
+                    ? 'primary_release_date.desc'
+                    : 'first_air_date.desc')
+              : 'popularity.desc',
+          'page': '$page',
+          'include_adult': 'false',
+        },
+        language: language,
+      );
+      if (data == null) return const TmdbTitleResult();
+      return parseTitleResult(data, mediaType: k);
+    }
+
+    if (normalizedKind != 'all') return fetch(normalizedKind);
+    final results = await Future.wait([fetch('movie'), fetch('tv')]);
+    return mergeTitleResults(results, byRelease: byRelease);
+  }
+
+  /// Mescla resultados filme+série sem duplicar (tipo+id) e
+  /// ordena: popularidade desc, ou lançamento desc (data,
+  /// depois popularidade). totalPages = maior dos lados.
+  static TmdbTitleResult mergeTitleResults(
+    Iterable<TmdbTitleResult> results, {
+    bool byRelease = false,
+  }) {
+    final seen = <String>{};
+    final titles = <TmdbTitle>[];
+    var totalPages = 1;
+    int? totalResults;
+    for (final r in results) {
+      if (r.totalPages > totalPages) totalPages = r.totalPages;
+      if (r.totalResults != null) {
+        totalResults = (totalResults ?? 0) + r.totalResults!;
+      }
+      for (final t in r.titles) {
+        if (seen.add('${t.mediaType}:${t.tmdbId}')) titles.add(t);
+      }
+    }
+    titles.sort((a, b) {
+      if (byRelease) {
+        final da = a.releaseDate;
+        final db = b.releaseDate;
+        if (da != null && db != null && da != db) return db.compareTo(da);
+        if (da != null && db == null) return -1;
+        if (da == null && db != null) return 1;
+      }
+      return (b.popularity ?? 0).compareTo(a.popularity ?? 0);
+    });
+    return TmdbTitleResult(
+      titles: titles,
+      totalPages: totalPages,
+      totalResults: totalResults,
+    );
+  }
+
+  /// Recomendados do TMDB p/ um título (mescla com os do
+  /// Simkl no Detalhe, sem repetir). [endpointType]:
+  /// movies | tv | anime (anime mora em tv, filme de anime
+  /// em movie via [animeType] — ver [kindOf]).
+  Future<TmdbTitleResult> recommendations(
+    String endpointType,
+    String tmdbId, {
+    int page = 1,
+    String language = 'pt-BR',
+    String? animeType,
+  }) => relatedTitles(
+    endpointType,
+    tmdbId,
+    relation: 'recommendations',
+    page: page,
+    language: language,
+    animeType: animeType,
+  );
+
+  /// Similares do TMDB p/ um título. Mesma assinatura de
+  /// [recommendations].
+  Future<TmdbTitleResult> similar(
+    String endpointType,
+    String tmdbId, {
+    int page = 1,
+    String language = 'pt-BR',
+    String? animeType,
+  }) => relatedTitles(
+    endpointType,
+    tmdbId,
+    relation: 'similar',
+    page: page,
+    language: language,
+    animeType: animeType,
+  );
+
+  /// Recomendados/similares numa chamada só de código:
+  /// GET /{movie|tv}/{id}/recommendations|similar. A ordem
+  /// é a do TMDB (relevância dele), sem reordenar aqui.
+  Future<TmdbTitleResult> relatedTitles(
+    String endpointType,
+    String tmdbId, {
+    String relation = 'recommendations',
+    int page = 1,
+    String language = 'pt-BR',
+    String? animeType,
+  }) async {
+    if (relation != 'recommendations' && relation != 'similar') {
+      throw ArgumentError.value(
+        relation,
+        'relation',
+        'use recommendations ou similar',
+      );
+    }
+    final kind = kindOf(endpointType, animeType: animeType);
+    final data = await _getJson(
+      '$kind/$tmdbId/$relation',
+      params: {'page': '$page'},
+      language: language,
+    );
+    if (data == null) return const TmdbTitleResult();
+    return parseTitleResult(data, mediaType: kind);
+  }
+
+  /// Episódios de uma temporada (foto/sinopse do TMDB por
+  /// cima da lista do Simkl). Temporada 0 = especiais.
+  Future<List<TmdbEpisodeInfo>> seasonEpisodes(
+    String tmdbId,
+    int season, {
+    String language = 'pt-BR',
+  }) async {
+    if (season < 0) {
+      throw ArgumentError.value(season, 'season', 'não pode ser negativa');
+    }
+    final data = await _getJson(
+      'tv/$tmdbId/season/$season',
+      language: language,
+    );
+    if (data == null) return const [];
+    return parseSeasonEpisodes(data, fallbackSeason: season);
+  }
+
+  static List<TmdbEpisodeInfo> parseSeasonEpisodes(
+    Map<String, dynamic> j, {
+    int? fallbackSeason,
+  }) {
+    final season = j['season_number'] is num
+        ? (j['season_number'] as num).toInt()
+        : fallbackSeason;
+    final out = <TmdbEpisodeInfo>[
+      for (final e in ((j['episodes'] as List?) ?? const []).whereType<Map>())
+        ?TmdbEpisodeInfo.fromTmdb(
+          e.cast<String, dynamic>(),
+          fallbackSeason: season,
+        ),
+    ]..sort((a, b) => a.episode.compareTo(b.episode));
+    return out;
+  }
+
   static TmdbTitleResult parseTitleResult(
     Map<String, dynamic> j, {
     String? mediaType,
@@ -649,6 +998,12 @@ class TmdbApi {
               name: '${e['provider_name']}',
               logoPath: e['logo_path']?.toString(),
               kind: kind,
+              providerId: e['provider_id'] is num
+                  ? (e['provider_id'] as num).toInt()
+                  : int.tryParse('${e['provider_id'] ?? ''}'),
+              displayPriority: e['display_priority'] is num
+                  ? (e['display_priority'] as num).toInt()
+                  : int.tryParse('${e['display_priority'] ?? ''}'),
             ),
     ];
     final kw = (j['keywords'] as Map?)?.cast<String, dynamic>() ?? const {};
@@ -702,10 +1057,14 @@ class PersonCredit {
     this.posterPath,
     this.role,
     this.rating,
+    this.originalTitle,
   });
   final int tmdbId;
   final String mediaType;
   final String title;
+
+  /// Título original: filtro "Localizado" da página do ator.
+  final String? originalTitle;
   final int? year;
   final String? posterPath;
   final String? role; // personagem ou função
@@ -731,6 +1090,7 @@ class PersonCredit {
       rating: j['vote_average'] is num
           ? (j['vote_average'] as num).toDouble()
           : null,
+      originalTitle: (j['original_title'] ?? j['original_name'])?.toString(),
     );
   }
 }
@@ -754,6 +1114,7 @@ class TmdbTitle {
     this.originalLanguage,
     this.country,
     this.popularity,
+    this.releaseDate,
   });
   final int tmdbId;
   final String mediaType;
@@ -772,6 +1133,10 @@ class TmdbTitle {
   /// local quando o Simkl está sem cota/rede.
   final String? country;
   final double? popularity;
+
+  /// Data de lançamento/estreia (ordenar filme+série
+  /// mesclados por lançamento sem ficar só no ano).
+  final DateTime? releaseDate;
 
   String? get posterUrl =>
       posterPath == null ? null : 'https://image.tmdb.org/t/p/w342$posterPath';
@@ -846,6 +1211,7 @@ class TmdbTitle {
       popularity: j['popularity'] is num
           ? (j['popularity'] as num).toDouble()
           : null,
+      releaseDate: DateTime.tryParse(date),
     );
   }
 }

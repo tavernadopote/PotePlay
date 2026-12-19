@@ -293,16 +293,22 @@ void main() {
     expect(find.text('PIN do perfil'), findsOneWidget);
     expect(find.byType(ProfileEditPage), findsNothing);
 
-    // PIN errado: continua barrado.
-    await tester.enterText(find.byType(TextField), '9999');
-    await tester.tap(find.text('Entrar'));
+    // PIN errado pelo teclado numérico próprio: continua barrado.
+    for (var i = 0; i < 4; i++) {
+      await tester.tap(find.text('9'));
+      await tester.pump();
+    }
+    await tester.tap(find.byIcon(Icons.check));
     await tester.pump();
     expect(find.text('PIN incorreto'), findsOneWidget);
     expect(find.byType(ProfileEditPage), findsNothing);
 
     // PIN certo: edição abre (excluir mora lá dentro).
-    await tester.enterText(find.byType(TextField), '1234');
-    await tester.tap(find.text('Entrar'));
+    for (final d in ['1', '2', '3', '4']) {
+      await tester.tap(find.text(d));
+      await tester.pump();
+    }
+    await tester.tap(find.byIcon(Icons.check));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.byType(ProfileEditPage), findsOneWidget);

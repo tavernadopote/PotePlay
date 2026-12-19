@@ -797,6 +797,38 @@ DoubleTapAction doubleTapAction({
   return DoubleTapAction.playPause;
 }
 
+/// O que o clique/toque simples na área do vídeo faz
+/// (0.0.53): mouse com botão esquerdo pausa/toca (gesto de
+/// PC); toque continua alternando os controles (gesto de
+/// celular/TV, onde pausar é pelo botão/duplo no centro).
+/// Painel aberto: o clique só fecha o painel, sem pausar
+/// nem alternar controles por baixo. [blocked] = pergunta
+/// continuar/do início ou erro na tela: clique no fundo não
+/// toca o vídeo atrás da pergunta nem por cima do erro.
+/// Sem piscar no clique duplo: com onTap + onDoubleTap no
+/// mesmo GestureDetector, a arena de gestos segura o clique
+/// simples até descartar o duplo — duplo do mouse vira tela
+/// cheia sem o play/pausa disparar antes.
+enum SingleTapAction { playPause, toggleControls, closePanel, ignore }
+
+SingleTapAction singleTapAction({
+  required PointerDeviceKind kind,
+  required int buttons,
+  required bool panelOpen,
+  required bool blocked,
+}) {
+  if (panelOpen) return SingleTapAction.closePanel;
+  if (blocked) return SingleTapAction.ignore;
+  if (kind == PointerDeviceKind.mouse) {
+    // Só o esquerdo, sozinho: direito/meio (e acorde com
+    // outro botão) não pausam.
+    return buttons == kPrimaryButton
+        ? SingleTapAction.playPause
+        : SingleTapAction.ignore;
+  }
+  return SingleTapAction.toggleControls;
+}
+
 /// Atalhos de teclado do player. No modo TV as setas NÃO entram
 /// aqui: elas navegam nos controles com o controle remoto.
 enum PlayerShortcut {
@@ -1184,6 +1216,15 @@ class _PlayerPageState extends State<PlayerPage> {
   double _volumeBeforeMute = 100;
   (IconData, String)? _feedback;
   Timer? _feedbackTimer;
+
+  /// Tipo/botão do último pointer down na área do player:
+  /// o onTap não traz esses dados (TapDownDetails não tem
+  /// botão) e é eles que separam clique esquerdo do mouse
+  /// (pausa/toca) de toque (alterna controles). Registrado
+  /// pelo Listener translúcido no topo da pilha; quem decide
+  /// é [singleTapAction].
+  PointerDeviceKind _lastDownKind = PointerDeviceKind.touch;
+  int _lastDownButtons = kPrimaryButton;
   final FocusNode _playerFocusNode = FocusNode(debugLabel: 'player-keys');
   final GlobalKey _currentEpisodeKey = GlobalKey();
 
@@ -2369,6 +2410,45 @@ class _PlayerPageState extends State<PlayerPage> {
     Navigator.of(context).pop(ep);
   }
 
+  /// Pausa/toca com o aviso no centro (Pausado/Tocando) e
+  /// controles na tela: pausando, eles aparecem e ficam (o
+  /// timer de esconder só esconde tocando); tocando, somem
+  /// no tempo normal. Pausar também guarda a posição, igual
+  /// ao botão da barra.
+  void _togglePlayPauseWithFeedback() {
+    final pausing = _playing;
+    if (pausing) unawaited(_save(report: true));
+    _guard(_player.playOrPause);
+    _showFeedback(
+      pausing ? Icons.pause : Icons.play_arrow,
+      pausing ? 'Pausado' : 'Tocando',
+    );
+    _poke();
+  }
+
+  /// Clique/toque simples na área do vídeo (ver
+  /// [singleTapAction]): esquerdo do mouse pausa/toca,
+  /// toque alterna os controles, painel aberto fecha.
+  void _onVideoTap() {
+    switch (singleTapAction(
+      kind: _lastDownKind,
+      buttons: _lastDownButtons,
+      panelOpen: _panel != _PlayerPanel.none,
+      blocked: _resumePromptAt != null || _error != null,
+    )) {
+      case SingleTapAction.playPause:
+        _togglePlayPauseWithFeedback();
+      case SingleTapAction.toggleControls:
+        setState(() => _controlsVisible = !_controlsVisible);
+        if (_controlsVisible) _scheduleHide();
+      case SingleTapAction.closePanel:
+        setState(() => _panel = _PlayerPanel.none);
+        _poke();
+      case SingleTapAction.ignore:
+        break;
+    }
+  }
+
   void _onDoubleTapDown(TapDownDetails details) {
     final width = MediaQuery.sizeOf(context).width;
     switch (doubleTapAction(
@@ -2383,12 +2463,7 @@ class _PlayerPageState extends State<PlayerPage> {
       case DoubleTapAction.seekForward:
         _seekBy(10);
       case DoubleTapAction.playPause:
-        _guard(_player.playOrPause);
-        _showFeedback(
-          _playing ? Icons.pause : Icons.play_arrow,
-          _playing ? 'Pausado' : 'Tocando',
-        );
-        _poke();
+        _togglePlayPauseWithFeedback();
     }
   }
 
@@ -2482,15 +2557,12 @@ class _PlayerPageState extends State<PlayerPage> {
         child: MouseRegion(
           onHover: (_) => _poke(),
           child: GestureDetector(
-            onTap: () {
-              if (_panel != _PlayerPanel.none) {
-                setState(() => _panel = _PlayerPanel.none);
-                _poke();
-                return;
-              }
-              setState(() => _controlsVisible = !_controlsVisible);
-              if (_controlsVisible) _scheduleHide();
-            },
+            // Simples: esquerdo do mouse pausa/toca, toque
+            // alterna controles, painel aberto fecha (ver
+            // singleTapAction). Com o duplo registrado junto,
+            // a arena segura o simples até descartar o duplo:
+            // tela cheia sem piscar play/pausa.
+            onTap: _onVideoTap,
             // Dois cliques do mouse = tela cheia; toque duplo
             // nos lados avança/volta 10s, no centro pausa.
             onDoubleTapDown: _onDoubleTapDown,
@@ -2634,6 +2706,19 @@ class _PlayerPageState extends State<PlayerPage> {
                     ),
                   ),
                 if (_resumePromptAt != null) _resumePrompt(),
+                // Só anota tipo/botão do pointer down pro
+                // onTap decidir (singleTapAction): translúcido,
+                // não rouba gesto de botão, painel nem slider.
+                Positioned.fill(
+                  child: Listener(
+                    behavior: HitTestBehavior.translucent,
+                    onPointerDown: (event) {
+                      _lastDownKind = event.kind;
+                      _lastDownButtons = event.buttons;
+                    },
+                    child: const SizedBox.expand(),
+                  ),
+                ),
               ],
             ),
           ),

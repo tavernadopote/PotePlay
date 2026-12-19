@@ -514,6 +514,13 @@ class AppSettings extends ChangeNotifier {
   /// Uso por fileira/categoria neste perfil (ordenação
   /// adaptativa: categoria muito aberta sobe aos poucos).
   Map<String, int> homeRowUsage = {};
+
+  /// O que a pessoa realmente assiste, por tipo (anime,
+  /// movies, tv, sports, live): treina a relevância dinâmica
+  /// mesmo sem abrir a mídia pelo carrossel (Leandro,
+  /// 18/12/2026). Acumula pelo fundo; a Home só reorganiza
+  /// ao sair e voltar (Home estática).
+  Map<String, int> watchedTypeUsage = {};
   static const defaultHomeRows = [
     'simkl:history',
     'simkl:anime',
@@ -763,6 +770,13 @@ class AppSettings extends ChangeNotifier {
             };
     } catch (_) {
       homeRowUsage = {};
+      final rawTypes = p.getString('${keyPrefix}watched_type_usage');
+      watchedTypeUsage = rawTypes == null
+          ? {}
+          : {
+              for (final e in (jsonDecode(rawTypes) as Map).entries)
+                '${e.key}': (e.value as num?)?.toInt() ?? 0,
+            };
     }
     hwdec = p.getBool('${keyPrefix}hwdec') ?? true;
     decoder = switch (p.getString('${keyPrefix}decoder')) {
@@ -952,20 +966,33 @@ class AppSettings extends ChangeNotifier {
     );
   }
 
+  static int _tier(int n) => n >= 20
+      ? 4
+      : n >= 10
+      ? 3
+      : n >= 5
+      ? 2
+      : n >= 2
+      ? 1
+      : 0;
+
   /// Relevância em degraus (sobe aos poucos, sem embaralhar a
   /// Home a cada toque): 0, 1, 2, 3, 4.
-  int homeRowRelevance(String row) {
-    final n = homeRowUsage[row] ?? 0;
-    return n >= 20
-        ? 4
-        : n >= 10
-        ? 3
-        : n >= 5
-        ? 2
-        : n >= 2
-        ? 1
-        : 0;
+  int homeRowRelevance(String row) => _tier(homeRowUsage[row] ?? 0);
+
+  /// Registra mídia assistida por tipo (anime/movies/tv/
+  /// sports/live) neste perfil.
+  void recordWatchedType(String type) {
+    if (type.isEmpty) return;
+    watchedTypeUsage[type] = (watchedTypeUsage[type] ?? 0) + 1;
+    final prefix = keyPrefix;
+    final saved = jsonEncode(watchedTypeUsage);
+    SharedPreferences.getInstance().then(
+      (p) => p.setString('${prefix}watched_type_usage', saved),
+    );
   }
+
+  int watchedTypeRelevance(String type) => _tier(watchedTypeUsage[type] ?? 0);
 
   /// Troca a fileira padrão do Simkl pela da extensão (mesmo
   /// conceito): a duplicada vira a oficial deste perfil.

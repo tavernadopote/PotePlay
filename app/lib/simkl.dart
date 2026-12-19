@@ -142,6 +142,7 @@ class MediaItem {
     this.relationType,
     this.usersPercent,
     this.usersCount,
+    this.userRating,
   });
 
   final String title;
@@ -239,6 +240,24 @@ class MediaItem {
   final String? relationType;
   final String? usersPercent;
   final int? usersCount;
+
+  /// Nota que O USUÁRIO deu (1–10, `user_rating` do Simkl ou
+  /// biblioteca local sem login). Null = sem nota conhecida.
+  /// Dado pessoal: não vai pra base local compartilhada
+  /// ([withoutStatus] tira junto com o status).
+  final int? userRating;
+
+  /// Parse defensivo de `user_rating`: número ou texto,
+  /// só 1–10 vale (0/fora da faixa = sem nota).
+  static int? parseUserRating(dynamic v) {
+    final n = switch (v) {
+      final num x => x.toDouble(),
+      final String s => double.tryParse(s.trim()),
+      _ => null,
+    };
+    if (n == null || n < 1 || n > 10) return null;
+    return n.round();
+  }
 
   /// Idade mínima aproximada da classificação, quando reconhecível.
   int? get certificationAge {
@@ -459,6 +478,7 @@ class MediaItem {
       recommendations: relatedList(j['users_recommendations']),
       relations: relatedList(j['relations']),
       similar: relatedList(j['similar']),
+      userRating: parseUserRating(j['user_rating'] ?? j['userRating']),
     );
   }
 
@@ -497,6 +517,7 @@ class MediaItem {
     relationType: relationType ?? this.relationType,
     usersPercent: usersPercent ?? this.usersPercent,
     usersCount: usersCount ?? this.usersCount,
+    userRating: userRating,
   );
 
   static List<AltTitle> _unionAltTitles(MediaItem a, MediaItem b) {
@@ -604,6 +625,7 @@ class MediaItem {
       relationType: relationType,
       usersPercent: usersPercent,
       usersCount: usersCount,
+      userRating: userRating,
     );
   }
 
@@ -682,6 +704,7 @@ class MediaItem {
       relationType: base.relationType,
       usersPercent: base.usersPercent,
       usersCount: base.usersCount,
+      userRating: base.userRating,
     );
   }
 
@@ -769,12 +792,14 @@ class MediaItem {
     relationType: relationType ?? other.relationType,
     usersPercent: other.usersPercent ?? usersPercent,
     usersCount: other.usersCount ?? usersCount,
+    userRating: other.userRating ?? userRating,
   );
 
   /// Cópia sem o status pessoal da lista (assistindo/quero
-  /// assistir...): a base local é do aparelho, compartilhada
-  /// entre perfis/contas — status de um não pode vazar pro outro.
-  MediaItem withoutStatus() => status == null
+  /// assistir...) e sem a nota do usuário: a base local é do
+  /// aparelho, compartilhada entre perfis/contas — dado
+  /// pessoal de um não pode vazar pro outro.
+  MediaItem withoutStatus() => status == null && userRating == null
       ? this
       : MediaItem(
           title: title,
@@ -846,6 +871,19 @@ class MediaItem {
           ...toCacheJson(full: true),
           'status': newStatus,
         });
+
+  /// Cópia com outra nota do usuário (null = sem nota).
+  /// Fora de 1–10 é erro de quem chama, não dado pra guardar.
+  MediaItem withUserRating(int? newRating) {
+    if (newRating != null && (newRating < 1 || newRating > 10)) {
+      throw ArgumentError.value(newRating, 'newRating', 'nota é de 1 a 10');
+    }
+    if (newRating == userRating) return this;
+    return MediaItem.fromCacheJson({
+      ...toCacheJson(full: true),
+      'userRating': newRating,
+    });
+  }
 
   /// Forma de texto p/ caches e base local: metadado completo o
   /// bastante pra tela funcionar sem rede (sinopse inclusa); capa
@@ -926,6 +964,8 @@ class MediaItem {
     'relationType': relationType,
     'usersPercent': usersPercent,
     'usersCount': usersCount,
+    'userRating': userRating,
+    'localizedSignalLanguages': localizedSignalLanguages.toList(),
     if (full) ...{
       'relations': [for (final m in relations) m.toCacheJson()],
       'recommendations': [for (final m in recommendations) m.toCacheJson()],
@@ -964,6 +1004,9 @@ class MediaItem {
       enTitle: j['enTitle']?.toString(),
       localizedTitle: j['localizedTitle']?.toString(),
       localizedTitleLanguage: j['localizedTitleLanguage']?.toString(),
+      localizedSignalLanguages: asList(j['localizedSignalLanguages'])
+          .map((e) => '$e')
+          .toSet(),
       altTitles: [
         for (final e in asList(j['altTitles']))
           if (e is Map)
@@ -1023,6 +1066,7 @@ class MediaItem {
       relationType: j['relationType']?.toString(),
       usersPercent: j['usersPercent']?.toString(),
       usersCount: (j['usersCount'] as num?)?.toInt(),
+      userRating: parseUserRating(j['userRating'] ?? j['user_rating']),
     );
   }
 }
@@ -1086,9 +1130,16 @@ class EpisodeItem {
 
 /// Estado do usuário num título (POST /sync/watched, exige login).
 class WatchState {
-  const WatchState({this.list, this.watchedEpisodes = const {}});
+  const WatchState({
+    this.list,
+    this.watchedEpisodes = const {},
+    this.userRating,
+  });
   final String? list; // watching|plantowatch|completed|hold|dropped
   final Set<String> watchedEpisodes; // chaves "temporada:numero"
+
+  /// Nota do usuário conhecida (1–10) ou null sem nota.
+  final int? userRating;
 }
 
 /// Dados da Home: em alta + calendário (arquivos públicos do CDN).
@@ -1429,12 +1480,26 @@ class LocalLibraryEntry {
     Set<String>? watched,
     required this.updatedAt,
     this.pairedScope,
-  }) : watched = watched ?? {};
+    int? userRating,
+    bool userRatingKnown = false,
+  }) : watched = watched ?? {},
+       userRating = userRating ?? item.userRating,
+       // Nota presente = conhecida; nota apagada de propósito
+       // também é conhecida (null sabido ≠ nunca mexeu) — é o
+       // que impede a cópia velha do Simkl de ressuscitar a
+       // nota apagada e o pareamento de apagar nota alheia.
+       userRatingKnown =
+           userRatingKnown || userRating != null || item.userRating != null;
   MediaItem item;
   String? status;
   Set<String> watched;
   DateTime updatedAt;
   String? pairedScope;
+
+  /// Nota do usuário guardada no aparelho (vale sem login;
+  /// pareia com o Simkl ao conectar). Ver [userRatingKnown].
+  int? userRating;
+  bool userRatingKnown;
 
   String get key => '${item.endpointType}|${item.simklId}';
 
@@ -1444,6 +1509,8 @@ class LocalLibraryEntry {
     'watched': watched.toList(),
     'updatedAt': updatedAt.millisecondsSinceEpoch,
     'pairedScope': pairedScope,
+    'userRating': userRating,
+    'userRatingKnown': userRatingKnown,
   };
 
   static LocalLibraryEntry? fromJson(dynamic raw) {
@@ -1461,6 +1528,8 @@ class LocalLibraryEntry {
         (j['updatedAt'] as num?)?.toInt() ?? 0,
       ),
       pairedScope: j['pairedScope']?.toString(),
+      userRating: MediaItem.parseUserRating(j['userRating']),
+      userRatingKnown: j['userRatingKnown'] == true,
     );
   }
 }
@@ -2108,6 +2177,19 @@ class SimklApi {
     return null;
   }
 
+  /// Sobrepõe a nota conhecida localmente (biblioteca do
+  /// aparelho) num item: o detalhe público do Simkl não traz
+  /// `user_rating`, mas a tela do título mostra a nota sem
+  /// chamada extra. Nota apagada conhecida também sobrepõe
+  /// (apaga a velha que o item carregava).
+  Future<MediaItem> _withKnownRating(MediaItem item) async {
+    if (item.simklId == null) return item;
+    final local = await _loadLocal();
+    final entry = local[libraryKeyOf(item)];
+    if (entry == null || !entry.userRatingKnown) return item;
+    return item.withUserRating(entry.userRating);
+  }
+
   /// Detalhe completo (sinopse, gêneros...) pelo ID do Simkl.
   /// Isento da cota diária, mas cacheado 72 h (memória+disco):
   /// reabrir o mesmo título não volta à rede; em erro, o salvo
@@ -2120,7 +2202,7 @@ class SimklApi {
     final mem = _detailCache[key];
     if (mem != null &&
         _clock().difference(mem.$1) < const Duration(hours: 72)) {
-      return item.mergedWith(mem.$2);
+      return _withKnownRating(item.mergedWith(mem.$2));
     }
     MediaItem? stale = mem?.$2;
     final disk = await diskCache.get(key);
@@ -2132,7 +2214,7 @@ class SimklApi {
         _detailCache[key] = (disk.$2, cached);
         stale = cached;
         if (_clock().difference(disk.$2) < const Duration(hours: 72)) {
-          return item.mergedWith(cached);
+          return await _withKnownRating(item.mergedWith(cached));
         }
       } catch (_) {}
     }
@@ -2145,10 +2227,14 @@ class SimklApi {
     try {
       data = await _get(_uri(path));
     } catch (_) {
-      if (stale != null) return item.mergedWith(stale);
+      if (stale != null) {
+        return _withKnownRating(item.mergedWith(stale));
+      }
       rethrow;
     }
-    if (data is! Map) return stale == null ? null : item.mergedWith(stale);
+    if (data is! Map) {
+      return stale == null ? null : _withKnownRating(item.mergedWith(stale));
+    }
     final full = MediaItem.fromSimkl(
       data.cast<String, dynamic>(),
       fallbackType: item.endpointType,
@@ -2159,7 +2245,7 @@ class SimklApi {
       jsonEncode(full.toCacheJson(full: true)),
       storedAt: _clock(),
     );
-    return item.mergedWith(full);
+    return _withKnownRating(item.mergedWith(full));
   }
 
   // --- Home: arquivos públicos data.simkl.in (sem token, mesmo no V2) ---
@@ -2495,6 +2581,7 @@ class SimklApi {
                   studios: item.studios,
                   airDate: item.airDate,
                   episodeLabel: item.episodeLabel,
+                  userRating: lib.userRating ?? item.userRating,
                 ),
         );
       }
@@ -2598,6 +2685,7 @@ class SimklApi {
           episodeLabel: epNum == null
               ? (type == 'movies' ? 'Estreia' : null)
               : (season == null ? 'Ep. $epNum' : 'T$season E$epNum'),
+          userRating: base.userRating,
         ),
       );
       if (out.length >= limit) break;
@@ -2706,6 +2794,13 @@ class SimklApi {
           episodeLabel: next is Map
               ? 'Próximo: T${next['season']} E${next['episode']}'
               : null,
+          // user_rating mora na ENTRADA do all-items (ao lado
+          // de status), não dentro do bloco do título.
+          userRating:
+              MediaItem.parseUserRating(
+                entry['user_rating'] ?? entry['userRating'],
+              ) ??
+              item.userRating,
         ),
       ));
     }
@@ -2872,6 +2967,8 @@ class SimklApi {
     Set<String>? watchedAdd,
     Set<String>? watchedRemove,
     bool clearWatched = false,
+    int? userRating,
+    bool updateUserRating = false,
   }) async {
     if (item.simklId == null) return;
     final local = await _loadLocal();
@@ -2886,6 +2983,21 @@ class SimklApi {
       () => LocalLibraryEntry(item: item, updatedAt: _clock()),
     );
     entry.item = item;
+    if (updateUserRating) {
+      // Nota dada/apagada aqui: vale na hora, com ou sem
+      // login, e o item guardado reflete a nota nova.
+      entry.userRating = userRating;
+      entry.userRatingKnown = true;
+      entry.item = item.withUserRating(userRating);
+    } else if (item.userRating != null) {
+      // Item veio com nota conhecida (biblioteca do Simkl):
+      // aprende sem apagar nota local quando ele não traz.
+      entry.userRating = item.userRating;
+      entry.userRatingKnown = true;
+    } else if (entry.userRatingKnown) {
+      // Item sem nota não apaga a nota local conhecida.
+      entry.item = item.withUserRating(entry.userRating);
+    }
     if (status != null) entry.status = status;
     if (clearWatched) entry.watched = {};
     if (watchedAdd != null) entry.watched.addAll(watchedAdd);
@@ -2922,6 +3034,14 @@ class SimklApi {
       if (localWins && e.status != null) {
         merged[e.key] = (e.updatedAt, e.item.withStatus(e.status));
       }
+      // Nota local conhecida manda sobre a cópia do Simkl
+      // (que pode estar velha: rated_at não dispara delta, e
+      // nota dada offline ainda nem subiu). Nota sozinha não
+      // põe o título na lista — só sobrepõe se ele já está.
+      final current = merged[e.key];
+      if (current != null && e.userRatingKnown) {
+        merged[e.key] = (current.$1, current.$2.withUserRating(e.userRating));
+      }
     }
     final out = merged.values.toList()..sort((a, b) => b.$1.compareTo(a.$1));
     _publishLibraryKeys();
@@ -2952,16 +3072,15 @@ class SimklApi {
     };
     for (final e in local.values) {
       if (e.pairedScope == _scope) continue;
-      // Já está na fila (edição offline): não duplica o envio.
-      if (alreadyPending.contains('${_titleKey(e.item)}|status')) {
-        continue;
-      }
       final there = remote[e.key];
-      if (there != null && there.status == e.status) {
-        e.pairedScope = _scope;
-        continue;
-      }
-      if (e.status != null) {
+      // Status já na fila (edição offline) ou já igual lá:
+      // não reenvia o status — mas episódios e nota abaixo
+      // ainda podem precisar subir, então nada de continue.
+      final statusPending = alreadyPending.contains(
+        '${_titleKey(e.item)}|status',
+      );
+      final statusSame = there != null && there.status == e.status;
+      if (e.status != null && !statusPending && !statusSame) {
         await _enqueuePending(
           PendingSyncChange(
             dedupeKey: '${_titleKey(e.item)}|status',
@@ -3024,6 +3143,36 @@ class SimklApi {
           );
           queued = true;
         }
+      }
+      // Nota dada sem login (ou apagada) sobe no pareamento.
+      // Só mexe se a nota local é conhecida e difere da que
+      // está lá: nota nunca tocada não apaga a do Simkl, e
+      // nota igual não gasta chamada.
+      if (e.userRatingKnown &&
+          e.userRating != there?.userRating &&
+          !alreadyPending.contains('${_titleKey(e.item)}|rating')) {
+        await _enqueuePending(
+          PendingSyncChange(
+            dedupeKey: '${_titleKey(e.item)}|rating',
+            path: e.userRating == null
+                ? '/sync/ratings/remove'
+                : '/sync/ratings',
+            body: {
+              _syncKey(e.item): [
+                {
+                  if (e.userRating != null) 'rating': e.userRating,
+                  'ids': _idsPayload(e.item),
+                },
+              ],
+            },
+            title: e.item.title,
+            description: e.userRating == null
+                ? 'Parear remoção de nota (local)'
+                : 'Parear nota local: ${e.userRating}',
+            createdAt: _clock(),
+          ),
+        );
+        queued = true;
       }
     }
     if (queued) await flushPending();
@@ -3289,9 +3438,20 @@ class SimklApi {
     MediaItem item, {
     String? status,
     bool remove = false,
+    int? userRating,
+    bool updateUserRating = false,
   }) async {
     final lib = await _loadLibrary();
     if (lib.snapshot == null) return; // sem cópia ainda: nada a manter
+    final previous = lib.entries
+        .where(
+          (e) =>
+              e.$2.endpointType == item.endpointType &&
+              e.$2.simklId != null &&
+              e.$2.simklId == item.simklId,
+        )
+        .firstOrNull
+        ?.$2;
     lib.entries = [
       for (final e in lib.entries)
         if (!(e.$2.endpointType == item.endpointType &&
@@ -3299,8 +3459,16 @@ class SimklApi {
             e.$2.simklId == item.simklId))
           e,
     ];
-    if (!remove && item.simklId != null) {
-      final existing = status ?? item.status;
+    // Nota sozinha não cria entrada na cópia da biblioteca:
+    // dar nota não põe o título na Minha Lista. Se ele já
+    // estava lá, a nota nova reflete na hora.
+    final ratingOnly =
+        updateUserRating &&
+        status == null &&
+        item.status == null &&
+        previous == null;
+    if (!remove && !ratingOnly && item.simklId != null) {
+      final existing = status ?? item.status ?? previous?.status;
       lib.entries.add((
         _clock(),
         MediaItem(
@@ -3319,6 +3487,9 @@ class SimklApi {
           network: item.network,
           studios: item.studios,
           episodeLabel: item.episodeLabel,
+          userRating: updateUserRating
+              ? userRating
+              : (item.userRating ?? previous?.userRating),
         ),
       ));
     }
@@ -3412,6 +3583,7 @@ class SimklApi {
         jsonEncode({
           'list': state.list,
           'watched': state.watchedEpisodes.toList(),
+          'userRating': state.userRating,
         }),
       );
     } catch (_) {}
@@ -3424,20 +3596,35 @@ class SimklApi {
   Future<WatchState> watchState(MediaItem item) async {
     // Biblioteca local manda: é o que o usuário marcou aqui
     // (com ou sem login) e nunca depende de cache/cota.
+    LocalLibraryEntry? localEntry;
     if (item.simklId != null) {
       final local = await _loadLocal();
-      final entry = local[libraryKeyOf(item)];
-      if (entry != null && (entry.status != null || entry.watched.isNotEmpty)) {
+      localEntry = local[libraryKeyOf(item)];
+      if (localEntry != null &&
+          (localEntry.status != null || localEntry.watched.isNotEmpty)) {
         return WatchState(
-          list: entry.status,
-          watchedEpisodes: {...entry.watched},
+          list: localEntry.status,
+          watchedEpisodes: {...localEntry.watched},
+          userRating: localEntry.userRatingKnown
+              ? localEntry.userRating
+              : item.userRating,
         );
       }
     }
+    // Nota local conhecida (dada/apagada aqui, talvez ainda
+    // pendente de subir) vence cache e resposta velha.
+    final ratingKnown = localEntry?.userRatingKnown ?? false;
+    WatchState withKnownRating(WatchState state) => WatchState(
+      list: state.list,
+      watchedEpisodes: state.watchedEpisodes,
+      userRating: ratingKnown
+          ? localEntry!.userRating
+          : (state.userRating ?? item.userRating),
+    );
     final key = _watchKey(item);
     final hit = _watchStateCache[key];
     if (hit != null && _clock().difference(hit.$1) < _watchStateFreshFor) {
-      return hit.$2;
+      return withKnownRating(hit.$2);
     }
     WatchState? stale = hit?.$2;
     final disk = await diskCache.get(key);
@@ -3447,10 +3634,11 @@ class SimklApi {
         stale = WatchState(
           list: j['list']?.toString(),
           watchedEpisodes: asList(j['watched']).map((e) => '$e').toSet(),
+          userRating: MediaItem.parseUserRating(j['userRating']),
         );
         _watchStateCache[key] = (disk.$2, stale);
         if (_clock().difference(disk.$2) < _watchStateFreshFor) {
-          return stale;
+          return withKnownRating(stale);
         }
       } catch (_) {}
     }
@@ -3463,10 +3651,18 @@ class SimklApi {
                   e.$2.endpointType == 'movies' && e.$2.simklId == item.simklId,
             )
             .firstOrNull;
-        final state = WatchState(list: entry?.$2.status);
+        final remoteRating = entry?.$2.userRating;
+        final state = withKnownRating(
+          WatchState(list: entry?.$2.status, userRating: remoteRating),
+        );
         await _saveWatchState(key, state);
-        if (state.list != null) {
-          await _recordLocal(item, status: state.list);
+        if (state.list != null || remoteRating != null) {
+          await _recordLocal(
+            ratingKnown || remoteRating == null
+                ? item
+                : item.withUserRating(remoteRating),
+            status: state.list,
+          );
           final local = await _loadLocal();
           local[libraryKeyOf(item)]?.pairedScope = _scope;
           await _saveLocal();
@@ -3487,7 +3683,7 @@ class SimklApi {
       );
       final data = jsonDecode(utf8.decode(res.bodyBytes));
       if (data is! List || data.isEmpty || data.first is! Map) {
-        const empty = WatchState();
+        final empty = withKnownRating(const WatchState());
         await _saveWatchState(key, empty);
         return empty;
       }
@@ -3501,20 +3697,32 @@ class SimklApi {
           if (e['watched'] == true) watched.add('$season:${e['number']}');
         }
       }
-      final state = WatchState(
-        list: entry['list']?.toString(),
-        watchedEpisodes: watched,
+      final remoteRating = MediaItem.parseUserRating(
+        entry['user_rating'] ?? entry['userRating'],
+      );
+      final state = withKnownRating(
+        WatchState(
+          list: entry['list']?.toString(),
+          watchedEpisodes: watched,
+          userRating: remoteRating,
+        ),
       );
       await _saveWatchState(key, state);
-      if (state.list != null || watched.isNotEmpty) {
-        await _recordLocal(item, status: state.list, watchedAdd: watched);
+      if (state.list != null || watched.isNotEmpty || remoteRating != null) {
+        await _recordLocal(
+          ratingKnown || remoteRating == null
+              ? item
+              : item.withUserRating(remoteRating),
+          status: state.list,
+          watchedAdd: watched,
+        );
         final local = await _loadLocal();
         local[libraryKeyOf(item)]?.pairedScope = _scope;
         await _saveLocal();
       }
       return state;
     } catch (_) {
-      if (stale != null) return stale;
+      if (stale != null) return withKnownRating(stale);
       rethrow;
     }
   }
@@ -3528,6 +3736,8 @@ class SimklApi {
     Set<String>? watchedAdd,
     Set<String>? watchedRemove,
     bool clearWatched = false,
+    int? userRating,
+    bool updateUserRating = false,
   }) async {
     await _recordLocal(
       item,
@@ -3536,8 +3746,16 @@ class SimklApi {
       watchedAdd: watchedAdd,
       watchedRemove: watchedRemove,
       clearWatched: clearWatched,
+      userRating: userRating,
+      updateUserRating: updateUserRating,
     );
-    await _applyLocalWrite(item, status: status, remove: remove);
+    await _applyLocalWrite(
+      item,
+      status: status,
+      remove: remove,
+      userRating: userRating,
+      updateUserRating: updateUserRating,
+    );
     final key = _watchKey(item);
     final current = _watchStateCache[key]?.$2;
     // Sem estado salvo ainda, episódio marcado (inclusive offline,
@@ -3547,7 +3765,8 @@ class SimklApi {
         !remove &&
         status == null &&
         watchedAdd == null &&
-        watchedRemove == null) {
+        watchedRemove == null &&
+        !updateUserRating) {
       return;
     }
     final watched =
@@ -3560,6 +3779,12 @@ class SimklApi {
       WatchState(
         list: remove ? null : (status ?? current?.list),
         watchedEpisodes: watched,
+        // Remover da biblioteca limpa a nota no Simkl também.
+        userRating: remove
+            ? null
+            : updateUserRating
+            ? userRating
+            : (current?.userRating ?? item.userRating),
       ),
       // Estado nascido de edição local sem leitura prévia é
       // parcial: nasce vencido pra próxima abertura reler do
@@ -3987,6 +4212,74 @@ class SimklApi {
       description: 'Remover da lista e do histórico',
     );
     await _afterWrite(item, remove: true, clearWatched: true);
+  }
+
+  /// Nota do usuário conhecida SEM rede, do que já está no
+  /// aparelho: biblioteca local (manda, inclusive nota
+  /// apagada), o próprio item, estado salvo do Detalhe e a
+  /// cópia da biblioteca do Simkl já carregada. Null = sem
+  /// nota conhecida (não é chamada disfarçada).
+  int? knownUserRating(MediaItem item) {
+    if (item.simklId != null) {
+      final entry =
+          (_localLibraries[_profilePrefix] ??
+          const <String, LocalLibraryEntry>{})[libraryKeyOf(item)];
+      if (entry != null && entry.userRatingKnown) return entry.userRating;
+    }
+    if (item.userRating != null) return item.userRating;
+    final cached = _watchStateCache[_watchKey(item)]?.$2;
+    if (cached?.userRating != null) return cached!.userRating;
+    final lib = _libraries[_scope];
+    if (lib != null && item.simklId != null) {
+      for (final e in lib.entries) {
+        if (e.$2.endpointType == item.endpointType &&
+            e.$2.simklId == item.simklId) {
+          return e.$2.userRating;
+        }
+      }
+    }
+    return null;
+  }
+
+  /// Nota do usuário p/ a tela ler sem rede extra: carrega a
+  /// biblioteca local do aparelho (disco, não Simkl) e
+  /// devolve a nota conhecida — ver [knownUserRating].
+  Future<int?> userRatingOf(MediaItem item) async {
+    if (item.simklId != null) await _loadLocal();
+    return knownUserRating(item);
+  }
+
+  /// Dá/troca/apaga a nota do usuário (1–10; null apaga):
+  /// POST /sync/ratings, apagar é /sync/ratings/remove.
+  /// Vale local na hora (biblioteca do aparelho, mesmo sem
+  /// login — pareia ao conectar); logado e Simkl fora, entra
+  /// na fila de pendentes como qualquer edição. Fora de
+  /// 1–10 lança [ArgumentError] sem tocar em nada.
+  Future<void> setUserRating(MediaItem item, int? rating) async {
+    if (rating != null && (rating < 1 || rating > 10)) {
+      throw ArgumentError.value(rating, 'rating', 'nota é de 1 a 10');
+    }
+    await _writeSync(
+      rating == null ? '/sync/ratings/remove' : '/sync/ratings',
+      {
+        _syncKey(item): [
+          {'rating': ?rating, 'ids': _idsPayload(item)},
+        ],
+      },
+      dedupeKey: '${_titleKey(item)}|rating',
+      title: item.title,
+      description: rating == null ? 'Remover nota' : 'Dar nota $rating',
+    );
+    await _afterWrite(item, userRating: rating, updateUserRating: true);
+    // Detalhe já em cache reflete a nota nova sem reler.
+    final detailKey = 'detail-v2|${item.endpointType}|${item.simklId}';
+    final cachedDetail = _detailCache[detailKey];
+    if (cachedDetail != null) {
+      _detailCache[detailKey] = (
+        cachedDetail.$1,
+        cachedDetail.$2.withUserRating(rating),
+      );
+    }
   }
 
   // --- Posição de reprodução no Simkl (backup entre aparelhos) ---
