@@ -585,3 +585,9 @@ com HOME limpo/demo, sem login nem chave).
 0.1.1 (20/12/2026, Leva A): grade PaginaDeConteudo/Descobrir na proporção da Home (3 colunas celular, aspecto sem overflow), episódios logo abaixo da descrição no compacto (card 200), botões Detalhe compactos sem quebrar linha, cabeçalho título longo sem sobrepor contagem/estrela, filtros streaming em linha rolável, painel Fontes alto no celular com filtros colapsados (lista respira) e painéis player roláveis, cor Sistema Android via CorePalette Material You, Mentalista/fontes sem ID via TMDB external_ids, TextField global TV/PC (↑/↓ sai, voltar desfoca primeiro), login Simkl TV por QR device flow RFC8628 (POST /oauth2/device + polling, código manual fallback).
 
 0.1.2 (20/12/2026): 17 itens — foco TV pastas/temas, D-pad slider/seletores/TextField dois estados, cartazes configuráveis padrão TV 4, delay carrossel, gestos/status player, próximo episódio (bug fonte anterior, card contador, pré-busca), qualidade adaptativa, indicador vertical, Install in Stremio, logo extensões, botões Detalhe iguais.
+
+0.1.2 extra (20/12/2026): sessão ociosa TV configurável (padrão 60 min, desligável) reabre escolha de usuário + limpa cache leve; estudo layout Kototoro em docs/layout-kototoro.md.
+
+Estudo Arvio TV (20/12/2026): navegação/configurações como referência de comportamento em `docs/navegacao-arvio-tv.md` — foco uniforme, foco×seleção×edição separados, restauração de foco, linha de opção padronizada e redraw barato; gramática PotePlay mantida.
+
+Estudo Nuvio/Stremio TV (20/12/2026): `docs/navegacao-nuvio-stremio-tv.md` — Nuvio como profundidade organizada (mestre-detalhe, categorias agrupadas, taxonomia de linhas), Stremio como contenção (poucos destinos/opções, padrões sensatos), comparados ao Arvio; slider direto do Nuvio não adotado, gramática PotePlay mantida.

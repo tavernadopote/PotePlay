@@ -1875,6 +1875,21 @@ class SimklApi {
     } catch (_) {}
   }
 
+  /// Limpeza leve de sessão ociosa (TV): só caches de leitura
+  /// em memória. Não toca biblioteca, fila pendente, login
+  /// nem cache em disco — reabrir continua rápido e seguro.
+  static void clearLightMemoryCaches() {
+    _searchCache.clear();
+    _discoverCache.clear();
+    _episodesCache.clear();
+    _detailCache.clear();
+    _watchStateCache.clear();
+    _cdnCache.clear();
+    _byTmdbCache.clear();
+    _homeMemory = null;
+    _homeMemoryAt = null;
+  }
+
   static void clearCachesForTest() {
     _searchCache.clear();
     _discoverCache.clear();

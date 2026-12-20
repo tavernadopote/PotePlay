@@ -32,6 +32,28 @@ void main() {
     expect(cache.lookupExact(item, episode: ep1), isNotNull);
   });
 
+  test('sessão ociosa TV: tempo, desligado, 1 usuário, fora da TV', () {
+    const now = 100000000;
+    bool check({
+      bool isTv = true,
+      int minutes = 60,
+      int profiles = 2,
+      int? last = now - 61 * 60 * 1000,
+    }) => shouldReopenProfilesAfterIdle(
+      isTv: isTv,
+      minutes: minutes,
+      profileCount: profiles,
+      lastBackgroundMs: last,
+      nowMs: now,
+    );
+    expect(check(), isTrue);
+    expect(check(last: now - 59 * 60 * 1000), isFalse);
+    expect(check(minutes: 0), isFalse);
+    expect(check(profiles: 1), isFalse);
+    expect(check(isTv: false), isFalse);
+    expect(check(last: null), isFalse);
+  });
+
   testWidgets('TextField TV: lados atravessam, OK edita, voltar sai da edição',
       (tester) async {
     appSettings.layout = LayoutMode.tv;

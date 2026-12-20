@@ -550,6 +550,14 @@ Nada de um aplicativo para TV, outro para celular, outro para tablet: é o
   funções — só reajusta a apresentação e a usabilidade ao aparelho.
 - **TV** = controle remoto: foco grande e visível, navegação
   cima/baixo/esquerda/direita + botão do meio, texto legível de longe.
+  Gramática registrada em `docs/tv-dpad-acessibilidade.md`:
+  seta só navega e nunca altera valor; OK entra em edição/age;
+  Voltar cancela edição ou recua um nível. Cartazes visíveis
+  configuráveis (padrão TV 4). Referência de comportamento do
+  Arvio em `docs/navegacao-arvio-tv.md` e Nuvio/Stremio em
+  `docs/navegacao-nuvio-stremio-tv.md`, sem copiar código/layout:
+  Nuvio organiza profundidade, Stremio contém o caminho, Arvio
+  refina o foco.
 - **Computador tem interface própria, não é "TV grande"**: mouse e teclado
   mudam tudo — hover, clique direito, atalhos, rolagem, janelas/painéis
   lado a lado, densidade maior de informação. Erro comum de outros apps é

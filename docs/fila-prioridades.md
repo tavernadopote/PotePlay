@@ -1,3 +1,4 @@
+- Cartaz Home nova versão novidades clicar atualizar, igual login/token.
 - Destaque foco padrão único método banner em categorias/capas/nav, nunca ícone invisível.
 - TV foco botão banner Home não rola até topo, banner oculto ancorado; garantir scroll completo ao focar banner.
 - TV foco seleção precisa destaque claro sempre visível; esconder setas laterais carrossel no layout TV controle.

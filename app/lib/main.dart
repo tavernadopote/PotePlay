@@ -489,6 +489,42 @@ Future<void> setProfilesOnStartup(bool value) async {
   await prefs.setBool('profiles_on_startup', value);
 }
 
+/// Sessão ociosa na TV (Leandro, 20/12/2026): depois de um
+/// tempo sem uso — app em segundo plano/fechado ou parado na
+/// tela — reabre em "Quem vai assistir?" e limpa o cache
+/// leve. 0 = desligado. Padrão 60 min, só com 2+ usuários.
+final tvIdleProfileMinutesNotifier = ValueNotifier<int>(60);
+const tvIdleProfileOptions = [0, 15, 30, 60, 120, 240];
+
+bool shouldReopenProfilesAfterIdle({
+  required bool isTv,
+  required int minutes,
+  required int profileCount,
+  required int? lastBackgroundMs,
+  required int nowMs,
+}) {
+  if (!isTv || minutes <= 0 || profileCount < 2) return false;
+  if (lastBackgroundMs == null) return false;
+  return nowMs - lastBackgroundMs >= minutes * 60 * 1000;
+}
+
+Future<void> setTvIdleProfileMinutes(int value) async {
+  tvIdleProfileMinutesNotifier.value = value;
+  final prefs = await SharedPreferences.getInstance();
+  await prefs.setInt('tv_idle_profile_minutes', value);
+}
+
+/// Cache leve da sessão: imagens decodificadas e caches de
+/// leitura em memória. Nunca login, biblioteca, fila
+/// pendente nem disco.
+void clearLightSessionCache() {
+  PaintingBinding.instance.imageCache
+    ..clear()
+    ..clearLiveImages();
+  SimklApi.clearLightMemoryCaches();
+  skipSegmentsClient.clearCache();
+}
+
 /// Extensões Stremio instaladas pelo usuário (global, sem loja).
 final addonStore = AddonStore();
 
@@ -948,6 +984,8 @@ Future<void> main(List<String> args) async {
   discoverSourceNotifier.value = prefs.getString('discover_source') ?? 'auto';
   profilesOnStartupNotifier.value =
       prefs.getBool('profiles_on_startup') ?? true;
+  tvIdleProfileMinutesNotifier.value =
+      prefs.getInt('tv_idle_profile_minutes') ?? 60;
   AppSettings.deviceIsTv = await DeviceBridge.isTv();
   await profileStore.load();
   await appSettings.loadForProfile(profileStore.activeId);
@@ -1087,7 +1125,9 @@ class PotePlayApp extends StatelessWidget {
                       if (nav != null) unawaited(nav.maybePop());
                     }
                   },
-                  child: TextFieldEscape(child: child!),
+                  child: TvIdleSessionGuard(
+                    child: TextFieldEscape(child: child!),
+                  ),
                 ),
               ),
             ),
@@ -1097,6 +1137,150 @@ class PotePlayApp extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Guarda da sessão ociosa na TV. Android TV pode manter o
+/// processo vivo em segundo plano (onStop -> Flutter
+/// `paused`) ou matar sem aviso; por isso o instante em que
+/// saiu da frente fica salvo em disco e é conferido ao
+/// voltar (`resumed`) e na abertura fria. Parado na frente
+/// (sem tecla/toque) conta pelo timer. Nunca interrompe
+/// rota empilhada (player/detalhe) no timer de frente; ao
+/// voltar de segundo plano após o tempo, volta pra raiz e
+/// pergunta quem vai assistir.
+class TvIdleSessionGuard extends StatefulWidget {
+  const TvIdleSessionGuard({super.key, required this.child});
+  final Widget child;
+  @override
+  State<TvIdleSessionGuard> createState() => _TvIdleSessionGuardState();
+}
+
+class _TvIdleSessionGuardState extends State<TvIdleSessionGuard>
+    with WidgetsBindingObserver {
+  Timer? _timer;
+  bool _opening = false;
+
+  bool get _enabled =>
+      appSettings.isTvLayout &&
+      tvIdleProfileMinutesNotifier.value > 0 &&
+      profileStore.profiles.length >= 2;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    HardwareKeyboard.instance.addHandler(_onKey);
+    appSettings.addListener(_schedule);
+    profileStore.addListener(_schedule);
+    tvIdleProfileMinutesNotifier.addListener(_schedule);
+    _schedule();
+    // Abertura fria depois de fechar/matar o app: se a tela
+    // de perfis da abertura já vai abrir, ela resolve; senão
+    // o tempo ocioso decide.
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (shouldOpenProfilesOnStartup(
+        setting: profilesOnStartupNotifier.value,
+        needsFirstProfile: firstRunProfiles,
+        profileCount: profileStore.profiles.length,
+      )) {
+        return;
+      }
+      await _checkBackgroundElapsed();
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    HardwareKeyboard.instance.removeHandler(_onKey);
+    appSettings.removeListener(_schedule);
+    profileStore.removeListener(_schedule);
+    tvIdleProfileMinutesNotifier.removeListener(_schedule);
+    super.dispose();
+  }
+
+  bool _onKey(KeyEvent event) {
+    if (event is KeyDownEvent) _schedule();
+    return false;
+  }
+
+  void _schedule() {
+    _timer?.cancel();
+    if (!_enabled || !mounted) return;
+    _timer = Timer(
+      Duration(minutes: tvIdleProfileMinutesNotifier.value),
+      _onForegroundIdle,
+    );
+  }
+
+  Future<void> _onForegroundIdle() async {
+    if (!_enabled) return;
+    // Player/detalhe/diálogo aberto: não arranca ninguém do
+    // meio do vídeo; confere de novo em 1 minuto.
+    if (!shellRouteIsOnTop) {
+      _timer = Timer(const Duration(minutes: 1), _onForegroundIdle);
+      return;
+    }
+    await _reopenProfiles();
+  }
+
+  Future<void> _reopenProfiles() async {
+    if (_opening) return;
+    final nav = navigatorKey.currentState;
+    if (nav == null) return;
+    _opening = true;
+    clearLightSessionCache();
+    nav.popUntil((route) => route.isFirst);
+    await nav.push(fadeSlideRoute(builder: (_) => const ProfilesPage()));
+    _opening = false;
+    _schedule();
+  }
+
+  Future<void> _checkBackgroundElapsed() async {
+    final prefs = await SharedPreferences.getInstance();
+    final last = prefs.getInt('tv_last_background_at');
+    await prefs.remove('tv_last_background_at');
+    if (!mounted) return;
+    if (shouldReopenProfilesAfterIdle(
+      isTv: appSettings.isTvLayout,
+      minutes: tvIdleProfileMinutesNotifier.value,
+      profileCount: profileStore.profiles.length,
+      lastBackgroundMs: last,
+      nowMs: DateTime.now().millisecondsSinceEpoch,
+    )) {
+      await _reopenProfiles();
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    switch (state) {
+      case AppLifecycleState.paused:
+      case AppLifecycleState.hidden:
+      case AppLifecycleState.detached:
+        _timer?.cancel();
+        unawaited(() async {
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.setInt(
+            'tv_last_background_at',
+            DateTime.now().millisecondsSinceEpoch,
+          );
+        }());
+      case AppLifecycleState.resumed:
+        _schedule();
+        unawaited(_checkBackgroundElapsed());
+      case AppLifecycleState.inactive:
+        break;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Listener(
+    behavior: HitTestBehavior.translucent,
+    onPointerDown: (_) => _schedule(),
+    child: widget.child,
+  );
 }
 
 /// Campo de texto não prende o foco (TV e PC): seta pra
@@ -2415,6 +2599,7 @@ class TvSafeSlider extends StatefulWidget {
 class _TvSafeSliderState extends State<TvSafeSlider> {
   bool _editing = false;
   double? _before;
+  final _node = FocusNode();
   double get _step =>
       (widget.max - widget.min) / (widget.divisions ?? 20);
   void _adjust(int dir) {
@@ -2485,11 +2670,15 @@ class _TvSafeSliderState extends State<TvSafeSlider> {
     }
     final scheme = Theme.of(context).colorScheme;
     return Focus(
+      focusNode: _node,
       onKeyEvent: _onKey,
       child: Builder(
         builder: (context) {
           final focused = Focus.of(context).hasFocus;
-          return Container(
+          return GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () => _node.requestFocus(),
+            child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
@@ -2522,6 +2711,7 @@ class _TvSafeSliderState extends State<TvSafeSlider> {
                   style: TextStyle(fontSize: 11, color: scheme.primary),
                 ),
               ],
+            ),
             ),
           );
         },
@@ -10618,6 +10808,50 @@ class _SettingsPageState extends State<SettingsPage> {
             onChanged: setProfilesOnStartup,
           ),
         ),
+        ValueListenableBuilder<int>(
+          valueListenable: tvIdleProfileMinutesNotifier,
+          builder: (context, minutes, _) => Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text('Sessão ociosa na TV'),
+                subtitle: Text(
+                  'Depois desse tempo sem uso — app fechado, em '
+                  'segundo plano ou parado na tela — volta pra '
+                  '"Quem vai assistir?" e limpa o cache leve '
+                  '(imagens e buscas em memória; login e '
+                  'biblioteca ficam). Só na TV e com 2 ou mais '
+                  'usuários; não interrompe vídeo tocando.',
+                ),
+              ),
+              TvEditGate(
+                current: minutes,
+                onRestore: (v) => setTvIdleProfileMinutes(v as int? ?? 60),
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final option in tvIdleProfileOptions)
+                      ChoiceChip(
+                        label: Text(
+                          switch (option) {
+                            0 => 'Desligado',
+                            60 => '1 hora',
+                            120 => '2 horas',
+                            240 => '4 horas',
+                            _ => '$option min',
+                          },
+                        ),
+                        selected: minutes == option,
+                        onSelected: (_) => setTvIdleProfileMinutes(option),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
         const SizedBox(height: 16),
         _sectionHeader(
           Icons.content_copy_outlined,
@@ -14440,9 +14674,9 @@ class _DetailPageState extends State<DetailPage> {
             ephemeral: true,
             titleOverride: trailer.name,
             onOpenShortcutSettings: () => openShortcutSettings(context),
-      onPrefetchNextEpisode: item.isLive
-          ? null
-          : (next) => _sourcesEntryFor(item, next).load(),
+      onPrefetchNextEpisode: _item.isLive
+              ? null
+              : (next) => _sourcesEntryFor(_item, next).load(),
           ),
         ),
       );
@@ -14544,16 +14778,16 @@ class _DetailPageState extends State<DetailPage> {
       );
       if (exactChoice != null &&
           identical(exactChoice, lastChoice) &&
-          lastChoice.playable &&
-          lastChoice.url != null &&
-          lastChoice.isFresh(const Duration(hours: 2))) {
+          exactChoice.playable &&
+          exactChoice.url != null &&
+          exactChoice.isFresh(const Duration(hours: 2))) {
         if (userCancelled || generation != _playGeneration) return;
         closeLoading();
         if (!mounted) return;
         nextFromPlayer = await openPlayer(
           context,
           _item,
-          lastChoice.toSource(),
+          exactChoice.toSource(),
           target,
           episodes: _episodes,
           watchedEpisodes: _watched,
@@ -14573,7 +14807,10 @@ class _DetailPageState extends State<DetailPage> {
         '${_item.endpointType}|${_item.simklId ?? _item.title}|${target?.key ?? ''}'
       ];
       final result = prefetched != null && prefetched.sources.isNotEmpty
-          ? (sources: List<StreamSource>.of(prefetched.sources))
+          ? SourcesResult(
+              sources: List<StreamSource>.of(prefetched.sources),
+              errors: const {},
+            )
           : await addonStore.fetchSources(
               _item,
               target,

@@ -2403,11 +2403,15 @@ class AppSettings extends ChangeNotifier {
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(geometry.radii.chip),
         ),
-        side: focusSide(),
+        side: BorderSide(color: scheme.outline),
       ),
       switchTheme: SwitchThemeData(
         overlayColor: strongOverlay(),
-        trackOutlineColor: focusSide(),
+        trackOutlineColor: WidgetStateProperty.resolveWith(
+          (states) => states.contains(WidgetState.focused)
+              ? scheme.primary
+              : scheme.outline,
+        ),
       ),
       sliderTheme: SliderThemeData(
         overlayColor: scheme.primary.withValues(alpha: 0.32),

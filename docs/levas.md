@@ -1206,3 +1206,9 @@ Android TV detectado em Automático (layout TV de verdade); voltar sobe hierarqu
 ## 0.1.2 (20/12/2026)
 
 17 itens da fila: foco TV (pastas/temas), gramática D-pad (slider/seletores/TextField dois estados), cartazes configuráveis (colunas celular/TV, linhas TV, padrão TV 4), leveza carrossel, player (gestos, status bar, indicador vertical, qualidade adaptativa/única), próximo episódio (bug da fonte anterior corrigido, card com thumb/contador 15s, pré-busca com setting/modo econômico), Install in Stremio com confirmação, logo das extensões e botões Assistir/Fontes/Trailer dividindo largura igualmente.
+
+Sessão ociosa TV (20/12/2026, entra na 0.1.2): tempo configurável (desligado/15/30/60 padrão/120/240 min) em Configurações → Perfis; segundo plano/fechar grava instante em disco (Android pode matar sem aviso), voltar/abrir após o tempo limpa cache leve (imagens + caches de leitura em memória, sem login/biblioteca/disco) e reabre em "Quem vai assistir?"; parado na frente conta sem tecla/toque, sem interromper player/detalhe. Só TV e 2+ usuários.
+
+Estudo Arvio TV (20/12/2026): referência de navegação/configurações por controle registrada em `docs/navegacao-arvio-tv.md`, comparada à gramática atual, sem copiar código.
+
+Estudo Nuvio/Stremio TV (20/12/2026): referências complementares registradas em `docs/navegacao-nuvio-stremio-tv.md` e comparadas ao Arvio/gramática atual — mestre-detalhe e profundidade organizada do Nuvio, contenção do Stremio, sem copiar código e sem adotar slider que altera ao focar.
