@@ -78,7 +78,7 @@ void main() {
     await tester.tap(find.byType(TvTextField));
     await tester.pump();
     // Tap na TV entra em edição; voltar fecha edição sem sair.
-    await tester.sendKeyEvent(LogicalKeyboardKey.goBack);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pump();
     expect(find.text('OK para editar'), findsOneWidget);
     // Seta direita em navegação alcança o filtro ao lado.
@@ -94,7 +94,7 @@ void main() {
     await tester.pump();
     expect(find.text('OK para editar'), findsNothing);
     // Voltar sai da edição e pousa de novo no campo.
-    await tester.sendKeyEvent(LogicalKeyboardKey.goBack);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pump();
     expect(find.text('OK para editar'), findsOneWidget);
   });
