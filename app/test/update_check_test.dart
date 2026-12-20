@@ -30,10 +30,7 @@ void main() {
   group('ReleaseVersion', () {
     test('parse e ordem estável > instável da mesma base', () {
       expect(ReleaseVersion.parse('v0.1.0')!.label, '0.1.0');
-      expect(
-        ReleaseVersion.parse('v0.1.3-instavel')!.unstable,
-        isTrue,
-      );
+      expect(ReleaseVersion.parse('v0.1.3-instavel')!.unstable, isTrue);
       expect(
         ReleaseVersion.parse('0.1.0')! >
             ReleaseVersion.parse('0.1.0-instavel')!,
@@ -52,21 +49,14 @@ void main() {
     ];
 
     test('estável ignora pre-release e rascunho', () {
-      final u = pickUpdate(
-        releases,
-        includeUnstable: false,
-        current: '0.0.61',
-      );
+      final u = pickUpdate(releases, includeUnstable: false, current: '0.0.61');
       expect(u!.version.label, '0.1.0');
       expect(u.unstable, isFalse);
     });
 
     test('instável ligado pega a maior, mesmo pre-release', () {
       final u = pickUpdate(
-        [
-          release('v0.1.3-instavel', pre: true),
-          release('v0.1.0'),
-        ],
+        [release('v0.1.3-instavel', pre: true), release('v0.1.0')],
         includeUnstable: true,
         current: '0.1.0',
       );
@@ -109,10 +99,7 @@ void main() {
         u.assetFor(platform: 'windows')!.name,
         contains('windows-x64.zip'),
       );
-      expect(
-        u.assetFor(platform: 'android')!.name,
-        contains('arm64-v8a.apk'),
-      );
+      expect(u.assetFor(platform: 'android')!.name, contains('arm64-v8a.apk'));
       expect(
         u.assetFor(platform: 'android', arch: 'armeabi-v7a')!.name,
         contains('armeabi-v7a.apk'),
@@ -130,10 +117,7 @@ void main() {
         includeUnstable: false,
         current: '0.0.61',
       )!;
-      expect(
-        semV7a.assetFor(platform: 'android', arch: 'armeabi-v7a'),
-        isNull,
-      );
+      expect(semV7a.assetFor(platform: 'android', arch: 'armeabi-v7a'), isNull);
     });
   });
 
@@ -160,7 +144,11 @@ void main() {
       final client = MockClient((_) async => http.Response.bytes(bytes, 200));
       var lastProgress = 0.0;
       final file = await downloadUpdateAsset(
-        const UpdateAsset('PotePlay-0.1.2-android-arm64-v8a.apk', 'https://x/y', 1000),
+        const UpdateAsset(
+          'PotePlay-0.1.2-android-arm64-v8a.apk',
+          'https://x/y',
+          1000,
+        ),
         directory: dir,
         client: client,
         onProgress: (f) => lastProgress = f ?? lastProgress,

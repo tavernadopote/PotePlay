@@ -55,8 +55,7 @@ class ReleaseVersion implements Comparable<ReleaseVersion> {
 
   bool operator >(ReleaseVersion other) => compareTo(other) > 0;
 
-  String get label =>
-      '${parts.join('.')}${unstable ? '-instavel' : ''}';
+  String get label => '${parts.join('.')}${unstable ? '-instavel' : ''}';
 
   @override
   String toString() => label;
@@ -88,7 +87,8 @@ class AvailableUpdate {
   /// (`PotePlay-VERSAO-PLATAFORMA`); nomes genéricos
   /// antigos entram como reserva.
   UpdateAsset? assetFor({String? platform, String? arch}) {
-    final p = platform ??
+    final p =
+        platform ??
         (Platform.isAndroid
             ? 'android'
             : Platform.isWindows
@@ -155,9 +155,7 @@ AvailableUpdate? pickUpdate(
         final name = a['name']?.toString() ?? '';
         final url = a['browser_download_url']?.toString() ?? '';
         if (name.isEmpty || url.isEmpty) continue;
-        assets.add(
-          UpdateAsset(name, url, (a['size'] as num?)?.toInt() ?? 0),
-        );
+        assets.add(UpdateAsset(name, url, (a['size'] as num?)?.toInt() ?? 0));
       }
     }
     best = AvailableUpdate(
@@ -253,10 +251,7 @@ class UpdateAutoCheck {
 
   static Future<void> markChecked({DateTime? now}) async {
     final p = await SharedPreferences.getInstance();
-    await p.setInt(
-      _lastKey,
-      (now ?? DateTime.now()).millisecondsSinceEpoch,
-    );
+    await p.setInt(_lastKey, (now ?? DateTime.now()).millisecondsSinceEpoch);
   }
 
   static Future<bool> wasDismissed(String versionLabel) async {
@@ -270,7 +265,6 @@ class UpdateAutoCheck {
   }
 }
 
-
 /// O que o popup faz ao confirmar, por plataforma: Android
 /// baixa e abre o instalador por cima; PC/Windows só avisa e
 /// abre a release (troca automática não sobrescreve o app
@@ -278,7 +272,8 @@ class UpdateAutoCheck {
 enum UpdateConfirmAction { downloadAndInstall, openRelease }
 
 UpdateConfirmAction updateConfirmAction({String? platform}) {
-  final p = platform ??
+  final p =
+      platform ??
       (Platform.isAndroid
           ? 'android'
           : Platform.isWindows
@@ -308,13 +303,12 @@ Future<File> downloadUpdateAsset(
     if (await part.exists()) await part.delete();
     final request = http.Request('GET', Uri.parse(asset.url))
       ..headers['User-Agent'] = appUserAgent;
-    final response = await c.send(request).timeout(
-      const Duration(seconds: 30),
-    );
+    final response = await c.send(request).timeout(const Duration(seconds: 30));
     if (response.statusCode != 200) {
       throw StateError('download HTTP ${response.statusCode}');
     }
-    final total = response.contentLength ?? (asset.size > 0 ? asset.size : null);
+    final total =
+        response.contentLength ?? (asset.size > 0 ? asset.size : null);
     var received = 0;
     final sink = part.openWrite();
     try {
@@ -331,7 +325,7 @@ Future<File> downloadUpdateAsset(
       throw StateError('download incompleto: $received/${asset.size}');
     }
     if (await target.exists()) await target.delete();
-    return part.rename(target.path);
+    return await part.rename(target.path);
   } finally {
     if (own) c.close();
   }
@@ -344,9 +338,8 @@ Future<File> downloadUpdateAsset(
 Future<String?> installAndroidUpdate(File apk) async {
   if (!Platform.isAndroid) return null;
   try {
-    return await const MethodChannel(
-      'poteplay/device',
-    ).invokeMethod<String>('installApk', apk.path);
+    return await const MethodChannel('poteplay/device')
+        .invokeMethod<String>('installApk', apk.path);
   } catch (_) {
     return null;
   }
@@ -355,9 +348,8 @@ Future<String?> installAndroidUpdate(File apk) async {
 /// Pasta de cache do app pra guardar o APK da atualização.
 Future<Directory?> updateDownloadDirectory() async {
   try {
-    final cache = await const MethodChannel(
-      'poteplay/storage',
-    ).invokeMethod<String>('cacheDir');
+    final cache = await const MethodChannel('poteplay/storage')
+        .invokeMethod<String>('cacheDir');
     if (cache == null || cache.isEmpty) return null;
     return Directory('$cache/updates');
   } catch (_) {
