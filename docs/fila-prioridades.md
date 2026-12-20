@@ -108,3 +108,4 @@ Regras que valem pra fila inteira:
 - Workflow subido no GitHub pelo Leandro (19/12/2026).
 - 0.0.62: verificador de atualização + interruptor de
   instável, antes da tag v0.1.0.
+- 0.0.63: bug rolagem Home (placeholder exato + fileira viva); Actions diagnosticado (assets PNG ausentes no repo).

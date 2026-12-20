@@ -19284,14 +19284,31 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
 
 /// Altura reservada de fileira carregando (Home estática:
 /// nada pula quando o dado chega).
-double homeRowPlaceholderHeight(BuildContext context) {
+enum HomeRowKind { carousel, streaming, sports }
+
+/// Altura reservada EXATA da fileira carregada (0.0.63):
+/// placeholder maior/menor fazia a Home pular sobe/desce em
+/// loop ao rolar — fileira fora da tela voltava como reserva
+/// e encolhia/crescia ao carregar (streaming/esporte).
+double homeRowPlaceholderHeight(
+  BuildContext context, {
+  HomeRowKind kind = HomeRowKind.carousel,
+}) {
   final wide = switch (appSettings.layout) {
     LayoutMode.pc || LayoutMode.tv => true,
     LayoutMode.phone => false,
     LayoutMode.auto => MediaQuery.sizeOf(context).width >= 720,
   };
+  final sideHeader = wide && appSettings.homeSideHeader;
   final cardW = wide ? 150.0 : 118.0;
-  return cardW * 1.5 + 86;
+  final body = switch (kind) {
+    HomeRowKind.carousel => cardW * 1.5 + 72,
+    HomeRowKind.streaming => 132.0,
+    HomeRowKind.sports => 168.0,
+  };
+  // Cabeçalho lateral: só respiro de cima. Sem ele: título
+  // (18 + linha ~24 + 8) acima da lista.
+  return body + (sideHeader ? 14 : 50);
 }
 
 /// Carrossel de serviços de streaming da Home: logos do onde
@@ -19304,7 +19321,10 @@ class _StreamingRow extends StatefulWidget {
   State<_StreamingRow> createState() => _StreamingRowState();
 }
 
-class _StreamingRowState extends State<_StreamingRow> {
+class _StreamingRowState extends State<_StreamingRow>
+    with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => true;
   List<WatchProviderInfo>? _providers;
   bool _done = false;
 
@@ -19365,11 +19385,17 @@ class _StreamingRowState extends State<_StreamingRow> {
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     final providers = _providers;
     if (providers == null) {
       return _done
           ? const SizedBox.shrink()
-          : SizedBox(height: homeRowPlaceholderHeight(context));
+          : SizedBox(
+              height: homeRowPlaceholderHeight(
+                context,
+                kind: HomeRowKind.streaming,
+              ),
+            );
     }
     if (providers.isEmpty) return const SizedBox.shrink();
     return ListenableBuilder(
@@ -19499,7 +19525,10 @@ class _TmdbCatalogRow extends StatefulWidget {
   State<_TmdbCatalogRow> createState() => _TmdbCatalogRowState();
 }
 
-class _TmdbCatalogRowState extends State<_TmdbCatalogRow> {
+class _TmdbCatalogRowState extends State<_TmdbCatalogRow>
+    with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => true;
   List<MediaItem>? _items;
   bool _done = false;
 
@@ -19544,6 +19573,7 @@ class _TmdbCatalogRowState extends State<_TmdbCatalogRow> {
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     final items = _items;
     if (items == null) {
       return _done
@@ -19569,7 +19599,10 @@ class _ExtensionCatalogRow extends StatefulWidget {
   State<_ExtensionCatalogRow> createState() => _ExtensionCatalogRowState();
 }
 
-class _ExtensionCatalogRowState extends State<_ExtensionCatalogRow> {
+class _ExtensionCatalogRowState extends State<_ExtensionCatalogRow>
+    with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => true;
   ({String title, bool sports, List<MediaItem> items})? _row;
   bool _done = false;
 
@@ -19646,13 +19679,35 @@ class _ExtensionCatalogRowState extends State<_ExtensionCatalogRow> {
     if (mounted) setState(() => _done = true);
   }
 
+  bool _isSportsRow() {
+    final parts = widget.rowKey.split('|');
+    if (parts.length != 3) return false;
+    for (final addon in addonStore.enabled) {
+      if (addon.manifest.id != parts[0]) continue;
+      for (final catalog in addon.manifest.catalogs) {
+        if (catalog.type == parts[1] && catalog.id == parts[2]) {
+          return isSportsCatalog(catalog);
+        }
+      }
+    }
+    return false;
+  }
+
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     final row = _row;
     if (row == null) {
       return _done
           ? const SizedBox.shrink()
-          : SizedBox(height: homeRowPlaceholderHeight(context));
+          : SizedBox(
+              height: homeRowPlaceholderHeight(
+                context,
+                kind: _isSportsRow()
+                    ? HomeRowKind.sports
+                    : HomeRowKind.carousel,
+              ),
+            );
     }
     return row.sports
         ? _SportsCarousel(
