@@ -2,7 +2,7 @@
 
 Documento enxuto para qualquer IA/pessoa pegar o projeto sem reler tudo.
 Atualizar a cada mudança estrutural. Última atualização: 19/12/2026,
-versão **0.1.1** (`app/pubspec.yaml`, ver fim de `docs/passos.md`).
+versão **0.1.2** (`app/pubspec.yaml`, ver fim de `docs/passos.md`).
 
 ## O que é
 
@@ -583,3 +583,5 @@ com HOME limpo/demo, sem login nem chave).
 0.0.63 (19/12/2026): bug P0 rolagem Home sobe/desce em loop — placeholder de fileira com altura diferente da carregada (streaming/esporte encolhiam ao carregar) + fileira descartada fora da tela recriando o ciclo. Altura reservada exata por tipo (`HomeRowKind`) e fileiras de extensão/TMDB/streaming mantidas vivas (`AutomaticKeepAlive`). Actions: 3 jobs falhavam porque logos PNG de `app/assets/` nunca subiram pro repo + Flutter sem pin; workflow corrigido fixa Flutter 3.50.3, Leandro sobe workflow + 3 PNGs numa ida só.
 
 0.1.1 (20/12/2026, Leva A): grade PaginaDeConteudo/Descobrir na proporção da Home (3 colunas celular, aspecto sem overflow), episódios logo abaixo da descrição no compacto (card 200), botões Detalhe compactos sem quebrar linha, cabeçalho título longo sem sobrepor contagem/estrela, filtros streaming em linha rolável, painel Fontes alto no celular com filtros colapsados (lista respira) e painéis player roláveis, cor Sistema Android via CorePalette Material You, Mentalista/fontes sem ID via TMDB external_ids, TextField global TV/PC (↑/↓ sai, voltar desfoca primeiro), login Simkl TV por QR device flow RFC8628 (POST /oauth2/device + polling, código manual fallback).
+
+0.1.2 (20/12/2026): 17 itens — foco TV pastas/temas, D-pad slider/seletores/TextField dois estados, pôsteres TV 3,5, delay carrossel, gestos/status player, próximo episódio (bug fonte anterior, card contador, pré-busca), qualidade adaptativa, indicador vertical, Install in Stremio, logo extensões, botões Detalhe iguais.

@@ -17,6 +17,7 @@ import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
     private var channel: MethodChannel? = null
+    private var deeplinkChannel: MethodChannel? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -90,6 +91,14 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+        deeplinkChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger, "poteplay/deeplink"
+        )
+        deeplinkChannel?.setMethodCallHandler { call, result ->
+            if (call.method == "initialLink") {
+                result.success(intent?.data?.toString())
+            } else result.notImplemented()
+        }
         // App aberto pelo retorno do login (processo novo).
         intent?.data?.let { channel?.invokeMethod("onCallback", it.toString()) }
     }
@@ -97,6 +106,15 @@ class MainActivity : FlutterActivity() {
     // Atualização: abre o instalador do sistema sobre o APK
     // baixado (instala por cima). Sem permissão de instalar,
     // manda pra tela de Ajustes do app e avisa o Dart.
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        intent.data?.let {
+            channel?.invokeMethod("onCallback", it.toString())
+            deeplinkChannel?.invokeMethod("onLink", it.toString())
+        }
+    }
+
     private fun installApk(path: String?): String? {
         if (path.isNullOrEmpty()) return null
         val file = File(path)

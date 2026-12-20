@@ -47,8 +47,9 @@ cat > "$APPDIR/poteplay.desktop" <<'EOF'
 Type=Application
 Name=PotePlay
 Comment=Catálogo de filmes, séries e anime com Simkl (Taverna do Pote)
-Exec=poteplay
+Exec=poteplay %u
 Icon=poteplay
+MimeType=x-scheme-handler/stremio;
 Categories=AudioVideo;Video;
 Terminal=false
 EOF

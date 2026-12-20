@@ -1,3 +1,7 @@
+- Destaque foco padrão único método banner em categorias/capas/nav, nunca ícone invisível.
+- TV foco botão banner Home não rola até topo, banner oculto ancorado; garantir scroll completo ao focar banner.
+- TV foco seleção precisa destaque claro sempre visível; esconder setas laterais carrossel no layout TV controle.
+- **Bug TV navegação** 20/12: voltar fecha app em vez focar Home/nav; barra lateral inalcançável controle após passar itens, idem barra topo; foco deve alcançar navegação antes fechar.
 - Versionamento Leandro 20/12: build testada = **0.1.0 beta**; Leva A correções = **0.1.1**.
 - Login TV por QR celular sem navegador: Simkl e qualquer fluxo navegador abre popup QR, celular autoriza, TV conclui polling; verificar OAuth/PKCE/device flow antes implementar.
 - APK TV TCL instalou rápido e iniciou rápido 20/12 confirmado. Bug foco TextField é global todas caixas texto TV, teclado fecha e continua preso; conferir PC também.

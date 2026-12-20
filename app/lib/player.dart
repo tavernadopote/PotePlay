@@ -592,7 +592,7 @@ String playerAspectKeyFor(MediaItem item) {
 }
 
 /// Painel compacto aberto sobre o canto da barra do player.
-enum _PlayerPanel { none, sources, audio, subtitles, episodes, speed, aspect }
+enum _PlayerPanel { none, sources, audio, subtitles, episodes, speed, aspect, quality }
 
 /// Um player por vez, no app inteiro (bug 16/12/2026: abrir um
 /// episódio empilhou ~5 players tocando ao mesmo tempo). Quem vai
@@ -1132,6 +1132,7 @@ class PlayerPage extends StatefulWidget {
     this.simklResumePercent,
     this.displayTitle,
     this.onOpenShortcutSettings,
+    this.onPrefetchNextEpisode,
   });
 
   final MediaItem item;
@@ -1254,6 +1255,9 @@ class PlayerPage extends StatefulWidget {
   /// vídeo, que segue tocando. Null = sem engrenagem.
   final VoidCallback? onOpenShortcutSettings;
 
+  /// Pré-busca das fontes do próximo episódio (segundo plano).
+  final void Function(EpisodeItem next)? onPrefetchNextEpisode;
+
   @override
   State<PlayerPage> createState() => _PlayerPageState();
 }
@@ -1273,6 +1277,10 @@ class _PlayerPageState extends State<PlayerPage> {
   Duration _buffer = Duration.zero;
   double _volume = 100;
   Tracks _tracks = const Tracks();
+  int? _videoWidth;
+  int? _videoHeight;
+  bool _prefetchedNext = false;
+  bool _autoNextFired = false;
 
   /// Segmentos dos capítulos do arquivo (detectados ao abrir).
   List<SkipSegment> _segments = const [];
@@ -1800,6 +1808,8 @@ class _PlayerPageState extends State<PlayerPage> {
           setState(() {});
         }
         _maybeWatched();
+        _maybePrefetchNext();
+        _maybeAutoNext();
         // Pular automático: capítulo de abertura/encerramento é
         // pulado sozinho, uma vez por segmento.
         if (appSettings.skipMode == SkipMode.auto) {
@@ -1819,7 +1829,11 @@ class _PlayerPageState extends State<PlayerPage> {
         // a barra com o buffer atual.
         _buffer = v;
       }),
-      _player.stream.videoParams.listen(_capTextureSize),
+      _player.stream.videoParams.listen((params) {
+        _videoWidth = params.w;
+        _videoHeight = params.h;
+        _capTextureSize(params);
+      }),
       _player.stream.volume.listen((v) {
         if (mounted && !_pairedVolume) setState(() => _volume = v);
       }),
@@ -1873,6 +1887,15 @@ class _PlayerPageState extends State<PlayerPage> {
         }
         // VOD terminando muito antes do fim = sinal caiu:
         // tenta a próxima fonte mantendo a posição.
+        if (appSettings.nextEpisodeAutoplay &&
+            _nextEpisode != null &&
+            !completedPrematurely(position: _position, duration: _duration)) {
+          if (!_autoNextFired) {
+            _autoNextFired = true;
+            _chooseEpisode(_nextEpisode!);
+          }
+          return;
+        }
         if (!widget.ephemeral &&
             _error == null &&
             completedPrematurely(position: _position, duration: _duration)) {
@@ -2596,18 +2619,32 @@ class _PlayerPageState extends State<PlayerPage> {
     }
   }
 
+
+  void _syncSystemUi() {
+    if (!Platform.isAndroid) return;
+    unawaited(
+      SystemChrome.setEnabledSystemUIMode(
+        _controlsVisible || _panel != _PlayerPanel.none
+            ? SystemUiMode.edgeToEdge
+            : SystemUiMode.immersiveSticky,
+      ),
+    );
+  }
+
   void _scheduleHide() {
     _hideTimer?.cancel();
     _hideTimer = Timer(const Duration(seconds: 4), () {
       // Painel aberto segura os controles na tela.
       if (mounted && _playing && _panel == _PlayerPanel.none) {
         setState(() => _controlsVisible = false);
+        _syncSystemUi();
       }
     });
   }
 
   void _poke() {
     if (!_controlsVisible) setState(() => _controlsVisible = true);
+    _syncSystemUi();
     _scheduleHide();
   }
 
@@ -2645,6 +2682,7 @@ class _PlayerPageState extends State<PlayerPage> {
       unawaited(
         SystemChrome.setPreferredOrientations(DeviceOrientation.values),
       );
+      unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
     }
     HardwareKeyboard.instance.removeHandler(_arrowKeyHandler);
     _openGeneration++;
@@ -2795,6 +2833,143 @@ class _PlayerPageState extends State<PlayerPage> {
     _poke();
   }
 
+
+  Duration get _remaining => _duration - _position;
+
+  void _maybePrefetchNext() {
+    if (_prefetchedNext || widget.item.isLive || widget.ephemeral) return;
+    if (!appSettings.effectivePrefetchNextEpisode) return;
+    final next = _nextEpisode;
+    if (next == null || _duration <= Duration.zero) return;
+    final bufferDone = _buffer >= _duration - const Duration(seconds: 2);
+    if (!bufferDone && _remaining > const Duration(seconds: 45)) return;
+    _prefetchedNext = true;
+    widget.onPrefetchNextEpisode?.call(next);
+  }
+
+  void _maybeAutoNext() {
+    if (_autoNextFired || !appSettings.nextEpisodeAutoplay) return;
+    if (widget.item.isLive || widget.ephemeral) return;
+    final next = _nextEpisode;
+    if (next == null || _duration <= Duration.zero) return;
+    if (_remaining <= const Duration(milliseconds: 300) && _playing) {
+      _autoNextFired = true;
+      _chooseEpisode(next);
+    }
+  }
+
+  bool get _showNextCard =>
+      appSettings.nextEpisodeAutoplay &&
+      !widget.item.isLive &&
+      !widget.ephemeral &&
+      _nextEpisode != null &&
+      _panel == _PlayerPanel.none &&
+      _duration > Duration.zero &&
+      _remaining <= const Duration(seconds: 15) &&
+      _remaining > Duration.zero;
+
+  Widget _nextEpisodeCard() {
+    final next = _nextEpisode!;
+    final seconds = _remaining.inSeconds.clamp(0, 15);
+    return Positioned(
+      right: 16,
+      bottom: 96,
+      child: Material(
+        color: const Color(0xE62A2A2A),
+        borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: () => _chooseEpisode(next),
+          child: Container(
+            width: 190,
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(
+              border: Border.all(color: Colors.white24),
+              borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Stack(
+                  children: [
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(
+                        appSettings.geoRadius(8),
+                      ),
+                      child: AspectRatio(
+                        aspectRatio: 16 / 9,
+                        child: next.imgUrl == null
+                            ? const ColoredBox(
+                                color: Colors.white12,
+                                child: Icon(
+                                  Icons.skip_next,
+                                  color: Colors.white,
+                                  size: 36,
+                                ),
+                              )
+                            : Image.network(
+                                next.imgUrl!,
+                                fit: BoxFit.cover,
+                                errorBuilder: (_, _, _) => const ColoredBox(
+                                  color: Colors.white12,
+                                  child: Icon(
+                                    Icons.skip_next,
+                                    color: Colors.white,
+                                  ),
+                                ),
+                              ),
+                      ),
+                    ),
+                    Positioned(
+                      right: 6,
+                      top: 6,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 7,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.black87,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          '${seconds}s',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontWeight: FontWeight.w800,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 7),
+                Text(
+                  'Próximo episódio',
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w800,
+                    fontSize: 13,
+                  ),
+                ),
+                Text(
+                  next.title?.isNotEmpty == true
+                      ? 'Ep. ${next.number} · ${next.title}'
+                      : 'Episódio ${next.number}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: Colors.white70, fontSize: 11),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   void _chooseEpisode(EpisodeItem ep) {
     if (ep.key == widget.episode?.key) {
       _closePanel();
@@ -2834,6 +3009,7 @@ class _PlayerPageState extends State<PlayerPage> {
         _togglePlayPauseWithFeedback();
       case SingleTapAction.toggleControls:
         setState(() => _controlsVisible = !_controlsVisible);
+        _syncSystemUi();
         if (_controlsVisible) _scheduleHide();
       case SingleTapAction.closePanel:
         setState(() => _panel = _PlayerPanel.none);
@@ -3407,8 +3583,21 @@ class _PlayerPageState extends State<PlayerPage> {
                       _skipButton(),
                     // Aviso do arrasto em andamento (brilho/
                     // volume com %, seek com o tempo alvo).
+                    if (_showNextCard) _nextEpisodeCard(),
                     if (_dragGesture != null)
-                      Center(child: IgnorePointer(child: _dragOverlay(accent))),
+                      Positioned(
+                        left: _dragGesture == PlayerDragGesture.brightness
+                            ? 28
+                            : null,
+                        right: _dragGesture == PlayerDragGesture.volume
+                            ? 28
+                            : null,
+                        top: 0,
+                        bottom: 0,
+                        child: Center(
+                          child: IgnorePointer(child: _dragOverlay(accent)),
+                        ),
+                      ),
                     // Aviso rápido do gesto/atalho (±10s, mudo...).
                     if (_feedback != null && _dragGesture == null)
                       Center(
@@ -3582,38 +3771,69 @@ class _PlayerPageState extends State<PlayerPage> {
             : 0.0,
       ),
     };
+    final vertical = _dragGesture != PlayerDragGesture.seek;
     return DecoratedBox(
       decoration: BoxDecoration(
         color: Colors.black54,
         borderRadius: BorderRadius.circular(appSettings.geoRadius(16)),
       ),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, color: Colors.white, size: 36),
-            const SizedBox(height: 4),
-            Text(
-              label,
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 14,
-                fontWeight: FontWeight.w700,
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+        child: vertical
+            ? Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    '${_dragValue.round()}%',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 18,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  SizedBox(
+                    height: 150,
+                    width: 6,
+                    child: RotatedBox(
+                      quarterTurns: 3,
+                      child: LinearProgressIndicator(
+                        value: fraction.clamp(0.0, 1.0),
+                        minHeight: 6,
+                        backgroundColor: Colors.white24,
+                        valueColor: AlwaysStoppedAnimation(accent),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Icon(icon, color: Colors.white, size: 26),
+                ],
+              )
+            : Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(icon, color: Colors.white, size: 36),
+                  const SizedBox(height: 4),
+                  Text(
+                    label,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    width: 160,
+                    child: LinearProgressIndicator(
+                      value: fraction.clamp(0.0, 1.0),
+                      minHeight: 4,
+                      backgroundColor: Colors.white24,
+                      valueColor: AlwaysStoppedAnimation(accent),
+                    ),
+                  ),
+                ],
               ),
-            ),
-            const SizedBox(height: 8),
-            SizedBox(
-              width: 160,
-              child: LinearProgressIndicator(
-                value: fraction.clamp(0.0, 1.0),
-                minHeight: 4,
-                backgroundColor: Colors.white24,
-                valueColor: AlwaysStoppedAnimation(accent),
-              ),
-            ),
-          ],
-        ),
       ),
     );
   }
@@ -3915,7 +4135,7 @@ class _PlayerPageState extends State<PlayerPage> {
     final remaining = _duration - _position;
     return Container(
       color: const Color(0xCC0A0A0A),
-      padding: const EdgeInsets.fromLTRB(8, 2, 8, 6),
+      padding: EdgeInsets.fromLTRB(8, 2, 8, 6 + MediaQuery.paddingOf(context).bottom),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -3984,6 +4204,12 @@ class _PlayerPageState extends State<PlayerPage> {
                 'Legendas',
                 () => _togglePanel(_PlayerPanel.subtitles),
                 active: _panel == _PlayerPanel.subtitles,
+              ),
+              _smallButton(
+                Icons.high_quality_outlined,
+                'Qualidade',
+                () => _togglePanel(_PlayerPanel.quality),
+                active: _panel == _PlayerPanel.quality,
               ),
               _smallButton(
                 Icons.aspect_ratio,
@@ -4225,6 +4451,7 @@ class _PlayerPageState extends State<PlayerPage> {
       _PlayerPanel.episodes => _episodesPanel(accent),
       _PlayerPanel.speed => _speedPanel(accent),
       _PlayerPanel.aspect => _aspectPanel(accent),
+      _PlayerPanel.quality => _qualityPanel(accent),
       _PlayerPanel.none => const SizedBox.shrink(),
     };
     final theme = Theme(
@@ -4399,6 +4626,90 @@ class _PlayerPageState extends State<PlayerPage> {
           ? Icon(Icons.check_circle, color: accent, size: 18)
           : null,
       onTap: ep.aired ? () => _chooseEpisode(ep) : null,
+    );
+  }
+
+
+  /// Qualidade: fonte adaptativa (HLS) oferece faixas de
+  /// vídeo — Automático ou faixa escolhida; fonte única só
+  /// informa a resolução atual.
+  Widget _qualityPanel(Color accent) {
+    final tracks = _tracks.video
+        .where((t) => t.id != 'auto' && t.id != 'no')
+        .toList()
+      ..sort((a, b) => (b.h ?? 0).compareTo(a.h ?? 0));
+    final heights = <int>{for (final t in tracks) if (t.h != null) t.h!};
+    final adaptive = heights.length > 1;
+    final current = _videoHeight != null
+        ? '${_videoWidth ?? ''}×$_videoHeight'
+        : (_selected.video.h != null ? '${_selected.video.h}p' : '—');
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Expanded(
+                child: Text(
+                  'Qualidade',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              Text(
+                current,
+                style: TextStyle(
+                  color: accent,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              IconButton(
+                icon: const Icon(Icons.close, color: Colors.white70, size: 18),
+                tooltip: 'Fechar',
+                visualDensity: VisualDensity.compact,
+                onPressed: _closePanel,
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          if (!adaptive)
+            const Text(
+              'Esta fonte tem uma qualidade só — a resolução '
+              'atual está aí em cima.',
+              style: TextStyle(color: Colors.white70, fontSize: 12),
+            )
+          else
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                ChoiceChip(
+                  label: const Text('Automático'),
+                  selected: _selected.video.id == 'auto',
+                  onSelected: (_) =>
+                      _guard(() => _player.setVideoTrack(VideoTrack.auto())),
+                ),
+                for (final t in tracks)
+                  ChoiceChip(
+                    label: Text(
+                      t.h != null
+                          ? '${t.h}p${t.bitrate != null ? ' · ${(t.bitrate! / 1000).round()} kbps' : ''}'
+                          : (t.title ?? t.id),
+                    ),
+                    selected: _selected.video.id == t.id,
+                    onSelected: (_) =>
+                        _guard(() => _player.setVideoTrack(t)),
+                  ),
+              ],
+            ),
+        ],
+      ),
     );
   }
 

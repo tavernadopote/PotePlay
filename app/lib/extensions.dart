@@ -1431,6 +1431,17 @@ class LastSourceCache {
   LastSourceChoice? lookupFor(MediaItem item, {EpisodeItem? episode}) =>
       lookup(lastSourceTitleKey(item), episodeKey: episode?.key);
 
+  /// Só o episódio exato (sem cair pra mais recente do título):
+  /// reusar link direto exige isto — lookupFor devolve a do
+  /// episódio anterior como referência e reusá-la tocava o
+  /// vídeo velho com título novo (bug 20/12/2026).
+  LastSourceChoice? lookupExact(MediaItem item, {EpisodeItem? episode}) {
+    final entry = _byTitle[lastSourceTitleKey(item)];
+    if (entry == null) return null;
+    if (episode == null) return entry.latest;
+    return entry.episodes[episode.key];
+  }
+
   /// Guarda a fonte tocada como última do título (e do
   /// episódio, quando houver). Devolve o retrato guardado.
   Future<LastSourceChoice> remember(

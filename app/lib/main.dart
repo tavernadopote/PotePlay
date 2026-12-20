@@ -573,6 +573,84 @@ int shellBackHandledMicros = 0;
 bool get shellBackJustHandled =>
     DateTime.now().microsecondsSinceEpoch - shellBackHandledMicros < 50000;
 
+
+/// Link stremio:// de qualquer site: busca o manifesto e
+/// pede confirmação com nome/logo/host (sem mostrar a parte
+/// de configuração da URL). Já instalada = atualizar.
+Future<void> confirmStremioInstall(String link) async {
+  final context = navigatorKey.currentContext;
+  if (context == null) return;
+  try {
+    final prepared = await addonStore.prepareInstall(link);
+    if (!context.mounted) return;
+    final host = Uri.tryParse(prepared.url)?.host ?? '';
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(
+          prepared.existing != null
+              ? 'Atualizar extensão?'
+              : 'Instalar extensão?',
+        ),
+        content: Row(
+          children: [
+            SmartLogo(
+              url: prepared.manifest.logo,
+              width: 44,
+              height: 44,
+              radius: appSettings.geoRadius(10),
+              padding: 4,
+              fallback: const Icon(Icons.extension_outlined, size: 26),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                '${prepared.manifest.name}'
+                '${prepared.manifest.version != null ? ' v${prepared.manifest.version}' : ''}'
+                '\n$host',
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            autofocus: true,
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: Text(prepared.existing != null ? 'Atualizar' : 'Instalar'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !context.mounted) return;
+    final result = await addonStore.installPrepared(
+      prepared.url,
+      prepared.manifest,
+    );
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Extensão ${result.addon.manifest.name} '
+            '${result.updated ? 'atualizada' : 'instalada'}.',
+          ),
+        ),
+      );
+    }
+  } catch (_) {
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Não consegui ler essa extensão.'),
+        ),
+      );
+    }
+  }
+}
+
 /// Abre uma página no navegador do sistema (ex.: /configure de
 /// uma extensão).
 Future<void> openExternalUrl(String url) async {
@@ -842,7 +920,7 @@ Future<void> switchProfile(String id) async {
   unawaited(api.loadLocalLibrary());
 }
 
-Future<void> main() async {
+Future<void> main(List<String> args) async {
   // Rede de segurança: erro inesperado (ex.: stream quebrado) é
   // registrado, nunca fecha o app na cara do usuário.
   FlutterError.onError = (details) {
@@ -897,6 +975,26 @@ Future<void> main() async {
     } catch (_) {}
   }());
   runApp(const PotePlayApp());
+  // Install in Stremio (Android intent / Linux %u): confirma
+  // antes de instalar, nunca direto; config da URL não loga.
+  WidgetsBinding.instance.addPostFrameCallback((_) async {
+    String? link;
+    for (final a in args) {
+      if (a.startsWith('stremio://')) link = a;
+    }
+    if (Platform.isAndroid) {
+      const channel = MethodChannel('poteplay/deeplink');
+      channel.setMethodCallHandler((call) async {
+        if (call.method == 'onLink') {
+          await confirmStremioInstall(call.arguments.toString());
+        }
+      });
+      link ??= await channel.invokeMethod<String>('initialLink');
+    }
+    if (link != null && link.startsWith('stremio://')) {
+      await confirmStremioInstall(link);
+    }
+  });
 }
 
 SimklApi get api => SimklApi(defaultClientId, auth: simklAuth);
@@ -1056,6 +1154,166 @@ class TextFieldEscapeState extends State<TextFieldEscape> {
   @override
   Widget build(BuildContext context) =>
       Focus(autofocus: true, child: widget.child);
+}
+
+
+/// TextField em dois estados na TV: navegação pousa sem abrir
+/// teclado e setas (inclusive lados) atravessam pro vizinho —
+/// filtro ao lado alcançável. OK entra em edição (teclado,
+/// cursor nas setas laterais); voltar/Esc fecha a edição e
+/// volta pra navegação no mesmo campo, sem sair da tela.
+/// Fora da TV é o TextField normal.
+class TvTextField extends StatefulWidget {
+  const TvTextField({
+    super.key,
+    this.controller,
+    this.decoration,
+    this.onChanged,
+    this.onSubmitted,
+    this.keyboardType,
+    this.autofocus = false,
+    this.focusNode,
+    this.textInputAction,
+    this.contextMenuBuilder,
+    this.enableInteractiveSelection = true,
+    this.inputFormatters,
+    this.maxLength,
+    this.obscureText = false,
+    this.maxLines = 1,
+    this.minLines,
+    this.textAlign = TextAlign.start,
+    this.style,
+    this.readOnly = false,
+  });
+  final TextEditingController? controller;
+  final InputDecoration? decoration;
+  final ValueChanged<String>? onChanged;
+  final ValueChanged<String>? onSubmitted;
+  final TextInputType? keyboardType;
+  final bool autofocus;
+  final FocusNode? focusNode;
+  final TextInputAction? textInputAction;
+  final EditableTextContextMenuBuilder? contextMenuBuilder;
+  final bool enableInteractiveSelection;
+  final List<TextInputFormatter>? inputFormatters;
+  final int? maxLength;
+  final bool obscureText;
+  final int? maxLines;
+  final int? minLines;
+  final TextAlign textAlign;
+  final TextStyle? style;
+  final bool readOnly;
+  @override
+  State<TvTextField> createState() => _TvTextFieldState();
+}
+
+class _TvTextFieldState extends State<TvTextField> {
+  bool _editing = false;
+  late final FocusNode _node = widget.focusNode ?? FocusNode();
+
+  KeyEventResult _onKey(FocusNode node, KeyEvent event) {
+    if (appSettings.effectiveLayout != LayoutMode.tv) {
+      return KeyEventResult.ignored;
+    }
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    final key = event.logicalKey;
+    final ok =
+        key == LogicalKeyboardKey.enter ||
+        key == LogicalKeyboardKey.select ||
+        key == LogicalKeyboardKey.gameButtonA;
+    if (!_editing) {
+      if (ok) {
+        setState(() => _editing = true);
+        return KeyEventResult.handled;
+      }
+      final dir = switch (key) {
+        LogicalKeyboardKey.arrowLeft => TraversalDirection.left,
+        LogicalKeyboardKey.arrowRight => TraversalDirection.right,
+        LogicalKeyboardKey.arrowUp => TraversalDirection.up,
+        LogicalKeyboardKey.arrowDown => TraversalDirection.down,
+        _ => null,
+      };
+      if (dir != null) {
+        node.focusInDirection(dir);
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
+    }
+    if (key == LogicalKeyboardKey.escape ||
+        key == LogicalKeyboardKey.goBack) {
+      setState(() => _editing = false);
+      SystemChannels.textInput.invokeMethod('TextInput.hide');
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowUp) {
+      setState(() => _editing = false);
+      node.focusInDirection(TraversalDirection.up);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowDown) {
+      setState(() => _editing = false);
+      node.focusInDirection(TraversalDirection.down);
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tv = appSettings.effectiveLayout == LayoutMode.tv;
+    final scheme = Theme.of(context).colorScheme;
+    final field = TextField(
+      controller: widget.controller,
+      decoration: widget.decoration,
+      onChanged: widget.onChanged,
+      onSubmitted: (v) {
+        if (tv) setState(() => _editing = false);
+        widget.onSubmitted?.call(v);
+      },
+      keyboardType: widget.keyboardType,
+      autofocus: widget.autofocus && !tv,
+      focusNode: _node,
+      textInputAction: widget.textInputAction,
+      contextMenuBuilder: widget.contextMenuBuilder,
+      enableInteractiveSelection: widget.enableInteractiveSelection,
+      inputFormatters: widget.inputFormatters,
+      maxLength: widget.maxLength,
+      obscureText: widget.obscureText,
+      maxLines: widget.maxLines,
+      minLines: widget.minLines,
+      textAlign: widget.textAlign,
+      style: widget.style,
+      readOnly: widget.readOnly || (tv && !_editing),
+      showCursor: !tv || _editing,
+      onTap: tv && !_editing ? () => setState(() => _editing = true) : null,
+    );
+    if (!tv) return field;
+    return Focus(
+      canRequestFocus: false,
+      onKeyEvent: _onKey,
+      child: TvFocusFrame(
+        child: Stack(
+          children: [
+            field,
+            if (!_editing)
+              Positioned(
+                right: 8,
+                top: 0,
+                bottom: 0,
+                child: Center(
+                  child: Text(
+                    'OK para editar',
+                    style: TextStyle(fontSize: 10, color: scheme.primary),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 class Shell extends StatefulWidget {
@@ -2091,6 +2349,287 @@ class _FocusBorderInkWellState extends State<FocusBorderInkWell> {
   }
 }
 
+
+/// Moldura de foco padrão (método do banner) pra controles que
+/// o tema não alcança: pastas das Configurações, temas,
+/// geometria e navegação — foco nunca invisível na TV.
+class TvFocusFrame extends StatefulWidget {
+  const TvFocusFrame({super.key, required this.child, this.radius = 12});
+  final Widget child;
+  final double radius;
+  @override
+  State<TvFocusFrame> createState() => _TvFocusFrameState();
+}
+
+class _TvFocusFrameState extends State<TvFocusFrame> {
+  bool _focused = false;
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Focus(
+      canRequestFocus: false,
+      onFocusChange: (f) => setState(() => _focused = f),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 120),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(
+            appSettings.geoRadius(widget.radius),
+          ),
+          border: Border.all(
+            color: _focused ? scheme.primary : Colors.transparent,
+            width: 3,
+          ),
+          color: _focused
+              ? scheme.primary.withValues(alpha: 0.14)
+              : Colors.transparent,
+        ),
+        child: widget.child,
+      ),
+    );
+  }
+}
+
+/// Slider seguro no D-pad (docs/tv-dpad-acessibilidade.md):
+/// seta só navega; OK entra em edição; ←/→ ajusta; OK confirma;
+/// voltar/Esc cancela e restaura. Fora da TV, slider normal.
+class TvSafeSlider extends StatefulWidget {
+  const TvSafeSlider({
+    super.key,
+    required this.value,
+    required this.onChanged,
+    this.min = 0,
+    this.max = 1,
+    this.divisions,
+    this.label,
+  });
+  final double value;
+  final ValueChanged<double>? onChanged;
+  final double min;
+  final double max;
+  final int? divisions;
+  final String? label;
+  @override
+  State<TvSafeSlider> createState() => _TvSafeSliderState();
+}
+
+class _TvSafeSliderState extends State<TvSafeSlider> {
+  bool _editing = false;
+  double? _before;
+  double get _step =>
+      (widget.max - widget.min) / (widget.divisions ?? 20);
+  void _adjust(int dir) {
+    final v = (widget.value + dir * _step).clamp(widget.min, widget.max);
+    widget.onChanged?.call(v.toDouble());
+  }
+
+  KeyEventResult _onKey(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    final key = event.logicalKey;
+    final ok =
+        key == LogicalKeyboardKey.enter ||
+        key == LogicalKeyboardKey.select ||
+        key == LogicalKeyboardKey.gameButtonA;
+    if (!_editing) {
+      if (ok) {
+        setState(() {
+          _editing = true;
+          _before = widget.value;
+        });
+        return KeyEventResult.handled;
+      }
+      // ←/→ navegando não alteram valor (era a armadilha).
+      if (key == LogicalKeyboardKey.arrowLeft ||
+          key == LogicalKeyboardKey.arrowRight) {
+        return KeyEventResult.ignored;
+      }
+      return KeyEventResult.ignored;
+    }
+    if (ok) {
+      setState(() => _editing = false);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowLeft) {
+      _adjust(-1);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowRight) {
+      _adjust(1);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowUp ||
+        key == LogicalKeyboardKey.arrowDown) {
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.escape ||
+        key == LogicalKeyboardKey.goBack) {
+      if (_before != null) widget.onChanged?.call(_before!);
+      setState(() => _editing = false);
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (appSettings.effectiveLayout != LayoutMode.tv) {
+      return Slider(
+        value: widget.value,
+        min: widget.min,
+        max: widget.max,
+        divisions: widget.divisions,
+        label: widget.label,
+        onChanged: widget.onChanged,
+      );
+    }
+    final scheme = Theme.of(context).colorScheme;
+    return Focus(
+      onKeyEvent: _onKey,
+      child: Builder(
+        builder: (context) {
+          final focused = Focus.of(context).hasFocus;
+          return Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
+              border: Border.all(
+                color: focused || _editing
+                    ? scheme.primary
+                    : Colors.transparent,
+                width: 3,
+              ),
+              color: _editing
+                  ? scheme.primary.withValues(alpha: 0.18)
+                  : Colors.transparent,
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: ExcludeFocus(
+                    child: Slider(
+                      value: widget.value,
+                      min: widget.min,
+                      max: widget.max,
+                      divisions: widget.divisions,
+                      label: widget.label,
+                      onChanged: _editing ? widget.onChanged : null,
+                    ),
+                  ),
+                ),
+                Text(
+                  _editing ? '← → ajustar · OK confirma' : 'OK para ajustar',
+                  style: TextStyle(fontSize: 11, color: scheme.primary),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+
+/// Portão D-pad pra seletores (segmented/chips): uma parada de
+/// foco, seta navega sem alterar, OK entra em edição, setas
+/// escolhem, OK confirma, voltar cancela/restaura.
+class TvEditGate extends StatefulWidget {
+  const TvEditGate({
+    super.key,
+    required this.child,
+    required this.current,
+    required this.onRestore,
+  });
+  final Widget child;
+  final Object? current;
+  final ValueChanged<Object?> onRestore;
+  @override
+  State<TvEditGate> createState() => _TvEditGateState();
+}
+
+class _TvEditGateState extends State<TvEditGate> {
+  bool _editing = false;
+  Object? _before;
+  final _node = FocusNode();
+  KeyEventResult _onKey(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    final key = event.logicalKey;
+    final ok =
+        key == LogicalKeyboardKey.enter ||
+        key == LogicalKeyboardKey.select ||
+        key == LogicalKeyboardKey.gameButtonA;
+    if (!_editing) {
+      if (ok) {
+        setState(() {
+          _editing = true;
+          _before = widget.current;
+        });
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) FocusScope.of(context).nextFocus();
+        });
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
+    }
+    if (ok) {
+      setState(() => _editing = false);
+      _node.requestFocus();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.escape ||
+        key == LogicalKeyboardKey.goBack) {
+      widget.onRestore(_before);
+      setState(() => _editing = false);
+      _node.requestFocus();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (appSettings.effectiveLayout != LayoutMode.tv) return widget.child;
+    final scheme = Theme.of(context).colorScheme;
+    return Focus(
+      focusNode: _node,
+      onKeyEvent: _onKey,
+      child: Builder(
+        builder: (context) => Container(
+          padding: const EdgeInsets.all(4),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
+            border: Border.all(
+              color: Focus.of(context).hasFocus || _editing
+                  ? scheme.primary
+                  : Colors.transparent,
+              width: 3,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Flexible(
+                child: ExcludeFocus(
+                  excluding: !_editing,
+                  child: widget.child,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                _editing ? 'OK confirma' : 'OK para ajustar',
+                style: TextStyle(fontSize: 11, color: scheme.primary),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class PosterCard extends StatefulWidget {
   const PosterCard({
     super.key,
@@ -2891,7 +3430,7 @@ class _StreamingGridPageState extends State<StreamingGridPage> {
                     Row(
                       children: [
                         Expanded(
-                          child: TextField(
+                          child: TvTextField(
                             decoration: const InputDecoration(
                               isDense: true,
                               prefixIcon: Icon(Icons.search, size: 18),
@@ -4482,7 +5021,15 @@ class _CarouselState extends State<_Carousel> {
       LayoutMode.phone => false,
       LayoutMode.auto => MediaQuery.sizeOf(context).width >= 720,
     };
-    final cardW = wide ? 150.0 : 118.0;
+    final tvLayout = appSettings.effectiveLayout == LayoutMode.tv;
+    // TV: 3 capas inteiras + metade da quarta na área útil
+    // (desconta navegação/cabeçalho lateral e margens).
+    final cardW = tvLayout
+        ? ((MediaQuery.sizeOf(context).width -
+                      (appSettings.homeSideHeader ? 300 : 140)) /
+                  3.5)
+              .clamp(170.0, 340.0)
+        : (wide ? 150.0 : 118.0);
     final sideHeader = wide && appSettings.homeSideHeader;
     // Setas de rolagem são auxílio de mouse (PC): TV usa
     // D-pad, celular usa o dedo — seta lá só viraria parada
@@ -4496,11 +5043,7 @@ class _CarouselState extends State<_Carousel> {
         ? homeRowLimit
         : widget.items.length;
     final hasMore = widget.items.length > homeRowLimit;
-    WidgetsBinding.instance.addPostFrameCallback((_) => _updateArrows());
-    final list = MouseRegion(
-      onEnter: (_) {},
-      onExit: (_) {},
-      child: Stack(
+    final list = Stack(
         children: [
           SizedBox(
             height: cardW * 1.5 + 72,
@@ -4571,7 +5114,6 @@ class _CarouselState extends State<_Carousel> {
               ),
             ),
         ],
-      ),
     );
     if (sideHeader) {
       return Padding(
@@ -4904,7 +5446,7 @@ class TitleListFiltersBar extends StatelessWidget {
         Flexible(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 280),
-            child: TextField(
+            child: TvTextField(
               key: const ValueKey('content-page-search'),
               decoration: InputDecoration(
                 isDense: true,
@@ -7964,7 +8506,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
                         ),
                       Expanded(
                         flex: 3,
-                        child: TextField(
+                        child: TvTextField(
                           controller: _controller,
                           focusNode: _focusNode,
                           textInputAction: TextInputAction.search,
@@ -9693,7 +10235,7 @@ class _SettingsPageState extends State<SettingsPage> {
   Widget _searchField() {
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-      child: TextField(
+      child: TvTextField(
         controller: _searchController,
         decoration: InputDecoration(
           hintText: 'Buscar (legenda, cache)',
@@ -9727,7 +10269,8 @@ class _SettingsPageState extends State<SettingsPage> {
     final scheme = theme.colorScheme;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 2),
-      child: ListTile(
+      child: TvFocusFrame(
+        child: ListTile(
         selected: selected,
         selectedTileColor: scheme.primary.withValues(alpha: 0.12),
         shape: RoundedRectangleBorder(
@@ -9781,8 +10324,9 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
           ],
         ),
-        trailing: const Icon(Icons.chevron_right, size: 18),
-        onTap: onTap,
+          trailing: const Icon(Icons.chevron_right, size: 18),
+          onTap: onTap,
+        ),
       ),
     );
   }
@@ -10345,7 +10889,7 @@ class _SettingsPageState extends State<SettingsPage> {
       button: true,
       selected: selected,
       label: 'Geometria ${g.label}',
-      child: InkWell(
+      child: TvFocusFrame(child: InkWell(
         onTap: () => appSettings.setGeometry(g),
         borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
         child: Container(
@@ -10384,7 +10928,7 @@ class _SettingsPageState extends State<SettingsPage> {
             ],
           ),
         ),
-      ),
+      ),)
     );
   }
 
@@ -10451,7 +10995,7 @@ class _SettingsPageState extends State<SettingsPage> {
       button: true,
       selected: selected,
       label: 'Navegação no PC e na TV: ${n.label}',
-      child: InkWell(
+      child: TvFocusFrame(child: InkWell(
         onTap: () => appSettings.setNavPlacement(n),
         borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
         child: Container(
@@ -10483,7 +11027,7 @@ class _SettingsPageState extends State<SettingsPage> {
             ],
           ),
         ),
-      ),
+      ),)
     );
   }
 
@@ -10497,7 +11041,10 @@ class _SettingsPageState extends State<SettingsPage> {
           subtitle: 'Claro, escuro ou do sistema — e a cor de destaque.',
         ),
         _fieldLabel('Tema'),
-        SegmentedButton<ThemeMode>(
+        TvEditGate(
+          current: appSettings.themeMode,
+          onRestore: (v) => appSettings.setThemeMode(v as ThemeMode),
+          child: SegmentedButton<ThemeMode>(
           segments: const [
             ButtonSegment(
               value: ThemeMode.dark,
@@ -10515,8 +11062,9 @@ class _SettingsPageState extends State<SettingsPage> {
               label: Text('Sistema'),
             ),
           ],
-          selected: {appSettings.themeMode},
-          onSelectionChanged: (v) => appSettings.setThemeMode(v.first),
+            selected: {appSettings.themeMode},
+            onSelectionChanged: (v) => appSettings.setThemeMode(v.first),
+          ),
         ),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
@@ -10538,11 +11086,14 @@ class _SettingsPageState extends State<SettingsPage> {
           runSpacing: 8,
           children: [
             for (final p in palettes)
-              ChoiceChip(
-                avatar: CircleAvatar(backgroundColor: p.seed, radius: 8),
+              TvFocusFrame(
+                radius: 20,
+                child: ChoiceChip(
+                  avatar: CircleAvatar(backgroundColor: p.seed, radius: 8),
                 label: Text(p.name),
-                selected: appSettings.paletteId == p.id,
-                onSelected: (_) => appSettings.setPalette(p.id),
+                  selected: appSettings.paletteId == p.id,
+                  onSelected: (_) => appSettings.setPalette(p.id),
+                ),
               ),
           ],
         ),
@@ -10561,7 +11112,7 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
           ),
           const SizedBox(height: 8),
-          TextField(
+          TvTextField(
             decoration: const InputDecoration(
               isDense: true,
               labelText: 'Arquivo de paleta JSON (opcional, reserva)',
@@ -10599,7 +11150,7 @@ class _SettingsPageState extends State<SettingsPage> {
               'navegar em cada aparelho.',
         ),
         Text('Tamanho da fonte: ${(appSettings.fontScale * 100).round()}%'),
-        Slider(
+        TvSafeSlider(
           value: appSettings.fontScale,
           min: 0.8,
           max: 1.4,
@@ -10608,7 +11159,7 @@ class _SettingsPageState extends State<SettingsPage> {
         ),
         const SizedBox(height: 12),
         Text('Escala da interface: ${(appSettings.uiScale * 100).round()}%'),
-        Slider(
+        TvSafeSlider(
           value: appSettings.uiScale,
           min: 0.8,
           max: 1.3,
@@ -10617,7 +11168,10 @@ class _SettingsPageState extends State<SettingsPage> {
         ),
         const SizedBox(height: 24),
         _fieldLabel('Layout'),
-        SegmentedButton<LayoutMode>(
+        TvEditGate(
+          current: appSettings.layout,
+          onRestore: (v) => appSettings.setLayout(v as LayoutMode),
+          child: SegmentedButton<LayoutMode>(
           segments: const [
             ButtonSegment(
               value: LayoutMode.auto,
@@ -10640,8 +11194,9 @@ class _SettingsPageState extends State<SettingsPage> {
               label: Text('TV'),
             ),
           ],
-          selected: {appSettings.layout},
-          onSelectionChanged: (v) => appSettings.setLayout(v.first),
+            selected: {appSettings.layout},
+            onSelectionChanged: (v) => appSettings.setLayout(v.first),
+          ),
         ),
         const SizedBox(height: 8),
         const Text(
@@ -10854,6 +11409,26 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
           value: appSettings.autoPlayEpisode,
           onChanged: appSettings.setAutoPlayEpisode,
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Próximo episódio automático'),
+          subtitle: const Text(
+            'Nos últimos 15 segundos aparece o card do próximo '
+            'episódio com contagem; no fim, pula sozinho.',
+          ),
+          value: appSettings.nextEpisodeAutoplay,
+          onChanged: appSettings.setNextEpisodeAutoplay,
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Pré-buscar fontes do próximo episódio'),
+          subtitle: const Text(
+            'Perto do fim, busca as fontes do próximo em segundo '
+            'plano pra pular sem esperar. Modo econômico desliga.',
+          ),
+          value: appSettings.prefetchNextEpisode,
+          onChanged: appSettings.setPrefetchNextEpisode,
         ),
         const SizedBox(height: 16),
         if (Platform.isAndroid) ...[
@@ -11147,7 +11722,7 @@ class _SettingsPageState extends State<SettingsPage> {
         ListTile(
           contentPadding: EdgeInsets.zero,
           title: const Text('Tamanho da legenda'),
-          subtitle: Slider(
+          subtitle: TvSafeSlider(
             value: appSettings.subSize,
             min: 30,
             max: 90,
@@ -11254,7 +11829,7 @@ class _SettingsPageState extends State<SettingsPage> {
           '${appSettings.watchedRemainingMinutes > 0 ? ' ou faltar ${appSettings.watchedRemainingMinutes} min' : ''}, '
           'o que vier primeiro.',
         ),
-        Slider(
+        TvSafeSlider(
           value: appSettings.watchedPercent.toDouble(),
           min: 50,
           max: 100,
@@ -11267,7 +11842,7 @@ class _SettingsPageState extends State<SettingsPage> {
               ? 'Minutos restantes: desligado (só porcentagem)'
               : 'Ou faltando ${appSettings.watchedRemainingMinutes} min',
         ),
-        Slider(
+        TvSafeSlider(
           value: appSettings.watchedRemainingMinutes.toDouble(),
           min: 0,
           max: 60,
@@ -11687,7 +12262,7 @@ class _SettingsPageState extends State<SettingsPage> {
               'pela alça de 6 pontinhos; no controle, foque a alça, '
               'OK levanta, setas movem e OK solta.',
         ),
-        TextField(
+        TvTextField(
           controller: _homeRowSearchController,
           decoration: InputDecoration(
             prefixIcon: const Icon(Icons.search, size: 20),
@@ -11880,7 +12455,7 @@ class _SettingsPageState extends State<SettingsPage> {
                       ),
                       Padding(
                         padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
-                        child: TextField(
+                        child: TvTextField(
                           autofocus: true,
                           decoration: const InputDecoration(
                             prefixIcon: Icon(Icons.search, size: 20),
@@ -12025,7 +12600,7 @@ class _SettingsPageState extends State<SettingsPage> {
             Flexible(
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 280),
-                child: TextField(
+                child: TvTextField(
                   controller: _tmdbController,
                   obscureText: true,
                   // Colar pra salvar funciona (Ctrl+V e menu);
@@ -13822,6 +14397,9 @@ class _DetailPageState extends State<DetailPage> {
             ephemeral: true,
             titleOverride: trailer.name,
             onOpenShortcutSettings: () => openShortcutSettings(context),
+      onPrefetchNextEpisode: item.isLive
+          ? null
+          : (next) => _sourcesEntryFor(item, next).load(),
           ),
         ),
       );
@@ -13917,15 +14495,12 @@ class _DetailPageState extends State<DetailPage> {
         onTimeout: () {},
       );
       final lastChoice = lastSourceCache.lookupFor(_item, episode: target);
-      final exactEpisode =
-          target == null ||
-          lastSourceCache.lookup(
-                lastSourceTitleKey(_item),
-                episodeKey: target.key,
-              ) ==
-              lastChoice;
-      if (lastChoice != null &&
-          exactEpisode &&
+      final exactChoice = lastSourceCache.lookupExact(
+        _item,
+        episode: target,
+      );
+      if (exactChoice != null &&
+          identical(exactChoice, lastChoice) &&
           lastChoice.playable &&
           lastChoice.url != null &&
           lastChoice.isFresh(const Duration(hours: 2))) {
@@ -13951,11 +14526,16 @@ class _DetailPageState extends State<DetailPage> {
       }
       await _ensureSourceIds();
       if (!mounted || userCancelled || generation != _playGeneration) return;
-      final result = await addonStore.fetchSources(
-        _item,
-        target,
-        appSettings.effectiveSourceMode,
-      );
+      final prefetched = _sourcesCache[
+        '${_item.endpointType}|${_item.simklId ?? _item.title}|${target?.key ?? ''}'
+      ];
+      final result = prefetched != null && prefetched.sources.isNotEmpty
+          ? (sources: List<StreamSource>.of(prefetched.sources))
+          : await addonStore.fetchSources(
+              _item,
+              target,
+              appSettings.effectiveSourceMode,
+            );
       if (!mounted || userCancelled || generation != _playGeneration) return;
       if (result.sources.isEmpty) {
         closeLoading();
@@ -14453,7 +15033,7 @@ class _DetailPageState extends State<DetailPage> {
             // Tamanho fixo nos dois estados: Assistir e
             // Continuar ocupam o mesmo lugar, sem quebrar o
             // layout (Leandro, 18/12/2026).
-            width: assistW,
+            width: compact ? null : assistW,
             child: Stack(
               children: [
                 FilledButton.icon(
@@ -14550,7 +15130,7 @@ class _DetailPageState extends State<DetailPage> {
         children: [
           for (final (i, b) in buttons.indexed) ...[
             if (i > 0) const SizedBox(width: 8),
-            Expanded(flex: i == 0 ? 3 : 2, child: b),
+            Expanded(child: b),
           ],
         ],
       );
@@ -14975,7 +15555,7 @@ class _DetailPageState extends State<DetailPage> {
       const SizedBox(width: 4),
       SizedBox(
         width: total >= 100 ? 68 : 56,
-        child: TextField(
+        child: TvTextField(
           controller: _countController,
           focusNode: _countFocusNode,
           keyboardType: TextInputType.number,
@@ -16940,7 +17520,7 @@ class _DetailEpisodeColumnState extends State<DetailEpisodeColumn> {
         if (_searching)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-            child: TextField(
+            child: TvTextField(
               autofocus: true,
               decoration: const InputDecoration(
                 isDense: true,
@@ -17352,7 +17932,7 @@ class _ExtensionsManagerState extends State<ExtensionsManager> {
           Row(
             children: [
               Expanded(
-                child: TextField(
+                child: TvTextField(
                   controller: _controller,
                   keyboardType: TextInputType.url,
                   onSubmitted: (_) => _install(),
@@ -17406,6 +17986,18 @@ class _ExtensionsManagerState extends State<ExtensionsManager> {
                   children: [
                     Row(
                       children: [
+                        SmartLogo(
+                          url: addon.manifest.logo,
+                          width: 36,
+                          height: 36,
+                          radius: appSettings.geoRadius(9),
+                          padding: 3,
+                          fallback: const Icon(
+                            Icons.extension_outlined,
+                            size: 20,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
                         Text(
                           '${addonStore.addons.indexOf(addon) + 1}. ',
                           style: TextStyle(
@@ -17897,7 +18489,7 @@ class _AddonStorePageState extends State<AddonStorePage> {
             Row(
               children: [
                 Expanded(
-                  child: TextField(
+                  child: TvTextField(
                     controller: _addController,
                     keyboardType: TextInputType.url,
                     onSubmitted: (_) => _addStoreOrRepo(),
@@ -17959,7 +18551,7 @@ class _AddonStorePageState extends State<AddonStorePage> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     if (!_configured || _showAdd) _addField(),
-                    TextField(
+                    TvTextField(
                       onChanged: (v) => setState(() => _query = v),
                       decoration: const InputDecoration(
                         labelText: 'Buscar na loja',
@@ -20117,7 +20709,7 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
                 ),
               ],
               const SizedBox(height: 12),
-              TextField(
+              TvTextField(
                 controller: _name,
                 autofocus: !_editing,
                 decoration: const InputDecoration(
@@ -20185,7 +20777,7 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
                 onChanged: (v) => setState(() => _usePin = v),
               ),
               if (_usePin)
-                TextField(
+                TvTextField(
                   controller: _pin,
                   obscureText: true,
                   keyboardType: TextInputType.number,
@@ -21058,7 +21650,7 @@ class _LanguagePickerDialogState extends State<_LanguagePickerDialog> {
         height: 460,
         child: Column(
           children: [
-            TextField(
+            TvTextField(
               autofocus: true,
               decoration: const InputDecoration(
                 hintText: 'Buscar idioma',
@@ -21274,7 +21866,7 @@ Future<void> showImportConfigDialog(BuildContext context) async {
               'já existe não é sobrescrita.',
             ),
             const SizedBox(height: 12),
-            TextField(
+            TvTextField(
               controller: controller,
               minLines: 5,
               maxLines: 10,
@@ -21609,7 +22201,7 @@ class _LocalMediaPageState extends State<LocalMediaPage> {
           Row(
             children: [
               Expanded(
-                child: TextField(
+                child: TvTextField(
                   controller: _folderController,
                   decoration: const InputDecoration(
                     border: OutlineInputBorder(),

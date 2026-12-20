@@ -430,6 +430,14 @@ class AppSettings extends ChangeNotifier {
   /// volume segue separado e a opção nem aparece.
   bool pairVolumeWithDevice = true;
 
+  /// Próximo episódio: card com contagem nos últimos 15s e
+  /// pulo automático no fim; pré-busca das fontes em segundo
+  /// plano (modo econômico desliga a pré-busca).
+  bool nextEpisodeAutoplay = true;
+  bool prefetchNextEpisode = true;
+  bool get effectivePrefetchNextEpisode =>
+      prefetchNextEpisode && !economicMode;
+
   /// Orientação do player no celular: horizontal fixo padrão.
   PlayerOrientation playerOrientation = PlayerOrientation.landscape;
 
@@ -744,6 +752,8 @@ class AppSettings extends ChangeNotifier {
     keyboardShortcutsEnabled = true;
     remoteShortcutsEnabled = true;
     pairVolumeWithDevice = true;
+    nextEpisodeAutoplay = true;
+    prefetchNextEpisode = true;
     playerOrientation = PlayerOrientation.landscape;
     closeOnBackAtHome = true;
     allowedQualities = {...SourceQuality.values};
@@ -831,6 +841,8 @@ class AppSettings extends ChangeNotifier {
         p.getBool('${keyPrefix}keyboard_shortcuts') ?? true;
     remoteShortcutsEnabled = p.getBool('${keyPrefix}remote_shortcuts') ?? true;
     pairVolumeWithDevice = p.getBool('${keyPrefix}pair_volume_device') ?? true;
+    nextEpisodeAutoplay = p.getBool('${keyPrefix}next_episode_autoplay') ?? true;
+    prefetchNextEpisode = p.getBool('${keyPrefix}prefetch_next_episode') ?? true;
     playerOrientation = p.getString('${keyPrefix}player_orientation') == 'auto'
         ? PlayerOrientation.auto
         : PlayerOrientation.landscape;
@@ -1154,6 +1166,18 @@ class AppSettings extends ChangeNotifier {
   void setPairVolumeWithDevice(bool v) {
     pairVolumeWithDevice = v;
     _save('pair_volume_device', v);
+    notifyListeners();
+  }
+
+  void setNextEpisodeAutoplay(bool v) {
+    nextEpisodeAutoplay = v;
+    _save('next_episode_autoplay', v);
+    notifyListeners();
+  }
+
+  void setPrefetchNextEpisode(bool v) {
+    prefetchNextEpisode = v;
+    _save('prefetch_next_episode', v);
     notifyListeners();
   }
 
@@ -1889,6 +1913,8 @@ class AppSettings extends ChangeNotifier {
     'keyboard_shortcuts': keyboardShortcutsEnabled,
     'remote_shortcuts': remoteShortcutsEnabled,
     'pair_volume_device': pairVolumeWithDevice,
+    'next_episode_autoplay': nextEpisodeAutoplay,
+    'prefetch_next_episode': prefetchNextEpisode,
     'player_orientation': playerOrientation.name,
     'close_back_home': closeOnBackAtHome,
     'source_qualities': [
@@ -2344,6 +2370,16 @@ class AppSettings extends ChangeNotifier {
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(geometry.radii.chip),
         ),
+        side: focusSide(),
+      ),
+      switchTheme: SwitchThemeData(
+        overlayColor: strongOverlay(),
+        trackOutlineColor: focusSide(),
+      ),
+      sliderTheme: SliderThemeData(
+        overlayColor: scheme.primary.withValues(alpha: 0.32),
+        thumbColor: scheme.primary,
+        activeTrackColor: scheme.primary,
       ),
       cardTheme: CardThemeData(
         shape: RoundedRectangleBorder(
