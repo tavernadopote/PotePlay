@@ -14743,7 +14743,7 @@ class _DetailPageState extends State<DetailPage> {
               child: CircularProgressIndicator(strokeWidth: 2),
             )
           : const Icon(Icons.bookmark_outline, size: 18),
-      label: Text(label),
+      label: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
     );
   }
 
@@ -14814,7 +14814,10 @@ class _DetailPageState extends State<DetailPage> {
                     if (fullWidth)
                       Expanded(child: _listStatusButton(theme, label, radius))
                     else
-                      _listStatusButton(theme, label, radius),
+                      // Flexible: em coluna estreita (janela PC
+                      // pequena/teste 400px) o rótulo encolhe com
+                      // reticências em vez de estourar a Row.
+                      Flexible(child: _listStatusButton(theme, label, radius)),
                     const SizedBox(width: 2),
                     // Direita: seta pra baixo abre as opções.
                     FilledButton.tonal(
