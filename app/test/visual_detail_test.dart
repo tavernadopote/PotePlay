@@ -96,6 +96,8 @@ void main() {
 
   for (final (w, h) in [(1920.0, 1080.0), (1280.0, 800.0), (400.0, 800.0)]) {
     testWidgets('visual detalhe ${w.toInt()}', (tester) async {
+      appSettings.layout = w < 600 ? LayoutMode.phone : LayoutMode.auto;
+      addTearDown(() => appSettings.layout = LayoutMode.auto);
       await _loadFont();
       tester.view.physicalSize = Size(w, h);
       tester.view.devicePixelRatio = 1.0;
@@ -129,12 +131,18 @@ void main() {
         expect(poster.left, 16);
         expect(find.byType(DetailEpisodeColumn), findsNothing);
       }
-      // Minha lista compacta ao lado do pôster, abaixo dos
-      // gêneros — não mais faixa inteira embaixo.
       final lista = tester.getRect(find.text('Não adicionado'));
       final genero = tester.getRect(find.text('Shounen'));
-      expect(lista.left, greaterThan(poster.right - 1));
-      expect(lista.top, greaterThan(genero.bottom));
+      if (w < 600) {
+        // Celular em pé: cartão largura inteira abaixo do
+        // pôster/título, status largo igual à caixa.
+        expect(lista.center.dx, closeTo(w / 2, 30));
+        expect(lista.top, greaterThan(poster.bottom));
+      } else {
+        // PC: Minha lista compacta ao lado do pôster.
+        expect(lista.left, greaterThan(poster.right - 1));
+        expect(lista.top, greaterThan(genero.bottom));
+      }
       // Botão dividido: estado à esquerda, seta à direita.
       expect(find.byIcon(Icons.arrow_drop_down), findsOneWidget);
       expect(find.text('Episódios:'), findsOneWidget);

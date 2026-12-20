@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
@@ -8,6 +9,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_version.dart';
+import 'device.dart';
 import 'extensions.dart';
 import 'languages.dart';
 import 'settings.dart';
@@ -1293,6 +1295,8 @@ class _PlayerPageState extends State<PlayerPage> {
   bool _speedTouched = false;
   bool _downmixTouched = false;
   Timer? _clockTimer;
+  Timer? _systemVolumeTimer;
+  bool _pairedVolume = false;
 
   /// Último recado do sincronizar legenda (painel de legendas).
   String? _subSyncMessage;
@@ -1588,6 +1592,8 @@ class _PlayerPageState extends State<PlayerPage> {
       ),
     );
     _listen();
+    _applyPlayerOrientation();
+    unawaited(_initPairedVolume());
     _open();
     // Diagnóstico a cada 2s: overlay opcional + último resumo
     // salvo pro Sobre (hwdec de verdade? fps? frames caindo?).
@@ -1815,7 +1821,7 @@ class _PlayerPageState extends State<PlayerPage> {
       }),
       _player.stream.videoParams.listen(_capTextureSize),
       _player.stream.volume.listen((v) {
-        if (mounted) setState(() => _volume = v);
+        if (mounted && !_pairedVolume) setState(() => _volume = v);
       }),
       _player.stream.tracks.listen((v) {
         if (mounted) setState(() => _tracks = v);
@@ -2634,6 +2640,12 @@ class _PlayerPageState extends State<PlayerPage> {
 
   @override
   void dispose() {
+    _systemVolumeTimer?.cancel();
+    if (Platform.isAndroid) {
+      unawaited(
+        SystemChrome.setPreferredOrientations(DeviceOrientation.values),
+      );
+    }
     HardwareKeyboard.instance.removeHandler(_arrowKeyHandler);
     _openGeneration++;
     if (_resumeChoice != null && !_resumeChoice!.isCompleted) {
@@ -2703,8 +2715,56 @@ class _PlayerPageState extends State<PlayerPage> {
     _poke();
   }
 
+  /// Orientação do player no Android (Leandro, 20/12/2026):
+  /// horizontal fixo por padrão; automático gira com o
+  /// aparelho. Sai do player, volta tudo ao normal.
+  void _applyPlayerOrientation() {
+    if (!Platform.isAndroid) return;
+    final orientations =
+        appSettings.playerOrientation == PlayerOrientation.landscape
+        ? const [
+            DeviceOrientation.landscapeLeft,
+            DeviceOrientation.landscapeRight,
+          ]
+        : DeviceOrientation.values;
+    unawaited(SystemChrome.setPreferredOrientations(orientations));
+  }
+
+  /// Volume pareado com o aparelho (Android, ligado por
+  /// padrão): o motor fica em 100 e quem manda é o volume
+  /// de mídia do celular/TV — slider, gesto, mudo, atalhos
+  /// e botões físicos viram um volume só. Desligado ou fora
+  /// do Android, volume separado do player como no PC.
+  Future<void> _initPairedVolume() async {
+    if (!Platform.isAndroid || !appSettings.pairVolumeWithDevice) return;
+    final current = await DeviceBridge.systemVolume();
+    if (!mounted || current == null) return;
+    _pairedVolume = true;
+    _guard(() => _player.setVolume(100));
+    setState(() => _volume = current.toDouble());
+    _systemVolumeTimer = Timer.periodic(const Duration(milliseconds: 700), (
+      _,
+    ) async {
+      final v = await DeviceBridge.systemVolume();
+      if (!mounted || v == null) return;
+      if ((v - _volume).abs() >= 1) {
+        setState(() => _volume = v.toDouble());
+      }
+    });
+  }
+
+  void _applyVolume(double v) {
+    final double value = v < 0 ? 0 : (v > 100 ? 100 : v);
+    if (_pairedVolume) {
+      setState(() => _volume = value);
+      unawaited(DeviceBridge.setSystemVolume(value));
+    } else {
+      _guard(() => _player.setVolume(value));
+    }
+  }
+
   void _setVolume(double v) {
-    _guard(() => _player.setVolume(v.clamp(0, 100)));
+    _applyVolume(v);
     _poke();
   }
 
@@ -2907,7 +2967,7 @@ class _PlayerPageState extends State<PlayerPage> {
         setState(() => _dragValue = value);
         // Direto no motor, sem _poke: arrastar não acende o
         // HUD inteiro, só o aviso do gesto.
-        _guard(() => _player.setVolume(value));
+        _applyVolume(value);
       case PlayerDragGesture.seek:
         setState(() {
           _dragSeekTarget = playerSeekTarget(
@@ -2994,7 +3054,7 @@ class _PlayerPageState extends State<PlayerPage> {
 
   bool _arrowKeyHandler(KeyEvent event) {
     if (!mounted ||
-        appSettings.layout == LayoutMode.tv ||
+        appSettings.effectiveLayout == LayoutMode.tv ||
         // Atalhos do teclado desligados: setas voltam a ser
         // só navegação entre os controles focados.
         !appSettings.keyboardShortcutsEnabled ||
@@ -3029,7 +3089,7 @@ class _PlayerPageState extends State<PlayerPage> {
   }
 
   KeyEventResult _onPlayerKey(FocusNode node, KeyEvent event) {
-    final tvLayout = appSettings.layout == LayoutMode.tv;
+    final tvLayout = appSettings.effectiveLayout == LayoutMode.tv;
     // Controle da TV (0.0.56), só com o interruptor ligado e
     // sem painel/pergunta na frente: opções ou segurar OK
     // abrem as configurações de atalhos (ou Fontes); OK curto
@@ -3165,129 +3225,115 @@ class _PlayerPageState extends State<PlayerPage> {
     return Scaffold(
       // Fundo escuro fixo: não segue o tema claro/escuro.
       backgroundColor: Colors.black,
-      body: Focus(
-        focusNode: _playerFocusNode,
-        autofocus: true,
-        onKeyEvent: _onPlayerKey,
-        child: MouseRegion(
-          // Cursor some junto com o HUD parado; mexer traz
-          // os dois de volta (Leandro, 18/12/2026).
-          cursor: _controlsVisible
-              ? SystemMouseCursors.basic
-              : SystemMouseCursors.none,
-          onHover: (_) => _poke(),
-          child: Listener(
-            // Scroll livre sobre o vídeo = volume. Sobre a
-            // barra do tempo = tempo; sobre a de volume =
-            // volume (Listeners internos vencem). Painel
-            // aberto rola o painel, sem briga.
-            onPointerSignal: _onScrollVolume,
-            child: GestureDetector(
-              // Simples: esquerdo do mouse pausa/toca, toque
-              // alterna controles, painel aberto fecha (ver
-              // singleTapAction). Com o duplo registrado junto,
-              // a arena segura o simples até descartar o duplo:
-              // tela cheia sem piscar play/pausa.
-              onTap: _onVideoTap,
-              // Dois cliques do mouse = tela cheia; toque duplo
-              // nos lados avança/volta 10s, no centro pausa.
-              onDoubleTapDown: doubleTapRegistered ? _onDoubleTapDown : null,
-              onDoubleTap: doubleTapRegistered ? () {} : null,
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  RepaintBoundary(
-                    child: ClipRect(
-                      child: Transform.scale(
-                        scale: _aspectZoom,
-                        child: Video(
-                          controller: _controller,
-                          controls: NoVideoControls,
-                          fit: _aspectMode.boxFit,
-                          aspectRatio: _aspectMode.aspectRatio,
+      body: PopScope(
+        // Voltar com painel aberto fecha o painel primeiro
+        // (TV/celular), sem sair do vídeo.
+        canPop: _panel == _PlayerPanel.none,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) _closePanel();
+        },
+        child: Focus(
+          focusNode: _playerFocusNode,
+          autofocus: true,
+          onKeyEvent: _onPlayerKey,
+          child: MouseRegion(
+            // Cursor some junto com o HUD parado; mexer traz
+            // os dois de volta (Leandro, 18/12/2026).
+            cursor: _controlsVisible
+                ? SystemMouseCursors.basic
+                : SystemMouseCursors.none,
+            onHover: (_) => _poke(),
+            child: Listener(
+              // Scroll livre sobre o vídeo = volume. Sobre a
+              // barra do tempo = tempo; sobre a de volume =
+              // volume (Listeners internos vencem). Painel
+              // aberto rola o painel, sem briga.
+              onPointerSignal: _onScrollVolume,
+              child: GestureDetector(
+                // Simples: esquerdo do mouse pausa/toca, toque
+                // alterna controles, painel aberto fecha (ver
+                // singleTapAction). Com o duplo registrado junto,
+                // a arena segura o simples até descartar o duplo:
+                // tela cheia sem piscar play/pausa.
+                onTap: _onVideoTap,
+                // Dois cliques do mouse = tela cheia; toque duplo
+                // nos lados avança/volta 10s, no centro pausa.
+                onDoubleTapDown: doubleTapRegistered ? _onDoubleTapDown : null,
+                onDoubleTap: doubleTapRegistered ? () {} : null,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    RepaintBoundary(
+                      child: ClipRect(
+                        child: Transform.scale(
+                          scale: _aspectZoom,
+                          child: Video(
+                            controller: _controller,
+                            controls: NoVideoControls,
+                            fit: _aspectMode.boxFit,
+                            aspectRatio: _aspectMode.aspectRatio,
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                  // Véu do brilho do gesto (ver
-                  // playerBrightnessVeilAlpha): só sobre o
-                  // vídeo, HUD e painéis ficam por cima.
-                  if (playerBrightnessVeilAlpha(_brightness) != 0)
-                    Positioned.fill(
-                      child: IgnorePointer(
-                        child: ColoredBox(
-                          color:
-                              (playerBrightnessVeilAlpha(_brightness) < 0
-                                      ? Colors.black
-                                      : Colors.white)
-                                  .withValues(
-                                    alpha: playerBrightnessVeilAlpha(
-                                      _brightness,
-                                    ).abs(),
+                    // Véu do brilho do gesto (ver
+                    // playerBrightnessVeilAlpha): só sobre o
+                    // vídeo, HUD e painéis ficam por cima.
+                    if (playerBrightnessVeilAlpha(_brightness) != 0)
+                      Positioned.fill(
+                        child: IgnorePointer(
+                          child: ColoredBox(
+                            color:
+                                (playerBrightnessVeilAlpha(_brightness) < 0
+                                        ? Colors.black
+                                        : Colors.white)
+                                    .withValues(
+                                      alpha: playerBrightnessVeilAlpha(
+                                        _brightness,
+                                      ).abs(),
+                                    ),
+                          ),
+                        ),
+                      ),
+                    if (_attemptNotice != null && _error == null)
+                      Positioned(
+                        top: 64,
+                        left: 0,
+                        right: 0,
+                        child: Center(
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 8,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.black87,
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const SizedBox(
+                                  width: 14,
+                                  height: 14,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: Colors.white,
                                   ),
-                        ),
-                      ),
-                    ),
-                  if (_attemptNotice != null && _error == null)
-                    Positioned(
-                      top: 64,
-                      left: 0,
-                      right: 0,
-                      child: Center(
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 14,
-                            vertical: 8,
-                          ),
-                          decoration: BoxDecoration(
-                            color: Colors.black87,
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              const SizedBox(
-                                width: 14,
-                                height: 14,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                  color: Colors.white,
                                 ),
-                              ),
-                              const SizedBox(width: 8),
-                              Text(
-                                _attemptNotice!,
-                                style: const TextStyle(color: Colors.white),
-                              ),
-                            ],
+                                const SizedBox(width: 8),
+                                Text(
+                                  _attemptNotice!,
+                                  style: const TextStyle(color: Colors.white),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
                       ),
-                    ),
-                  if (_buffering && _error == null)
-                    Center(child: CircularProgressIndicator(color: accent)),
-                  if (_error != null) _errorBox(),
-                  AnimatedOpacity(
-                    opacity: _controlsVisible && _resumePromptAt == null
-                        ? 1
-                        : 0,
-                    duration: const Duration(milliseconds: 250),
-                    child: IgnorePointer(
-                      ignoring: !_controlsVisible || _resumePromptAt != null,
-                      child: Column(
-                        children: [
-                          _topBar(accent),
-                          const Spacer(),
-                          if (_panel != _PlayerPanel.none) _panelBox(accent),
-                          _bottomBar(accent),
-                        ],
-                      ),
-                    ),
-                  ),
-                  // Botões grandes no centro (compacto, HUD
-                  // visível): anterior/play/próximo com
-                  // episódios, senão -10/play/+10; live só play.
-                  if (compact && _panel == _PlayerPanel.none && _error == null)
+                    if (_buffering && _error == null)
+                      Center(child: CircularProgressIndicator(color: accent)),
+                    if (_error != null) _errorBox(),
                     AnimatedOpacity(
                       opacity: _controlsVisible && _resumePromptAt == null
                           ? 1
@@ -3295,100 +3341,131 @@ class _PlayerPageState extends State<PlayerPage> {
                       duration: const Duration(milliseconds: 250),
                       child: IgnorePointer(
                         ignoring: !_controlsVisible || _resumePromptAt != null,
-                        child: Center(child: _centerControls()),
-                      ),
-                    ),
-                  if (appSettings.playbackDiagnostic && _diagnostic != null)
-                    Positioned(
-                      left: 12,
-                      top: 64,
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          color: Colors.black54,
-                          borderRadius: BorderRadius.circular(
-                            appSettings.geoRadius(6),
-                          ),
-                        ),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 4,
-                          ),
-                          child: Text(
-                            _diagnostic!,
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 11,
-                            ),
-                          ),
+                        child: Column(
+                          children: [
+                            _topBar(accent),
+                            const Spacer(),
+                            if (_panel != _PlayerPanel.none &&
+                                !_fullScreenPanels)
+                              _panelBox(accent),
+                            _bottomBar(accent),
+                          ],
                         ),
                       ),
                     ),
-                  if (appSettings.skipMode == SkipMode.button &&
-                      _activeSegment != null)
-                    _skipButton(),
-                  // Aviso do arrasto em andamento (brilho/
-                  // volume com %, seek com o tempo alvo).
-                  if (_dragGesture != null)
-                    Center(child: IgnorePointer(child: _dragOverlay(accent))),
-                  // Aviso rápido do gesto/atalho (±10s, mudo...).
-                  if (_feedback != null && _dragGesture == null)
-                    Center(
-                      child: IgnorePointer(
+                    if (_panel != _PlayerPanel.none && _fullScreenPanels)
+                      Positioned.fill(child: _panelBox(accent)),
+                    // Botões grandes no centro (compacto, HUD
+                    // visível): anterior/play/próximo com
+                    // episódios, senão -10/play/+10; live só play.
+                    if (compact &&
+                        _panel == _PlayerPanel.none &&
+                        _error == null)
+                      AnimatedOpacity(
+                        opacity: _controlsVisible && _resumePromptAt == null
+                            ? 1
+                            : 0,
+                        duration: const Duration(milliseconds: 250),
+                        child: IgnorePointer(
+                          ignoring:
+                              !_controlsVisible || _resumePromptAt != null,
+                          child: Center(child: _centerControls()),
+                        ),
+                      ),
+                    if (appSettings.playbackDiagnostic && _diagnostic != null)
+                      Positioned(
+                        left: 12,
+                        top: 64,
                         child: DecoratedBox(
                           decoration: BoxDecoration(
                             color: Colors.black54,
                             borderRadius: BorderRadius.circular(
-                              appSettings.geoRadius(16),
+                              appSettings.geoRadius(6),
                             ),
                           ),
                           child: Padding(
                             padding: const EdgeInsets.symmetric(
-                              horizontal: 20,
-                              vertical: 14,
+                              horizontal: 8,
+                              vertical: 4,
                             ),
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  _feedback!.$1,
-                                  color: Colors.white,
-                                  size: 40,
-                                ),
-                                const SizedBox(height: 4),
-                                Text(
-                                  _feedback!.$2,
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 14,
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                              ],
+                            child: Text(
+                              _diagnostic!,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 11,
+                              ),
                             ),
                           ),
                         ),
                       ),
+                    // Pular abertura nunca sobre painel aberto.
+                    if (appSettings.skipMode == SkipMode.button &&
+                        _activeSegment != null &&
+                        _panel == _PlayerPanel.none)
+                      _skipButton(),
+                    // Aviso do arrasto em andamento (brilho/
+                    // volume com %, seek com o tempo alvo).
+                    if (_dragGesture != null)
+                      Center(child: IgnorePointer(child: _dragOverlay(accent))),
+                    // Aviso rápido do gesto/atalho (±10s, mudo...).
+                    if (_feedback != null && _dragGesture == null)
+                      Center(
+                        child: IgnorePointer(
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: Colors.black54,
+                              borderRadius: BorderRadius.circular(
+                                appSettings.geoRadius(16),
+                              ),
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 20,
+                                vertical: 14,
+                              ),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    _feedback!.$1,
+                                    color: Colors.white,
+                                    size: 40,
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    _feedback!.$2,
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    if (_resumePromptAt != null) _resumePrompt(),
+                    // Anota tipo/botão do pointer down pro onTap
+                    // decidir (singleTapAction) e acompanha o
+                    // arrasto dos gestos: translúcido, fora da
+                    // arena, não rouba gesto de botão, painel,
+                    // slider nem scroll.
+                    Positioned.fill(
+                      child: Listener(
+                        behavior: HitTestBehavior.translucent,
+                        onPointerDown: _onDragPointerDown,
+                        onPointerMove: _onDragPointerMove,
+                        onPointerUp: _onDragPointerUp,
+                        onPointerCancel: (event) {
+                          if (event.pointer == _dragPointer) _cancelDrag();
+                        },
+                        child: const SizedBox.expand(),
+                      ),
                     ),
-                  if (_resumePromptAt != null) _resumePrompt(),
-                  // Anota tipo/botão do pointer down pro onTap
-                  // decidir (singleTapAction) e acompanha o
-                  // arrasto dos gestos: translúcido, fora da
-                  // arena, não rouba gesto de botão, painel,
-                  // slider nem scroll.
-                  Positioned.fill(
-                    child: Listener(
-                      behavior: HitTestBehavior.translucent,
-                      onPointerDown: _onDragPointerDown,
-                      onPointerMove: _onDragPointerMove,
-                      onPointerUp: _onDragPointerUp,
-                      onPointerCancel: (event) {
-                        if (event.pointer == _dragPointer) _cancelDrag();
-                      },
-                      child: const SizedBox.expand(),
-                    ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
@@ -3678,8 +3755,18 @@ class _PlayerPageState extends State<PlayerPage> {
 
   /// Topo: sombra/gradiente só atrás do título, pra contraste.
   Widget _topBar(Color accent) {
+    // Celular em pé: título/voltar/engrenagem abaixo da
+    // status bar (área segura superior), gradiente segue
+    // atrás dela (Leandro, 20/12/2026).
+    final size = MediaQuery.sizeOf(context);
+    final portraitMobile =
+        size.height > size.width &&
+        appSettings.effectiveLayout != LayoutMode.pc &&
+        appSettings.effectiveLayout != LayoutMode.tv &&
+        (Platform.isAndroid || appSettings.effectiveLayout == LayoutMode.phone);
+    final safeTop = portraitMobile ? MediaQuery.paddingOf(context).top : 0.0;
     return Container(
-      padding: const EdgeInsets.fromLTRB(8, 8, 16, 24),
+      padding: EdgeInsets.fromLTRB(8, 8 + safeTop, 16, 24),
       decoration: BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.topCenter,
@@ -3949,7 +4036,7 @@ class _PlayerPageState extends State<PlayerPage> {
                       child: Slider(
                         value: _volume.clamp(0.0, 100.0),
                         max: 100,
-                        onChanged: (v) => _guard(() => _player.setVolume(v)),
+                        onChanged: _applyVolume,
                       ),
                     ),
                   ),
@@ -4075,6 +4162,11 @@ class _PlayerPageState extends State<PlayerPage> {
     );
   }
 
+  /// Android (celular/TV): painel tela inteira sobre o vídeo,
+  /// que segue tocando atrás (sem pausar automático). Lista
+  /// lateral só no PC (Leandro, 20/12/2026).
+  bool get _fullScreenPanels => Platform.isAndroid;
+
   void _togglePanel(_PlayerPanel panel) {
     setState(() {
       _panel = _panel == panel ? _PlayerPanel.none : panel;
@@ -4084,6 +4176,16 @@ class _PlayerPageState extends State<PlayerPage> {
       _controlsVisible = true;
     });
     _poke();
+    if (_panel != _PlayerPanel.none &&
+        appSettings.effectiveLayout == LayoutMode.tv) {
+      // TV: foco entra no painel pra direcionais + OK; voltar
+      // fecha (PopScope) sem sair do vídeo.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _panel != _PlayerPanel.none) {
+          FocusScope.of(context).nextFocus();
+        }
+      });
+    }
   }
 
   void _closePanel() {
@@ -4123,6 +4225,32 @@ class _PlayerPageState extends State<PlayerPage> {
       _PlayerPanel.aspect => _aspectPanel(accent),
       _PlayerPanel.none => const SizedBox.shrink(),
     };
+    final theme = Theme(
+      data: appSettings
+          .theme(Brightness.dark)
+          .copyWith(
+            colorScheme: ColorScheme.fromSeed(
+              seedColor: accent,
+              brightness: Brightness.dark,
+            ),
+          ),
+      child: isSources || _panel == _PlayerPanel.episodes
+          ? content
+          : SingleChildScrollView(child: content),
+    );
+    if (_fullScreenPanels) {
+      // Tela inteira, vídeo atrás sem pausar, conteúdo
+      // rolável no tamanho da tela (celular/TV).
+      return GestureDetector(
+        onTap: _poke,
+        child: Container(
+          width: size.width,
+          height: size.height,
+          color: const Color(0xE60A0A0A),
+          child: SafeArea(child: FocusTraversalGroup(child: theme)),
+        ),
+      );
+    }
     return Align(
       alignment: Alignment.centerRight,
       child: GestureDetector(
@@ -4143,20 +4271,7 @@ class _PlayerPageState extends State<PlayerPage> {
               top: Radius.circular(appSettings.geoRadius(12)),
             ),
           ),
-          child: Theme(
-            // Player é sempre escuro, mesmo com o app no claro.
-            data: appSettings
-                .theme(Brightness.dark)
-                .copyWith(
-                  colorScheme: ColorScheme.fromSeed(
-                    seedColor: accent,
-                    brightness: Brightness.dark,
-                  ),
-                ),
-            child: isSources || _panel == _PlayerPanel.episodes
-                ? content
-                : SingleChildScrollView(child: content),
-          ),
+          child: theme,
         ),
       ),
     );

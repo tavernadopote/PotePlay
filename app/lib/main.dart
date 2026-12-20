@@ -16,6 +16,7 @@ import 'app_version.dart';
 import 'auth.dart';
 import 'channels.dart';
 import 'config_transfer.dart';
+import 'device.dart';
 import 'disk_cache.dart';
 import 'episode_alerts.dart';
 import 'external_player.dart';
@@ -556,6 +557,22 @@ final homeRowsExplicitTick = ValueNotifier<int>(0);
 /// Mesmo gesto no Calendário: re-clicar recarrega a semana/mês.
 final calendarRefreshTick = ValueNotifier<int>(0);
 
+/// Toque repetido na aba ativa (Leandro, 20/12/2026): volta
+/// ao início/recarrega a seção. Valor = (aba, contador).
+final shellRetapTick = ValueNotifier<(int, int)>((0, 0));
+
+/// Voltar dentro da aba ativa antes de subir pra Home:
+/// quem tem nível interno aberto (filtros do Descobrir,
+/// categoria estreita das Configurações) registra aqui e
+/// devolve true se consumiu o voltar.
+final shellInnerBackHandlers = <bool Function()>[];
+
+/// Evita o mesmo voltar ser tratado duas vezes (PopScope da
+/// aba + PopScope do Shell na mesma rota).
+int shellBackHandledMicros = 0;
+bool get shellBackJustHandled =>
+    DateTime.now().microsecondsSinceEpoch - shellBackHandledMicros < 50000;
+
 /// Abre uma página no navegador do sistema (ex.: /configure de
 /// uma extensão).
 Future<void> openExternalUrl(String url) async {
@@ -725,6 +742,7 @@ Future<void> main() async {
   discoverSourceNotifier.value = prefs.getString('discover_source') ?? 'auto';
   profilesOnStartupNotifier.value =
       prefs.getBool('profiles_on_startup') ?? true;
+  AppSettings.deviceIsTv = await DeviceBridge.isTv();
   await profileStore.load();
   await appSettings.loadForProfile(profileStore.activeId);
   await simklAuth.loadForProfile(profileStore.activeId);
@@ -988,14 +1006,58 @@ class _ShellState extends State<Shell> {
   }
 
   void _select(int i) {
-    // Re-clicar no destino atual atualiza a página (Início e
-    // Calendário) em vez de botão de atualizar solto no topo.
+    // Re-clicar no destino atual volta ao início/recarrega a
+    // seção (Leandro, 20/12/2026) em vez de botão de
+    // atualizar solto no topo. Configurações volta pra raiz
+    // (ou foca salvar/cancelar se houver pendência).
     if (i == _index) {
       if (i == 0) homeRefreshTick.value++;
       if (i == 3) calendarRefreshTick.value++;
+      shellRetapTick.value = (i, shellRetapTick.value.$2 + 1);
     }
     shellTabNotifier.value = i;
     setState(() => _index = i);
+  }
+
+  bool get _navHasFocus =>
+      shellProfileFocusNode.hasFocus ||
+      shellNavFocusNodes.any((n) => n.hasFocus);
+
+  void _focusNav(int i) {
+    final node = shellNavFocusNodes[i.clamp(0, shellNavFocusNodes.length - 1)];
+    if (node.context != null) {
+      node.requestFocus();
+    } else {
+      // Barra inferior (celular) não usa esses nós: solta o
+      // foco do conteúdo, o voltar seguinte já é o da Home.
+      FocusManager.instance.primaryFocus?.unfocus();
+    }
+  }
+
+  /// Voltar sobe a hierarquia canto por canto até a Home
+  /// (Leandro, 20/12/2026): nível interno da aba primeiro,
+  /// depois foco na navegação, depois aba Início focada na
+  /// navegação; só então, na Home já focada na navegação,
+  /// fecha o app (se a configuração permitir). Nunca fecha
+  /// de surpresa com o foco preso no conteúdo — era o bug
+  /// da TV: voltar na tela inicial fechava direto.
+  void _handleShellBack(int effective) {
+    if (shellBackJustHandled) return;
+    for (final handler in shellInnerBackHandlers) {
+      if (handler()) return;
+    }
+    if (!_navHasFocus) {
+      _focusNav(effective);
+      return;
+    }
+    if (effective != 0) {
+      _select(0);
+      WidgetsBinding.instance.addPostFrameCallback((_) => _focusNav(0));
+      return;
+    }
+    if (appSettings.closeOnBackAtHome) {
+      SystemNavigator.pop();
+    }
   }
 
   @override
@@ -1014,10 +1076,11 @@ class _ShellState extends State<Shell> {
         settings: appSettings,
         openChannel: (context, channel) =>
             openChannelPlayer(context, channel, store: channelStore),
+        retapTick: shellRetapTick,
       ),
       SettingsPage(key: ValueKey('settings-$profileKey')),
     ];
-    final wide = switch (appSettings.layout) {
+    final wide = switch (appSettings.effectiveLayout) {
       LayoutMode.pc || LayoutMode.tv => true,
       LayoutMode.phone => false,
       LayoutMode.auto => MediaQuery.sizeOf(context).width >= 720,
@@ -1051,54 +1114,64 @@ class _ShellState extends State<Shell> {
           ),
       ],
     );
-    if (!wide) {
-      return Scaffold(
-        body: SafeArea(child: body),
-        bottomNavigationBar: NavigationBar(
-          // Só ícones: com 5 destinos o texto comprimia e
-          // desalinhava no estreito (print do Leandro).
-          labelBehavior: NavigationDestinationLabelBehavior.alwaysHide,
-          height: 64,
-          selectedIndex: navIndices.indexOf(effective),
-          onDestinationSelected: (pos) => _select(navIndices[pos]),
-          destinations: [
-            for (final i in navIndices)
-              NavigationDestination(
-                icon: Icon(shellDestinations[i].$1),
-                selectedIcon: Icon(shellDestinations[i].$2),
-                label: shellDestinations[i].$3,
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _handleShellBack(effective);
+      },
+      child: Builder(
+        builder: (context) {
+          if (!wide) {
+            return Scaffold(
+              body: SafeArea(child: body),
+              bottomNavigationBar: NavigationBar(
+                // Só ícones: com 5 destinos o texto comprimia e
+                // desalinhava no estreito (print do Leandro).
+                labelBehavior: NavigationDestinationLabelBehavior.alwaysHide,
+                height: 64,
+                selectedIndex: navIndices.indexOf(effective),
+                onDestinationSelected: (pos) => _select(navIndices[pos]),
+                destinations: [
+                  for (final i in navIndices)
+                    NavigationDestination(
+                      icon: Icon(shellDestinations[i].$1),
+                      selectedIcon: Icon(shellDestinations[i].$2),
+                      label: shellDestinations[i].$3,
+                    ),
+                ],
               ),
-          ],
-        ),
-      );
-    }
-    // Layout largo (PC e TV): coluna à esquerda ou cabeçalho
-    // horizontal no topo, escolha em Aparência (Leandro adorou
-    // o cabeçalho da TV e pediu no PC também, 17/12/2026).
-    if (appSettings.navPlacement == NavPlacement.top) {
-      return Scaffold(
-        body: Column(
-          children: [
-            TvTopNavBar(
-              selectedIndex: effective,
-              onSelect: _select,
-              onProfile: () => _openProfiles(context),
-              focusNodes: shellNavFocusNodes,
-              visibleIndices: visible,
+            );
+          }
+          // Layout largo (PC e TV): coluna à esquerda ou cabeçalho
+          // horizontal no topo, escolha em Aparência (Leandro adorou
+          // o cabeçalho da TV e pediu no PC também, 17/12/2026).
+          if (appSettings.navPlacement == NavPlacement.top) {
+            return Scaffold(
+              body: Column(
+                children: [
+                  TvTopNavBar(
+                    selectedIndex: effective,
+                    onSelect: _select,
+                    onProfile: () => _openProfiles(context),
+                    focusNodes: shellNavFocusNodes,
+                    visibleIndices: visible,
+                  ),
+                  const Divider(height: 1),
+                  Expanded(child: body),
+                ],
+              ),
+            );
+          }
+          return Scaffold(
+            body: Row(
+              children: [
+                _sideNav(context, visible, effective),
+                const VerticalDivider(width: 1),
+                Expanded(child: body),
+              ],
             ),
-            const Divider(height: 1),
-            Expanded(child: body),
-          ],
-        ),
-      );
-    }
-    return Scaffold(
-      body: Row(
-        children: [
-          _sideNav(context, visible, effective),
-          const VerticalDivider(width: 1),
-          Expanded(child: body),
-        ],
+          );
+        },
       ),
     );
   }
@@ -1119,46 +1192,117 @@ class _ShellState extends State<Shell> {
           const SizedBox(height: 12),
           ListenableBuilder(
             listenable: profileStore,
-            builder: (context, _) => IconButton(
+            builder: (context, _) => _SideNavButton(
+              focusNode: shellProfileFocusNode,
               tooltip: 'Perfil: ${profileStore.active.name}',
-              icon: Text(
+              selected: false,
+              onTap: () => _openProfiles(context),
+              child: Text(
                 profileStore.active.emoji,
                 style: const TextStyle(fontSize: 22),
               ),
-              onPressed: () => _openProfiles(context),
             ),
           ),
           const SizedBox(height: 12),
           for (final i in visible)
-            IconButton(
+            _SideNavButton(
               focusNode: shellNavFocusNodes[i],
               tooltip: shellDestinations[i].$3,
-              icon: Icon(
+              selected: effective == i,
+              onTap: () => _select(i),
+              child: Icon(
                 effective == i
                     ? shellDestinations[i].$2
                     : shellDestinations[i].$1,
               ),
-              color: effective == i
-                  ? Theme.of(context).colorScheme.primary
-                  : null,
-              onPressed: () => _select(i),
             ),
           const Spacer(),
-          IconButton(
+          _SideNavButton(
             focusNode: shellNavFocusNodes.last,
             tooltip: shellDestinations.last.$3,
-            icon: Icon(
+            selected: effective == shellDestinations.length - 1,
+            onTap: () => _select(shellDestinations.length - 1),
+            child: Icon(
               effective == shellDestinations.length - 1
                   ? shellDestinations.last.$2
                   : shellDestinations.last.$1,
             ),
-            color: effective == shellDestinations.length - 1
-                ? Theme.of(context).colorScheme.primary
-                : null,
-            onPressed: () => _select(shellDestinations.length - 1),
           ),
           const SizedBox(height: 12),
         ],
+      ),
+    );
+  }
+}
+
+/// Botão da coluna lateral: mesmo destaque de foco do
+/// banner/cabeçalho (borda forte + fundo), nunca ícone
+/// invisível pro controle da TV (Leandro, 20/12/2026).
+class _SideNavButton extends StatefulWidget {
+  const _SideNavButton({
+    required this.focusNode,
+    required this.tooltip,
+    required this.selected,
+    required this.onTap,
+    required this.child,
+  });
+  final FocusNode focusNode;
+  final String tooltip;
+  final bool selected;
+  final VoidCallback onTap;
+  final Widget child;
+  @override
+  State<_SideNavButton> createState() => _SideNavButtonState();
+}
+
+class _SideNavButtonState extends State<_SideNavButton> {
+  bool _focused = false;
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Tooltip(
+      message: widget.tooltip,
+      child: Semantics(
+        button: true,
+        selected: widget.selected,
+        label: widget.tooltip,
+        child: Material(
+          type: MaterialType.transparency,
+          borderRadius: BorderRadius.circular(appSettings.geoRadius(24)),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            focusNode: widget.focusNode,
+            borderRadius: BorderRadius.circular(appSettings.geoRadius(24)),
+            hoverColor: scheme.primary.withValues(alpha: 0.12),
+            focusColor: scheme.primary.withValues(alpha: 0.32),
+            onFocusChange: (f) => setState(() => _focused = f),
+            onTap: widget.onTap,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 150),
+              width: 48,
+              height: 48,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: widget.selected
+                    ? scheme.primary.withValues(alpha: 0.16)
+                    : Colors.transparent,
+                borderRadius: BorderRadius.circular(appSettings.geoRadius(24)),
+                border: Border.all(
+                  color: _focused ? scheme.primary : Colors.transparent,
+                  width: 3,
+                ),
+              ),
+              child: IconTheme(
+                data: IconThemeData(
+                  color: widget.selected
+                      ? scheme.primary
+                      : scheme.onSurfaceVariant,
+                ),
+                child: widget.child,
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -1326,7 +1470,7 @@ class _HeaderNavButtonState extends State<_HeaderNavButton> {
                 borderRadius: BorderRadius.circular(appSettings.geoRadius(24)),
                 border: Border.all(
                   color: _focused ? scheme.primary : Colors.transparent,
-                  width: 2,
+                  width: 3,
                 ),
               ),
               child: Row(
@@ -1431,7 +1575,7 @@ class LoginInvite extends StatelessWidget {
 
 Future<void> loginSimkl(BuildContext context) async {
   try {
-    if (appSettings.layout == LayoutMode.tv) {
+    if (appSettings.effectiveLayout == LayoutMode.tv) {
       await loginSimklQr(context);
     } else {
       await simklAuth.login(defaultClientId);
@@ -1452,7 +1596,7 @@ Future<void> loginSimkl(BuildContext context) async {
 /// a TV conclui pelo polling do device flow. Código manual
 /// embaixo do QR pra quem não usar a câmera.
 Future<void> loginSimklQrOrBrowser(BuildContext context) async {
-  if (appSettings.layout == LayoutMode.tv) {
+  if (appSettings.effectiveLayout == LayoutMode.tv) {
     await loginSimklQr(context);
   } else {
     await simklAuth.login(defaultClientId);
@@ -1764,6 +1908,68 @@ class SourcePill extends StatelessWidget {
   }
 }
 
+/// InkWell com o destaque de foco padrão do app (método do
+/// banner: borda forte 3px + fundo na cor de destaque).
+/// Categoria, capa, título de fileira e navegação usam o
+/// mesmo — foco nunca invisível no controle (20/12/2026).
+class FocusBorderInkWell extends StatefulWidget {
+  const FocusBorderInkWell({
+    super.key,
+    required this.child,
+    required this.onTap,
+    this.onLongPress,
+    this.onSecondaryTapDown,
+    this.focusNode,
+    this.radius = 10,
+    this.padding = EdgeInsets.zero,
+  });
+  final Widget child;
+  final VoidCallback? onTap;
+  final VoidCallback? onLongPress;
+  final GestureTapDownCallback? onSecondaryTapDown;
+  final FocusNode? focusNode;
+  final double radius;
+  final EdgeInsets padding;
+  @override
+  State<FocusBorderInkWell> createState() => _FocusBorderInkWellState();
+}
+
+class _FocusBorderInkWellState extends State<FocusBorderInkWell> {
+  bool _focused = false;
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final radius = BorderRadius.circular(appSettings.geoRadius(widget.radius));
+    return Material(
+      type: MaterialType.transparency,
+      borderRadius: radius,
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        focusNode: widget.focusNode,
+        borderRadius: radius,
+        hoverColor: scheme.primary.withValues(alpha: 0.12),
+        focusColor: scheme.primary.withValues(alpha: 0.32),
+        onFocusChange: (f) => setState(() => _focused = f),
+        onTap: widget.onTap,
+        onLongPress: widget.onLongPress,
+        onSecondaryTapDown: widget.onSecondaryTapDown,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 150),
+          padding: widget.padding,
+          decoration: BoxDecoration(
+            borderRadius: radius,
+            border: Border.all(
+              color: _focused ? scheme.primary : Colors.transparent,
+              width: 3,
+            ),
+          ),
+          child: widget.child,
+        ),
+      ),
+    );
+  }
+}
+
 class PosterCard extends StatefulWidget {
   const PosterCard({
     super.key,
@@ -1865,7 +2071,7 @@ class _PosterCardState extends State<PosterCard> {
             ),
             borderRadius: BorderRadius.circular(appSettings.geoRadius(10)),
             hoverColor: primary.withValues(alpha: 0.12),
-            focusColor: primary.withValues(alpha: 0.22),
+            focusColor: primary.withValues(alpha: 0.32),
             onFocusChange: (f) => setState(() => _focused = f),
             onTap: () {
               widget.onOpen?.call();
@@ -1887,7 +2093,7 @@ class _PosterCardState extends State<PosterCard> {
                 borderRadius: BorderRadius.circular(appSettings.geoRadius(10)),
                 border: Border.all(
                   color: _focused ? primary : Colors.transparent,
-                  width: 2,
+                  width: 3,
                 ),
               ),
               // Respiro entre imagem e moldura do destaque.
@@ -2650,6 +2856,7 @@ class HomePage extends StatefulWidget {
 }
 
 class _HomePageState extends State<HomePage> {
+  final _scrollController = ScrollController();
   late Future<(HomeData, List<MediaItem>, List<MediaItem>)> _future = _load();
 
   /// Ordem congelada enquanto está na Home: nada pula durante
@@ -2786,7 +2993,24 @@ class _HomePageState extends State<HomePage> {
     homeRefreshTick.removeListener(_onRefreshTick);
     homeRowsExplicitTick.removeListener(_refreezeRows);
     shellTabNotifier.removeListener(_onTab);
+    _scrollController.dispose();
     super.dispose();
+  }
+
+  /// Foco entrou no banner: rola a Home até o topo e mostra
+  /// o banner inteiro (antes o botão focava com o banner
+  /// oculto/ancorado no meio da tela — Leandro, 20/12/2026).
+  void _scrollHomeToTop() {
+    if (!_scrollController.hasClients) return;
+    if (appSettings.effectiveSmoothScroll) {
+      _scrollController.animateTo(
+        0,
+        duration: const Duration(milliseconds: 350),
+        curve: Curves.easeOut,
+      );
+    } else {
+      _scrollController.jumpTo(0);
+    }
   }
 
   /// Voltou pra aba: atualiza atrás do que já está na tela
@@ -2801,6 +3025,7 @@ class _HomePageState extends State<HomePage> {
   void _onRefreshTick() {
     if (mounted) {
       _frozenRows = effectiveHomeRows();
+      _scrollHomeToTop();
       _reload();
     }
   }
@@ -2845,6 +3070,7 @@ class _HomePageState extends State<HomePage> {
                     );
                   }
                   return ListView(
+                    controller: _scrollController,
                     scrollCacheExtent: appSettings.economicMode
                         ? const ScrollCacheExtent.pixels(0)
                         : null,
@@ -2919,6 +3145,7 @@ class _HomePageState extends State<HomePage> {
                   }
                 }
                 return ListView(
+                  controller: _scrollController,
                   padding: const EdgeInsets.only(bottom: 24),
                   children: [
                     // Banner rolável: destaques em alta alternando
@@ -2927,7 +3154,13 @@ class _HomePageState extends State<HomePage> {
                     if (bannerItems.isNotEmpty ||
                         !simklAuth.isLoggedIn ||
                         tmdbKeyNotifier.value.isEmpty)
-                      HomeBannerCarousel(items: bannerItems),
+                      Focus(
+                        canRequestFocus: false,
+                        onFocusChange: (f) {
+                          if (f) _scrollHomeToTop();
+                        },
+                        child: HomeBannerCarousel(items: bannerItems),
+                      ),
                     if (_episodeAlerts.isNotEmpty)
                       Card(
                         margin: const EdgeInsets.fromLTRB(12, 12, 12, 4),
@@ -3511,7 +3744,7 @@ class _HomeBannerCarouselState extends State<HomeBannerCarousel> {
       if (tmdbKeyNotifier.value.isEmpty) const _PromoBanner.tmdb(),
     ];
     if (pages.isEmpty) return const SizedBox.shrink();
-    final wide = switch (appSettings.layout) {
+    final wide = switch (appSettings.effectiveLayout) {
       LayoutMode.pc || LayoutMode.tv => true,
       LayoutMode.phone => false,
       LayoutMode.auto => MediaQuery.sizeOf(context).width >= 720,
@@ -3559,7 +3792,7 @@ class _PromoBanner extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final wide = switch (appSettings.layout) {
+    final wide = switch (appSettings.effectiveLayout) {
       LayoutMode.pc || LayoutMode.tv => true,
       LayoutMode.phone => false,
       LayoutMode.auto => MediaQuery.sizeOf(context).width >= 720,
@@ -3669,7 +3902,7 @@ class HomeBanner extends StatelessWidget {
   final ImageProvider? imageProvider;
   @override
   Widget build(BuildContext context) {
-    final wide = switch (appSettings.layout) {
+    final wide = switch (appSettings.effectiveLayout) {
       LayoutMode.pc || LayoutMode.tv => true,
       LayoutMode.phone => false,
       LayoutMode.auto => MediaQuery.sizeOf(context).width >= 720,
@@ -3812,18 +4045,50 @@ class CarouselEndStop extends StatelessWidget {
     required this.isFirst,
     required this.isLast,
     required this.child,
+    this.allowLeftExit = false,
+    this.passLeft = false,
   });
   final bool isFirst;
   final bool isLast;
   final Widget child;
+
+  /// Home: esquerda no primeiro card alcança a navegação
+  /// (coluna lateral/cabeçalho) em vez de travar — a barra
+  /// era inalcançável pelo controle (Leandro, 20/12/2026).
+  final bool allowLeftExit;
+
+  /// Esquerda no primeiro item passa pro vizinho (cabeçalho
+  /// lateral da fileira), sem travar nem pular pra navegação.
+  final bool passLeft;
 
   @override
   Widget build(BuildContext context) {
     if (!isFirst && !isLast) return child;
     return Focus(
       canRequestFocus: false,
-      onKeyEvent: (node, event) =>
-          _stopAtCarouselEnd(event, isFirst: isFirst, isLast: isLast),
+      onKeyEvent: (node, event) {
+        if (allowLeftExit &&
+            isFirst &&
+            (event is KeyDownEvent || event is KeyRepeatEvent) &&
+            event.logicalKey == LogicalKeyboardKey.arrowLeft) {
+          final index = shellTabNotifier.value.clamp(
+            0,
+            shellNavFocusNodes.length - 1,
+          );
+          final nav = shellNavFocusNodes[index];
+          if (nav.context != null) {
+            nav.requestFocus();
+            return KeyEventResult.handled;
+          }
+          return KeyEventResult.ignored;
+        }
+        if (passLeft &&
+            isFirst &&
+            event.logicalKey == LogicalKeyboardKey.arrowLeft) {
+          return KeyEventResult.ignored;
+        }
+        return _stopAtCarouselEnd(event, isFirst: isFirst, isLast: isLast);
+      },
       child: child,
     );
   }
@@ -3878,64 +4143,58 @@ class CarouselSideHeader extends StatelessWidget {
         }
         return KeyEventResult.ignored;
       },
-      child: Material(
-        type: MaterialType.transparency,
-        child: InkWell(
-          key: const ValueKey('carousel-side-header'),
-          onTap: onOpen,
-          onLongPress: onOptions == null
-              ? null
-              : () => onOptions!(null, anchorRectOf(context)),
-          onSecondaryTapDown: onOptions == null
-              ? null
-              : (d) => onOptions!(d.globalPosition, null),
-          borderRadius: BorderRadius.circular(appSettings.geoRadius(10)),
-          focusColor: scheme.primary.withValues(alpha: 0.18),
-          hoverColor: scheme.primary.withValues(alpha: 0.10),
-          child: Container(
-            width: 148,
-            padding: const EdgeInsets.fromLTRB(14, 10, 8, 10),
-            alignment: Alignment.centerLeft,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        title,
-                        maxLines: 3,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.w700,
-                          height: 1.15,
-                        ),
+      child: FocusBorderInkWell(
+        key: const ValueKey('carousel-side-header'),
+        onTap: onOpen,
+        onLongPress: onOptions == null
+            ? null
+            : () => onOptions!(null, anchorRectOf(context)),
+        onSecondaryTapDown: onOptions == null
+            ? null
+            : (d) => onOptions!(d.globalPosition, null),
+        child: Container(
+          width: 148,
+          padding: const EdgeInsets.fromLTRB(14, 10, 8, 10),
+          alignment: Alignment.centerLeft,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      title,
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                        height: 1.15,
                       ),
                     ),
-                    if (pinned)
-                      Icon(Icons.push_pin, size: 14, color: scheme.primary),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      '$count itens',
-                      style: Theme.of(context).textTheme.labelSmall
-                          ?.copyWith(color: scheme.onSurfaceVariant),
-                    ),
-                    Icon(
-                      Icons.chevron_right,
-                      size: 16,
-                      color: scheme.onSurfaceVariant,
-                    ),
-                  ],
-                ),
-              ],
-            ),
+                  ),
+                  if (pinned)
+                    Icon(Icons.push_pin, size: 14, color: scheme.primary),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    '$count itens',
+                    style: Theme.of(context).textTheme.labelSmall
+                        ?.copyWith(color: scheme.onSurfaceVariant),
+                  ),
+                  Icon(
+                    Icons.chevron_right,
+                    size: 16,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ],
+              ),
+            ],
           ),
         ),
       ),
@@ -4046,6 +4305,8 @@ class _CarouselState extends State<_Carousel> {
                 clipBehavior: Clip.antiAlias,
                 child: InkWell(
                   key: const ValueKey('carousel-see-all'),
+                  focusColor: scheme.primary.withValues(alpha: 0.32),
+                  hoverColor: scheme.primary.withValues(alpha: 0.12),
                   onTap: widget.onTitleTap ?? _openGrid,
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
@@ -4079,7 +4340,7 @@ class _CarouselState extends State<_Carousel> {
   @override
   Widget build(BuildContext context) {
     if (widget.items.isEmpty) return const SizedBox.shrink();
-    final wide = switch (appSettings.layout) {
+    final wide = switch (appSettings.effectiveLayout) {
       LayoutMode.pc || LayoutMode.tv => true,
       LayoutMode.phone => false,
       LayoutMode.auto => MediaQuery.sizeOf(context).width >= 720,
@@ -4089,7 +4350,7 @@ class _CarouselState extends State<_Carousel> {
     // Setas de rolagem são auxílio de mouse (PC): TV usa
     // D-pad, celular usa o dedo — seta lá só viraria parada
     // de foco ou poluição.
-    final pcMode = switch (appSettings.layout) {
+    final pcMode = switch (appSettings.effectiveLayout) {
       LayoutMode.pc => true,
       LayoutMode.auto => MediaQuery.sizeOf(context).width >= 720,
       LayoutMode.tv || LayoutMode.phone => false,
@@ -4113,8 +4374,11 @@ class _CarouselState extends State<_Carousel> {
               itemCount: shown + (hasMore ? 1 : 0),
               itemBuilder: (context, i) => CarouselEndStop(
                 // Com cabeçalho lateral, esquerda no primeiro
-                // card alcança o cabeçalho (não trava).
-                isFirst: i == 0 && !sideHeader,
+                // card alcança o cabeçalho; sem ele, alcança a
+                // navegação do Shell (allowLeftExit).
+                allowLeftExit: !sideHeader,
+                passLeft: sideHeader,
+                isFirst: i == 0,
                 isLast: i == shown + (hasMore ? 1 : 0) - 1,
                 child: i >= shown
                     ? _seeAllCard(cardW)
@@ -4197,7 +4461,7 @@ class _CarouselState extends State<_Carousel> {
       children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(12, 18, 12, 8),
-          child: InkWell(
+          child: FocusBorderInkWell(
             onTap: widget.onTitleTap ?? _openGrid,
             onLongPress: widget.rowKey == null
                 ? null
@@ -4205,7 +4469,8 @@ class _CarouselState extends State<_Carousel> {
             onSecondaryTapDown: widget.rowKey == null
                 ? null
                 : (d) => _openMenu(d.globalPosition),
-            borderRadius: BorderRadius.circular(appSettings.geoRadius(6)),
+            radius: 6,
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -5670,6 +5935,8 @@ class _DiscoverPageState extends State<DiscoverPage> {
     simklAuth.addListener(_onAuth);
     searchFocusTick.addListener(_onFocusRequest);
     shellTabNotifier.addListener(_onTab);
+    shellRetapTick.addListener(_onRetap);
+    shellInnerBackHandlers.add(_innerBack);
     for (final node in shellNavFocusNodes) {
       node.addListener(_onNavFocus);
     }
@@ -5695,6 +5962,8 @@ class _DiscoverPageState extends State<DiscoverPage> {
     simklAuth.removeListener(_onAuth);
     searchFocusTick.removeListener(_onFocusRequest);
     shellTabNotifier.removeListener(_onTab);
+    shellRetapTick.removeListener(_onRetap);
+    shellInnerBackHandlers.remove(_innerBack);
     for (final node in shellNavFocusNodes) {
       node.removeListener(_onNavFocus);
     }
@@ -5738,7 +6007,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
   /// é o normal — exceto fechar o painel, que vale sempre.
   bool get _twoStepBack =>
       widget.embedded &&
-      appSettings.layout == LayoutMode.tv &&
+      appSettings.effectiveLayout == LayoutMode.tv &&
       shellTabNotifier.value == 1;
 
   /// O voltar é interceptado só pra fechar o painel ou, no
@@ -5763,6 +6032,25 @@ class _DiscoverPageState extends State<DiscoverPage> {
     } else {
       _focusShellNav();
     }
+  }
+
+  /// Nível interno do Descobrir pro voltar do Shell: painel
+  /// de filtros fecha primeiro; no TV, foco vai pra navegação
+  /// antes de subir pra Home.
+  bool _innerBack() {
+    if (!widget.embedded || shellTabNotifier.value != 1) return false;
+    if (!_interceptBack) return false;
+    shellBackHandledMicros = DateTime.now().microsecondsSinceEpoch;
+    _handleBack();
+    return true;
+  }
+
+  /// Toque repetido no Descobrir: fecha filtros e volta ao
+  /// início da grade recarregando.
+  void _onRetap() {
+    if (!widget.embedded || shellRetapTick.value.$1 != 1 || !mounted) return;
+    if (_filtersOpen) _closeFilters(refocusButton: false);
+    _activate();
   }
 
   void _toggleFilters() {
@@ -6403,7 +6691,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
     // painel fecha e o foco cai no primeiro resultado, sem
     // prender na barra de pesquisa. No PC/celular o foco
     // fica no campo.
-    final tv = appSettings.layout == LayoutMode.tv;
+    final tv = appSettings.effectiveLayout == LayoutMode.tv;
     if (tv) _closeFilters();
     // Busca nos catálogos das extensões em paralelo (não segura
     // a busca principal; grupo aparece quando chegar).
@@ -7497,7 +7785,10 @@ class _DiscoverPageState extends State<DiscoverPage> {
           // navegação; já na navegação, voltar é o normal.
           canPop: !_interceptBack,
           onPopInvokedWithResult: (didPop, _) {
-            if (!didPop) _handleBack();
+            if (!didPop && !shellBackJustHandled) {
+              shellBackHandledMicros = DateTime.now().microsecondsSinceEpoch;
+              _handleBack();
+            }
           },
           // Sem AppBar/título próprio: o cabeçalho do app já
           // identifica a aba. Barra fixa de uma linha (busca +
@@ -7996,6 +8287,7 @@ class _LibraryPageState extends State<LibraryPage> {
     simklAuth.addListener(_onAuth);
     shellTabNotifier.addListener(_onTab);
     libraryStatusRequest.addListener(_onStatusRequest);
+    shellRetapTick.addListener(_onRetap);
     _load();
     unawaited(api.loadLocalLibrary());
   }
@@ -8005,6 +8297,7 @@ class _LibraryPageState extends State<LibraryPage> {
     simklAuth.removeListener(_onAuth);
     shellTabNotifier.removeListener(_onTab);
     libraryStatusRequest.removeListener(_onStatusRequest);
+    shellRetapTick.removeListener(_onRetap);
     super.dispose();
   }
 
@@ -8019,6 +8312,10 @@ class _LibraryPageState extends State<LibraryPage> {
     if (mounted && shellTabNotifier.value == 2 && _lastItems != null) {
       _load();
     }
+  }
+
+  void _onRetap() {
+    if (mounted && shellRetapTick.value.$1 == 2) _load(force: true);
   }
 
   void _onAuth() {
@@ -8997,6 +9294,9 @@ class _SettingsPageState extends State<SettingsPage> {
   // substitui, lixeira apaga com confirmação.
   final TextEditingController _tmdbController = TextEditingController();
   final _searchController = TextEditingController();
+  final _tmdbSaveFocusNode = FocusNode(debugLabel: 'settings-tmdb-save');
+  final _categoryScrollController = ScrollController();
+  final _contentScrollController = ScrollController();
   String _query = '';
   int _selected = 0;
 
@@ -9006,6 +9306,8 @@ class _SettingsPageState extends State<SettingsPage> {
   @override
   void initState() {
     super.initState();
+    shellRetapTick.addListener(_onRetap);
+    shellInnerBackHandlers.add(_innerBack);
     final wanted = widget.initialCategory;
     if (wanted != null) {
       final i = _categories.indexWhere((c) => c.title == wanted);
@@ -9013,6 +9315,46 @@ class _SettingsPageState extends State<SettingsPage> {
         _selected = i;
         _openNarrow = i;
       }
+    }
+  }
+
+  /// Voltar dentro das Configurações: categoria aberta no
+  /// estreito fecha pra lista antes de subir pra Home.
+  bool _innerBack() {
+    if (!mounted || shellTabNotifier.value != 5) return false;
+    if (_openNarrow == null) return false;
+    setState(() => _openNarrow = null);
+    return true;
+  }
+
+  /// Toque repetido em Configurações: volta pra raiz; se há
+  /// token colado esperando salvar, o foco vai pro Salvar
+  /// em vez de perder a pendência (Leandro, 20/12/2026).
+  void _onRetap() {
+    if (!mounted || shellRetapTick.value.$1 != 5) return;
+    if (_tmdbController.text.trim().isNotEmpty) {
+      final contas = _categories.indexWhere((c) => c.title == 'Contas');
+      setState(() {
+        if (contas >= 0) {
+          _selected = contas;
+          _openNarrow = contas;
+        }
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _tmdbSaveFocusNode.context != null) {
+          _tmdbSaveFocusNode.requestFocus();
+        }
+      });
+      return;
+    }
+    setState(() {
+      _openNarrow = null;
+      _selected = 0;
+      _query = '';
+      _searchController.clear();
+    });
+    for (final c in [_categoryScrollController, _contentScrollController]) {
+      if (c.hasClients) c.jumpTo(0);
     }
   }
 
@@ -9024,6 +9366,11 @@ class _SettingsPageState extends State<SettingsPage> {
   void dispose() {
     _tmdbController.dispose();
     _searchController.dispose();
+    _tmdbSaveFocusNode.dispose();
+    _categoryScrollController.dispose();
+    _contentScrollController.dispose();
+    shellRetapTick.removeListener(_onRetap);
+    shellInnerBackHandlers.remove(_innerBack);
     super.dispose();
   }
 
@@ -9110,7 +9457,8 @@ class _SettingsPageState extends State<SettingsPage> {
           'continuar retomar perguntar assistido porcentagem '
           'minutos restantes assistir automático download offline '
           'arquivo local mpv vlc cache rede sincronia diagnóstico '
-          'decodificador placa processador',
+          'decodificador placa processador volume pareado aparelho '
+          'orientação horizontal deitado girar tela',
       summary: () =>
           '${appSettings.sourceMode == SourceSearchMode.sequential ? 'Uma por vez' : 'Simultânea'}'
           ' · ${appSettings.sourceHierarchy.map((c) => c.label).join(' > ')}',
@@ -9377,6 +9725,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   ),
                 )
               : ListView(
+                  controller: _categoryScrollController,
                   padding: const EdgeInsets.symmetric(
                     horizontal: 8,
                     vertical: 4,
@@ -9400,6 +9749,7 @@ class _SettingsPageState extends State<SettingsPage> {
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 820),
         child: ListView(
+          controller: _contentScrollController,
           padding: EdgeInsets.fromLTRB(wide ? 24 : 16, 16, wide ? 24 : 16, 32),
           children: [
             Row(
@@ -10181,6 +10531,17 @@ class _SettingsPageState extends State<SettingsPage> {
               _navPlacementButton(context, n),
           ],
         ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Fechar o app ao voltar na tela inicial'),
+          subtitle: const Text(
+            'Voltar sobe canto por canto até o Início focado na '
+            'navegação; apertar voltar de novo fecha. Desligado, '
+            'voltar no Início nunca fecha (bom pra TV).',
+          ),
+          value: appSettings.closeOnBackAtHome,
+          onChanged: appSettings.setCloseOnBackAtHome,
+        ),
         const SizedBox(height: 24),
         _sectionHeader(
           Icons.swipe_outlined,
@@ -10300,7 +10661,7 @@ class _SettingsPageState extends State<SettingsPage> {
           subtitle: Text(
             isDownloadSupported(
                   isAndroid: Platform.isAndroid,
-                  isTvLayout: appSettings.layout == LayoutMode.tv,
+                  isTvLayout: appSettings.effectiveLayout == LayoutMode.tv,
                 )
                 ? 'Vídeos do aparelho e downloads pra assistir offline'
                 : 'Vídeos do aparelho (download offline é só no celular)',
@@ -10358,6 +10719,44 @@ class _SettingsPageState extends State<SettingsPage> {
           onChanged: appSettings.setAutoPlayEpisode,
         ),
         const SizedBox(height: 16),
+        if (Platform.isAndroid) ...[
+          _sectionHeader(
+            Icons.volume_up_outlined,
+            'Volume e orientação (Android)',
+            subtitle: 'Celular e TV: um volume só, tela deitada.',
+          ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Volume pareado com o aparelho'),
+            subtitle: const Text(
+              'Slider, gesto e botões físicos mexem no mesmo '
+              'volume do celular/TV. Desligado, o volume do '
+              'player fica separado, como no PC.',
+            ),
+            value: appSettings.pairVolumeWithDevice,
+            onChanged: appSettings.setPairVolumeWithDevice,
+          ),
+          const SizedBox(height: 8),
+          _fieldLabel('Orientação ao assistir'),
+          SegmentedButton<PlayerOrientation>(
+            segments: const [
+              ButtonSegment(
+                value: PlayerOrientation.landscape,
+                icon: Icon(Icons.screen_lock_landscape_outlined),
+                label: Text('Horizontal fixo'),
+              ),
+              ButtonSegment(
+                value: PlayerOrientation.auto,
+                icon: Icon(Icons.screen_rotation_outlined),
+                label: Text('Automático'),
+              ),
+            ],
+            selected: {appSettings.playerOrientation},
+            onSelectionChanged: (v) =>
+                appSettings.setPlayerOrientation(v.first),
+          ),
+          const SizedBox(height: 16),
+        ],
         _sectionHeader(
           Icons.gesture_outlined,
           'Atalhos e gestos do player',
@@ -11523,6 +11922,7 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
             const SizedBox(width: 8),
             FilledButton(
+              focusNode: _tmdbSaveFocusNode,
               onPressed: () async {
                 final value = _tmdbController.text.trim();
                 if (value.isEmpty) return;
@@ -12132,7 +12532,7 @@ class _ArrowCarouselState extends State<ArrowCarousel> {
     // rolar; esquerda some no início, direita some no fim
     // (Leandro, 18/12/2026 — faltavam em similares/
     // recomendados da página da mídia).
-    final pcMode = switch (appSettings.layout) {
+    final pcMode = switch (appSettings.effectiveLayout) {
       LayoutMode.pc => true,
       LayoutMode.tv || LayoutMode.phone => false,
       LayoutMode.auto => MediaQuery.sizeOf(context).width >= 720,
@@ -12172,9 +12572,13 @@ class _ArrowCarouselState extends State<ArrowCarousel> {
 
 /// Chips com limite: mostra os primeiros e um botão com seta pra
 /// expandir/recolher o resto (emissoras/gêneros não inundam a tela).
+/// Com [estimatedChipWidth], o recolhido mostra ~2,5 linhas
+/// (Leandro, 20/12/2026: títulos alternativos/canais/palavras
+/// exageravam e tomavam a tela; meia linha é a seta de expandir).
 class _CollapsibleChips extends StatefulWidget {
-  const _CollapsibleChips({required this.chips});
+  const _CollapsibleChips({required this.chips, this.estimatedChipWidth});
   final List<Widget> chips;
+  final double? estimatedChipWidth;
   static const int limit = 6;
   @override
   State<_CollapsibleChips> createState() => _CollapsibleChipsState();
@@ -12182,31 +12586,120 @@ class _CollapsibleChips extends StatefulWidget {
 
 class _CollapsibleChipsState extends State<_CollapsibleChips> {
   bool _expanded = false;
+
+  int _visibleLimit(double width) {
+    final est = widget.estimatedChipWidth;
+    if (est == null || width <= 0) return _CollapsibleChips.limit;
+    final perRow = ((width + 8) / (est + 8)).floor().clamp(1, 12);
+    // 2 linhas cheias + meia linha (a seta mora nela).
+    return perRow * 2 + (perRow / 2).ceil();
+  }
+
   @override
   Widget build(BuildContext context) {
-    final total = widget.chips.length;
-    final hidden = total - _CollapsibleChips.limit;
-    final shown = (_expanded || hidden <= 0)
-        ? widget.chips
-        : widget.chips.take(_CollapsibleChips.limit).toList();
-    return Wrap(
-      spacing: 8,
-      runSpacing: 8,
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final limit = _visibleLimit(constraints.maxWidth);
+        final total = widget.chips.length;
+        final hidden = total - limit;
+        final shown = (_expanded || hidden <= 0)
+            ? widget.chips
+            : widget.chips.take(limit).toList();
+        return Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            ...shown,
+            if (hidden > 0)
+              ActionChip(
+                avatar: Icon(
+                  _expanded ? Icons.expand_less : Icons.expand_more,
+                  size: 14,
+                ),
+                label: Text(
+                  _expanded ? 'Mostrar menos' : 'Mais $hidden',
+                  style: const TextStyle(fontSize: 12),
+                ),
+                visualDensity: VisualDensity.compact,
+                onPressed: () => setState(() => _expanded = !_expanded),
+              ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+/// Bloco longo do Detalhe recolhido em ~2,5 linhas com seta
+/// pra expandir (onde assistir com muitos canais/provedores).
+/// Recolhido, o conteúdo cortado sai do foco do controle.
+class _CollapsibleBlock extends StatefulWidget {
+  const _CollapsibleBlock({required this.child, required this.itemCount});
+  final Widget child;
+  final int itemCount;
+  @override
+  State<_CollapsibleBlock> createState() => _CollapsibleBlockState();
+}
+
+class _CollapsibleBlockState extends State<_CollapsibleBlock> {
+  bool _expanded = false;
+  @override
+  Widget build(BuildContext context) {
+    if (widget.itemCount <= 8) return widget.child;
+    final scheme = Theme.of(context).colorScheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        ...shown,
-        if (hidden > 0)
-          ActionChip(
+        if (_expanded)
+          widget.child
+        else
+          Stack(
+            children: [
+              ClipRect(
+                child: SizedBox(
+                  height: 96,
+                  child: OverflowBox(
+                    alignment: Alignment.topLeft,
+                    maxHeight: double.infinity,
+                    child: ExcludeFocus(child: widget.child),
+                  ),
+                ),
+              ),
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                height: 40,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [
+                        scheme.surface.withValues(alpha: 0),
+                        scheme.surface,
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: ActionChip(
             avatar: Icon(
               _expanded ? Icons.expand_less : Icons.expand_more,
               size: 14,
             ),
             label: Text(
-              _expanded ? 'Mostrar menos' : 'Mais $hidden',
+              _expanded ? 'Mostrar menos' : 'Mostrar tudo',
               style: const TextStyle(fontSize: 12),
             ),
             visualDensity: VisualDensity.compact,
             onPressed: () => setState(() => _expanded = !_expanded),
           ),
+        ),
       ],
     );
   }
@@ -12224,6 +12717,35 @@ EpisodeItem episodeItemOfTmdb(TmdbEpisodeInfo e) => EpisodeItem(
   isSpecial: e.season == 0,
   aired: e.airDate == null || !e.airDate!.isAfter(DateTime.now()),
 );
+
+/// Limpa HTML cru que algumas sinopses trazem (`<br>`, `<p>`,
+/// entidades) pra mostrar texto limpo (Leandro, 20/12/2026).
+String cleanSynopsisText(String raw) {
+  var text = raw
+      .replaceAll(RegExp(r'<\s*br\s*/?\s*>', caseSensitive: false), '\n')
+      .replaceAll(RegExp(r'</?\s*p\s*>', caseSensitive: false), '\n\n')
+      .replaceAll(RegExp(r'<[^>]+>'), ' ');
+  const entities = {
+    '&amp;': '&',
+    '&lt;': '<',
+    '&gt;': '>',
+    '&quot;': '"',
+    '&#39;': "'",
+    '&apos;': "'",
+    '&nbsp;': ' ',
+  };
+  entities.forEach((k, v) => text = text.replaceAll(k, v));
+  text = text.replaceAllMapped(RegExp(r'&#(\d+);'), (m) {
+    final code = int.tryParse(m.group(1)!);
+    return code == null ? ' ' : String.fromCharCode(code);
+  });
+  return text
+      .split('\n')
+      .map((line) => line.replaceAll(RegExp(r'[ \t]+'), ' ').trim())
+      .join('\n')
+      .replaceAll(RegExp(r'\n{3,}'), '\n\n')
+      .trim();
+}
 
 class DetailPage extends StatefulWidget {
   const DetailPage({
@@ -13410,7 +13932,7 @@ class _DetailPageState extends State<DetailPage> {
   }
 
   Widget _buildDetail(BuildContext context) {
-    final wide = switch (appSettings.layout) {
+    final wide = switch (appSettings.effectiveLayout) {
       LayoutMode.pc || LayoutMode.tv => true,
       LayoutMode.phone => false,
       LayoutMode.auto => MediaQuery.sizeOf(context).width >= 720,
@@ -13430,13 +13952,13 @@ class _DetailPageState extends State<DetailPage> {
     final pcEpisodes =
         _isSeries &&
         width >= 900 &&
-        switch (appSettings.layout) {
+        switch (appSettings.effectiveLayout) {
           LayoutMode.pc => true,
           LayoutMode.phone || LayoutMode.tv => false,
           LayoutMode.auto =>
             Platform.isLinux || Platform.isWindows || Platform.isMacOS,
         };
-    final tvLayout = appSettings.layout == LayoutMode.tv;
+    final tvLayout = appSettings.effectiveLayout == LayoutMode.tv;
     // 16:9: abaixo do elenco, relacionados/similares à
     // esquerda e notas/informações em coluna à direita — só
     // com largura pra coluna sem apertar os carrosséis.
@@ -13553,8 +14075,17 @@ class _DetailPageState extends State<DetailPage> {
   /// pôster, aproveitando o espaço vazio (sem outdoor).
   Widget _posterTitle(BuildContext context, bool wide) {
     final url = _item.posterUrl;
-    final w = MediaQuery.sizeOf(context).width;
-    final tv = appSettings.layout == LayoutMode.tv;
+    final size = MediaQuery.sizeOf(context);
+    final w = size.width;
+    final tv = appSettings.effectiveLayout == LayoutMode.tv;
+    // Cartão largo só no celular em pé (Leandro, 20/12/2026):
+    // PC/TV mantêm o cartão compacto de antes.
+    final mobilePortrait =
+        !wide &&
+        size.height > size.width &&
+        appSettings.effectiveLayout != LayoutMode.pc &&
+        !tv &&
+        (Platform.isAndroid || appSettings.effectiveLayout == LayoutMode.phone);
     final posterW = !wide
         ? 96.0
         : tv
@@ -13618,15 +14149,17 @@ class _DetailPageState extends State<DetailPage> {
           // ao lado do pôster (Leandro, 15/12/2026): card
           // compacto com largura máxima, sem ocupar a faixa
           // inteira da tela como antes.
-          const SizedBox(height: 12),
-          ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 640),
-            child: _trackingCard(context),
-          ),
+          if (!mobilePortrait) ...[
+            const SizedBox(height: 12),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 640),
+              child: _trackingCard(context),
+            ),
+          ],
         ],
       ],
     );
-    return Row(
+    final posterRow = Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         ClipRRect(
@@ -13660,6 +14193,17 @@ class _DetailPageState extends State<DetailPage> {
                 )
               : center,
         ),
+      ],
+    );
+    if (!mobilePortrait) return posterRow;
+    // Celular em pé: cartão abaixo do pôster/título,
+    // largura inteira da tela (Leandro, 20/12/2026).
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        posterRow,
+        const SizedBox(height: 12),
+        _trackingCard(context, fullWidth: true),
       ],
     );
   }
@@ -13755,7 +14299,7 @@ class _DetailPageState extends State<DetailPage> {
   /// central do topo, com Assistir recebendo o foco inicial:
   /// a ação principal é a primeira parada do controle.
   Widget _actionsRow(BuildContext context) {
-    final tv = appSettings.layout == LayoutMode.tv;
+    final tv = appSettings.effectiveLayout == LayoutMode.tv;
     final compact = !tv && MediaQuery.sizeOf(context).width < 560;
     final assistW = compact ? 118.0 : 168.0;
     final tvButtonStyle = tv
@@ -13902,9 +14446,11 @@ class _DetailPageState extends State<DetailPage> {
       children: [
         if (_loading) const LinearProgressIndicator(minHeight: 2),
         Text(
-          (tmdbFeaturesNotifier.value.overview ? _extras?.overview : null) ??
-              _item.overview ??
-              'Sem sinopse por aqui ainda.',
+          cleanSynopsisText(
+            (tmdbFeaturesNotifier.value.overview ? _extras?.overview : null) ??
+                _item.overview ??
+                'Sem sinopse por aqui ainda.',
+          ),
           style: wide
               ? Theme.of(context).textTheme.bodyLarge
               : Theme.of(context).textTheme.bodyMedium,
@@ -13914,7 +14460,7 @@ class _DetailPageState extends State<DetailPage> {
   }
 
   Widget _header(BuildContext context, bool wide) {
-    final tv = appSettings.layout == LayoutMode.tv;
+    final tv = appSettings.effectiveLayout == LayoutMode.tv;
     return Padding(
       padding: EdgeInsets.fromLTRB(wide ? 24 : 16, 12, wide ? 24 : 16, 0),
       child: Column(
@@ -13933,7 +14479,7 @@ class _DetailPageState extends State<DetailPage> {
           // TV: temporadas + episódios logo abaixo da descrição
           // e acima do elenco/restante — descer no controle cai
           // neles antes de qualquer informação secundária.
-          if (appSettings.layout == LayoutMode.tv && _isSeries) ...[
+          if (appSettings.effectiveLayout == LayoutMode.tv && _isSeries) ...[
             const SizedBox(height: 24),
             if (_loadingEps)
               const Padding(
@@ -14042,7 +14588,29 @@ class _DetailPageState extends State<DetailPage> {
   /// Botão dividido: esquerda mostra o estado atual, direita
   /// (seta pra baixo) abre as opções de escolha única, com
   /// 'Não adicionado' pra remover da lista/histórico.
-  Widget _listSplitButton(BuildContext context) {
+  Widget _listStatusButton(ThemeData theme, String label, double radius) {
+    return FilledButton.tonalIcon(
+      onPressed: null,
+      style: FilledButton.styleFrom(
+        minimumSize: const Size(0, 48),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.horizontal(left: Radius.circular(radius)),
+        ),
+        disabledBackgroundColor: theme.colorScheme.secondaryContainer,
+        disabledForegroundColor: theme.colorScheme.onSecondaryContainer,
+      ),
+      icon: _busyList
+          ? const SizedBox(
+              width: 16,
+              height: 16,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          : const Icon(Icons.bookmark_outline, size: 18),
+      label: Text(label),
+    );
+  }
+
+  Widget _listSplitButton(BuildContext context, {bool fullWidth = false}) {
     final theme = Theme.of(context);
     final label = _listStatus == null
         ? 'Não adicionado'
@@ -14101,59 +14669,35 @@ class _DetailPageState extends State<DetailPage> {
               child: Semantics(
                 button: true,
                 label: 'Minha lista: $label. Abrir opções da lista',
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  alignment: Alignment.centerLeft,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      // Esquerda: estado atual.
-                      FilledButton.tonalIcon(
-                        onPressed: null,
-                        style: FilledButton.styleFrom(
-                          minimumSize: const Size(0, 48),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.horizontal(
-                              left: Radius.circular(radius),
-                            ),
+                child: Row(
+                  mainAxisSize: fullWidth ? MainAxisSize.max : MainAxisSize.min,
+                  children: [
+                    // Esquerda: estado atual. Largo igual à
+                    // caixa quando fullWidth (celular).
+                    if (fullWidth)
+                      Expanded(child: _listStatusButton(theme, label, radius))
+                    else
+                      _listStatusButton(theme, label, radius),
+                    const SizedBox(width: 2),
+                    // Direita: seta pra baixo abre as opções.
+                    FilledButton.tonal(
+                      onPressed: null,
+                      style: FilledButton.styleFrom(
+                        minimumSize: const Size(0, 48),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.horizontal(
+                            right: Radius.circular(radius),
                           ),
-                          disabledBackgroundColor:
-                              theme.colorScheme.secondaryContainer,
-                          disabledForegroundColor:
-                              theme.colorScheme.onSecondaryContainer,
                         ),
-                        icon: _busyList
-                            ? const SizedBox(
-                                width: 16,
-                                height: 16,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                ),
-                              )
-                            : const Icon(Icons.bookmark_outline, size: 18),
-                        label: Text(label),
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        disabledBackgroundColor:
+                            theme.colorScheme.secondaryContainer,
+                        disabledForegroundColor:
+                            theme.colorScheme.onSecondaryContainer,
                       ),
-                      const SizedBox(width: 2),
-                      // Direita: seta pra baixo abre as opções.
-                      FilledButton.tonal(
-                        onPressed: null,
-                        style: FilledButton.styleFrom(
-                          minimumSize: const Size(0, 48),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.horizontal(
-                              right: Radius.circular(radius),
-                            ),
-                          ),
-                          padding: const EdgeInsets.symmetric(horizontal: 8),
-                          disabledBackgroundColor:
-                              theme.colorScheme.secondaryContainer,
-                          disabledForegroundColor:
-                              theme.colorScheme.onSecondaryContainer,
-                        ),
-                        child: const Icon(Icons.arrow_drop_down),
-                      ),
-                    ],
-                  ),
+                      child: const Icon(Icons.arrow_drop_down),
+                    ),
+                  ],
                 ),
               ),
             ),
@@ -14265,7 +14809,7 @@ class _DetailPageState extends State<DetailPage> {
   /// Card de rastreio dos modos PC/celular. No TV, Minha
   /// lista mora na linha das ações, sem caixa (ver
   /// `_tvTrackingControls`).
-  Widget _trackingCard(BuildContext context) {
+  Widget _trackingCard(BuildContext context, {bool fullWidth = false}) {
     final theme = Theme.of(context);
     final regular = _regularEpisodes;
     final total = regular.isNotEmpty ? regular.length : (_item.epCount ?? 0);
@@ -14336,49 +14880,75 @@ class _DetailPageState extends State<DetailPage> {
       child: Padding(
         padding: const EdgeInsets.all(12),
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: fullWidth
+              ? CrossAxisAlignment.stretch
+              : CrossAxisAlignment.start,
           children: [
-            // Split button + episódios/Salvar ao lado, numa linha
-            // só quando cabe; estreito, episódios descem.
-            LayoutBuilder(
-              builder: (context, c) {
-                final split = _listSplitButton(context);
-                if (!_isSeries) {
-                  return Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      split,
-                      const SizedBox(width: 4),
-                      _ratingStar(context),
-                    ],
+            if (!fullWidth)
+              LayoutBuilder(
+                builder: (context, c) {
+                  final split = _listSplitButton(context);
+                  if (!_isSeries) {
+                    return Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        split,
+                        const SizedBox(width: 4),
+                        _ratingStar(context),
+                      ],
+                    );
+                  }
+                  if (c.maxWidth < 430) {
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        split,
+                        const SizedBox(height: 8),
+                        FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: Alignment.centerLeft,
+                          child: Row(children: [for (final w in stepper) w]),
+                        ),
+                      ],
+                    );
+                  }
+                  return FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerLeft,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [split, const SizedBox(width: 12), ...stepper],
+                    ),
                   );
-                }
-                if (c.maxWidth < 430) {
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      split,
-                      const SizedBox(height: 8),
-                      FittedBox(
+                },
+              )
+            else ...[
+              // Status sozinho na linha de cima, largo igual à
+              // caixa; episódios + nota embaixo (Leandro,
+              // 20/12/2026, celular). Tags/gênero não mudam.
+              SizedBox(
+                width: double.infinity,
+                child: _listSplitButton(context, fullWidth: true),
+              ),
+              const SizedBox(height: 8),
+              if (_isSeries)
+                Row(
+                  children: [
+                    Expanded(
+                      child: FittedBox(
                         fit: BoxFit.scaleDown,
                         alignment: Alignment.centerLeft,
                         child: Row(children: [for (final w in stepper) w]),
                       ),
-                    ],
-                  );
-                }
-                // Mesma linha: split + episódios/Salvar ao lado
-                // (reduz um pouco se a coluna for estreita).
-                return FittedBox(
-                  fit: BoxFit.scaleDown,
+                    ),
+                  ],
+                )
+              else
+                Align(
                   alignment: Alignment.centerLeft,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [split, const SizedBox(width: 12), ...stepper],
-                  ),
-                );
-              },
-            ),
+                  child: _ratingStar(context),
+                ),
+            ],
             if (_isSeries && total > 0) ...[
               const SizedBox(height: 8),
               LinearProgressIndicator(
@@ -14826,10 +15396,9 @@ class _DetailPageState extends State<DetailPage> {
         );
         out.add(const SizedBox(height: 8));
         out.add(
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
+          _CollapsibleChips(
+            estimatedChipWidth: 260,
+            chips: [
               for (final t in item.altTitles)
                 // Clicável: busca pelo título alternativo como ele
                 // é (romaji, original, outro idioma) — Simkl e TMDB
@@ -15025,6 +15594,10 @@ class _DetailPageState extends State<DetailPage> {
               },
               child: InkWell(
                 key: ValueKey('detail-$section-$i'),
+                focusColor: Theme.of(context).colorScheme.primary
+                    .withValues(alpha: 0.32),
+                hoverColor: Theme.of(context).colorScheme.primary
+                    .withValues(alpha: 0.12),
                 focusNode: nodes[i],
                 borderRadius: BorderRadius.circular(appSettings.geoRadius(10)),
                 onLongPress: () => showMediaOptionsMenu(
@@ -15150,11 +15723,9 @@ class _DetailPageState extends State<DetailPage> {
         infoOnly.add(
           Padding(
             padding: const EdgeInsets.only(bottom: 8),
-            child: Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
+            child: _CollapsibleChips(
+              estimatedChipWidth: 170,
+              chips: [
                 SizedBox(
                   width: 140,
                   child: Text(
@@ -15196,11 +15767,9 @@ class _DetailPageState extends State<DetailPage> {
       infoOnly.add(
         Padding(
           padding: const EdgeInsets.only(bottom: 8),
-          child: Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
+          child: _CollapsibleChips(
+            estimatedChipWidth: 170,
+            chips: [
               SizedBox(
                 width: 140,
                 child: Text(
@@ -15227,10 +15796,9 @@ class _DetailPageState extends State<DetailPage> {
     if (_item.studios.isNotEmpty || _item.director != null) {
       infoOnly.add(const SizedBox(height: 8));
       infoOnly.add(
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
+        _CollapsibleChips(
+          estimatedChipWidth: 200,
+          chips: [
             for (final st in _item.studios)
               ActionChip(
                 avatar: const Icon(Icons.business_outlined, size: 14),
@@ -15262,10 +15830,9 @@ class _DetailPageState extends State<DetailPage> {
       out.add(Text('Criação', style: theme.textTheme.titleSmall));
       out.add(const SizedBox(height: 8));
       out.add(
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
+        _CollapsibleChips(
+          estimatedChipWidth: 190,
+          chips: [
             for (final c in ex.creators)
               ActionChip(
                 avatar: const Icon(Icons.person_outline, size: 14),
@@ -15299,10 +15866,9 @@ class _DetailPageState extends State<DetailPage> {
       out.add(Text('Palavras-chave', style: theme.textTheme.titleSmall));
       out.add(const SizedBox(height: 8));
       out.add(
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
+        _CollapsibleChips(
+          estimatedChipWidth: 150,
+          chips: [
             for (final k in ex.keywords)
               ActionChip(
                 label: Text(k, style: const TextStyle(fontSize: 12)),
@@ -15340,6 +15906,10 @@ class _DetailPageState extends State<DetailPage> {
                 isFirst: i == 0,
                 isLast: i == _extras!.cast.length - 1,
                 child: InkWell(
+                  focusColor: Theme.of(context).colorScheme.primary
+                      .withValues(alpha: 0.32),
+                  hoverColor: Theme.of(context).colorScheme.primary
+                      .withValues(alpha: 0.12),
                   onTap: () => Navigator.of(
                     context,
                   ).push(fadeSlideRoute(builder: (_) => PersonPage(member: c))),
@@ -15425,7 +15995,7 @@ class _DetailPageState extends State<DetailPage> {
   /// com seletor de temporada (decisão do Leandro testando).
   bool _pcEpisodeColumn(BuildContext context) =>
       MediaQuery.sizeOf(context).width >= 900 &&
-      switch (appSettings.layout) {
+      switch (appSettings.effectiveLayout) {
         LayoutMode.pc => true,
         LayoutMode.phone || LayoutMode.tv => false,
         LayoutMode.auto =>
@@ -15459,7 +16029,7 @@ class _DetailPageState extends State<DetailPage> {
     final watchedCount = _episodes
         .where((e) => _watched.contains(e.key))
         .length;
-    final wide = switch (appSettings.layout) {
+    final wide = switch (appSettings.effectiveLayout) {
       LayoutMode.pc || LayoutMode.tv => true,
       LayoutMode.phone => false,
       LayoutMode.auto => MediaQuery.sizeOf(context).width >= 720,
@@ -15655,7 +16225,7 @@ class _DetailPageState extends State<DetailPage> {
               if (overview != null && overview.trim().isNotEmpty) ...[
                 const SizedBox(height: 4),
                 Text(
-                  overview.trim(),
+                  cleanSynopsisText(overview),
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
@@ -15927,7 +16497,7 @@ class DetailTvEpisodes extends StatelessWidget {
                 if (overview != null && overview.trim().isNotEmpty) ...[
                   const SizedBox(height: 4),
                   Text(
-                    overview.trim(),
+                    cleanSynopsisText(overview),
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
@@ -17489,7 +18059,7 @@ Future<StreamSource?> showSourcesSheet(
   try {
     // Compacto/celular: tela própria (sem aba deslizante); largo:
     // folha como antes. Dentro do player o painel lateral não muda.
-    final compact = switch (appSettings.layout) {
+    final compact = switch (appSettings.effectiveLayout) {
       LayoutMode.phone => true,
       LayoutMode.pc || LayoutMode.tv => false,
       LayoutMode.auto => MediaQuery.sizeOf(context).width < 720,
@@ -17525,7 +18095,7 @@ Future<TrailerInfo?> showTrailersSheet(
   if (_trailersSheetOpen) return null;
   _trailersSheetOpen = true;
   try {
-    final compact = switch (appSettings.layout) {
+    final compact = switch (appSettings.effectiveLayout) {
       LayoutMode.phone => true,
       LayoutMode.pc || LayoutMode.tv => false,
       LayoutMode.auto => MediaQuery.sizeOf(context).width < 720,
@@ -17600,7 +18170,8 @@ class TrailersPanel extends StatelessWidget {
                     borderRadius: BorderRadius.circular(
                       appSettings.geoRadius(10),
                     ),
-                    autofocus: i == 0 && appSettings.layout == LayoutMode.tv,
+                    autofocus:
+                        i == 0 && appSettings.effectiveLayout == LayoutMode.tv,
                     onTap: () => Navigator.of(context).pop(t),
                     child: SizedBox(
                       width: 220,
@@ -17825,307 +18396,297 @@ class _SourcesPanelState extends State<SourcesPanel> {
     final qualityOptions = <SourceQuality>{
       for (final s in sources) s.quality,
     }.toList()..sort((a, b) => b.rank.compareTo(a.rank));
+    // Rolagem inteira: título, chips e filtros rolam junto
+    // com as fontes (Leandro, 20/12/2026).
     return SafeArea(
-      child: Padding(
+      child: ListView(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-        child: Column(
-          mainAxisSize: widget.fill ? MainAxisSize.max : MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    'Fontes · $_title',
-                    style: const TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w600,
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Fontes · $_title',
+                  style: const TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w600,
                   ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
-                // Recarregar: única forma de buscar de novo nas
-                // extensões; abrir o painel reutiliza o cache.
+              ),
+              // Recarregar: única forma de buscar de novo nas
+              // extensões; abrir o painel reutiliza o cache.
+              IconButton(
+                icon: searching
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.refresh, size: 18),
+                tooltip: 'Recarregar fontes',
+                visualDensity: VisualDensity.compact,
+                onPressed: searching ? null : () => _entry.load(force: true),
+              ),
+              if (widget.onClose != null)
                 IconButton(
-                  icon: searching
-                      ? const SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.refresh, size: 18),
-                  tooltip: 'Recarregar fontes',
+                  icon: const Icon(Icons.close, size: 18),
+                  tooltip: 'Fechar',
                   visualDensity: VisualDensity.compact,
-                  onPressed: searching ? null : () => _entry.load(force: true),
+                  onPressed: widget.onClose,
                 ),
-                if (widget.onClose != null)
-                  IconButton(
-                    icon: const Icon(Icons.close, size: 18),
-                    tooltip: 'Fechar',
-                    visualDensity: VisualDensity.compact,
-                    onPressed: widget.onClose,
-                  ),
-              ],
+            ],
+          ),
+          const SizedBox(height: 12),
+          if (addonStore.enabled.isEmpty) ...[
+            const Text(
+              'Nenhuma extensão instalada. Instale uma para o '
+              'PotePlay ter de onde tirar as fontes.',
             ),
             const SizedBox(height: 12),
-            if (addonStore.enabled.isEmpty) ...[
-              const Text(
-                'Nenhuma extensão instalada. Instale uma para o '
-                'PotePlay ter de onde tirar as fontes.',
-              ),
-              const SizedBox(height: 12),
-              FilledButton.icon(
-                onPressed: () {
-                  if (widget.onClose != null) {
-                    widget.onClose!();
-                  } else {
-                    Navigator.of(context).pop();
-                  }
-                  Navigator.of(context).push(
-                    fadeSlideRoute(builder: (_) => const ExtensionsPage()),
-                  );
-                },
-                icon: const Icon(Icons.extension_outlined, size: 18),
-                label: const Text('Instalar extensão'),
-              ),
-            ] else ...[
-              if (searching)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: Row(
-                    children: [
-                      const SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: CircularProgressIndicator(strokeWidth: 2),
+            FilledButton.icon(
+              onPressed: () {
+                if (widget.onClose != null) {
+                  widget.onClose!();
+                } else {
+                  Navigator.of(context).pop();
+                }
+                Navigator.of(
+                  context,
+                ).push(fadeSlideRoute(builder: (_) => const ExtensionsPage()));
+              },
+              icon: const Icon(Icons.extension_outlined, size: 18),
+              label: const Text('Instalar extensão'),
+            ),
+          ] else ...[
+            if (searching)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Row(
+                  children: [
+                    const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        totalCount == 0
+                            ? 'Perguntando às extensões…'
+                            : 'Buscando fontes… $doneCount de $totalCount '
+                                  'extensões responderam',
+                        style: const TextStyle(fontSize: 12),
                       ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          totalCount == 0
-                              ? 'Perguntando às extensões…'
-                              : 'Buscando fontes… $doneCount de $totalCount '
-                                    'extensões responderam',
-                          style: const TextStyle(fontSize: 12),
-                        ),
-                      ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
-              // Uma fileira só: status da extensão E filtro ao
-              // mesmo tempo (antes eram duas fileiras repetidas
-              // gastando espaço — Leandro, 18/12/2026).
+              ),
+            // Uma fileira só: status da extensão E filtro ao
+            // mesmo tempo (antes eram duas fileiras repetidas
+            // gastando espaço — Leandro, 18/12/2026).
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: ChoiceChip(
+                      label: Text('Todas (${sources.length})'),
+                      selected: _filter == null,
+                      onSelected: (_) => setState(() => _filter = null),
+                    ),
+                  ),
+                  for (final addon in addonStore.enabled)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: ChoiceChip(
+                        avatar: Icon(
+                          statusByAddon[addon.manifest.id] == null
+                              ? Icons.hourglass_empty
+                              : statusByAddon[addon.manifest.id] == 'erro'
+                              ? Icons.error_outline
+                              : Icons.check,
+                          size: 14,
+                        ),
+                        label: Text(
+                          '${addon.manifest.name}'
+                          '${sources.any((s) => s.addonId == addon.manifest.id)
+                              ? ' (${sources.where((s) => s.addonId == addon.manifest.id).length})'
+                              : statusByAddon[addon.manifest.id] != null
+                              ? ' · ${statusByAddon[addon.manifest.id]}'
+                              : ''}',
+                        ),
+                        selected: _filter == addon.manifest.id,
+                        onSelected: (_) =>
+                            setState(() => _filter = addon.manifest.id),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 4),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                onPressed: () => setState(() => _filtersOpen = !_filtersOpen),
+                icon: Icon(
+                  _filtersOpen ? Icons.expand_less : Icons.tune,
+                  size: 16,
+                ),
+                label: Text(
+                  'Filtros'
+                  '${_langFilter.length + _qualityFilter.length > 0 ? ' (${_langFilter.length + _qualityFilter.length})' : ''}',
+                  style: const TextStyle(fontSize: 12),
+                ),
+              ),
+            ),
+            // Filtros rápidos colapsados por padrão: a lista
+            // de fontes fica com a maior parte da altura.
+            if (_filtersOpen)
               SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
                 child: Row(
                   children: [
-                    Padding(
-                      padding: const EdgeInsets.only(right: 8),
-                      child: ChoiceChip(
-                        label: Text('Todas (${sources.length})'),
-                        selected: _filter == null,
-                        onSelected: (_) => setState(() => _filter = null),
+                    PopupMenuButton<_SourceSort>(
+                      tooltip: 'Ordenar fontes',
+                      initialValue: _sort,
+                      onSelected: (v) => setState(() => _sort = v),
+                      itemBuilder: (_) => const [
+                        PopupMenuItem(
+                          value: _SourceSort.hierarchy,
+                          child: Text('Minha hierarquia'),
+                        ),
+                        PopupMenuItem(
+                          value: _SourceSort.quality,
+                          child: Text('Qualidade'),
+                        ),
+                        PopupMenuItem(
+                          value: _SourceSort.size,
+                          child: Text('Menor tamanho'),
+                        ),
+                        PopupMenuItem(
+                          value: _SourceSort.signal,
+                          child: Text('Melhor sinal'),
+                        ),
+                      ],
+                      child: Chip(
+                        avatar: const Icon(Icons.sort, size: 14),
+                        label: Text(switch (_sort) {
+                          _SourceSort.hierarchy => 'Hierarquia',
+                          _SourceSort.quality => 'Qualidade',
+                          _SourceSort.size => 'Menor tamanho',
+                          _SourceSort.signal => 'Melhor sinal',
+                        }, style: const TextStyle(fontSize: 11)),
+                        visualDensity: VisualDensity.compact,
                       ),
                     ),
-                    for (final addon in addonStore.enabled)
+                    for (final code in langOptions)
                       Padding(
-                        padding: const EdgeInsets.only(right: 8),
-                        child: ChoiceChip(
-                          avatar: Icon(
-                            statusByAddon[addon.manifest.id] == null
-                                ? Icons.hourglass_empty
-                                : statusByAddon[addon.manifest.id] == 'erro'
-                                ? Icons.error_outline
-                                : Icons.check,
-                            size: 14,
-                          ),
+                        padding: const EdgeInsets.only(left: 6),
+                        child: FilterChip(
                           label: Text(
-                            '${addon.manifest.name}'
-                            '${sources.any((s) => s.addonId == addon.manifest.id)
-                                ? ' (${sources.where((s) => s.addonId == addon.manifest.id).length})'
-                                : statusByAddon[addon.manifest.id] != null
-                                ? ' · ${statusByAddon[addon.manifest.id]}'
-                                : ''}',
+                            languageByCode(code)?.name ?? code,
+                            style: const TextStyle(fontSize: 11),
                           ),
-                          selected: _filter == addon.manifest.id,
-                          onSelected: (_) =>
-                              setState(() => _filter = addon.manifest.id),
+                          visualDensity: VisualDensity.compact,
+                          selected: _langFilter.contains(code),
+                          onSelected: (sel) => setState(
+                            () => sel
+                                ? _langFilter.add(code)
+                                : _langFilter.remove(code),
+                          ),
+                        ),
+                      ),
+                    for (final q in qualityOptions)
+                      Padding(
+                        padding: const EdgeInsets.only(left: 6),
+                        child: FilterChip(
+                          label: Text(
+                            q.label,
+                            style: const TextStyle(fontSize: 11),
+                          ),
+                          visualDensity: VisualDensity.compact,
+                          selected: _qualityFilter.contains(q),
+                          onSelected: (sel) => setState(
+                            () => sel
+                                ? _qualityFilter.add(q)
+                                : _qualityFilter.remove(q),
+                          ),
                         ),
                       ),
                   ],
                 ),
               ),
-              const SizedBox(height: 4),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: TextButton.icon(
-                  onPressed: () => setState(() => _filtersOpen = !_filtersOpen),
-                  icon: Icon(
-                    _filtersOpen ? Icons.expand_less : Icons.tune,
-                    size: 16,
-                  ),
-                  label: Text(
-                    'Filtros'
-                    '${_langFilter.length + _qualityFilter.length > 0 ? ' (${_langFilter.length + _qualityFilter.length})' : ''}',
-                    style: const TextStyle(fontSize: 12),
-                  ),
+            const SizedBox(height: 8),
+            if (hidden > 0)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Row(
+                  children: [
+                    const Icon(Icons.filter_alt_outlined, size: 16),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        _showHidden
+                            ? '$hidden fonte(s) fora do seu filtro de '
+                                  'qualidade, mostradas mesmo assim.'
+                            : '$hidden fonte(s) escondida(s) pelo seu '
+                                  'filtro de qualidade.',
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: () =>
+                          setState(() => _showHidden = !_showHidden),
+                      child: Text(
+                        _showHidden
+                            ? 'Esconder de novo'
+                            : 'Mostrar mesmo assim',
+                      ),
+                    ),
+                  ],
                 ),
               ),
-              // Filtros rápidos colapsados por padrão: a lista
-              // de fontes fica com a maior parte da altura.
-              if (_filtersOpen)
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: [
-                      PopupMenuButton<_SourceSort>(
-                        tooltip: 'Ordenar fontes',
-                        initialValue: _sort,
-                        onSelected: (v) => setState(() => _sort = v),
-                        itemBuilder: (_) => const [
-                          PopupMenuItem(
-                            value: _SourceSort.hierarchy,
-                            child: Text('Minha hierarquia'),
-                          ),
-                          PopupMenuItem(
-                            value: _SourceSort.quality,
-                            child: Text('Qualidade'),
-                          ),
-                          PopupMenuItem(
-                            value: _SourceSort.size,
-                            child: Text('Menor tamanho'),
-                          ),
-                          PopupMenuItem(
-                            value: _SourceSort.signal,
-                            child: Text('Melhor sinal'),
-                          ),
-                        ],
-                        child: Chip(
-                          avatar: const Icon(Icons.sort, size: 14),
-                          label: Text(switch (_sort) {
-                            _SourceSort.hierarchy => 'Hierarquia',
-                            _SourceSort.quality => 'Qualidade',
-                            _SourceSort.size => 'Menor tamanho',
-                            _SourceSort.signal => 'Melhor sinal',
-                          }, style: const TextStyle(fontSize: 11)),
-                          visualDensity: VisualDensity.compact,
-                        ),
-                      ),
-                      for (final code in langOptions)
-                        Padding(
-                          padding: const EdgeInsets.only(left: 6),
-                          child: FilterChip(
-                            label: Text(
-                              languageByCode(code)?.name ?? code,
-                              style: const TextStyle(fontSize: 11),
-                            ),
-                            visualDensity: VisualDensity.compact,
-                            selected: _langFilter.contains(code),
-                            onSelected: (sel) => setState(
-                              () => sel
-                                  ? _langFilter.add(code)
-                                  : _langFilter.remove(code),
-                            ),
-                          ),
-                        ),
-                      for (final q in qualityOptions)
-                        Padding(
-                          padding: const EdgeInsets.only(left: 6),
-                          child: FilterChip(
-                            label: Text(
-                              q.label,
-                              style: const TextStyle(fontSize: 11),
-                            ),
-                            visualDensity: VisualDensity.compact,
-                            selected: _qualityFilter.contains(q),
-                            onSelected: (sel) => setState(
-                              () => sel
-                                  ? _qualityFilter.add(q)
-                                  : _qualityFilter.remove(q),
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
+            if (visible.isEmpty &&
+                !searching &&
+                sources.isNotEmpty &&
+                (_langFilter.isNotEmpty || _qualityFilter.isNotEmpty))
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 20),
+                child: Text(
+                  'Nenhuma fonte passa nesses filtros — '
+                  'desmarque algum pra ver mais.',
                 ),
-              const SizedBox(height: 8),
-              if (hidden > 0)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: Row(
-                    children: [
-                      const Icon(Icons.filter_alt_outlined, size: 16),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          _showHidden
-                              ? '$hidden fonte(s) fora do seu filtro de '
-                                    'qualidade, mostradas mesmo assim.'
-                              : '$hidden fonte(s) escondida(s) pelo seu '
-                                    'filtro de qualidade.',
-                          style: const TextStyle(fontSize: 12),
-                        ),
-                      ),
-                      TextButton(
-                        onPressed: () =>
-                            setState(() => _showHidden = !_showHidden),
-                        child: Text(
-                          _showHidden
-                              ? 'Esconder de novo'
-                              : 'Mostrar mesmo assim',
-                        ),
-                      ),
-                    ],
-                  ),
+              )
+            else if (visible.isEmpty && !searching && hidden == 0)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 20),
+                child: Text(
+                  streamIdCandidates(widget.item, widget.episode).isEmpty
+                      ? 'Este título não tem ID imdb/kitsu no Simkl, '
+                            'então não dá pra pedir fontes às extensões.'
+                      : 'Nenhuma fonte encontrada nas extensões '
+                            'instaladas. Toque em Recarregar pra '
+                            'perguntar de novo.',
                 ),
-              if (visible.isEmpty &&
-                  !searching &&
-                  sources.isNotEmpty &&
-                  (_langFilter.isNotEmpty || _qualityFilter.isNotEmpty))
-                const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 20),
-                  child: Text(
-                    'Nenhuma fonte passa nesses filtros — '
-                    'desmarque algum pra ver mais.',
-                  ),
-                )
-              else if (visible.isEmpty && !searching && hidden == 0)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 20),
-                  child: Text(
-                    streamIdCandidates(widget.item, widget.episode).isEmpty
-                        ? 'Este título não tem ID imdb/kitsu no Simkl, '
-                              'então não dá pra pedir fontes às extensões.'
-                        : 'Nenhuma fonte encontrada nas extensões '
-                              'instaladas. Toque em Recarregar pra '
-                              'perguntar de novo.',
-                  ),
-                )
-              else if (visible.isNotEmpty)
-                Flexible(
-                  child: ListView.separated(
-                    shrinkWrap: true,
-                    itemCount: visible.length,
-                    separatorBuilder: (_, _) => const Divider(height: 1),
-                    itemBuilder: (context, i) =>
-                        _sourceTile(context, visible[i]),
-                  ),
-                ),
-              if (errorsByAddon.isNotEmpty) ...[
-                const SizedBox(height: 12),
-                for (final e in errorsByAddon.entries)
-                  Text(
-                    '${e.key}: ${e.value}',
-                    style: const TextStyle(
-                      fontSize: 11,
-                      color: Colors.redAccent,
-                    ),
-                  ),
+              )
+            else if (visible.isNotEmpty)
+              for (var i = 0; i < visible.length; i++) ...[
+                if (i > 0) const Divider(height: 1),
+                _sourceTile(context, visible[i]),
               ],
+            if (errorsByAddon.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              for (final e in errorsByAddon.entries)
+                Text(
+                  '${e.key}: ${e.value}',
+                  style: const TextStyle(fontSize: 11, color: Colors.redAccent),
+                ),
             ],
           ],
-        ),
+        ],
       ),
     );
   }
@@ -18202,7 +18763,7 @@ class _SourcesPanelState extends State<SourcesPanel> {
                 s.url != null &&
                 isDownloadSupported(
                   isAndroid: Platform.isAndroid,
-                  isTvLayout: appSettings.layout == LayoutMode.tv,
+                  isTvLayout: appSettings.effectiveLayout == LayoutMode.tv,
                 ))
               IconButton(
                 icon: const Icon(Icons.download_outlined, size: 18),
@@ -19542,7 +20103,7 @@ double homeRowPlaceholderHeight(
   BuildContext context, {
   HomeRowKind kind = HomeRowKind.carousel,
 }) {
-  final wide = switch (appSettings.layout) {
+  final wide = switch (appSettings.effectiveLayout) {
     LayoutMode.pc || LayoutMode.tv => true,
     LayoutMode.phone => false,
     LayoutMode.auto => MediaQuery.sizeOf(context).width >= 720,
@@ -19653,7 +20214,7 @@ class _StreamingRowState extends State<_StreamingRow>
           providers,
           appSettings.favoriteProviders,
         );
-        final wide = switch (appSettings.layout) {
+        final wide = switch (appSettings.effectiveLayout) {
           LayoutMode.pc || LayoutMode.tv => true,
           LayoutMode.phone => false,
           LayoutMode.auto => MediaQuery.sizeOf(context).width >= 720,
@@ -19983,7 +20544,7 @@ class _SportsCarousel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final wide = switch (appSettings.layout) {
+    final wide = switch (appSettings.effectiveLayout) {
       LayoutMode.pc || LayoutMode.tv => true,
       LayoutMode.phone => false,
       LayoutMode.auto => MediaQuery.sizeOf(context).width >= 720,
@@ -20853,7 +21414,7 @@ class _LocalMediaPageState extends State<LocalMediaPage> {
   Widget build(BuildContext context) {
     final canDownload = isDownloadSupported(
       isAndroid: Platform.isAndroid,
-      isTvLayout: appSettings.layout == LayoutMode.tv,
+      isTvLayout: appSettings.effectiveLayout == LayoutMode.tv,
     );
     return Scaffold(
       appBar: AppBar(title: const Text('Arquivos locais e downloads')),

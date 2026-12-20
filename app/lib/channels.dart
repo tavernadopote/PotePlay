@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show File, GZipCodec, Platform;
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/services.dart' show MethodChannel;
 import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
@@ -2529,6 +2530,7 @@ class ChannelsPage extends StatefulWidget {
     required this.settings,
     required this.openChannel,
     this.embeddedPlayerBuilder,
+    this.retapTick,
   });
   final ChannelStore store;
   final AppSettings settings;
@@ -2540,6 +2542,9 @@ class ChannelsPage extends StatefulWidget {
   /// topo, EPG embaixo). Null = PlayerPage ao vivo de verdade;
   /// injetável pra teste não subir libmpv.
   final Widget Function(BuildContext, Channel)? embeddedPlayerBuilder;
+
+  /// Toque repetido na aba Canais (Shell): volta pra Todos.
+  final ValueListenable<(int, int)>? retapTick;
 
   @override
   State<ChannelsPage> createState() => _ChannelsPageState();
@@ -2565,11 +2570,19 @@ class _ChannelsPageState extends State<ChannelsPage> {
   @override
   void initState() {
     super.initState();
+    widget.retapTick?.addListener(_onRetap);
+    widget.store.loadExtensionChannels();
+  }
+
+  void _onRetap() {
+    if (!mounted || widget.retapTick?.value.$1 != 4) return;
+    _selectCategory();
     widget.store.loadExtensionChannels();
   }
 
   @override
   void dispose() {
+    widget.retapTick?.removeListener(_onRetap);
     _searchController.dispose();
     super.dispose();
   }

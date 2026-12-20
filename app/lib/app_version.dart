@@ -11,9 +11,9 @@ const String appWindowTitle = 'PotePlay $appVersion';
 /// User-Agent enviado a extensões, canais e fontes.
 const String appUserAgent = 'PotePlay/$appVersion';
 
-/// versionCode Android da 0.1.1 (pubspec `0.1.1+1010`).
+/// versionCode Android da 0.1.1 (pubspec `0.1.1+1011`).
 /// Esquema crescente: ((major*100+minor)*100+patch)*10 + revisão
 /// da mesma versão (instável 0, estável 1; correções sobem a revisão).
 /// Ex.: 0.1.2-instavel=+1020, 0.1.2 estável=+1021, 0.2.0=+2001.
 /// Nunca reutilizar nem diminuir: Android recusa downgrade.
-const int appVersionCode = 1010;
+const int appVersionCode = 1011;

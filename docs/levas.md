@@ -1197,3 +1197,7 @@ vídeo (brilho/contraste já é do aparelho), playlist genérica
 
 ## 0.1.1 — Leva A (20/12/2026, sobre a 0.1.0 beta)
 Grade 3 colunas celular proporção Home; episódios abaixo descrição; botões Detalhe compactos; cabeçalho sem sobreposição; filtros streaming roláveis; Fontes assistindo painel alto+filtros colapsados; painéis player roláveis; cor Sistema Android CorePalette; Mentalista external_ids TMDB; TextField TV/PC ↑/↓ sai e voltar desfoca; login TV QR device flow Simkl.
+
+
+## 0.1.1 — Leva B (20/12/2026, revisão +1011)
+Android TV detectado em Automático (layout TV de verdade); voltar sobe hierarquia até Home focada na navegação e só fecha com setting; barra lateral/topo alcançável; foco visível padrão banner em navegação/categorias/capas; sem setas de carrossel na TV; foco no banner rola Home ao topo; volume Android pareado com toggle (auto ligado); orientação player horizontal fixo/automático; seções longas Detalhe colapsadas ~2,5 linhas com seta; toque repetido aba volta início/recarrega, Configurações raiz ou foco Salvar pendente; cartão Assistindo/status+episódios+nota largura inteira só celular vertical (status sozinho linha cima largo igual caixa; PC/TV compacto), sinopse sem HTML cru (`<br>` etc.); player celular em pé respeita status bar (título/voltar/engrenagem abaixo da área segura superior); painel Fontes rola inteiro (título/chips/filtros junto); Pular abertura some com painel aberto; painéis player: lista lateral só PC, Android celular/TV tela inteira vídeo atrás sem pausar auto, roláveis, TV direcionais/OK/voltar fecha painel.

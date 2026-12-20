@@ -1,6 +1,10 @@
 package br.tavernadopote.poteplay
 
+import android.app.UiModeManager
+import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
+import android.media.AudioManager
 import android.net.Uri
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -62,18 +66,57 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
-        // ABI real do aparelho: update checker precisa baixar
-        // armeabi-v7a na TV TCL e arm64-v8a no celular moderno.
+        // Aparelho: ABI real (update checker baixa armeabi-v7a
+        // na TV TCL e arm64-v8a no celular), é TV? (layout
+        // automático vira TV) e volume do sistema pareado com
+        // o player (celular/TV: um volume só).
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "poteplay/device")
             .setMethodCallHandler { call, result ->
-                if (call.method == "supportedAbis") {
-                    result.success(Build.SUPPORTED_ABIS.toList())
-                } else {
-                    result.notImplemented()
+                when (call.method) {
+                    "supportedAbis" -> result.success(Build.SUPPORTED_ABIS.toList())
+                    "isTv" -> result.success(isTvDevice())
+                    "systemVolume" -> result.success(systemVolumePercent())
+                    "setSystemVolume" -> {
+                        val percent = (call.arguments as? Number)?.toDouble() ?: 100.0
+                        setSystemVolumePercent(percent)
+                        result.success(systemVolumePercent())
+                    }
+                    else -> result.notImplemented()
                 }
             }
         // App aberto pelo retorno do login (processo novo).
         intent?.data?.let { channel?.invokeMethod("onCallback", it.toString()) }
+    }
+
+    private fun isTvDevice(): Boolean {
+        val uiMode = getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+        if (uiMode?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION) {
+            return true
+        }
+        return packageManager.hasSystemFeature("android.software.leanback") ||
+            packageManager.hasSystemFeature("android.hardware.type.television")
+    }
+
+    private fun audioManager(): AudioManager? =
+        getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+
+    private fun systemVolumePercent(): Double {
+        val am = audioManager() ?: return 100.0
+        val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        if (max <= 0) return 100.0
+        return am.getStreamVolume(AudioManager.STREAM_MUSIC) * 100.0 / max
+    }
+
+    private fun setSystemVolumePercent(percent: Double) {
+        val am = audioManager() ?: return
+        val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        if (max <= 0) return
+        val index = Math.round(percent.coerceIn(0.0, 100.0) / 100.0 * max).toInt()
+        try {
+            am.setStreamVolume(AudioManager.STREAM_MUSIC, index, 0)
+        } catch (_: Exception) {
+            // Alguns aparelhos bloqueiam; volume do app segue.
+        }
     }
 
     private fun openExternalPlayer(args: Map<*, *>?): Boolean {

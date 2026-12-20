@@ -17,6 +17,17 @@ enum LayoutMode { auto, pc, phone, tv }
 /// inferior.
 enum NavPlacement { side, top }
 
+/// Orientação do player no celular (Leandro, 20/12/2026):
+/// horizontal fixo é o padrão; automático acompanha o aparelho.
+enum PlayerOrientation { landscape, auto }
+
+extension PlayerOrientationX on PlayerOrientation {
+  String get label => switch (this) {
+    PlayerOrientation.landscape => 'Horizontal fixo',
+    PlayerOrientation.auto => 'Automático',
+  };
+}
+
 extension NavPlacementX on NavPlacement {
   String get label => switch (this) {
     NavPlacement.side => 'Coluna à esquerda',
@@ -362,6 +373,18 @@ class AppSettings extends ChangeNotifier {
   double uiScale = 1.0; // escala da interface
   LayoutMode layout = LayoutMode.auto;
 
+  /// Aparelho é Android TV (detectado na abertura pelo canal
+  /// nativo): layout Automático numa TV é layout de TV, não
+  /// de PC — sem isso a TCL caía no modo PC (setas de
+  /// carrossel, foco fraco, login no navegador).
+  static bool deviceIsTv = false;
+
+  /// Layout que vale de verdade: Automático + TV = TV.
+  LayoutMode get effectiveLayout =>
+      layout == LayoutMode.auto && deviceIsTv ? LayoutMode.tv : layout;
+
+  bool get isTvLayout => effectiveLayout == LayoutMode.tv;
+
   /// Posição da barra de navegação no PC e na TV (coluna ou cabeçalho).
   NavPlacement navPlacement = NavPlacement.side;
 
@@ -400,6 +423,20 @@ class AppSettings extends ChangeNotifier {
   bool gestureDoubleTap = true;
   bool keyboardShortcutsEnabled = true;
   bool remoteShortcutsEnabled = true;
+
+  /// Volume do player pareado com o do aparelho (Android
+  /// celular/TV, Leandro 20/12/2026): slider/gesto/botões
+  /// físicos mexem no mesmo volume. Nasce ligado; no PC o
+  /// volume segue separado e a opção nem aparece.
+  bool pairVolumeWithDevice = true;
+
+  /// Orientação do player no celular: horizontal fixo padrão.
+  PlayerOrientation playerOrientation = PlayerOrientation.landscape;
+
+  /// Voltar na Home fecha o app (depois de subir a
+  /// hierarquia até ela). Desligado, voltar na Home só foca
+  /// a navegação e nunca fecha.
+  bool closeOnBackAtHome = true;
 
   /// Assistir automático: OK rápido num episódio (TV) busca a
   /// fonte pelas configurações (modo/qualidade/prioridade) e
@@ -674,9 +711,7 @@ class AppSettings extends ChangeNotifier {
       // Fundo do sistema vira variante do tema do app:
       // escuro usa variante escura mesmo se o sistema
       // estiver claro (contraste garantido).
-      darkBg: bg == null
-          ? null
-          : SystemColors.variantFor(bg, Brightness.dark),
+      darkBg: bg == null ? null : SystemColors.variantFor(bg, Brightness.dark),
       lightBg: bg == null
           ? null
           : SystemColors.variantFor(bg, Brightness.light),
@@ -708,6 +743,9 @@ class AppSettings extends ChangeNotifier {
     gestureDoubleTap = true;
     keyboardShortcutsEnabled = true;
     remoteShortcutsEnabled = true;
+    pairVolumeWithDevice = true;
+    playerOrientation = PlayerOrientation.landscape;
+    closeOnBackAtHome = true;
     allowedQualities = {...SourceQuality.values};
     sourcePriority = SourcePriority.quality;
     sourceHierarchy = hierarchyFromLegacyPriority(SourcePriority.quality);
@@ -792,6 +830,11 @@ class AppSettings extends ChangeNotifier {
     keyboardShortcutsEnabled =
         p.getBool('${keyPrefix}keyboard_shortcuts') ?? true;
     remoteShortcutsEnabled = p.getBool('${keyPrefix}remote_shortcuts') ?? true;
+    pairVolumeWithDevice = p.getBool('${keyPrefix}pair_volume_device') ?? true;
+    playerOrientation = p.getString('${keyPrefix}player_orientation') == 'auto'
+        ? PlayerOrientation.auto
+        : PlayerOrientation.landscape;
+    closeOnBackAtHome = p.getBool('${keyPrefix}close_back_home') ?? true;
     // Sem chave salva = tudo ligado. Lista salva vazia é escolha da
     // pessoa (desligou tudo) e é respeitada — a folha de Fontes e
     // o Assistir automático têm saída pra esse caso.
@@ -847,8 +890,7 @@ class AppSettings extends ChangeNotifier {
         if (int.tryParse(e) != null) int.parse(e),
     };
     channelsEnabled = p.getBool('${keyPrefix}channels_enabled') ?? true;
-    receiveUnstableUpdates =
-        p.getBool('receive_unstable_updates') ?? false;
+    receiveUnstableUpdates = p.getBool('receive_unstable_updates') ?? false;
     channelsViewMode = switch (p.getString('${keyPrefix}channels_view')) {
       'grid' => ChannelsViewMode.grid,
       'compact' => ChannelsViewMode.compact,
@@ -1106,6 +1148,24 @@ class AppSettings extends ChangeNotifier {
   void setRemoteShortcutsEnabled(bool v) {
     remoteShortcutsEnabled = v;
     _save('remote_shortcuts', v);
+    notifyListeners();
+  }
+
+  void setPairVolumeWithDevice(bool v) {
+    pairVolumeWithDevice = v;
+    _save('pair_volume_device', v);
+    notifyListeners();
+  }
+
+  void setPlayerOrientation(PlayerOrientation v) {
+    playerOrientation = v;
+    _save('player_orientation', v.name);
+    notifyListeners();
+  }
+
+  void setCloseOnBackAtHome(bool v) {
+    closeOnBackAtHome = v;
+    _save('close_back_home', v);
     notifyListeners();
   }
 
@@ -1760,6 +1820,9 @@ class AppSettings extends ChangeNotifier {
     'gesture_double_tap',
     'keyboard_shortcuts',
     'remote_shortcuts',
+    'pair_volume_device',
+    'player_orientation',
+    'close_back_home',
     'source_qualities',
     'source_priority',
     'source_hierarchy',
@@ -1825,6 +1888,9 @@ class AppSettings extends ChangeNotifier {
     'gesture_double_tap': gestureDoubleTap,
     'keyboard_shortcuts': keyboardShortcutsEnabled,
     'remote_shortcuts': remoteShortcutsEnabled,
+    'pair_volume_device': pairVolumeWithDevice,
+    'player_orientation': playerOrientation.name,
+    'close_back_home': closeOnBackAtHome,
     'source_qualities': [
       for (final q in SourceQuality.values)
         if (allowedQualities.contains(q)) q.name,
@@ -1936,6 +2002,11 @@ class AppSettings extends ChangeNotifier {
     boolKey('gesture_double_tap');
     boolKey('keyboard_shortcuts');
     boolKey('remote_shortcuts');
+    boolKey('pair_volume_device');
+    enumKey('player_orientation', {
+      for (final o in PlayerOrientation.values) o.name,
+    });
+    boolKey('close_back_home');
     final qualities = strList('source_qualities');
     if (qualities != null) {
       out['source_qualities'] = [
@@ -2191,15 +2262,22 @@ class AppSettings extends ChangeNotifier {
         TextStyle(fontSize: size * fontScale, fontWeight: w);
     // Realce de hover/foco/pressionado forte em todo botão;
     // a forma (geometria) recorta o realce no raio certo.
+    // Borda de foco padrão único (método do banner, Leandro
+    // 20/12/2026): todo botão focado ganha contorno forte na
+    // cor de destaque — categoria/capa/nav nunca somem.
+    WidgetStateProperty<BorderSide?> focusSide() =>
+        WidgetStateProperty.resolveWith(
+          (states) => states.contains(WidgetState.focused)
+              ? BorderSide(color: scheme.primary, width: 3)
+              : null,
+        );
     WidgetStateProperty<Color?> strongOverlay() =>
         WidgetStateProperty.resolveWith((states) {
           if (states.contains(WidgetState.pressed)) {
             return scheme.primary.withValues(alpha: 0.36);
           }
           if (states.contains(WidgetState.focused)) {
-            return scheme.primary.withValues(
-              alpha: layout == LayoutMode.tv ? 0.45 : 0.32,
-            );
+            return scheme.primary.withValues(alpha: isTvLayout ? 0.45 : 0.32);
           }
           if (states.contains(WidgetState.hovered)) {
             return scheme.primary.withValues(alpha: 0.20);
@@ -2214,12 +2292,8 @@ class AppSettings extends ChangeNotifier {
       // Destaque forte (Leandro, 18/12/2026): o realce era
       // sutil demais — quem tem problema de visão ou navega
       // na TV de longe precisa ver onde o foco/mouse está.
-      focusColor: scheme.primary.withValues(
-        alpha: layout == LayoutMode.tv ? 0.45 : 0.32,
-      ),
-      hoverColor: scheme.primary.withValues(
-        alpha: layout == LayoutMode.tv ? 0.28 : 0.18,
-      ),
+      focusColor: scheme.primary.withValues(alpha: isTvLayout ? 0.45 : 0.32),
+      hoverColor: scheme.primary.withValues(alpha: isTvLayout ? 0.28 : 0.18),
       appBarTheme: AppBarTheme(
         backgroundColor: bg,
         surfaceTintColor: Colors.transparent,
@@ -2230,35 +2304,35 @@ class AppSettings extends ChangeNotifier {
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(geometry.radii.button),
           ),
-        ).copyWith(overlayColor: strongOverlay()),
+        ).copyWith(overlayColor: strongOverlay(), side: focusSide()),
       ),
       elevatedButtonTheme: ElevatedButtonThemeData(
         style: ElevatedButton.styleFrom(
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(geometry.radii.button),
           ),
-        ).copyWith(overlayColor: strongOverlay()),
+        ).copyWith(overlayColor: strongOverlay(), side: focusSide()),
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: OutlinedButton.styleFrom(
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(geometry.radii.button),
           ),
-        ).copyWith(overlayColor: strongOverlay()),
+        ).copyWith(overlayColor: strongOverlay(), side: focusSide()),
       ),
       textButtonTheme: TextButtonThemeData(
         style: TextButton.styleFrom(
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(geometry.radii.button),
           ),
-        ).copyWith(overlayColor: strongOverlay()),
+        ).copyWith(overlayColor: strongOverlay(), side: focusSide()),
       ),
       iconButtonTheme: IconButtonThemeData(
         style: IconButton.styleFrom(
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(geometry.radii.button),
           ),
-        ).copyWith(overlayColor: strongOverlay()),
+        ).copyWith(overlayColor: strongOverlay(), side: focusSide()),
       ),
       listTileTheme: ListTileThemeData(
         shape: RoundedRectangleBorder(
@@ -2312,7 +2386,7 @@ class AppSettings extends ChangeNotifier {
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(geometry.radii.button),
           ),
-        ),
+        ).copyWith(overlayColor: strongOverlay(), side: focusSide()),
       ),
       floatingActionButtonTheme: FloatingActionButtonThemeData(
         shape: RoundedRectangleBorder(
