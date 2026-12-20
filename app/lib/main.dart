@@ -1393,7 +1393,43 @@ class TvTextField extends StatefulWidget {
 
 class _TvTextFieldState extends State<TvTextField> {
   bool _editing = false;
-  late final FocusNode _node = widget.focusNode ?? FocusNode();
+  // Dois nós na TV: navegação pousa no campo sem editar e o
+  // EditableText fica fora do foco (ExcludeFocus), senão ele
+  // consome as setas movendo o cursor e o D-pad nunca atravessa
+  // pro vizinho (filtro ao lado). OK troca pro nó de edição;
+  // voltar devolve o foco ao nó de navegação, sem sair da tela.
+  // O focusNode externo, quando existe, é o de navegação na TV
+  // (pedir foco nele pousa no campo) e o do campo fora dela.
+  final FocusNode _editNode = FocusNode();
+  final FocusNode _ownNavNode = FocusNode();
+  FocusNode get _navNode => widget.focusNode ?? _ownNavNode;
+
+  @override
+  void dispose() {
+    _editNode.dispose();
+    _ownNavNode.dispose();
+    super.dispose();
+  }
+
+  void _enterEditing() {
+    setState(() => _editing = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _editNode.requestFocus();
+    });
+  }
+
+  void _exitEditing({TraversalDirection? move}) {
+    setState(() => _editing = false);
+    SystemChannels.textInput.invokeMethod('TextInput.hide');
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (move == null) {
+        _navNode.requestFocus();
+      } else {
+        _navNode.focusInDirection(move);
+      }
+    });
+  }
 
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
     if (appSettings.effectiveLayout != LayoutMode.tv) {
@@ -1409,8 +1445,7 @@ class _TvTextFieldState extends State<TvTextField> {
         key == LogicalKeyboardKey.gameButtonA;
     if (!_editing) {
       if (ok) {
-        setState(() => _editing = true);
-        _node.requestFocus();
+        _enterEditing();
         return KeyEventResult.handled;
       }
       final dir = switch (key) {
@@ -1421,25 +1456,22 @@ class _TvTextFieldState extends State<TvTextField> {
         _ => null,
       };
       if (dir != null) {
-        _node.focusInDirection(dir);
+        _navNode.focusInDirection(dir);
         return KeyEventResult.handled;
       }
       return KeyEventResult.ignored;
     }
     if (key == LogicalKeyboardKey.escape ||
         key == LogicalKeyboardKey.goBack) {
-      setState(() => _editing = false);
-      SystemChannels.textInput.invokeMethod('TextInput.hide');
+      _exitEditing();
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.arrowUp) {
-      setState(() => _editing = false);
-      _node.focusInDirection(TraversalDirection.up);
+      _exitEditing(move: TraversalDirection.up);
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.arrowDown) {
-      setState(() => _editing = false);
-      _node.focusInDirection(TraversalDirection.down);
+      _exitEditing(move: TraversalDirection.down);
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
@@ -1454,12 +1486,12 @@ class _TvTextFieldState extends State<TvTextField> {
       decoration: widget.decoration,
       onChanged: widget.onChanged,
       onSubmitted: (v) {
-        if (tv) setState(() => _editing = false);
+        if (tv && _editing) _exitEditing();
         widget.onSubmitted?.call(v);
       },
       keyboardType: widget.keyboardType,
       autofocus: widget.autofocus && !tv,
-      focusNode: _node,
+      focusNode: tv ? _editNode : _navNode,
       textInputAction: widget.textInputAction,
       contextMenuBuilder: widget.contextMenuBuilder,
       enableInteractiveSelection: widget.enableInteractiveSelection,
@@ -1472,21 +1504,17 @@ class _TvTextFieldState extends State<TvTextField> {
       style: widget.style,
       readOnly: widget.readOnly || (tv && !_editing),
       showCursor: !tv || _editing,
-      onTap: tv && !_editing
-          ? () {
-              setState(() => _editing = true);
-              _node.requestFocus();
-            }
-          : null,
+      onTap: tv && !_editing ? _enterEditing : null,
     );
     if (!tv) return field;
     return Focus(
-      canRequestFocus: false,
+      focusNode: _navNode,
+      autofocus: widget.autofocus,
       onKeyEvent: _onKey,
       child: TvFocusFrame(
         child: Stack(
           children: [
-            field,
+            ExcludeFocus(excluding: !_editing, child: field),
             if (!_editing)
               Positioned(
                 right: 8,

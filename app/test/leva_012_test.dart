@@ -86,6 +86,17 @@ void main() {
     await tester.pump();
     final focus = FocusManager.instance.primaryFocus;
     expect(focus?.context?.widget, isNot(isA<EditableText>()));
+    // Volta pro campo em navegação e OK entra em edição.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.pump();
+    expect(find.text('OK para editar'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(find.text('OK para editar'), findsNothing);
+    // Voltar sai da edição e pousa de novo no campo.
+    await tester.sendKeyEvent(LogicalKeyboardKey.goBack);
+    await tester.pump();
+    expect(find.text('OK para editar'), findsOneWidget);
   });
 
   testWidgets('TvSafeSlider TV não altera navegando', (tester) async {
