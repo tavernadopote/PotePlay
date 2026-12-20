@@ -160,7 +160,7 @@ void main() {
       final client = MockClient((_) async => http.Response.bytes(bytes, 200));
       var lastProgress = 0.0;
       final file = await downloadUpdateAsset(
-        UpdateAsset('PotePlay-0.1.2-android-arm64-v8a.apk', 'https://x/y', 1000),
+        const UpdateAsset('PotePlay-0.1.2-android-arm64-v8a.apk', 'https://x/y', 1000),
         directory: dir,
         client: client,
         onProgress: (f) => lastProgress = f ?? lastProgress,
