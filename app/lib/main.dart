@@ -11781,6 +11781,7 @@ class _UpdateSectionState extends State<_UpdateSection> {
   bool _checking = false;
   String? _status;
   AvailableUpdate? _update;
+  String? _androidArch;
 
   Future<void> _check() async {
     setState(() {
@@ -11790,8 +11791,10 @@ class _UpdateSectionState extends State<_UpdateSection> {
     final result = await checkForUpdate(
       includeUnstable: appSettings.receiveUnstableUpdates,
     );
+    final arch = await currentAndroidArch();
     if (!mounted) return;
     setState(() {
+      _androidArch = arch;
       _checking = false;
       _update = result.update;
       _status = switch (result.status) {
@@ -11810,7 +11813,7 @@ class _UpdateSectionState extends State<_UpdateSection> {
 
   @override
   Widget build(BuildContext context) {
-    final asset = _update?.assetFor();
+    final asset = _update?.assetFor(arch: _androidArch);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [

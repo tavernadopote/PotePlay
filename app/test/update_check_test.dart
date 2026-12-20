@@ -114,5 +114,22 @@ void main() {
         contains('armeabi-v7a.apk'),
       );
     });
+
+    test('ABI conhecida nunca recebe APK de outra arquitetura', () {
+      final semV7a = pickUpdate(
+        [
+          release(
+            'v0.1.0',
+            assets: const ['PotePlay-0.1.0-android-arm64-v8a.apk'],
+          ),
+        ],
+        includeUnstable: false,
+        current: '0.0.61',
+      )!;
+      expect(
+        semV7a.assetFor(platform: 'android', arch: 'armeabi-v7a'),
+        isNull,
+      );
+    });
   });
 }

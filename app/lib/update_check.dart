@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io' show Platform;
 
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -106,8 +107,12 @@ class AvailableUpdate {
       case 'android':
         // TV TCL é armeabi-v7a; celular moderno, arm64-v8a.
         final want = arch ?? 'arm64-v8a';
+        // Com ABI conhecida, nunca entregar outra arquitetura:
+        // APK errado não instala/atualiza na TV.
+        if (arch != null) {
+          return pick((n) => n.endsWith('.apk') && n.contains(want));
+        }
         return pick((n) => n.endsWith('.apk') && n.contains(want)) ??
-            pick((n) => n.endsWith('.apk') && n.contains('arm64')) ??
             pick((n) => n.endsWith('.apk'));
       case 'windows':
         return pick((n) => n.contains('windows') && n.endsWith('.zip')) ??
@@ -164,6 +169,21 @@ AvailableUpdate? pickUpdate(
     );
   }
   return best;
+}
+
+/// ABI Android preferida do aparelho (TV=armeabi-v7a,
+/// celular=arm64-v8a). Fora do Android/falha: null.
+Future<String?> currentAndroidArch() async {
+  if (!Platform.isAndroid) return null;
+  try {
+    final abis = await const MethodChannel('poteplay/device')
+        .invokeListMethod<String>('supportedAbis');
+    if (abis == null || abis.isEmpty) return null;
+    // SUPPORTED_ABIS vem em ordem de preferência do aparelho.
+    return abis.first;
+  } catch (_) {
+    return null;
+  }
 }
 
 enum UpdateCheckStatus { updateAvailable, upToDate, failed }

@@ -48,3 +48,8 @@ app.*.map.json
 .widget_preview/
 
 *.AppImage
+
+# Assinatura Android: nunca versionar chave/senhas
+/android/key.properties
+*.jks
+*.keystore

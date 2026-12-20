@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import android.os.Build
 import android.os.StatFs
 import io.flutter.plugin.common.MethodChannel
 
@@ -59,6 +60,16 @@ class MainActivity : FlutterActivity() {
                         StatFs(cacheDir.absolutePath).availableBytes
                     )
                     else -> result.notImplemented()
+                }
+            }
+        // ABI real do aparelho: update checker precisa baixar
+        // armeabi-v7a na TV TCL e arm64-v8a no celular moderno.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "poteplay/device")
+            .setMethodCallHandler { call, result ->
+                if (call.method == "supportedAbis") {
+                    result.success(Build.SUPPORTED_ABIS.toList())
+                } else {
+                    result.notImplemented()
                 }
             }
         // App aberto pelo retorno do login (processo novo).
