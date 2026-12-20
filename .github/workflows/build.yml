@@ -41,6 +41,7 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+          flutter-version: '3.50.3'
           cache: true
 
       - run: flutter pub get
@@ -80,6 +81,7 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+          flutter-version: '3.50.3'
           cache: true
 
       - run: flutter pub get
@@ -110,6 +112,7 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+          flutter-version: '3.50.3'
           cache: true
       - run: flutter pub get
       - run: flutter build windows --release
@@ -134,11 +137,28 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: dist
+      # Nomes padronizados: o verificador de atualização do app
+      # escolhe o arquivo certo da plataforma pelo nome.
+      - name: Renomear assets + somas
+        shell: bash
+        run: |
+          set -e
+          VER="${GITHUB_REF_NAME#v}"
+          mkdir -p dist/final
+          cp dist/poteplay-apks/app-arm64-v8a-release.apk \
+            "dist/final/PotePlay-$VER-android-arm64-v8a.apk"
+          cp dist/poteplay-apks/app-armeabi-v7a-release.apk \
+            "dist/final/PotePlay-$VER-android-armeabi-v7a.apk"
+          cp dist/poteplay-appimage/PotePlay-x86_64.AppImage \
+            "dist/final/PotePlay-$VER-linux-x86_64.AppImage"
+          cp dist/poteplay-windows/PotePlay-windows-x64.zip \
+            "dist/final/PotePlay-$VER-windows-x64.zip"
+          cd dist/final && sha256sum PotePlay-* > SHA256SUMS.txt
       - name: Publicar release com os executáveis
         uses: softprops/action-gh-release@v2
         with:
-          files: |
-            dist/poteplay-apks/*.apk
-            dist/poteplay-appimage/*.AppImage
-            dist/poteplay-windows/*.zip
+          files: dist/final/*
+          # Tag -instavel = pre-release (canal instável do app);
+          # tag limpa = estável.
+          prerelease: ${{ endsWith(github.ref_name, '-instavel') }}
           generate_release_notes: true
