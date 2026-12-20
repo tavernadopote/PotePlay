@@ -100,21 +100,32 @@ class MainActivity : FlutterActivity() {
             } else result.notImplemented()
         }
         // App aberto pelo retorno do login (processo novo).
-        intent?.data?.let { channel?.invokeMethod("onCallback", it.toString()) }
+        // Link stremio:// é lido pelo Dart via initialLink.
+        intent?.data
+            ?.takeIf { it.scheme != "stremio" }
+            ?.let { channel?.invokeMethod("onCallback", it.toString()) }
+    }
+
+    // App já aberto recebe link novo: roteia pelo esquema —
+    // stremio:// instala extensão, poteplay://auth é o
+    // retorno do login Simkl. Um não pode cair no outro
+    // (stremio no canal de login cancelaria um login em
+    // andamento; auth no deeplink tentaria instalar).
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        intent.data?.let { uri ->
+            if (uri.scheme == "stremio") {
+                deeplinkChannel?.invokeMethod("onLink", uri.toString())
+            } else {
+                channel?.invokeMethod("onCallback", uri.toString())
+            }
+        }
     }
 
     // Atualização: abre o instalador do sistema sobre o APK
     // baixado (instala por cima). Sem permissão de instalar,
     // manda pra tela de Ajustes do app e avisa o Dart.
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-        intent.data?.let {
-            channel?.invokeMethod("onCallback", it.toString())
-            deeplinkChannel?.invokeMethod("onLink", it.toString())
-        }
-    }
-
     private fun installApk(path: String?): String? {
         if (path.isNullOrEmpty()) return null
         val file = File(path)
@@ -240,11 +251,5 @@ class MainActivity : FlutterActivity() {
         } catch (e: Exception) {
             false
         }
-    }
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-        intent.data?.let { channel?.invokeMethod("onCallback", it.toString()) }
     }
 }
