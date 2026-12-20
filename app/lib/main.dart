@@ -740,7 +740,13 @@ Future<void> main() async {
   unawaited(() async {
     await SystemColors.instance.refresh();
     try {
-      final accent = await DynamicColorPlugin.getAccentColor();
+      // Android Material You vem do CorePalette;
+      // getAccentColor é macOS/Windows/GTK e volta null
+      // no Android (app caía no verde reserva).
+      final core = await DynamicColorPlugin.getCorePalette();
+      final accent = core != null
+          ? Color(core.primary.get(40))
+          : await DynamicColorPlugin.getAccentColor();
       SystemColors.instance.setPackageSeed(accent, 'sistema');
     } catch (_) {}
   }());
@@ -837,7 +843,7 @@ class PotePlayApp extends StatelessWidget {
                       if (nav != null) unawaited(nav.maybePop());
                     }
                   },
-                  child: Focus(autofocus: true, child: child!),
+                  child: TextFieldEscape(child: child!),
                 ),
               ),
             ),
@@ -847,6 +853,63 @@ class PotePlayApp extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Campo de texto não prende o foco (TV e PC): seta pra
+/// cima/baixo sai do campo de uma linha pro vizinho naquela
+/// direção, e voltar/Esc primeiro desfoca (fecha o teclado)
+/// em vez de sair da tela inteira. Esquerda/direita seguem
+/// movendo o cursor.
+class TextFieldEscape extends StatefulWidget {
+  const TextFieldEscape({super.key, required this.child});
+  final Widget child;
+  @override
+  State<TextFieldEscape> createState() => TextFieldEscapeState();
+}
+
+class TextFieldEscapeState extends State<TextFieldEscape> {
+  @override
+  void initState() {
+    super.initState();
+    HardwareKeyboard.instance.addHandler(_onKey);
+  }
+
+  @override
+  void dispose() {
+    HardwareKeyboard.instance.removeHandler(_onKey);
+    super.dispose();
+  }
+
+  bool _onKey(KeyEvent event) {
+    if (event is! KeyDownEvent) return false;
+    final focus = FocusManager.instance.primaryFocus;
+    // O nó de foco mora num Focus ancestral do EditableText.
+    EditableText? editable;
+    focus?.context?.visitAncestorElements((el) {
+      if (el.widget is EditableText) {
+        editable = el.widget as EditableText;
+        return false;
+      }
+      return true;
+    });
+    if (editable == null || editable!.maxLines != 1) return false;
+    switch (event.logicalKey) {
+      case LogicalKeyboardKey.arrowUp:
+        return focus!.focusInDirection(TraversalDirection.up);
+      case LogicalKeyboardKey.arrowDown:
+        return focus!.focusInDirection(TraversalDirection.down);
+      case LogicalKeyboardKey.escape:
+      case LogicalKeyboardKey.goBack:
+        focus!.unfocus();
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      Focus(autofocus: true, child: widget.child);
 }
 
 class Shell extends StatefulWidget {
@@ -890,8 +953,7 @@ class _ShellState extends State<Shell> {
           duration: const Duration(seconds: 12),
           action: SnackBarAction(
             label: 'Dispensar',
-            onPressed: () =>
-                UpdateAutoCheck.dismiss(update.version.label),
+            onPressed: () => UpdateAutoCheck.dismiss(update.version.label),
           ),
         ),
       );
@@ -1369,7 +1431,11 @@ class LoginInvite extends StatelessWidget {
 
 Future<void> loginSimkl(BuildContext context) async {
   try {
-    await simklAuth.login(defaultClientId);
+    if (appSettings.layout == LayoutMode.tv) {
+      await loginSimklQr(context);
+    } else {
+      await simklAuth.login(defaultClientId);
+    }
     if (context.mounted) {
       ScaffoldMessenger.of(context)
           .showSnackBar(const SnackBar(content: Text('Login no Simkl feito!')));
@@ -1380,6 +1446,94 @@ Future<void> loginSimkl(BuildContext context) async {
           .showSnackBar(SnackBar(content: Text(e.toString())));
     }
   }
+}
+
+/// Login na TV por QR: celular escaneia, aprova no Simkl,
+/// a TV conclui pelo polling do device flow. Código manual
+/// embaixo do QR pra quem não usar a câmera.
+Future<void> loginSimklQrOrBrowser(BuildContext context) async {
+  if (appSettings.layout == LayoutMode.tv) {
+    await loginSimklQr(context);
+  } else {
+    await simklAuth.login(defaultClientId);
+  }
+}
+
+Future<void> loginSimklQr(BuildContext context) async {
+  final device = await simklAuth.startDeviceLogin(defaultClientId);
+  if (!context.mounted) return;
+  var cancelled = false;
+  final polling = simklAuth.pollDeviceLogin(
+    defaultClientId,
+    device,
+    cancelled: () => cancelled,
+  );
+  // Fecha o diálogo quando o polling resolve (sucesso/erro).
+  unawaited(
+    polling.then<void>(
+      (_) {
+        if (context.mounted) Navigator.of(context).pop();
+      },
+      onError: (_) {
+        if (context.mounted) Navigator.of(context).pop();
+      },
+    ),
+  );
+  await showDialog<void>(
+    context: context,
+    barrierDismissible: false,
+    builder: (context) => AlertDialog(
+      title: const Text('Entrar no Simkl pelo celular'),
+      content: SizedBox(
+        width: 320,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            QrTextView(text: device.verificationUriComplete, size: 240),
+            const SizedBox(height: 12),
+            Text(
+              'Aponte a câmera do celular ou abra '
+              '${device.verificationUri} e digite:',
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 8),
+            Text(
+              device.userCode,
+              style: const TextStyle(
+                fontSize: 28,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 2,
+              ),
+            ),
+            const SizedBox(height: 12),
+            const Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+                SizedBox(width: 8),
+                Text('Esperando aprovação…'),
+              ],
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          autofocus: true,
+          onPressed: () {
+            cancelled = true;
+            Navigator.of(context).pop();
+          },
+          child: const Text('Cancelar'),
+        ),
+      ],
+    ),
+  );
+  await polling;
 }
 
 /// Menu de opções geral da mídia (Leandro, 17/12/2026):
@@ -2082,10 +2236,11 @@ class _PosterGridState extends State<PosterGrid> {
     return LayoutBuilder(
       builder: (context, c) {
         final format = predominantCardFormat(items);
+        final compact = c.maxWidth < 720;
         final targetW = switch (format) {
-          CardImageFormat.horizontal => 300.0,
-          CardImageFormat.square => 150.0,
-          CardImageFormat.poster => 150.0,
+          CardImageFormat.horizontal => compact ? 220.0 : 300.0,
+          CardImageFormat.square => compact ? 112.0 : 150.0,
+          CardImageFormat.poster => compact ? 112.0 : 150.0,
         };
         final cols = (c.maxWidth / targetW).floor().clamp(2, 8);
         final cellW = (c.maxWidth - 24 - (cols - 1) * 12) / cols;
@@ -2107,9 +2262,9 @@ class _PosterGridState extends State<PosterGrid> {
               mainAxisSpacing: 14,
               crossAxisSpacing: 12,
               childAspectRatio: switch (format) {
-                CardImageFormat.horizontal => 1.28,
-                CardImageFormat.square => 0.78,
-                CardImageFormat.poster => 0.52,
+                CardImageFormat.horizontal => compact ? 1.03 : 1.28,
+                CardImageFormat.square => compact ? 0.62 : 0.78,
+                CardImageFormat.poster => compact ? 0.47 : 0.52,
               },
             ),
             itemCount: items.length + (widget.footer == null ? 0 : 1),
@@ -2403,46 +2558,59 @@ class _StreamingGridPageState extends State<StreamingGridPage> {
             children: [
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-                child: Row(
+                child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Expanded(
-                      child: Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          SizedBox(
-                            width: 260,
-                            child: TextField(
-                              decoration: const InputDecoration(
-                                isDense: true,
-                                prefixIcon: Icon(Icons.search, size: 18),
-                                hintText: 'Buscar serviço',
-                                border: OutlineInputBorder(),
-                              ),
-                              onChanged: (v) => setState(() => _query = v),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            decoration: const InputDecoration(
+                              isDense: true,
+                              prefixIcon: Icon(Icons.search, size: 18),
+                              hintText: 'Buscar serviço',
+                              border: OutlineInputBorder(),
+                            ),
+                            onChanged: (v) => setState(() => _query = v),
+                          ),
+                        ),
+                        // Contadores só-texto à direita no largo;
+                        // no celular eles apertavam a busca.
+                        if (MediaQuery.sizeOf(context).width >= 700) ...[
+                          const SizedBox(width: 12),
+                          Flexible(
+                            child: Text(
+                              '${visible.length} serviços · '
+                              '${appSettings.favoriteProviders.length} de '
+                              '${AppSettings.maxFavoriteProviders} favoritos',
+                              key: const ValueKey('streaming-counters'),
+                              textAlign: TextAlign.right,
+                              style: Theme.of(context).textTheme.bodySmall,
                             ),
                           ),
-                          chip('all', 'Todos'),
-                          chip('flatrate', 'Streaming'),
-                          chip('free', 'Grátis'),
-                          chip('ads', 'Grátis com anúncios'),
-                          chip('fav', 'Favoritos'),
                         ],
-                      ),
+                      ],
                     ),
-                    const SizedBox(width: 16),
-                    // Contadores só-texto à direita, separados
-                    // do que é mexível (Leandro, 19/12/2026).
-                    Flexible(
-                      child: Text(
-                        '${visible.length} serviços · '
-                        '${appSettings.favoriteProviders.length} de '
-                        '${AppSettings.maxFavoriteProviders} favoritos',
-                        key: const ValueKey('streaming-counters'),
-                        textAlign: TextAlign.right,
-                        style: Theme.of(context).textTheme.bodySmall,
+                    const SizedBox(height: 8),
+                    // Filtros numa linha rolável, sem tomar a
+                    // tela no celular.
+                    SizedBox(
+                      height: 36,
+                      child: ListView(
+                        scrollDirection: Axis.horizontal,
+                        children: [
+                          for (final c in [
+                            chip('all', 'Todos'),
+                            chip('flatrate', 'Streaming'),
+                            chip('free', 'Grátis'),
+                            chip('ads', 'Grátis com anúncios'),
+                            chip('fav', 'Favoritos'),
+                          ])
+                            Padding(
+                              padding: const EdgeInsets.only(right: 8),
+                              child: c,
+                            ),
+                        ],
                       ),
                     ),
                   ],
@@ -2706,8 +2874,7 @@ class _HomePageState extends State<HomePage> {
                           title: 'Continuar assistindo',
                           rowKey: 'simkl:history',
                           items: history,
-                          onTitleTap: () =>
-                              goToLibrary(status: 'watching'),
+                          onTitleTap: () => goToLibrary(status: 'watching'),
                         ),
                       if (library.isNotEmpty)
                         _Carousel(
@@ -2798,8 +2965,7 @@ class _HomePageState extends State<HomePage> {
                           title: 'Continuar assistindo',
                           rowKey: 'simkl:history',
                           items: history,
-                          onTitleTap: () =>
-                              goToLibrary(status: 'watching'),
+                          onTitleTap: () => goToLibrary(status: 'watching'),
                         ),
                         'simkl:library' when library.isNotEmpty => _Carousel(
                           title: 'Minha Lista',
@@ -4594,9 +4760,9 @@ class _TitleListFiltersPanelState extends State<_TitleListFiltersPanel> {
               TextButton(
                 onPressed: () => setState(
                   () => _draft = TitleListFilters(
-                        query: _draft.query,
-                        showStatus: _draft.showStatus,
-                      ),
+                    query: _draft.query,
+                    showStatus: _draft.showStatus,
+                  ),
                 ),
                 child: const Text('Limpar'),
               ),
@@ -4651,14 +4817,26 @@ class ContentPageHeader extends StatelessWidget {
                 Row(
                   children: [
                     Expanded(child: identity),
-                    if (counterText != null)
-                      Text(
-                        counterText!,
-                        style: Theme.of(context).textTheme.bodySmall,
+                    if (counterText != null && c.maxWidth >= 560)
+                      Flexible(
+                        child: Text(
+                          counterText!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
                       ),
                     ?trailing,
                   ],
                 ),
+                if (counterText != null && c.maxWidth < 560)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Text(
+                      counterText!,
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ),
                 const SizedBox(height: 12),
                 bar,
               ],
@@ -4802,19 +4980,25 @@ class _ProviderPageState extends State<ProviderPage> {
                   fallback: const Icon(Icons.tv_outlined, size: 40),
                 ),
                 const SizedBox(width: 16),
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      provider.name,
-                      style: Theme.of(context).textTheme.titleLarge,
-                    ),
-                    Text(
-                      'Streaming · Brasil',
-                      style: Theme.of(context).textTheme.bodyMedium,
-                    ),
-                  ],
+                Flexible(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        provider.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.titleLarge,
+                      ),
+                      Text(
+                        'Streaming · Brasil',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodyMedium,
+                      ),
+                    ],
+                  ),
                 ),
               ],
             ),
@@ -5938,9 +6122,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
       final items = await addonStore.discoverCatalogItems(
         addonName: forcedExt,
         extraFilters: _extExtraWithGenre(),
-        categoryKey: _appliedExtCategory.isEmpty
-            ? null
-            : _appliedExtCategory,
+        categoryKey: _appliedExtCategory.isEmpty ? null : _appliedExtCategory,
         type: _searchAll ? null : _f.type,
       );
       final filtered = items.where(_passesSearchFilters).toList();
@@ -6274,9 +6456,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
         }
       }
       final source = discoverSourceNotifier.value;
-      final forcedExt = source.startsWith('ext:')
-          ? source.substring(4)
-          : null;
+      final forcedExt = source.startsWith('ext:') ? source.substring(4) : null;
       final result = await addonStore.searchCatalogs(
         q,
         extraFilters: _extExtraWithGenre(),
@@ -6687,7 +6867,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
   }) {
     return Container(
       constraints: const BoxConstraints(maxWidth: 300),
-      padding: const EdgeInsets.symmetric(horizontal: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 6),
       decoration: BoxDecoration(
         border: Border.all(
           color: Theme.of(context).colorScheme.onSurface
@@ -7078,8 +7258,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
                                   addon.manifest.name,
                                   _draftSource == 'ext:${addon.manifest.name}',
                                   () => setState(() {
-                                    _draftSource =
-                                        'ext:${addon.manifest.name}';
+                                    _draftSource = 'ext:${addon.manifest.name}';
                                     _draftExtCategory = '';
                                     _draftExtExtra = {};
                                   }),
@@ -7955,9 +8134,7 @@ class _LibraryPageState extends State<LibraryPage> {
                                   ? null
                                   : () => loginSimkl(context),
                               child: Text(
-                                simklAuth.busy
-                                    ? 'Abrindo…'
-                                    : 'Entrar no Simkl',
+                                simklAuth.busy ? 'Abrindo…' : 'Entrar no Simkl',
                               ),
                             );
                             if (c.maxWidth < 560) {
@@ -7997,7 +8174,8 @@ class _LibraryPageState extends State<LibraryPage> {
                         : list.isEmpty
                         ? _HomeMessage(
                             icon: Icons.bookmark_border,
-                            text: _filters.query.isNotEmpty ||
+                            text:
+                                _filters.query.isNotEmpty ||
                                     _filters.activeCount > 0
                                 ? 'Nada na lista com esses filtros.'
                                 : simklAuth.isLoggedIn
@@ -11589,7 +11767,6 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 }
 
-
 /// Atualizações (Configurações → Sobre): interruptor de
 /// instáveis (aparelho, não perfil), verificação manual e
 /// download do arquivo certo da plataforma.
@@ -12892,7 +13069,23 @@ class _DetailPageState extends State<DetailPage> {
   /// daqui ganha botão Próximo e painel Episódios, e o
   /// episódio escolhido lá volta pra tocar pelo _play.
   Future<void> _ensureSourceIds() async {
-    final resolved = await api.resolveIdsForSources(_item);
+    var resolved = await api.resolveIdsForSources(_item);
+    // Simkl sem imdb/kitsu/mal (ex.: O Mentalista): pergunta
+    // ao TMDB pelos external_ids antes de desistir.
+    final semId =
+        (resolved.imdbId ?? '').isEmpty &&
+        (resolved.kitsuId ?? '').isEmpty &&
+        (resolved.malId ?? '').isEmpty;
+    if (semId && resolved.tmdbId != null && tmdbAvailable) {
+      try {
+        final ext = await TmdbApi(tmdbKeyNotifier.value.trim()).externalIds(
+          resolved.endpointType,
+          resolved.tmdbId!,
+          animeType: resolved.animeType,
+        );
+        if (ext.isNotEmpty) resolved = resolved.withIds(ext);
+      } catch (_) {}
+    }
     if (mounted && !identical(resolved, _item)) {
       setState(() => _item = _item.mergedWith(resolved));
     }
@@ -13259,9 +13452,8 @@ class _DetailPageState extends State<DetailPage> {
           ),
         ),
         SliverToBoxAdapter(child: _header(context, wide)),
-        // TV: episódios moram dentro do _header, entre a
-        // descrição e o elenco (decisão do Leandro).
-        if (_isSeries && !pcEpisodes && !tvLayout) ..._episodeSlivers(context),
+        // Episódios moram dentro do _header, logo abaixo da
+        // descrição (celular e TV; PC usa coluna direita).
         const SliverToBoxAdapter(child: SizedBox(height: 32)),
       ],
     );
@@ -13561,93 +13753,129 @@ class _DetailPageState extends State<DetailPage> {
   /// a ação principal é a primeira parada do controle.
   Widget _actionsRow(BuildContext context) {
     final tv = appSettings.layout == LayoutMode.tv;
+    final compact = !tv && MediaQuery.sizeOf(context).width < 560;
+    final assistW = compact ? 118.0 : 168.0;
     final tvButtonStyle = tv
         ? FilledButton.styleFrom(minimumSize: const Size(0, 48))
         : null;
+    final buttons = <Widget>[
+      if (showSourceButtons) ...[
+        Semantics(
+          button: true,
+          label: _movieFraction != null && !_isSeries
+              ? 'Continuar $_displayTitle'
+              : 'Assistir $_displayTitle',
+          child: SizedBox(
+            // Tamanho fixo nos dois estados: Assistir e
+            // Continuar ocupam o mesmo lugar, sem quebrar o
+            // layout (Leandro, 18/12/2026).
+            width: assistW,
+            child: Stack(
+              children: [
+                FilledButton.icon(
+                  autofocus: tv,
+                  style: (tvButtonStyle ?? const ButtonStyle()).copyWith(
+                    minimumSize: WidgetStatePropertyAll(
+                      Size(assistW, tv ? 48 : (compact ? 44 : 40)),
+                    ),
+                    maximumSize: WidgetStatePropertyAll(
+                      Size(assistW, tv ? 48 : (compact ? 44 : 40)),
+                    ),
+                  ),
+                  onPressed: _busyPlay ? null : () => _play(),
+                  icon: _busyPlay
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.play_arrow, size: 18),
+                  label: Text(
+                    _busyPlay
+                        ? 'Procurando…'
+                        : (!_isSeries && _movieFraction != null)
+                        ? 'Continuar'
+                        : 'Assistir',
+                  ),
+                ),
+                // Barrinha de onde parou, embutida no botão.
+                if (!_isSeries && _movieFraction != null)
+                  Positioned(
+                    left: 12,
+                    right: 12,
+                    bottom: 4,
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(2),
+                      child: EpisodeProgressBar(
+                        key: const ValueKey('movie-progress'),
+                        fraction: _movieFraction!,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+        Semantics(
+          button: true,
+          label: 'Ver fontes de $_displayTitle',
+          child: FilledButton.tonalIcon(
+            style:
+                tvButtonStyle ??
+                (compact
+                    ? FilledButton.styleFrom(
+                        minimumSize: const Size(0, 44),
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                        textStyle: const TextStyle(fontSize: 13),
+                      )
+                    : null),
+            onPressed: () => _showSources(_targetEpisode),
+            icon: const Icon(Icons.list, size: 18),
+            label: const Text(
+              'Fontes',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+        ),
+      ],
+      if (_item.trailers.isNotEmpty)
+        OutlinedButton.icon(
+          style: tv
+              ? OutlinedButton.styleFrom(minimumSize: const Size(0, 48))
+              : compact
+              ? OutlinedButton.styleFrom(
+                  minimumSize: const Size(0, 44),
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                  textStyle: const TextStyle(fontSize: 13),
+                )
+              : null,
+          onPressed: () => _showTrailers(),
+          icon: const Icon(Icons.smart_display_outlined, size: 18),
+          label: const Text(
+            'Trailer',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+      if (tv) ..._tvTrackingControls(context),
+    ];
+    if (compact) {
+      // Uma linha só, proporcional: nada cai pra baixo.
+      return Row(
+        children: [
+          for (final (i, b) in buttons.indexed) ...[
+            if (i > 0) const SizedBox(width: 8),
+            Expanded(flex: i == 0 ? 3 : 2, child: b),
+          ],
+        ],
+      );
+    }
     return Wrap(
       spacing: 8,
       runSpacing: 8,
       crossAxisAlignment: WrapCrossAlignment.center,
-      children: [
-        if (showSourceButtons) ...[
-          Semantics(
-            button: true,
-            label: _movieFraction != null && !_isSeries
-                ? 'Continuar $_displayTitle'
-                : 'Assistir $_displayTitle',
-            child: SizedBox(
-              // Tamanho fixo nos dois estados: Assistir e
-              // Continuar ocupam o mesmo lugar, sem quebrar o
-              // layout (Leandro, 18/12/2026).
-              width: 168,
-              child: Stack(
-                children: [
-                  FilledButton.icon(
-                    autofocus: tv,
-                    style: (tvButtonStyle ?? const ButtonStyle()).copyWith(
-                      minimumSize: WidgetStatePropertyAll(
-                        Size(168, tv ? 48 : 40),
-                      ),
-                      maximumSize: WidgetStatePropertyAll(
-                        Size(168, tv ? 48 : 40),
-                      ),
-                    ),
-                    onPressed: _busyPlay ? null : () => _play(),
-                    icon: _busyPlay
-                        ? const SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.play_arrow, size: 18),
-                    label: Text(
-                      _busyPlay
-                          ? 'Procurando…'
-                          : (!_isSeries && _movieFraction != null)
-                          ? 'Continuar'
-                          : 'Assistir',
-                    ),
-                  ),
-                  // Barrinha de onde parou, embutida no botão.
-                  if (!_isSeries && _movieFraction != null)
-                    Positioned(
-                      left: 12,
-                      right: 12,
-                      bottom: 4,
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(2),
-                        child: EpisodeProgressBar(
-                          key: const ValueKey('movie-progress'),
-                          fraction: _movieFraction!,
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-            ),
-          ),
-          Semantics(
-            button: true,
-            label: 'Ver fontes de $_displayTitle',
-            child: FilledButton.tonalIcon(
-              style: tvButtonStyle,
-              onPressed: () => _showSources(_targetEpisode),
-              icon: const Icon(Icons.list, size: 18),
-              label: const Text('Fontes'),
-            ),
-          ),
-        ],
-        if (_item.trailers.isNotEmpty)
-          OutlinedButton.icon(
-            style: tv
-                ? OutlinedButton.styleFrom(minimumSize: const Size(0, 48))
-                : null,
-            onPressed: () => _showTrailers(),
-            icon: const Icon(Icons.smart_display_outlined, size: 18),
-            label: const Text('Trailer'),
-          ),
-        if (tv) ..._tvTrackingControls(context),
-      ],
+      children: buttons,
     );
   }
 
@@ -13696,6 +13924,8 @@ class _DetailPageState extends State<DetailPage> {
             _actionsRow(context),
             const SizedBox(height: 16),
             _synopsis(context, wide),
+            if (_isSeries && !_pcEpisodeColumn(context))
+              ..._episodeSection(context),
           ],
           // TV: temporadas + episódios logo abaixo da descrição
           // e acima do elenco/restante — descer no controle cai
@@ -14129,11 +14359,7 @@ class _DetailPageState extends State<DetailPage> {
                       FittedBox(
                         fit: BoxFit.scaleDown,
                         alignment: Alignment.centerLeft,
-                        child: Row(
-                          children: [
-                            for (final w in stepper) w,
-                          ],
-                        ),
+                        child: Row(children: [for (final w in stepper) w]),
                       ),
                     ],
                   );
@@ -15194,26 +15420,31 @@ class _DetailPageState extends State<DetailPage> {
 
   /// Episódios somente em carrossel horizontal de cards maiores,
   /// com seletor de temporada (decisão do Leandro testando).
-  List<Widget> _episodeSlivers(BuildContext context) {
+  bool _pcEpisodeColumn(BuildContext context) =>
+      MediaQuery.sizeOf(context).width >= 900 &&
+      switch (appSettings.layout) {
+        LayoutMode.pc => true,
+        LayoutMode.phone || LayoutMode.tv => false,
+        LayoutMode.auto =>
+          Platform.isLinux || Platform.isWindows || Platform.isMacOS,
+      };
+
+  List<Widget> _episodeSection(BuildContext context) {
     if (_loadingEps) {
       return const [
-        SliverToBoxAdapter(
-          child: Padding(
-            padding: EdgeInsets.all(24),
-            child: Center(child: CircularProgressIndicator()),
-          ),
+        Padding(
+          padding: EdgeInsets.all(24),
+          child: Center(child: CircularProgressIndicator()),
         ),
       ];
     }
     if (_epsError != null) {
       return [
-        SliverToBoxAdapter(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Text(
-              _epsError!,
-              style: const TextStyle(color: Colors.redAccent),
-            ),
+        Padding(
+          padding: const EdgeInsets.only(top: 16),
+          child: Text(
+            _epsError!,
+            style: const TextStyle(color: Colors.redAccent),
           ),
         ),
       ];
@@ -15230,59 +15461,53 @@ class _DetailPageState extends State<DetailPage> {
       LayoutMode.phone => false,
       LayoutMode.auto => MediaQuery.sizeOf(context).width >= 720,
     };
-    final cardW = wide ? 280.0 : 240.0;
+    final cardW = wide ? 280.0 : 200.0;
     return [
-      SliverToBoxAdapter(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 24, 16, 8),
-          child: Text(
-            _loggedIn
-                ? 'Episódios · $watchedCount de ${_episodes.length} assistidos'
-                : 'Episódios',
-            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-          ),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(0, 24, 0, 8),
+        child: Text(
+          _loggedIn
+              ? 'Episódios · $watchedCount de ${_episodes.length} assistidos'
+              : 'Episódios',
+          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
         ),
       ),
       if (groups.length > 1)
-        SliverToBoxAdapter(
-          child: SizedBox(
-            height: 36,
-            child: ListView(
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              children: [
-                for (final (i, name) in groups.keys.indexed)
-                  Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: CarouselEndStop(
-                      isFirst: i == 0,
-                      isLast: i == groups.length - 1,
-                      child: ChoiceChip(
-                        label: Text(name, style: const TextStyle(fontSize: 12)),
-                        visualDensity: VisualDensity.compact,
-                        selected: name == selected,
-                        onSelected: (_) => setState(() => _season = name),
-                      ),
+        SizedBox(
+          height: 36,
+          child: ListView(
+            scrollDirection: Axis.horizontal,
+            padding: EdgeInsets.zero,
+            children: [
+              for (final (i, name) in groups.keys.indexed)
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: CarouselEndStop(
+                    isFirst: i == 0,
+                    isLast: i == groups.length - 1,
+                    child: ChoiceChip(
+                      label: Text(name, style: const TextStyle(fontSize: 12)),
+                      visualDensity: VisualDensity.compact,
+                      selected: name == selected,
+                      onSelected: (_) => setState(() => _season = name),
                     ),
                   ),
-              ],
-            ),
+                ),
+            ],
           ),
         ),
-      SliverToBoxAdapter(
-        child: ArrowCarousel(
-          height: cardW * 9 / 16 + 86,
-          child: (controller) => ListView.separated(
-            controller: controller,
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
-            itemCount: eps.length,
-            separatorBuilder: (_, _) => const SizedBox(width: 12),
-            itemBuilder: (context, i) => CarouselEndStop(
-              isFirst: i == 0,
-              isLast: i == eps.length - 1,
-              child: _episodeCard(context, eps[i], cardW),
-            ),
+      ArrowCarousel(
+        height: cardW * 9 / 16 + 86,
+        child: (controller) => ListView.separated(
+          controller: controller,
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.fromLTRB(0, 10, 0, 4),
+          itemCount: eps.length,
+          separatorBuilder: (_, _) => const SizedBox(width: 12),
+          itemBuilder: (context, i) => CarouselEndStop(
+            isFirst: i == 0,
+            isLast: i == eps.length - 1,
+            child: _episodeCard(context, eps[i], cardW),
           ),
         ),
       ),
@@ -16262,7 +16487,7 @@ class ShareWithProfilesChip extends StatelessWidget {
         key: const ValueKey('share-with-profiles'),
         style: OutlinedButton.styleFrom(
           visualDensity: VisualDensity.compact,
-          padding: const EdgeInsets.symmetric(horizontal: 10),
+          padding: const EdgeInsets.symmetric(horizontal: 6),
         ),
         onPressed: () => onChanged(!shared),
         icon: Icon(
@@ -17498,6 +17723,7 @@ class _SourcesPanelState extends State<SourcesPanel> {
   final Set<String> _langFilter = {};
   final Set<SourceQuality> _qualityFilter = {};
   _SourceSort _sort = _SourceSort.hierarchy;
+  bool _filtersOpen = false;
   LastSourceChoice? _lastUsed;
 
   @override
@@ -17727,82 +17953,99 @@ class _SourcesPanelState extends State<SourcesPanel> {
                   ],
                 ),
               ),
-              const SizedBox(height: 8),
-              // Filtros rápidos: idioma, qualidade e ordenação.
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: [
-                    PopupMenuButton<_SourceSort>(
-                      tooltip: 'Ordenar fontes',
-                      initialValue: _sort,
-                      onSelected: (v) => setState(() => _sort = v),
-                      itemBuilder: (_) => const [
-                        PopupMenuItem(
-                          value: _SourceSort.hierarchy,
-                          child: Text('Minha hierarquia'),
-                        ),
-                        PopupMenuItem(
-                          value: _SourceSort.quality,
-                          child: Text('Qualidade'),
-                        ),
-                        PopupMenuItem(
-                          value: _SourceSort.size,
-                          child: Text('Menor tamanho'),
-                        ),
-                        PopupMenuItem(
-                          value: _SourceSort.signal,
-                          child: Text('Melhor sinal'),
-                        ),
-                      ],
-                      child: Chip(
-                        avatar: const Icon(Icons.sort, size: 14),
-                        label: Text(switch (_sort) {
-                          _SourceSort.hierarchy => 'Hierarquia',
-                          _SourceSort.quality => 'Qualidade',
-                          _SourceSort.size => 'Menor tamanho',
-                          _SourceSort.signal => 'Melhor sinal',
-                        }, style: const TextStyle(fontSize: 11)),
-                        visualDensity: VisualDensity.compact,
-                      ),
-                    ),
-                    for (final code in langOptions)
-                      Padding(
-                        padding: const EdgeInsets.only(left: 6),
-                        child: FilterChip(
-                          label: Text(
-                            languageByCode(code)?.name ?? code,
-                            style: const TextStyle(fontSize: 11),
-                          ),
-                          visualDensity: VisualDensity.compact,
-                          selected: _langFilter.contains(code),
-                          onSelected: (sel) => setState(
-                            () => sel
-                                ? _langFilter.add(code)
-                                : _langFilter.remove(code),
-                          ),
-                        ),
-                      ),
-                    for (final q in qualityOptions)
-                      Padding(
-                        padding: const EdgeInsets.only(left: 6),
-                        child: FilterChip(
-                          label: Text(
-                            q.label,
-                            style: const TextStyle(fontSize: 11),
-                          ),
-                          visualDensity: VisualDensity.compact,
-                          selected: _qualityFilter.contains(q),
-                          onSelected: (sel) => setState(
-                            () => sel
-                                ? _qualityFilter.add(q)
-                                : _qualityFilter.remove(q),
-                          ),
-                        ),
-                      ),
-                  ],
+              const SizedBox(height: 4),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  onPressed: () => setState(() => _filtersOpen = !_filtersOpen),
+                  icon: Icon(
+                    _filtersOpen ? Icons.expand_less : Icons.tune,
+                    size: 16,
+                  ),
+                  label: Text(
+                    'Filtros'
+                    '${_langFilter.length + _qualityFilter.length > 0 ? ' (${_langFilter.length + _qualityFilter.length})' : ''}',
+                    style: const TextStyle(fontSize: 12),
+                  ),
                 ),
               ),
+              // Filtros rápidos colapsados por padrão: a lista
+              // de fontes fica com a maior parte da altura.
+              if (_filtersOpen)
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      PopupMenuButton<_SourceSort>(
+                        tooltip: 'Ordenar fontes',
+                        initialValue: _sort,
+                        onSelected: (v) => setState(() => _sort = v),
+                        itemBuilder: (_) => const [
+                          PopupMenuItem(
+                            value: _SourceSort.hierarchy,
+                            child: Text('Minha hierarquia'),
+                          ),
+                          PopupMenuItem(
+                            value: _SourceSort.quality,
+                            child: Text('Qualidade'),
+                          ),
+                          PopupMenuItem(
+                            value: _SourceSort.size,
+                            child: Text('Menor tamanho'),
+                          ),
+                          PopupMenuItem(
+                            value: _SourceSort.signal,
+                            child: Text('Melhor sinal'),
+                          ),
+                        ],
+                        child: Chip(
+                          avatar: const Icon(Icons.sort, size: 14),
+                          label: Text(switch (_sort) {
+                            _SourceSort.hierarchy => 'Hierarquia',
+                            _SourceSort.quality => 'Qualidade',
+                            _SourceSort.size => 'Menor tamanho',
+                            _SourceSort.signal => 'Melhor sinal',
+                          }, style: const TextStyle(fontSize: 11)),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                      ),
+                      for (final code in langOptions)
+                        Padding(
+                          padding: const EdgeInsets.only(left: 6),
+                          child: FilterChip(
+                            label: Text(
+                              languageByCode(code)?.name ?? code,
+                              style: const TextStyle(fontSize: 11),
+                            ),
+                            visualDensity: VisualDensity.compact,
+                            selected: _langFilter.contains(code),
+                            onSelected: (sel) => setState(
+                              () => sel
+                                  ? _langFilter.add(code)
+                                  : _langFilter.remove(code),
+                            ),
+                          ),
+                        ),
+                      for (final q in qualityOptions)
+                        Padding(
+                          padding: const EdgeInsets.only(left: 6),
+                          child: FilterChip(
+                            label: Text(
+                              q.label,
+                              style: const TextStyle(fontSize: 11),
+                            ),
+                            visualDensity: VisualDensity.compact,
+                            selected: _qualityFilter.contains(q),
+                            onSelected: (sel) => setState(
+                              () => sel
+                                  ? _qualityFilter.add(q)
+                                  : _qualityFilter.remove(q),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
               const SizedBox(height: 8),
               if (hidden > 0)
                 Padding(
@@ -18210,6 +18453,7 @@ Future<EpisodeItem?> _openPlayerInner(
         current: current,
         onChosen: onChosen,
         onClose: onClose,
+        fill: true,
       ),
       onPlaybackPosition: (position, duration) async {
         if (!appSettings.resumePlayback) return;
@@ -18877,7 +19121,8 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
                 : 'profile_${widget.profile!.id}_')
           : _pendingPrefix;
       await simklAuth.load();
-      await simklAuth.login(defaultClientId);
+      if (!mounted) return;
+      await loginSimklQrOrBrowser(context);
       final info = await api.userAccountInfo();
       if (!mounted) return;
       setState(() {

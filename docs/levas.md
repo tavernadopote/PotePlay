@@ -1194,3 +1194,6 @@ vídeo (brilho/contraste já é do aparelho), playlist genérica
 
 ## 0.0.62 (19/12/2026) — verificador de atualização
 - GitHub Releases sem token: estável release normal, instável pre-release `-instavel`; interruptor "Receber versões instáveis" (aparelho) em Configurações → Sobre → Atualizações, verificar manual, aviso automático 1x/12h dispensável, listinha da versão e download do asset certo da plataforma. Workflow local: assets padronizados + SHA256SUMS + pre-release automática (Leandro re-sobe o build.yml atualizado).
+
+## 0.1.1 — Leva A (20/12/2026, sobre a 0.1.0 beta)
+Grade 3 colunas celular proporção Home; episódios abaixo descrição; botões Detalhe compactos; cabeçalho sem sobreposição; filtros streaming roláveis; Fontes assistindo painel alto+filtros colapsados; painéis player roláveis; cor Sistema Android CorePalette; Mentalista external_ids TMDB; TextField TV/PC ↑/↓ sai e voltar desfoca; login TV QR device flow Simkl.

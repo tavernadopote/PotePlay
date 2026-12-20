@@ -158,6 +158,100 @@ class SimklAuth extends ChangeNotifier {
     }
   }
 
+  /// Device flow (RFC 8628) pra TV: pede o código, a tela
+  /// mostra QR da verification_uri_complete + user_code, e
+  /// o polling conclui quando a pessoa aprova no celular.
+  /// Sem navegador na TV, sem client_secret.
+  Future<DeviceLogin> startDeviceLogin(String clientId) async {
+    final uri = Uri.parse('https://api.simkl.com/oauth2/device').replace(
+      queryParameters: {
+        'client_id': clientId,
+        'app-name': 'PotePlay',
+        'app-version': appVersion,
+      },
+    );
+    final res = await _client
+        .post(
+          uri,
+          headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+          body: {'client_id': clientId, 'scope': scope},
+        )
+        .timeout(const Duration(seconds: 20));
+    dynamic data;
+    try {
+      data = jsonDecode(utf8.decode(res.bodyBytes));
+    } catch (_) {
+      data = null;
+    }
+    if (res.statusCode != 200 || data is! Map) {
+      throw SimklAuthException(
+        'Simkl recusou o login por código: '
+        '${data is Map ? (data['error_description'] ?? data['error'] ?? res.statusCode) : res.statusCode}',
+        statusCode: res.statusCode,
+      );
+    }
+    return DeviceLogin(
+      deviceCode: '${data['device_code']}',
+      userCode: '${data['user_code']}',
+      verificationUri: '${data['verification_uri'] ?? 'https://simkl.com/pin'}',
+      verificationUriComplete:
+          data['verification_uri_complete']?.toString() ??
+          'https://simkl.com/pin?user_code=${data['user_code']}',
+      expiresIn: (data['expires_in'] as num?)?.toInt() ?? 900,
+      interval: (data['interval'] as num?)?.toInt() ?? 5,
+    );
+  }
+
+  /// Polling do device flow até aprovar, negar ou expirar.
+  /// [cancelled] permite fechar o diálogo e parar.
+  Future<void> pollDeviceLogin(
+    String clientId,
+    DeviceLogin device, {
+    bool Function()? cancelled,
+  }) async {
+    if (_busy) return;
+    _busy = true;
+    notifyListeners();
+    try {
+      var interval = device.interval < 1 ? 5 : device.interval;
+      final deadline = DateTime.now().add(Duration(seconds: device.expiresIn));
+      while (DateTime.now().isBefore(deadline)) {
+        if (cancelled?.call() ?? false) {
+          throw SimklAuthException('Login cancelado.');
+        }
+        await Future<void>.delayed(Duration(seconds: interval));
+        if (cancelled?.call() ?? false) {
+          throw SimklAuthException('Login cancelado.');
+        }
+        try {
+          await _exchange(clientId, {
+            'grant_type': 'urn:ietf:params:oauth:grant-type:device_code',
+            'device_code': device.deviceCode,
+          });
+          return;
+        } on SimklAuthException catch (e) {
+          switch (e.errorCode) {
+            case 'authorization_pending':
+              continue;
+            case 'slow_down':
+              interval += 5;
+              continue;
+            case 'access_denied':
+              throw SimklAuthException('Login negado no celular.');
+            case 'expired_token':
+              throw SimklAuthException('O código expirou; tente de novo.');
+            default:
+              rethrow;
+          }
+        }
+      }
+      throw SimklAuthException('O código expirou; tente de novo.');
+    } finally {
+      _busy = false;
+      notifyListeners();
+    }
+  }
+
   Future<String> _loginLoopback(Uri authorize, String state) async {
     HttpServer server;
     try {
@@ -381,4 +475,24 @@ class SimklAuthException implements Exception {
 
   @override
   String toString() => message;
+}
+
+/// Código do device flow: [deviceCode] é credencial de
+/// polling (nunca mostrar/logar); [userCode] e a URL completa
+/// são o que a pessoa vê/escaneia.
+class DeviceLogin {
+  const DeviceLogin({
+    required this.deviceCode,
+    required this.userCode,
+    required this.verificationUri,
+    required this.verificationUriComplete,
+    required this.expiresIn,
+    required this.interval,
+  });
+  final String deviceCode;
+  final String userCode;
+  final String verificationUri;
+  final String verificationUriComplete;
+  final int expiresIn;
+  final int interval;
 }

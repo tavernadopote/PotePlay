@@ -4100,9 +4100,15 @@ class _PlayerPageState extends State<PlayerPage> {
   Widget _panelBox(Color accent) {
     final size = MediaQuery.sizeOf(context);
     final isSources = _panel == _PlayerPanel.sources;
-    final width = (isSources || _panel == _PlayerPanel.episodes ? 440.0 : 380.0)
-        .clamp(0.0, size.width - 16);
-    final maxHeight = size.height * 0.62;
+    final compact = size.width < 720 || size.height < 500;
+    final width =
+        (isSources || _panel == _PlayerPanel.episodes
+                ? (compact ? 520.0 : 440.0)
+                : 380.0)
+            .clamp(0.0, size.width - 16);
+    // Celular: painel alto pra lista de fontes respirar
+    // (antes 62% e o filtro comia quase tudo).
+    final maxHeight = size.height * (compact ? 0.92 : 0.62);
     final Widget content = switch (_panel) {
       _PlayerPanel.sources => widget.sourcesPanelBuilder!(
         context,
@@ -4124,6 +4130,9 @@ class _PlayerPageState extends State<PlayerPage> {
         onTap: _poke,
         child: Container(
           width: width,
+          height: isSources || _panel == _PlayerPanel.episodes
+              ? maxHeight
+              : null,
           constraints: BoxConstraints(maxHeight: maxHeight),
           margin: const EdgeInsets.only(right: 8),
           decoration: BoxDecoration(
@@ -4144,7 +4153,9 @@ class _PlayerPageState extends State<PlayerPage> {
                     brightness: Brightness.dark,
                   ),
                 ),
-            child: content,
+            child: isSources || _panel == _PlayerPanel.episodes
+                ? content
+                : SingleChildScrollView(child: content),
           ),
         ),
       ),

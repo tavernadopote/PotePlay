@@ -272,6 +272,12 @@ class MediaItem {
     return const [];
   }
 
+  MediaItem withIds(Map<String, String> extra) =>
+      MediaItem.fromCacheJson({
+        ...toCacheJson(full: true),
+        'ids': {...ids, ...extra},
+      });
+
   MediaItem withSources(List<String> newSources, {String? iconUrl}) =>
       MediaItem.fromCacheJson({
         ...toCacheJson(full: true),

@@ -246,6 +246,24 @@ class TmdbApi {
     return data == null ? null : parse(data);
   }
 
+  /// IDs externos (imdb/tvdb) pra pedir fontes quando o
+  /// Simkl não traz imdb/kitsu/mal.
+  Future<Map<String, String>> externalIds(
+    String endpointType,
+    String tmdbId, {
+    String? animeType,
+  }) async {
+    final kind = kindOf(endpointType, animeType: animeType);
+    final data = await _getJson('$kind/$tmdbId/external_ids');
+    return data == null ? const {} : parseExternalIds(data);
+  }
+
+  static Map<String, String> parseExternalIds(Map<String, dynamic> j) => {
+    if ((j['imdb_id']?.toString() ?? '').startsWith('tt'))
+      'imdb': j['imdb_id'].toString(),
+    if (j['tvdb_id'] != null) 'tvdb': '${j['tvdb_id']}',
+  };
+
   Future<Map<String, dynamic>?> _get(
     String kind,
     String id,
