@@ -21,6 +21,9 @@ Regras que valem pra fila inteira:
   (0.1 → 0.2 → 0.3).
 - Versão só fecha quando o Leandro diz que a leva acabou.
 - Toda entrega vai com a listinha do que entrou.
+- Toda release só fecha com changelog próprio em
+  `docs/changelog-<versao>.md` (Markdown, pt-BR, sem figurinhas),
+  colado nas Release notes — processo em `docs/changelog.md`.
 - Nada de opção de enfeite: o que aparece tem que funcionar.
 
 ## P0 — antes de fechar a 0.1.0 (primeira estável)

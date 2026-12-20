@@ -34,6 +34,10 @@ cache enxuto.
   (estrutura/proporção contam; pôsteres e nomes fictícios dos mockups,
   não).
 - `README.md` — apresentação pública e princípios.
+- `docs/changelog.md` — processo obrigatório de changelog de
+  release: toda release ganha `docs/changelog-<versao>.md` em
+  Markdown, pt-BR e sem figurinhas, pronto para colar nas Release
+  notes (não confiar no texto automático do GitHub).
 
 Regras de ouro: nenhuma configuração decorativa (o que aparece tem de
 funcionar de verdade); nenhuma fonte/lista embutida; nenhuma loja
