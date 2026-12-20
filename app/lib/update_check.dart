@@ -1,5 +1,5 @@
 import 'dart:convert';
-import 'dart:io' show Platform;
+import 'dart:io' show Directory, File, Platform;
 
 import 'package:flutter/services.dart' show MethodChannel;
 import 'package:http/http.dart' as http;
@@ -267,5 +267,100 @@ class UpdateAutoCheck {
   static Future<void> dismiss(String versionLabel) async {
     final p = await SharedPreferences.getInstance();
     await p.setString(_dismissedKey, versionLabel);
+  }
+}
+
+
+/// O que o popup faz ao confirmar, por plataforma: Android
+/// baixa e abre o instalador por cima; PC/Windows só avisa e
+/// abre a release (troca automática não sobrescreve o app
+/// rodando).
+enum UpdateConfirmAction { downloadAndInstall, openRelease }
+
+UpdateConfirmAction updateConfirmAction({String? platform}) {
+  final p = platform ??
+      (Platform.isAndroid
+          ? 'android'
+          : Platform.isWindows
+          ? 'windows'
+          : 'linux');
+  return p == 'android'
+      ? UpdateConfirmAction.downloadAndInstall
+      : UpdateConfirmAction.openRelease;
+}
+
+/// Baixa o asset para [directory] com progresso, via `.part`
+/// + rename: instalador nunca vê arquivo pela metade. Se o
+/// tamanho da release é conhecido, divergência = falha.
+Future<File> downloadUpdateAsset(
+  UpdateAsset asset, {
+  required Directory directory,
+  http.Client? client,
+  void Function(double? fraction)? onProgress,
+}) async {
+  final own = client == null;
+  final c = client ?? http.Client();
+  try {
+    await directory.create(recursive: true);
+    final safeName = asset.name.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
+    final target = File('${directory.path}/$safeName');
+    final part = File('${target.path}.part');
+    if (await part.exists()) await part.delete();
+    final request = http.Request('GET', Uri.parse(asset.url))
+      ..headers['User-Agent'] = appUserAgent;
+    final response = await c.send(request).timeout(
+      const Duration(seconds: 30),
+    );
+    if (response.statusCode != 200) {
+      throw StateError('download HTTP ${response.statusCode}');
+    }
+    final total = response.contentLength ?? (asset.size > 0 ? asset.size : null);
+    var received = 0;
+    final sink = part.openWrite();
+    try {
+      await for (final chunk in response.stream) {
+        received += chunk.length;
+        sink.add(chunk);
+        onProgress?.call(total == null || total == 0 ? null : received / total);
+      }
+    } finally {
+      await sink.close();
+    }
+    if (asset.size > 0 && received != asset.size) {
+      await part.delete();
+      throw StateError('download incompleto: $received/${asset.size}');
+    }
+    if (await target.exists()) await target.delete();
+    return part.rename(target.path);
+  } finally {
+    if (own) c.close();
+  }
+}
+
+/// Abre o instalador do sistema sobre o APK baixado (instala
+/// por cima, mesma assinatura + versionCode maior). Retorna
+/// 'installer', 'permission' (abriu Ajustes pra permitir
+/// instalar) ou null em falha/fora do Android.
+Future<String?> installAndroidUpdate(File apk) async {
+  if (!Platform.isAndroid) return null;
+  try {
+    return await const MethodChannel(
+      'poteplay/device',
+    ).invokeMethod<String>('installApk', apk.path);
+  } catch (_) {
+    return null;
+  }
+}
+
+/// Pasta de cache do app pra guardar o APK da atualização.
+Future<Directory?> updateDownloadDirectory() async {
+  try {
+    final cache = await const MethodChannel(
+      'poteplay/storage',
+    ).invokeMethod<String>('cacheDir');
+    if (cache == null || cache.isEmpty) return null;
+    return Directory('$cache/updates');
+  } catch (_) {
+    return null;
   }
 }

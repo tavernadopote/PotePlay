@@ -583,6 +583,134 @@ Future<void> openExternalUrl(String url) async {
   }
 }
 
+
+/// Confirmação da atualização (popup da abertura/Home e botão
+/// em Configurações → Sobre): Android baixa o APK da ABI certa
+/// com progresso e abre o instalador por cima; PC/Windows só
+/// avisa e abre a release. Falha cai pra página da versão.
+Future<void> performUpdate(BuildContext context, AvailableUpdate update) async {
+  if (updateConfirmAction() == UpdateConfirmAction.openRelease) {
+    await openExternalUrl(
+      update.pageUrl.isNotEmpty
+          ? update.pageUrl
+          : (update.assetFor()?.url ?? ''),
+    );
+    return;
+  }
+  final arch = await currentAndroidArch();
+  final asset = update.assetFor(arch: arch);
+  final dir = await updateDownloadDirectory();
+  if (!context.mounted) return;
+  if (asset == null || dir == null) {
+    if (update.pageUrl.isNotEmpty) await openExternalUrl(update.pageUrl);
+    return;
+  }
+  final progress = ValueNotifier<double?>(null);
+  showDialog<void>(
+    context: context,
+    barrierDismissible: false,
+    builder: (_) => AlertDialog(
+      title: Text('Baixando PotePlay ${update.version.label}'),
+      content: ValueListenableBuilder<double?>(
+        valueListenable: progress,
+        builder: (_, value, _) => Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            LinearProgressIndicator(value: value),
+            const SizedBox(height: 12),
+            Text(
+              value == null
+                  ? 'Baixando…'
+                  : 'Baixando… ${(value * 100).clamp(0, 100).toStringAsFixed(0)}%',
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+  try {
+    final apk = await downloadUpdateAsset(
+      asset,
+      directory: dir,
+      onProgress: (f) => progress.value = f,
+    );
+    if (context.mounted) Navigator.of(context).pop();
+    final outcome = await installAndroidUpdate(apk);
+    if (!context.mounted) return;
+    if (outcome == 'permission') {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Permita instalar apps do PotePlay e toque em '
+            'atualizar de novo.',
+          ),
+          duration: Duration(seconds: 10),
+        ),
+      );
+    } else if (outcome == null && update.pageUrl.isNotEmpty) {
+      await openExternalUrl(update.pageUrl);
+    }
+  } catch (_) {
+    if (context.mounted) {
+      Navigator.of(context).pop();
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Download da atualização falhou; tente de novo.'),
+        ),
+      );
+    }
+  }
+}
+
+/// Popup de atualização ao abrir (Home): versão, listinha
+/// curta e confirmar/dispensar. Dispensar cala esta versão.
+Future<void> showUpdatePopup(
+  BuildContext context,
+  AvailableUpdate update,
+) async {
+  final android =
+      updateConfirmAction() == UpdateConfirmAction.downloadAndInstall;
+  final notes = update.notes.length > 600
+      ? '${update.notes.substring(0, 600)}…'
+      : update.notes;
+  await showDialog<void>(
+    context: context,
+    builder: (dialogContext) => AlertDialog(
+      title: Text(
+        'PotePlay ${update.version.label}'
+        '${update.unstable ? ' (instável)' : ''} disponível',
+      ),
+      content: SingleChildScrollView(
+        child: Text(
+          notes.isEmpty
+              ? (android
+                    ? 'Baixar e instalar por cima, sem perder nada?'
+                    : 'Nova versão na página de releases.')
+              : notes,
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () {
+            UpdateAutoCheck.dismiss(update.version.label);
+            Navigator.of(dialogContext).pop();
+          },
+          child: const Text('Agora não'),
+        ),
+        FilledButton(
+          autofocus: true,
+          onPressed: () {
+            Navigator.of(dialogContext).pop();
+            performUpdate(context, update);
+          },
+          child: Text(android ? 'Atualizar agora' : 'Ver release'),
+        ),
+      ],
+    ),
+  );
+}
+
 /// Chave de dedupe de títulos: tipo + fonte + id. Id sozinho
 /// colide — filme e série repetem número no TMDB, e o id do
 /// Simkl pode igualar o do TMDB de outro título; sem a fonte
@@ -961,20 +1089,7 @@ class _ShellState extends State<Shell> {
         return;
       }
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'PotePlay ${update.version.label}'
-            '${update.unstable ? ' (instável)' : ''} disponível — '
-            'Configurações → Sobre → Atualizações.',
-          ),
-          duration: const Duration(seconds: 12),
-          action: SnackBarAction(
-            label: 'Dispensar',
-            onPressed: () => UpdateAutoCheck.dismiss(update.version.label),
-          ),
-        ),
-      );
+      await showUpdatePopup(context, update);
     });
     if (shouldOpenProfilesOnStartup(
       setting: profilesOnStartupNotifier.value,
@@ -12294,9 +12409,9 @@ class _UpdateSectionState extends State<_UpdateSection> {
             children: [
               if (asset != null)
                 FilledButton.icon(
-                  onPressed: () => openExternalUrl(asset.url),
+                  onPressed: () => performUpdate(context, _update!),
                   icon: const Icon(Icons.download_outlined),
-                  label: Text('Baixar ${asset.name}'),
+                  label: Text(Platform.isAndroid ? 'Baixar e instalar' : 'Ver release'),
                 ),
               if (_update!.pageUrl.isNotEmpty)
                 OutlinedButton.icon(

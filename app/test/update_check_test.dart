@@ -1,4 +1,8 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:poteplay/update_check.dart';
 
 Map<String, dynamic> release(
@@ -130,6 +134,55 @@ void main() {
         semV7a.assetFor(platform: 'android', arch: 'armeabi-v7a'),
         isNull,
       );
+    });
+  });
+
+  group('confirmar atualização', () {
+    test('Android baixa/instala, PC e Windows abrem a release', () {
+      expect(
+        updateConfirmAction(platform: 'android'),
+        UpdateConfirmAction.downloadAndInstall,
+      );
+      expect(
+        updateConfirmAction(platform: 'linux'),
+        UpdateConfirmAction.openRelease,
+      );
+      expect(
+        updateConfirmAction(platform: 'windows'),
+        UpdateConfirmAction.openRelease,
+      );
+    });
+
+    test('download grava inteiro via .part e renomeia', () async {
+      final dir = await Directory.systemTemp.createTemp('poteplay-update');
+      addTearDown(() => dir.delete(recursive: true));
+      final bytes = List<int>.generate(1000, (i) => i % 251);
+      final client = MockClient((_) async => http.Response.bytes(bytes, 200));
+      var lastProgress = 0.0;
+      final file = await downloadUpdateAsset(
+        UpdateAsset('PotePlay-0.1.2-android-arm64-v8a.apk', 'https://x/y', 1000),
+        directory: dir,
+        client: client,
+        onProgress: (f) => lastProgress = f ?? lastProgress,
+      );
+      expect(await file.readAsBytes(), bytes);
+      expect(File('${file.path}.part').existsSync(), isFalse);
+      expect(lastProgress, 1);
+    });
+
+    test('tamanho divergente falha sem deixar APK', () async {
+      final dir = await Directory.systemTemp.createTemp('poteplay-update');
+      addTearDown(() => dir.delete(recursive: true));
+      final client = MockClient((_) async => http.Response.bytes([1, 2], 200));
+      await expectLater(
+        downloadUpdateAsset(
+          const UpdateAsset('a.apk', 'https://x/y', 999),
+          directory: dir,
+          client: client,
+        ),
+        throwsStateError,
+      );
+      expect(dir.listSync(), isEmpty);
     });
   });
 }

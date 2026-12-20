@@ -6,6 +6,9 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.media.AudioManager
 import android.net.Uri
+import android.provider.Settings
+import androidx.core.content.FileProvider
+import java.io.File
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import android.os.Build
@@ -81,11 +84,57 @@ class MainActivity : FlutterActivity() {
                         setSystemVolumePercent(percent)
                         result.success(systemVolumePercent())
                     }
+                    "installApk" -> result.success(
+                        installApk(call.arguments as? String)
+                    )
                     else -> result.notImplemented()
                 }
             }
         // App aberto pelo retorno do login (processo novo).
         intent?.data?.let { channel?.invokeMethod("onCallback", it.toString()) }
+    }
+
+    // Atualização: abre o instalador do sistema sobre o APK
+    // baixado (instala por cima). Sem permissão de instalar,
+    // manda pra tela de Ajustes do app e avisa o Dart.
+    private fun installApk(path: String?): String? {
+        if (path.isNullOrEmpty()) return null
+        val file = File(path)
+        if (!file.exists()) return null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            !packageManager.canRequestPackageInstalls()
+        ) {
+            return try {
+                startActivity(
+                    Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:$packageName")
+                    )
+                )
+                "permission"
+            } catch (_: Exception) {
+                null
+            }
+        }
+        return try {
+            val uri = FileProvider.getUriForFile(
+                this, "$packageName.fileprovider", file
+            )
+            startActivity(
+                Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(
+                        uri, "application/vnd.android.package-archive"
+                    )
+                    addFlags(
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                            Intent.FLAG_ACTIVITY_NEW_TASK
+                    )
+                }
+            )
+            "installer"
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun isTvDevice(): Boolean {
