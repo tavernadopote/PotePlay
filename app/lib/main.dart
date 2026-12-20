@@ -606,7 +606,7 @@ Future<void> performUpdate(BuildContext context, AvailableUpdate update) async {
     return;
   }
   final progress = ValueNotifier<double?>(null);
-  showDialog<void>(
+  unawaited(showDialog<void>(
     context: context,
     barrierDismissible: false,
     builder: (_) => AlertDialog(
@@ -628,7 +628,7 @@ Future<void> performUpdate(BuildContext context, AvailableUpdate update) async {
         ),
       ),
     ),
-  );
+  ));
   try {
     final apk = await downloadUpdateAsset(
       asset,
@@ -693,7 +693,7 @@ Future<void> showUpdatePopup(
       actions: [
         TextButton(
           onPressed: () {
-            UpdateAutoCheck.dismiss(update.version.label);
+            unawaited(UpdateAutoCheck.dismiss(update.version.label));
             Navigator.of(dialogContext).pop();
           },
           child: const Text('Agora não'),
@@ -702,7 +702,7 @@ Future<void> showUpdatePopup(
           autofocus: true,
           onPressed: () {
             Navigator.of(dialogContext).pop();
-            performUpdate(context, update);
+            unawaited(performUpdate(context, update));
           },
           child: Text(android ? 'Atualizar agora' : 'Ver release'),
         ),
