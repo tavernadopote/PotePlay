@@ -1205,4 +1205,4 @@ Android TV detectado em Automático (layout TV de verdade); voltar sobe hierarqu
 
 ## 0.1.2 (20/12/2026)
 
-17 itens da fila: foco TV (pastas/temas), gramática D-pad (slider/seletores/TextField dois estados), pôsteres TV ~3,5, leveza carrossel, player (gestos, status bar, indicador vertical, qualidade adaptativa/única), próximo episódio (bug da fonte anterior corrigido, card com thumb/contador 15s, pré-busca com setting/modo econômico), Install in Stremio com confirmação, logo das extensões e botões Assistir/Fontes/Trailer dividindo largura igualmente.
+17 itens da fila: foco TV (pastas/temas), gramática D-pad (slider/seletores/TextField dois estados), cartazes configuráveis (colunas celular/TV, linhas TV, padrão TV 4), leveza carrossel, player (gestos, status bar, indicador vertical, qualidade adaptativa/única), próximo episódio (bug da fonte anterior corrigido, card com thumb/contador 15s, pré-busca com setting/modo econômico), Install in Stremio com confirmação, logo das extensões e botões Assistir/Fontes/Trailer dividindo largura igualmente.

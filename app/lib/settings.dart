@@ -434,6 +434,12 @@ class AppSettings extends ChangeNotifier {
   /// pulo automático no fim; pré-busca das fontes em segundo
   /// plano (modo econômico desliga a pré-busca).
   bool nextEpisodeAutoplay = true;
+
+  /// Cartazes visíveis editáveis: colunas celular/TV e
+  /// linhas TV (padrão TV 4 colunas × 2 linhas).
+  int posterColumnsPhone = 3;
+  int posterColumnsTv = 4;
+  int posterRowsTv = 2;
   bool prefetchNextEpisode = true;
   bool get effectivePrefetchNextEpisode =>
       prefetchNextEpisode && !economicMode;
@@ -753,6 +759,9 @@ class AppSettings extends ChangeNotifier {
     remoteShortcutsEnabled = true;
     pairVolumeWithDevice = true;
     nextEpisodeAutoplay = true;
+    posterColumnsPhone = 3;
+    posterColumnsTv = 4;
+    posterRowsTv = 2;
     prefetchNextEpisode = true;
     playerOrientation = PlayerOrientation.landscape;
     closeOnBackAtHome = true;
@@ -842,6 +851,9 @@ class AppSettings extends ChangeNotifier {
     remoteShortcutsEnabled = p.getBool('${keyPrefix}remote_shortcuts') ?? true;
     pairVolumeWithDevice = p.getBool('${keyPrefix}pair_volume_device') ?? true;
     nextEpisodeAutoplay = p.getBool('${keyPrefix}next_episode_autoplay') ?? true;
+    posterColumnsPhone = (p.getInt('${keyPrefix}poster_columns_phone') ?? 3).clamp(2, 6);
+    posterColumnsTv = (p.getInt('${keyPrefix}poster_columns_tv') ?? 4).clamp(2, 8);
+    posterRowsTv = (p.getInt('${keyPrefix}poster_rows_tv') ?? 2).clamp(1, 4);
     prefetchNextEpisode = p.getBool('${keyPrefix}prefetch_next_episode') ?? true;
     playerOrientation = p.getString('${keyPrefix}player_orientation') == 'auto'
         ? PlayerOrientation.auto
@@ -1166,6 +1178,24 @@ class AppSettings extends ChangeNotifier {
   void setPairVolumeWithDevice(bool v) {
     pairVolumeWithDevice = v;
     _save('pair_volume_device', v);
+    notifyListeners();
+  }
+
+  void setPosterColumnsPhone(int v) {
+    posterColumnsPhone = v.clamp(2, 6);
+    _save('poster_columns_phone', posterColumnsPhone);
+    notifyListeners();
+  }
+
+  void setPosterColumnsTv(int v) {
+    posterColumnsTv = v.clamp(2, 8);
+    _save('poster_columns_tv', posterColumnsTv);
+    notifyListeners();
+  }
+
+  void setPosterRowsTv(int v) {
+    posterRowsTv = v.clamp(1, 4);
+    _save('poster_rows_tv', posterRowsTv);
     notifyListeners();
   }
 
@@ -1914,6 +1944,9 @@ class AppSettings extends ChangeNotifier {
     'remote_shortcuts': remoteShortcutsEnabled,
     'pair_volume_device': pairVolumeWithDevice,
     'next_episode_autoplay': nextEpisodeAutoplay,
+    'poster_columns_phone': posterColumnsPhone,
+    'poster_columns_tv': posterColumnsTv,
+    'poster_rows_tv': posterRowsTv,
     'prefetch_next_episode': prefetchNextEpisode,
     'player_orientation': playerOrientation.name,
     'close_back_home': closeOnBackAtHome,

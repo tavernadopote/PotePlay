@@ -3108,7 +3108,11 @@ class _PosterGridState extends State<PosterGrid> {
           CardImageFormat.square => compact ? 112.0 : 150.0,
           CardImageFormat.poster => compact ? 112.0 : 150.0,
         };
-        final cols = (c.maxWidth / targetW).floor().clamp(2, 8);
+        final cols = switch (appSettings.effectiveLayout) {
+          LayoutMode.phone => appSettings.posterColumnsPhone,
+          LayoutMode.tv => appSettings.posterColumnsTv,
+          _ => (c.maxWidth / targetW).floor().clamp(2, 8),
+        };
         final cellW = (c.maxWidth - 24 - (cols - 1) * 12) / cols;
         return NotificationListener<ScrollNotification>(
           onNotification: (n) {
@@ -5024,12 +5028,22 @@ class _CarouselState extends State<_Carousel> {
     final tvLayout = appSettings.effectiveLayout == LayoutMode.tv;
     // TV: 3 capas inteiras + metade da quarta na área útil
     // (desconta navegação/cabeçalho lateral e margens).
+    final size = MediaQuery.sizeOf(context);
     final cardW = tvLayout
-        ? ((MediaQuery.sizeOf(context).width -
-                      (appSettings.homeSideHeader ? 300 : 140)) /
-                  3.5)
-              .clamp(170.0, 340.0)
-        : (wide ? 150.0 : 118.0);
+        ? (() {
+            final byCols =
+                (size.width - (appSettings.homeSideHeader ? 300 : 140)) /
+                appSettings.posterColumnsTv;
+            final byRows =
+                (size.height / appSettings.posterRowsTv - 96) / 1.5;
+            return byCols < byRows ? byCols : byRows;
+          })().clamp(120.0, 380.0)
+        : (wide
+              ? 150.0
+              : (size.width / appSettings.posterColumnsPhone).clamp(
+                  82.0,
+                  190.0,
+                ));
     final sideHeader = wide && appSettings.homeSideHeader;
     // Setas de rolagem são auxílio de mouse (PC): TV usa
     // D-pad, celular usa o dedo — seta lá só viraria parada
@@ -11165,6 +11179,35 @@ class _SettingsPageState extends State<SettingsPage> {
           max: 1.3,
           divisions: 10,
           onChanged: appSettings.setUiScale,
+        ),
+        const SizedBox(height: 16),
+        _fieldLabel('Cartazes visíveis'),
+        Text('Colunas no celular: ${appSettings.posterColumnsPhone}'),
+        TvSafeSlider(
+          value: appSettings.posterColumnsPhone.toDouble(),
+          min: 2,
+          max: 6,
+          divisions: 4,
+          label: '${appSettings.posterColumnsPhone}',
+          onChanged: (v) => appSettings.setPosterColumnsPhone(v.round()),
+        ),
+        Text('Colunas na TV: ${appSettings.posterColumnsTv}'),
+        TvSafeSlider(
+          value: appSettings.posterColumnsTv.toDouble(),
+          min: 2,
+          max: 8,
+          divisions: 6,
+          label: '${appSettings.posterColumnsTv}',
+          onChanged: (v) => appSettings.setPosterColumnsTv(v.round()),
+        ),
+        Text('Linhas na TV: ${appSettings.posterRowsTv}'),
+        TvSafeSlider(
+          value: appSettings.posterRowsTv.toDouble(),
+          min: 1,
+          max: 4,
+          divisions: 3,
+          label: '${appSettings.posterRowsTv}',
+          onChanged: (v) => appSettings.setPosterRowsTv(v.round()),
         ),
         const SizedBox(height: 24),
         _fieldLabel('Layout'),
