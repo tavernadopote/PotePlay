@@ -94,12 +94,41 @@ jobs:
       - name: Conferir assinatura dos APKs
         shell: bash
         run: |
-          set -e
-          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort | tail -1)"
-          for apk in build/app/outputs/flutter-apk/app-*-release.apk; do
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          APKSIGNER="$(find "$SDK_ROOT/build-tools" -name apksigner -type f 2>/dev/null | sort -V | tail -1)"
+          if [ -z "$APKSIGNER" ] || [ ! -x "$APKSIGNER" ]; then
+            echo "::error::apksigner nao encontrado em $SDK_ROOT/build-tools"
+            exit 1
+          fi
+          shopt -s nullglob
+          apks=(build/app/outputs/flutter-apk/app-*-release.apk)
+          if [ "${#apks[@]}" -eq 0 ]; then
+            echo "::error::Nenhum APK release encontrado para conferir."
+            exit 1
+          fi
+          primeiro_digest=""
+          for apk in "${apks[@]}"; do
             echo "== $apk"
-            "$APKSIGNER" verify --print-certs "$apk" | grep -E 'Signer #1 certificate (DN|SHA-256 digest)'
+            # Sem grep filtrando a saida: o formato muda entre versoes do
+            # build-tools ("Signer #1 certificate..." x "V2 Signer: ...")
+            # e grep sem match derrubava o passo com APK assinado valido.
+            # Quem decide e o codigo de saida do verify (set -e).
+            saida="$("$APKSIGNER" verify --verbose --print-certs "$apk")"
+            echo "$saida"
+            digest="$(printf '%s\n' "$saida" | grep -iE 'certificate SHA-256 digest' | head -1 | sed -E 's/.*digest:[[:space:]]*//' || true)"
+            if [ -n "$digest" ]; then
+              if [ -z "$primeiro_digest" ]; then
+                primeiro_digest="$digest"
+              elif [ "$digest" != "$primeiro_digest" ]; then
+                echo "::error::APKs com assinaturas diferentes: $apk"
+                exit 1
+              fi
+            else
+              echo "::warning::Digest SHA-256 nao encontrado na saida de $apk (formato novo?); o verify passou mesmo assim."
+            fi
           done
+          echo "Assinatura conferida em ${#apks[@]} APK(s), mesma chave em todos."
 
       - name: Subir APKs
         uses: actions/upload-artifact@v4
