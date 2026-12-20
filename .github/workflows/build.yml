@@ -6,11 +6,11 @@ name: Build PotePlay
 # - AppImage Linux x86_64 p/ PC
 # Os arquivos ficam como artifacts do run (aba Actions > run > Artifacts).
 #
-# TODO: assinatura release de verdade. Hoje o build release usa a chave
-# debug (signingConfig debug no build.gradle.kts). Antes de distribuir,
-# criar keystore próprio, guardar como secret do GitHub e apontar o
-# signingConfig release para ele. Sem isso, trocar de chave depois força
-# desinstalar/reinstalar o app nos aparelhos.
+# Assinatura release: secrets ANDROID_KEYSTORE_BASE64,
+# ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS e ANDROID_KEY_PASSWORD.
+# Com secrets, TODO APK (push e tag) usa a mesma chave e atualiza por
+# cima. Em tag v*, secret faltando FALHA o build (nunca publicar debug).
+# Tutorial: docs/assinatura-android.md. Nunca commitar .jks/senha.
 
 on:
   push:
@@ -44,6 +44,30 @@ jobs:
           flutter-version: '3.50.3'
           cache: true
 
+      - name: Preparar assinatura release (secrets)
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -e
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/poteplay-release.jks"
+            {
+              echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/poteplay-release.jks"
+              echo "REQUIRE_RELEASE_SIGNING=true"
+            } >> "$GITHUB_ENV"
+            # Senhas seguem só como env mascarada do passo de build abaixo.
+            echo "Assinatura release configurada."
+          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "::error::Tag de release sem secrets de assinatura. Configure ANDROID_KEYSTORE_BASE64/PASSWORD, ANDROID_KEY_ALIAS/PASSWORD."
+            exit 1
+          else
+            echo "::warning::Sem secrets de assinatura: APK debug provisório, pode conflitar ao atualizar. Configure docs/assinatura-android.md."
+          fi
+
       - run: flutter pub get
 
       - run: flutter analyze
@@ -61,7 +85,21 @@ jobs:
       # abiFilters no Gradle já limita a armeabi-v7a/arm64-v8a/x86_64;
       # --split-per-abi gera um APK enxuto por arquitetura.
       - name: Build APKs release
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: flutter build apk --release --split-per-abi
+
+      - name: Conferir assinatura dos APKs
+        shell: bash
+        run: |
+          set -e
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort | tail -1)"
+          for apk in build/app/outputs/flutter-apk/app-*-release.apk; do
+            echo "== $apk"
+            "$APKSIGNER" verify --print-certs "$apk" | grep -E 'Signer #1 certificate (DN|SHA-256 digest)'
+          done
 
       - name: Subir APKs
         uses: actions/upload-artifact@v4
