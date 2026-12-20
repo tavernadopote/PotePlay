@@ -27,10 +27,10 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
-        // TV TCL do Leandro só instala armeabi-v7a: nunca remover da lista.
-        ndk {
-            abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86_64")
-        }
+        // Sem ndk.abiFilters aqui: ele conflita com os splits de ABI
+        // que o Flutter liga no --split-per-abi (Actions). Os splits
+        // já geram APKs armeabi-v7a (TV TCL do Leandro, nunca perder),
+        // arm64-v8a e x86_64, um por arquitetura.
     }
 
     buildTypes {
