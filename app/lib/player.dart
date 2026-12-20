@@ -2641,7 +2641,7 @@ class _PlayerPageState extends State<PlayerPage> {
   @override
   void dispose() {
     _systemVolumeTimer?.cancel();
-    if (Platform.isAndroid) {
+    if (Platform.isAndroid && !widget.embedded) {
       unawaited(
         SystemChrome.setPreferredOrientations(DeviceOrientation.values),
       );
@@ -2719,7 +2719,9 @@ class _PlayerPageState extends State<PlayerPage> {
   /// horizontal fixo por padrão; automático gira com o
   /// aparelho. Sai do player, volta tudo ao normal.
   void _applyPlayerOrientation() {
-    if (!Platform.isAndroid) return;
+    // Embutido (canais no celular, vídeo em cima + EPG embaixo)
+    // nunca força horizontal.
+    if (!Platform.isAndroid || widget.embedded) return;
     final orientations =
         appSettings.playerOrientation == PlayerOrientation.landscape
         ? const [

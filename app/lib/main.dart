@@ -1019,9 +1019,12 @@ class _ShellState extends State<Shell> {
     setState(() => _index = i);
   }
 
+  bool _bottomBackStage = false;
+
   bool get _navHasFocus =>
       shellProfileFocusNode.hasFocus ||
-      shellNavFocusNodes.any((n) => n.hasFocus);
+      shellNavFocusNodes.any((n) => n.hasFocus) ||
+      _bottomBackStage;
 
   void _focusNav(int i) {
     final node = shellNavFocusNodes[i.clamp(0, shellNavFocusNodes.length - 1)];
@@ -1029,7 +1032,9 @@ class _ShellState extends State<Shell> {
       node.requestFocus();
     } else {
       // Barra inferior (celular) não usa esses nós: solta o
-      // foco do conteúdo, o voltar seguinte já é o da Home.
+      // foco do conteúdo e marca o estágio navegação, senão
+      // todo voltar desfocava de novo sem subir pra Home.
+      _bottomBackStage = true;
       FocusManager.instance.primaryFocus?.unfocus();
     }
   }
@@ -1051,6 +1056,7 @@ class _ShellState extends State<Shell> {
       return;
     }
     if (effective != 0) {
+      _bottomBackStage = false;
       _select(0);
       WidgetsBinding.instance.addPostFrameCallback((_) => _focusNav(0));
       return;
@@ -3699,6 +3705,7 @@ class _HomeBannerCarouselState extends State<HomeBannerCarousel> {
   final _controller = PageController();
   Timer? _timer;
   int _page = 0;
+  bool _focusInside = false;
 
   int get _count =>
       widget.items.length +
@@ -3717,7 +3724,13 @@ class _HomeBannerCarouselState extends State<HomeBannerCarousel> {
     _timer?.cancel();
     if (_count < 2 || appSettings.economicMode) return;
     _timer = Timer.periodic(const Duration(seconds: 6), (_) {
-      if (!mounted || !_controller.hasClients) return;
+      // Não gira debaixo do foco/hover nem fora da Home.
+      if (!mounted ||
+          !_controller.hasClients ||
+          _focusInside ||
+          shellTabNotifier.value != 0) {
+        return;
+      }
       final next = (_page + 1) % _count;
       _controller.animateToPage(
         next,
@@ -3738,10 +3751,15 @@ class _HomeBannerCarouselState extends State<HomeBannerCarousel> {
 
   @override
   Widget build(BuildContext context) {
-    final pages = <Widget>[
+    final rawPages = <Widget>[
       for (final item in widget.items) HomeBanner(item: item),
       if (!simklAuth.isLoggedIn) const _PromoBanner.simkl(),
       if (tmdbKeyNotifier.value.isEmpty) const _PromoBanner.tmdb(),
+    ];
+    // Página vizinha fora da tela não é parada de foco.
+    final pages = [
+      for (var i = 0; i < rawPages.length; i++)
+        ExcludeFocus(excluding: i != _page, child: rawPages[i]),
     ];
     if (pages.isEmpty) return const SizedBox.shrink();
     final wide = switch (appSettings.effectiveLayout) {
@@ -3749,37 +3767,41 @@ class _HomeBannerCarouselState extends State<HomeBannerCarousel> {
       LayoutMode.phone => false,
       LayoutMode.auto => MediaQuery.sizeOf(context).width >= 720,
     };
-    return Column(
-      children: [
-        SizedBox(
-          height: (wide ? 300 : 210) + 16,
-          child: PageView(
-            controller: _controller,
-            onPageChanged: (i) => setState(() => _page = i),
-            children: pages,
+    return Focus(
+      canRequestFocus: false,
+      onFocusChange: (f) => _focusInside = f,
+      child: Column(
+        children: [
+          SizedBox(
+            height: (wide ? 300 : 210) + 16,
+            child: PageView(
+              controller: _controller,
+              onPageChanged: (i) => setState(() => _page = i),
+              children: pages,
+            ),
           ),
-        ),
-        if (pages.length > 1)
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              for (var i = 0; i < pages.length; i++)
-                AnimatedContainer(
-                  duration: const Duration(milliseconds: 250),
-                  margin: const EdgeInsets.symmetric(horizontal: 3),
-                  width: i == _page ? 18 : 7,
-                  height: 7,
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(999),
-                    color: i == _page
-                        ? Theme.of(context).colorScheme.primary
-                        : Theme.of(context).colorScheme.onSurfaceVariant
-                              .withValues(alpha: 0.35),
+          if (pages.length > 1)
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                for (var i = 0; i < pages.length; i++)
+                  AnimatedContainer(
+                    duration: const Duration(milliseconds: 250),
+                    margin: const EdgeInsets.symmetric(horizontal: 3),
+                    width: i == _page ? 18 : 7,
+                    height: 7,
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(999),
+                      color: i == _page
+                          ? Theme.of(context).colorScheme.primary
+                          : Theme.of(context).colorScheme.onSurfaceVariant
+                                .withValues(alpha: 0.35),
+                    ),
                   ),
-                ),
-            ],
-          ),
-      ],
+              ],
+            ),
+        ],
+      ),
     );
   }
 }
