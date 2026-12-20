@@ -9,9 +9,10 @@ void main() {
     appSettings.layout = LayoutMode.auto;
   });
 
-  test('Leva B mantém 0.1.1 com versionCode crescente', () {
-    expect(appVersion, '0.1.1');
-    expect(appVersionCode, 1011);
+  test('versão atual 0.1.2 com versionCode crescente', () {
+    expect(appVersion, '0.1.2');
+    expect(appVersionCode, 1021);
+    expect(appVersionCode, greaterThan(1011));
   });
 
   test('Android TV em Automático usa layout TV', () {

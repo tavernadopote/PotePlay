@@ -5,9 +5,13 @@ import 'package:poteplay/extensions.dart';
 import 'package:poteplay/main.dart';
 import 'package:poteplay/settings.dart';
 import 'package:poteplay/simkl.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   test('lookupExact não devolve fonte do episódio anterior', () async {
+    SharedPreferences.setMockInitialValues({});
     final cache = LastSourceCache();
     final item = MediaItem(
       simklId: 1,

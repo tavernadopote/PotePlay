@@ -1410,6 +1410,7 @@ class _TvTextFieldState extends State<TvTextField> {
     if (!_editing) {
       if (ok) {
         setState(() => _editing = true);
+        _node.requestFocus();
         return KeyEventResult.handled;
       }
       final dir = switch (key) {
@@ -1420,7 +1421,7 @@ class _TvTextFieldState extends State<TvTextField> {
         _ => null,
       };
       if (dir != null) {
-        node.focusInDirection(dir);
+        _node.focusInDirection(dir);
         return KeyEventResult.handled;
       }
       return KeyEventResult.ignored;
@@ -1433,12 +1434,12 @@ class _TvTextFieldState extends State<TvTextField> {
     }
     if (key == LogicalKeyboardKey.arrowUp) {
       setState(() => _editing = false);
-      node.focusInDirection(TraversalDirection.up);
+      _node.focusInDirection(TraversalDirection.up);
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.arrowDown) {
       setState(() => _editing = false);
-      node.focusInDirection(TraversalDirection.down);
+      _node.focusInDirection(TraversalDirection.down);
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
@@ -1471,7 +1472,12 @@ class _TvTextFieldState extends State<TvTextField> {
       style: widget.style,
       readOnly: widget.readOnly || (tv && !_editing),
       showCursor: !tv || _editing,
-      onTap: tv && !_editing ? () => setState(() => _editing = true) : null,
+      onTap: tv && !_editing
+          ? () {
+              setState(() => _editing = true);
+              _node.requestFocus();
+            }
+          : null,
     );
     if (!tv) return field;
     return Focus(
