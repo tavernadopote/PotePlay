@@ -311,6 +311,158 @@ DateTime? playbackEndsAt({
   return now.add(Duration(milliseconds: remainingMs.round()));
 }
 
+/// Tempo digitado "mm:ss" ou "hh:mm:ss" (0.1.4: ir pra tempo
+/// específico). No formato curto os minutos podem passar de
+/// 59 ("90:00"); segundos (e minutos do formato longo) ficam
+/// 0-59. Vazio, negativo, texto ou formato errado = null.
+Duration? parsePlayerTimeInput(String input) {
+  final parts = input.trim().split(':');
+  if (parts.length != 2 && parts.length != 3) return null;
+  final values = <int>[];
+  for (final part in parts) {
+    if (part.isEmpty || part.length > 3) return null;
+    if (part.codeUnits.any((c) => c < 0x30 || c > 0x39)) return null;
+    values.add(int.parse(part));
+  }
+  if (parts.length == 2) {
+    if (values[1] > 59) return null;
+    return Duration(minutes: values[0], seconds: values[1]);
+  }
+  if (values[1] > 59 || values[2] > 59) return null;
+  return Duration(hours: values[0], minutes: values[1], seconds: values[2]);
+}
+
+/// Alvo de busca dentro do vídeo: nunca antes do início nem
+/// depois do fim conhecido (sem duração, só o piso vale).
+Duration clampPlayerSeekTarget(Duration target, Duration duration) {
+  if (target < Duration.zero) return Duration.zero;
+  if (duration > Duration.zero && target > duration) return duration;
+  return target;
+}
+
+/// Rascunho do "ir pra tempo" andando pelos steppers: soma o
+/// passo (com carry entre campos: 59s + 1s vira o minuto
+/// seguinte) e trava no começo/fim. Sem duração conhecida o
+/// teto é 99:59:59. Transacional: só vira busca no confirmar.
+Duration stepPlayerTimeDraft(
+  Duration draft,
+  Duration delta,
+  Duration duration,
+) {
+  final cap = duration > Duration.zero
+      ? duration
+      : const Duration(hours: 99, minutes: 59, seconds: 59);
+  return clampPlayerSeekTarget(draft + delta, cap);
+}
+
+/// Capítulo real do arquivo (chapter-list do mpv), 0.1.4.
+class PlayerChapter {
+  const PlayerChapter({required this.start, required this.title});
+
+  final Duration start;
+  final String title;
+
+  @override
+  bool operator ==(Object other) =>
+      other is PlayerChapter && other.start == start && other.title == title;
+
+  @override
+  int get hashCode => Object.hash(start, title);
+
+  @override
+  String toString() => 'PlayerChapter($start, $title)';
+}
+
+/// Capítulos aproveitáveis pra lista/anterior/próximo: ordena,
+/// tira duplicado no mesmo tempo, negativo e o que cai no fim
+/// ou depois dele, e numera quem veio sem título. Menos de 2
+/// capítulos não é lista (um capítulo só no início não ajuda
+/// a navegar): volta vazio e a UI nem mostra os botões.
+List<PlayerChapter> sanitizePlayerChapters(
+  List<PlayerChapter> chapters, {
+  Duration duration = Duration.zero,
+}) {
+  final sorted = [...chapters]..sort((a, b) => a.start.compareTo(b.start));
+  final kept = <PlayerChapter>[];
+  for (final chapter in sorted) {
+    if (chapter.start < Duration.zero) continue;
+    if (duration > Duration.zero && chapter.start >= duration) continue;
+    if (kept.isNotEmpty && kept.last.start == chapter.start) {
+      // Mesmo tempo: fica o que tem título de verdade.
+      if (kept.last.title.trim().isEmpty && chapter.title.trim().isNotEmpty) {
+        kept[kept.length - 1] = chapter;
+      }
+      continue;
+    }
+    kept.add(chapter);
+  }
+  if (kept.length < 2) return const [];
+  return [
+    for (var i = 0; i < kept.length; i++)
+      PlayerChapter(
+        start: kept[i].start,
+        title: kept[i].title.trim().isEmpty || kept[i].title.trim() == 'null'
+            ? 'Capítulo ${i + 1}'
+            : kept[i].title.trim(),
+      ),
+  ];
+}
+
+/// Índice do capítulo tocando agora (-1 antes do primeiro).
+/// Folga de 250ms: busca que pousa um fio antes do início do
+/// capítulo ainda conta como ele.
+int currentPlayerChapterIndex(List<PlayerChapter> chapters, Duration position) {
+  var index = -1;
+  for (var i = 0; i < chapters.length; i++) {
+    if (chapters[i].start <= position + const Duration(milliseconds: 250)) {
+      index = i;
+    } else {
+      break;
+    }
+  }
+  return index;
+}
+
+/// Próximo capítulo depois da posição, ou null no último.
+PlayerChapter? nextPlayerChapter(
+  List<PlayerChapter> chapters,
+  Duration position,
+) {
+  for (final chapter in chapters) {
+    if (chapter.start > position + const Duration(milliseconds: 250)) {
+      return chapter;
+    }
+  }
+  return null;
+}
+
+/// Capítulo anterior: passado de 3s do início do atual, volta
+/// pro começo dele (como faixa de música); perto do início,
+/// vai pro capítulo de trás. Null sem pra onde voltar.
+PlayerChapter? previousPlayerChapter(
+  List<PlayerChapter> chapters,
+  Duration position,
+) {
+  final index = currentPlayerChapterIndex(chapters, position);
+  if (index < 0) return null;
+  if (position > chapters[index].start + const Duration(seconds: 3)) {
+    return chapters[index];
+  }
+  return index > 0 ? chapters[index - 1] : null;
+}
+
+/// Filtro de normalização de volume pra propriedade `af` do
+/// mpv (0.1.4). Desligado = cadeia vazia (padrão). Ligado:
+/// loudnorm (EBU R128, segura diálogo x explosão, mas é
+/// pesado e atrasa um pouco); no modo econômico cai pro
+/// dynaudnorm, leve e em tempo real, pra TV fraca não sofrer.
+String playerNormalizeAf({required bool enabled, required bool economicMode}) {
+  if (!enabled) return '';
+  return economicMode
+      ? 'lavfi=[dynaudnorm=f=150:g=15:p=0.95]'
+      : 'lavfi=[loudnorm=I=-16:TP=-1.5:LRA=11]';
+}
+
 /// Legendas das extensões ordenadas pelo idioma preferido
 /// (primário, secundário, português, resto), estável dentro do
 /// mesmo idioma — a lista pode ser grande e a boa tem que estar
@@ -592,7 +744,18 @@ String playerAspectKeyFor(MediaItem item) {
 }
 
 /// Painel compacto aberto sobre o canto da barra do player.
-enum _PlayerPanel { none, sources, audio, subtitles, episodes, speed, aspect, quality }
+enum _PlayerPanel {
+  none,
+  sources,
+  audio,
+  subtitles,
+  episodes,
+  speed,
+  aspect,
+  quality,
+  gotoTime,
+  chapters,
+}
 
 /// Um player por vez, no app inteiro (bug 16/12/2026: abrir um
 /// episódio empilhou ~5 players tocando ao mesmo tempo). Quem vai
@@ -1285,6 +1448,11 @@ class _PlayerPageState extends State<PlayerPage> {
   /// Segmentos dos capítulos do arquivo (detectados ao abrir).
   List<SkipSegment> _segments = const [];
 
+  /// Capítulos reais do arquivo (chapter-list, 0.1.4): lista
+  /// e anterior/próximo só aparecem com 2+ (ver
+  /// [sanitizePlayerChapters]). Live nunca tem.
+  List<PlayerChapter> _chapters = const [];
+
   /// Segmentos da base externa que chegaram pelo futuro.
   List<SkipSegment> _futureSegments = const [];
   final Set<String> _autoSkipped = {};
@@ -1295,6 +1463,10 @@ class _PlayerPageState extends State<PlayerPage> {
   double _speed = 1.0;
   bool _downmixStereo = false;
 
+  /// Normalização de volume (0.1.4): desligada por padrão,
+  /// escolha lembrada por perfil como velocidade/downmix.
+  bool _normalizeVolume = false;
+
   /// Formato de tela + zoom (padrão do perfil, escolha da
   /// mídia vence — carregados em _loadPlayerPrefs).
   PlayerAspectMode _aspectMode = PlayerAspectMode.fit;
@@ -1302,6 +1474,7 @@ class _PlayerPageState extends State<PlayerPage> {
   bool _aspectTouched = false;
   bool _speedTouched = false;
   bool _downmixTouched = false;
+  bool _normalizeTouched = false;
   Timer? _clockTimer;
   Timer? _systemVolumeTimer;
   bool _pairedVolume = false;
@@ -1476,6 +1649,13 @@ class _PlayerPageState extends State<PlayerPage> {
   PointerDeviceKind _lastDownKind = PointerDeviceKind.touch;
   int _lastDownButtons = kPrimaryButton;
   final FocusNode _playerFocusNode = FocusNode(debugLabel: 'player-keys');
+
+  /// Rascunho transacional do "ir pra tempo" (0.1.4): steppers
+  /// e campo digitado mexem só aqui; a busca só acontece no
+  /// confirmar, e voltar/cancelar descarta sem tocar no vídeo.
+  Duration _gotoDraft = Duration.zero;
+  String? _gotoError;
+  final TextEditingController _gotoController = TextEditingController();
 
   /// Brilho do gesto em % (50 = neutro; ver
   /// [playerBrightnessMpvValue]). Só desta abertura do player:
@@ -1675,6 +1855,11 @@ class _PlayerPageState extends State<PlayerPage> {
           changed = true;
         }
       }
+      if (!_normalizeTouched) {
+        // Mesma chave das Configurações (0.1.4): um interruptor só.
+        _normalizeVolume = appSettings.volumeNormalization;
+        changed = true;
+      }
       if (!_aspectTouched) {
         // Escolha desta mídia vence; sem ela, padrão do perfil.
         final media = p.getString(playerAspectKeyFor(widget.item));
@@ -1695,6 +1880,7 @@ class _PlayerPageState extends State<PlayerPage> {
         setState(() {});
         _applySpeed();
         _applyDownmix();
+        _applyNormalize();
       }
     } catch (_) {
       // Sem prefs: 1x e canais automáticos, como sempre foi.
@@ -1739,6 +1925,26 @@ class _PlayerPageState extends State<PlayerPage> {
             p.setBool('${appSettings.keyPrefix}player_downmix_stereo', downmix),
       ),
     );
+    _poke();
+  }
+
+  void _applyNormalize() {
+    _setMpvProperty(
+      'af',
+      playerNormalizeAf(
+        enabled: _normalizeVolume,
+        economicMode: appSettings.economicMode,
+      ),
+    );
+  }
+
+  void _setNormalize(bool normalize) {
+    _normalizeTouched = true;
+    if (normalize != _normalizeVolume) {
+      setState(() => _normalizeVolume = normalize);
+    }
+    _applyNormalize();
+    appSettings.setVolumeNormalization(normalize);
     _poke();
   }
 
@@ -2424,6 +2630,12 @@ class _PlayerPageState extends State<PlayerPage> {
       // (o tuning roda a cada abertura).
       'speed': _speed.toStringAsFixed(2),
       'audio-channels': _downmixStereo ? 'stereo' : 'auto',
+      // Normalização sobrevive à troca de fonte/retry igual
+      // velocidade/downmix; desligada limpa a cadeia.
+      'af': playerNormalizeAf(
+        enabled: _normalizeVolume,
+        economicMode: appSettings.economicMode,
+      ),
     };
     for (final e in props.entries) {
       try {
@@ -2554,7 +2766,10 @@ class _PlayerPageState extends State<PlayerPage> {
         final title = await native.getProperty('chapter-list/$i/title');
         final secs = double.tryParse('$time');
         if (secs != null) {
-          starts.add((Duration(milliseconds: (secs * 1000).round()), '$title'));
+          starts.add((
+            Duration(milliseconds: (secs * 1000).round()),
+            title == null ? '' : '$title',
+          ));
         }
       }
       for (var i = 0; i < starts.length; i++) {
@@ -2579,8 +2794,19 @@ class _PlayerPageState extends State<PlayerPage> {
         if (end <= start) continue;
         found.add(SkipSegment(kind: kind, start: start, end: end));
       }
-      if (mounted && gen == _openGeneration && found.isNotEmpty) {
-        setState(() => _segments = found);
+      // Mesma leitura serve pros capítulos navegáveis (0.1.4):
+      // só capítulos reais do arquivo, e live fica sem lista.
+      final realChapters = widget.item.isLive
+          ? const <PlayerChapter>[]
+          : sanitizePlayerChapters([
+              for (final (start, title) in starts)
+                PlayerChapter(start: start, title: title),
+            ], duration: _duration);
+      if (mounted && gen == _openGeneration) {
+        setState(() {
+          _segments = found;
+          _chapters = realChapters;
+        });
       }
     } catch (_) {
       // Sem capítulos com tempos: nenhum botão de pular.
@@ -2618,7 +2844,6 @@ class _PlayerPageState extends State<PlayerPage> {
       );
     }
   }
-
 
   void _syncSystemUi() {
     if (!Platform.isAndroid) return;
@@ -2693,6 +2918,7 @@ class _PlayerPageState extends State<PlayerPage> {
     _okHoldTimer?.cancel();
     _feedbackTimer?.cancel();
     _playerFocusNode.dispose();
+    _gotoController.dispose();
     _diagTimer?.cancel();
     if (!widget.item.isLive) _save(report: true);
     _hideTimer?.cancel();
@@ -2750,6 +2976,51 @@ class _PlayerPageState extends State<PlayerPage> {
       seconds < 0 ? Icons.replay_10 : Icons.forward_10,
       '${seconds > 0 ? '+' : ''}${seconds}s',
     );
+    _poke();
+  }
+
+  /// Abre o "ir pra tempo" com o rascunho na posição atual
+  /// (ou no alvo do arrasto da timeline). Tocar de novo fecha
+  /// sem buscar: transacional até o confirmar.
+  void _openGotoPanel() {
+    if (widget.item.isLive) return;
+    if (_panel == _PlayerPanel.gotoTime) {
+      _closePanel();
+      return;
+    }
+    _gotoDraft = clampPlayerSeekTarget(
+      _seeking ? Duration(milliseconds: _seekValue.round()) : _position,
+      _duration,
+    );
+    _gotoError = null;
+    _gotoController.text = _fmt(_gotoDraft);
+    _togglePanel(_PlayerPanel.gotoTime);
+  }
+
+  void _stepGoto(Duration delta) {
+    setState(() {
+      _gotoDraft = stepPlayerTimeDraft(_gotoDraft, delta, _duration);
+      _gotoError = null;
+      _gotoController.text = _fmt(_gotoDraft);
+    });
+    _poke();
+  }
+
+  /// Confirma o rascunho: só aqui a busca acontece (OK no
+  /// controle, Enter no campo ou botão Ir).
+  void _confirmGoto([Duration? typed]) {
+    if (widget.item.isLive) return;
+    final target = clampPlayerSeekTarget(typed ?? _gotoDraft, _duration);
+    _closePanel();
+    _guard(() => _player.seek(target));
+    _showFeedback(Icons.schedule, 'Ir para ${_fmt(target)}');
+    _poke();
+  }
+
+  void _seekToChapter(PlayerChapter chapter, {bool close = false}) {
+    if (close) _closePanel();
+    _guard(() => _player.seek(chapter.start));
+    _showFeedback(Icons.bookmarks_outlined, chapter.title);
     _poke();
   }
 
@@ -2832,7 +3103,6 @@ class _PlayerPageState extends State<PlayerPage> {
     }
     _poke();
   }
-
 
   Duration get _remaining => _duration - _position;
 
@@ -4135,7 +4405,12 @@ class _PlayerPageState extends State<PlayerPage> {
     final remaining = _duration - _position;
     return Container(
       color: const Color(0xCC0A0A0A),
-      padding: EdgeInsets.fromLTRB(8, 2, 8, 6 + MediaQuery.paddingOf(context).bottom),
+      padding: EdgeInsets.fromLTRB(
+        8,
+        2,
+        8,
+        6 + MediaQuery.paddingOf(context).bottom,
+      ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -4164,6 +4439,24 @@ class _PlayerPageState extends State<PlayerPage> {
                     () => _player.seek(_position + const Duration(seconds: 10)),
                   );
                 }),
+              // Tela estreita: sem ícone extra pra barra não
+              // estourar; o tempo atual (linha da timeline)
+              // abre o mesmo painel ao tocar.
+              if (!widget.item.isLive &&
+                  MediaQuery.sizeOf(context).width >= 600)
+                _smallButton(
+                  Icons.schedule,
+                  'Ir para tempo',
+                  _openGotoPanel,
+                  active: _panel == _PlayerPanel.gotoTime,
+                ),
+              if (!widget.item.isLive && _chapters.isNotEmpty)
+                _smallButton(
+                  Icons.bookmarks_outlined,
+                  'Capítulos',
+                  () => _togglePanel(_PlayerPanel.chapters),
+                  active: _panel == _PlayerPanel.chapters,
+                ),
               if (_previousEpisode != null)
                 _smallButton(
                   Icons.skip_previous,
@@ -4280,13 +4573,25 @@ class _PlayerPageState extends State<PlayerPage> {
           if (!widget.item.isLive)
             Row(
               children: [
-                Text(
-                  _fmt(
-                    _seeking
-                        ? Duration(milliseconds: _seekValue.round())
-                        : _position,
+                Tooltip(
+                  message: 'Ir para tempo',
+                  child: TextButton(
+                    onPressed: _openGotoPanel,
+                    style: TextButton.styleFrom(
+                      foregroundColor: Colors.white70,
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    child: Text(
+                      _fmt(
+                        _seeking
+                            ? Duration(milliseconds: _seekValue.round())
+                            : _position,
+                      ),
+                      style: const TextStyle(fontSize: 11),
+                    ),
                   ),
-                  style: const TextStyle(color: Colors.white70, fontSize: 11),
                 ),
                 Expanded(
                   child: Listener(
@@ -4431,11 +4736,14 @@ class _PlayerPageState extends State<PlayerPage> {
     final size = MediaQuery.sizeOf(context);
     final isSources = _panel == _PlayerPanel.sources;
     final compact = size.width < 720 || size.height < 500;
-    final width =
-        (isSources || _panel == _PlayerPanel.episodes
-                ? (compact ? 520.0 : 440.0)
-                : 380.0)
-            .clamp(0.0, size.width - 16);
+    final isListPanel =
+        isSources ||
+        _panel == _PlayerPanel.episodes ||
+        _panel == _PlayerPanel.chapters;
+    final width = (isListPanel ? (compact ? 520.0 : 440.0) : 380.0).clamp(
+      0.0,
+      size.width - 16,
+    );
     // Celular: painel alto pra lista de fontes respirar
     // (antes 62% e o filtro comia quase tudo).
     final maxHeight = size.height * (compact ? 0.92 : 0.62);
@@ -4452,6 +4760,8 @@ class _PlayerPageState extends State<PlayerPage> {
       _PlayerPanel.speed => _speedPanel(accent),
       _PlayerPanel.aspect => _aspectPanel(accent),
       _PlayerPanel.quality => _qualityPanel(accent),
+      _PlayerPanel.gotoTime => _gotoPanel(accent),
+      _PlayerPanel.chapters => _chaptersPanel(accent),
       _PlayerPanel.none => const SizedBox.shrink(),
     };
     final theme = Theme(
@@ -4463,9 +4773,7 @@ class _PlayerPageState extends State<PlayerPage> {
               brightness: Brightness.dark,
             ),
           ),
-      child: isSources || _panel == _PlayerPanel.episodes
-          ? content
-          : SingleChildScrollView(child: content),
+      child: isListPanel ? content : SingleChildScrollView(child: content),
     );
     if (_fullScreenPanels) {
       // Tela inteira, vídeo atrás sem pausar, conteúdo
@@ -4487,9 +4795,7 @@ class _PlayerPageState extends State<PlayerPage> {
         onTap: _poke,
         child: Container(
           width: width,
-          height: isSources || _panel == _PlayerPanel.episodes
-              ? maxHeight
-              : null,
+          height: isListPanel ? maxHeight : null,
           constraints: BoxConstraints(maxHeight: maxHeight),
           margin: const EdgeInsets.only(right: 8),
           decoration: BoxDecoration(
@@ -4629,16 +4935,17 @@ class _PlayerPageState extends State<PlayerPage> {
     );
   }
 
-
   /// Qualidade: fonte adaptativa (HLS) oferece faixas de
   /// vídeo — Automático ou faixa escolhida; fonte única só
   /// informa a resolução atual.
   Widget _qualityPanel(Color accent) {
-    final tracks = _tracks.video
-        .where((t) => t.id != 'auto' && t.id != 'no')
-        .toList()
-      ..sort((a, b) => (b.h ?? 0).compareTo(a.h ?? 0));
-    final heights = <int>{for (final t in tracks) if (t.h != null) t.h!};
+    final tracks =
+        _tracks.video.where((t) => t.id != 'auto' && t.id != 'no').toList()
+          ..sort((a, b) => (b.h ?? 0).compareTo(a.h ?? 0));
+    final heights = <int>{
+      for (final t in tracks)
+        if (t.h != null) t.h!,
+    };
     final adaptive = heights.length > 1;
     final current = _videoHeight != null
         ? '${_videoWidth ?? ''}×$_videoHeight'
@@ -4703,8 +5010,7 @@ class _PlayerPageState extends State<PlayerPage> {
                           : (t.title ?? t.id),
                     ),
                     selected: _selected.video.id == t.id,
-                    onSelected: (_) =>
-                        _guard(() => _player.setVideoTrack(t)),
+                    onSelected: (_) => _guard(() => _player.setVideoTrack(t)),
                   ),
               ],
             ),
@@ -4785,6 +5091,295 @@ class _PlayerPageState extends State<PlayerPage> {
           ),
         ],
       ),
+    );
+  }
+
+  /// Painel "ir pra tempo" (0.1.4): steppers de hora/minuto/
+  /// segundo focáveis (seta navega, OK aperta, voltar cancela
+  /// pelo PopScope) + campo mm:ss/hh:mm:ss fora da TV, onde
+  /// digitar é natural. Tudo mexe só no rascunho; a busca só
+  /// acontece no confirmar.
+  Widget _gotoPanel(Color accent) {
+    final tvLayout = appSettings.effectiveLayout == LayoutMode.tv;
+    final showHours =
+        _duration >= const Duration(hours: 1) ||
+        _gotoDraft >= const Duration(hours: 1);
+    Widget stepper(String label, String value, Duration step) {
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          IconButton(
+            icon: const Icon(Icons.keyboard_arrow_up, color: Colors.white),
+            tooltip: 'Aumentar $label',
+            visualDensity: VisualDensity.compact,
+            onPressed: () => _stepGoto(step),
+          ),
+          Text(
+            value,
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 28,
+              fontWeight: FontWeight.w700,
+              fontFeatures: [FontFeature.tabularFigures()],
+            ),
+          ),
+          IconButton(
+            icon: const Icon(Icons.keyboard_arrow_down, color: Colors.white),
+            tooltip: 'Diminuir $label',
+            visualDensity: VisualDensity.compact,
+            onPressed: () => _stepGoto(-step),
+          ),
+          Text(
+            label,
+            style: const TextStyle(color: Colors.white54, fontSize: 11),
+          ),
+        ],
+      );
+    }
+
+    String two(int v) => v.toString().padLeft(2, '0');
+    Widget colon() => const Padding(
+      padding: EdgeInsets.only(bottom: 28),
+      child: Text(
+        ':',
+        style: TextStyle(
+          color: Colors.white54,
+          fontSize: 28,
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+    );
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Expanded(
+                child: Text(
+                  'Ir para tempo',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              if (_duration > Duration.zero)
+                Text(
+                  'de ${_fmt(_duration)}',
+                  style: const TextStyle(color: Colors.white54, fontSize: 12),
+                ),
+              IconButton(
+                icon: const Icon(Icons.close, color: Colors.white70, size: 18),
+                tooltip: 'Cancelar',
+                visualDensity: VisualDensity.compact,
+                onPressed: _closePanel,
+              ),
+            ],
+          ),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              if (showHours) ...[
+                stepper(
+                  'horas',
+                  two(_gotoDraft.inHours),
+                  const Duration(hours: 1),
+                ),
+                colon(),
+              ],
+              stepper(
+                'minutos',
+                two(_gotoDraft.inMinutes.remainder(60)),
+                const Duration(minutes: 1),
+              ),
+              colon(),
+              stepper(
+                'segundos',
+                two(_gotoDraft.inSeconds.remainder(60)),
+                const Duration(seconds: 1),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            alignment: WrapAlignment.center,
+            children: [
+              for (final (label, delta) in const [
+                ('-5 min', Duration(minutes: -5)),
+                ('-1 min', Duration(minutes: -1)),
+                ('+1 min', Duration(minutes: 1)),
+                ('+5 min', Duration(minutes: 5)),
+              ])
+                ActionChip(
+                  label: Text(label),
+                  onPressed: () => _stepGoto(delta),
+                ),
+            ],
+          ),
+          if (!tvLayout) ...[
+            const SizedBox(height: 12),
+            TextField(
+              controller: _gotoController,
+              keyboardType: TextInputType.text,
+              style: const TextStyle(color: Colors.white),
+              decoration: InputDecoration(
+                labelText: showHours ? 'hh:mm:ss' : 'mm:ss',
+                hintText: showHours ? '1:02:03' : '23:14',
+                errorText: _gotoError,
+                border: const OutlineInputBorder(),
+              ),
+              onChanged: (value) {
+                final parsed = parsePlayerTimeInput(value);
+                if (parsed != null) {
+                  setState(() {
+                    _gotoDraft = clampPlayerSeekTarget(parsed, _duration);
+                    _gotoError = null;
+                  });
+                }
+              },
+              onSubmitted: (value) {
+                final parsed = parsePlayerTimeInput(value);
+                if (parsed == null) {
+                  setState(
+                    () => _gotoError =
+                        'Use ${showHours ? 'hh:mm:ss' : 'mm:ss'}, ex. '
+                        '${showHours ? '1:02:03' : '23:14'}',
+                  );
+                } else {
+                  _confirmGoto(parsed);
+                }
+              },
+            ),
+          ],
+          const SizedBox(height: 12),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              TextButton(onPressed: _closePanel, child: const Text('Cancelar')),
+              const SizedBox(width: 8),
+              FilledButton.icon(
+                onPressed: () => _confirmGoto(),
+                icon: const Icon(Icons.schedule, size: 18),
+                label: Text('Ir para ${_fmt(_gotoDraft)}'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          const Text(
+            'Nada muda até confirmar. Voltar cancela.',
+            style: TextStyle(color: Colors.white38, fontSize: 11),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Painel de capítulos (0.1.4): só existe com capítulos
+  /// reais do arquivo. Lista com o atual destacado, tocar/
+  /// OK busca e fecha; anterior/próximo no topo mantêm o
+  /// painel aberto pra navegar de capítulo em capítulo.
+  Widget _chaptersPanel(Color accent) {
+    final current = currentPlayerChapterIndex(_chapters, _position);
+    final previous = previousPlayerChapter(_chapters, _position);
+    final next = nextPlayerChapter(_chapters, _position);
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 8, 4),
+          child: Row(
+            children: [
+              const Expanded(
+                child: Text(
+                  'Capítulos',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              IconButton(
+                icon: const Icon(Icons.skip_previous, size: 20),
+                color: Colors.white,
+                tooltip: 'Capítulo anterior',
+                visualDensity: VisualDensity.compact,
+                onPressed: previous == null
+                    ? null
+                    : () => _seekToChapter(previous),
+              ),
+              IconButton(
+                icon: const Icon(Icons.skip_next, size: 20),
+                color: Colors.white,
+                tooltip: 'Próximo capítulo',
+                visualDensity: VisualDensity.compact,
+                onPressed: next == null ? null : () => _seekToChapter(next),
+              ),
+              IconButton(
+                icon: const Icon(Icons.close, color: Colors.white70, size: 18),
+                tooltip: 'Fechar',
+                visualDensity: VisualDensity.compact,
+                onPressed: _closePanel,
+              ),
+            ],
+          ),
+        ),
+        Flexible(
+          child: ListView(
+            shrinkWrap: true,
+            padding: const EdgeInsets.only(bottom: 12),
+            children: [
+              for (var i = 0; i < _chapters.length; i++)
+                ListTile(
+                  dense: true,
+                  selected: i == current,
+                  selectedTileColor: accent.withValues(alpha: 0.16),
+                  leading: SizedBox(
+                    width: 56,
+                    child: Text(
+                      _fmt(_chapters[i].start),
+                      style: TextStyle(
+                        color: i == current ? accent : Colors.white70,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ),
+                  title: Text(
+                    _chapters[i].title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 13,
+                      fontWeight: i == current
+                          ? FontWeight.w700
+                          : FontWeight.w400,
+                    ),
+                  ),
+                  subtitle: i == current
+                      ? Text(
+                          'tocando agora',
+                          style: TextStyle(color: accent, fontSize: 11),
+                        )
+                      : null,
+                  trailing: i == current
+                      ? Icon(Icons.play_arrow, color: accent, size: 18)
+                      : null,
+                  onTap: () => _seekToChapter(_chapters[i], close: true),
+                ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 
@@ -4908,6 +5503,7 @@ class _PlayerPageState extends State<PlayerPage> {
       _tracks = const Tracks();
       _selected = const Track();
       _segments = const [];
+      _chapters = const [];
       _autoSkipped.clear();
       _audioPreferredApplied = false;
       _subtitlePreferredApplied = false;
@@ -5200,6 +5796,24 @@ class _PlayerPageState extends State<PlayerPage> {
               ),
               value: _downmixStereo,
               onChanged: (v) => panelSetState(() => _setDownmix(v)),
+            ),
+            SwitchListTile(
+              dense: true,
+              contentPadding: const EdgeInsets.symmetric(horizontal: 16),
+              title: const Text(
+                'Normalizar volume',
+                style: TextStyle(color: Colors.white, fontSize: 13),
+              ),
+              subtitle: Text(
+                appSettings.economicMode
+                    ? 'Iguala diálogos baixos e explosões altas. '
+                          'Modo econômico: filtro leve (dynaudnorm).'
+                    : 'Iguala diálogos baixos e explosões altas '
+                          '(loudnorm). Pode atrasar um pouco o áudio.',
+                style: const TextStyle(color: Colors.white54, fontSize: 11),
+              ),
+              value: _normalizeVolume,
+              onChanged: (v) => panelSetState(() => _setNormalize(v)),
             ),
           ],
           const Divider(color: Colors.white12),

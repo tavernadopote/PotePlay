@@ -52,6 +52,19 @@ enum AppTab { inicio, descobrir, lista, calendario, canais }
 /// quadradinhos (boa sem EPG) ou lista compacta em cascata.
 enum ChannelsViewMode { list, grid, compact }
 
+/// Exibição das páginas de conteúdo (0.1.4): grade confortável
+/// (título embaixo), grade compacta (título dentro da capa) ou
+/// lista detalhada (linhas com capa maior e informações).
+enum ContentViewMode { confortavel, compacta, lista }
+
+extension ContentViewModeLabel on ContentViewMode {
+  String get label => switch (this) {
+    ContentViewMode.confortavel => 'Grade confortável',
+    ContentViewMode.compacta => 'Grade compacta',
+    ContentViewMode.lista => 'Lista detalhada',
+  };
+}
+
 extension ChannelsViewModeX on ChannelsViewMode {
   String get label => switch (this) {
     ChannelsViewMode.list => 'Lista com grade (EPG)',
@@ -462,6 +475,22 @@ class AppSettings extends ChangeNotifier {
   /// reproduz direto. Desligado, OK abre a folha de Fontes.
   bool autoPlayEpisode = true;
 
+  /// Sombras suaves nos cartões/botões (0.1.4): separam os
+  /// itens do fundo em qualquer tema. Desligável.
+  bool cardShadows = true;
+
+  /// Modo de exibição das páginas de conteúdo (0.1.4).
+  ContentViewMode contentViewMode = ContentViewMode.confortavel;
+
+  /// Celular: tocar episódio abre menu (assistir/fontes/
+  /// marcar) em vez de reproduzir direto (0.1.4).
+  bool episodeTapOpensMenu = false;
+
+  /// Normalização de volume no player (0.1.4): equilibra
+  /// diálogo baixo e explosão alta. Desligada padrão.
+  bool volumeNormalization = false;
+  bool get effectiveVolumeNormalization => volumeNormalization && !economicMode;
+
   /// Qualidades de fonte que aparecem (cada uma liga/desliga
   /// sozinha; padrão tudo ligado — teto de resolução é só
   /// desmarcar as maiores, ex.: TV 1080p desmarca 4K).
@@ -752,6 +781,10 @@ class AppSettings extends ChangeNotifier {
     _seriesTracks.clear();
     sourceMode = SourceSearchMode.sequential;
     autoPlayEpisode = true;
+    cardShadows = true;
+    contentViewMode = ContentViewMode.confortavel;
+    episodeTapOpensMenu = false;
+    volumeNormalization = false;
     alwaysShowSourceButtons = false;
     showLibraryBadge = true;
     showSourceBadge = true;
@@ -842,6 +875,15 @@ class AppSettings extends ChangeNotifier {
         ? SourceSearchMode.simultaneous
         : SourceSearchMode.sequential;
     autoPlayEpisode = p.getBool('${keyPrefix}auto_play_episode') ?? true;
+    cardShadows = p.getBool('${keyPrefix}card_shadows') ?? true;
+    contentViewMode = switch (p.getString('${keyPrefix}content_view_mode')) {
+      'compacta' => ContentViewMode.compacta,
+      'lista' => ContentViewMode.lista,
+      _ => ContentViewMode.confortavel,
+    };
+    episodeTapOpensMenu = p.getBool('${keyPrefix}episode_tap_menu') ?? false;
+    volumeNormalization =
+        p.getBool('${keyPrefix}volume_normalization') ?? false;
     alwaysShowSourceButtons =
         p.getBool('${keyPrefix}always_show_source_buttons') ?? false;
     showLibraryBadge = p.getBool('${keyPrefix}show_library_badge') ?? true;
@@ -1123,6 +1165,30 @@ class AppSettings extends ChangeNotifier {
   void setAutoPlayEpisode(bool v) {
     autoPlayEpisode = v;
     _save('auto_play_episode', v);
+    notifyListeners();
+  }
+
+  void setCardShadows(bool v) {
+    cardShadows = v;
+    _save('card_shadows', v);
+    notifyListeners();
+  }
+
+  void setContentViewMode(ContentViewMode v) {
+    contentViewMode = v;
+    _save('content_view_mode', v.name);
+    notifyListeners();
+  }
+
+  void setEpisodeTapOpensMenu(bool v) {
+    episodeTapOpensMenu = v;
+    _save('episode_tap_menu', v);
+    notifyListeners();
+  }
+
+  void setVolumeNormalization(bool v) {
+    volumeNormalization = v;
+    _save('volume_normalization', v);
     notifyListeners();
   }
 
@@ -1875,6 +1941,10 @@ class AppSettings extends ChangeNotifier {
     'visible_tabs',
     'source_mode',
     'auto_play_episode',
+    'card_shadows',
+    'content_view_mode',
+    'episode_tap_menu',
+    'volume_normalization',
     'always_show_source_buttons',
     'show_library_badge',
     'show_source_badge',
@@ -1943,6 +2013,10 @@ class AppSettings extends ChangeNotifier {
     'visible_tabs': [for (final t in visibleTabsOrdered) t.name],
     'source_mode': sourceMode.name,
     'auto_play_episode': autoPlayEpisode,
+    'card_shadows': cardShadows,
+    'content_view_mode': contentViewMode.name,
+    'episode_tap_menu': episodeTapOpensMenu,
+    'volume_normalization': volumeNormalization,
     'always_show_source_buttons': alwaysShowSourceButtons,
     'show_library_badge': showLibraryBadge,
     'show_source_badge': showSourceBadge,
@@ -2062,6 +2136,12 @@ class AppSettings extends ChangeNotifier {
     }
     enumKey('source_mode', {'sequential', 'simultaneous'});
     boolKey('auto_play_episode');
+    boolKey('card_shadows');
+    enumKey('content_view_mode', {
+      for (final m in ContentViewMode.values) m.name,
+    });
+    boolKey('episode_tap_menu');
+    boolKey('volume_normalization');
     boolKey('always_show_source_buttons');
     boolKey('show_library_badge');
     boolKey('show_source_badge');

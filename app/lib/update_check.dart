@@ -356,3 +356,57 @@ Future<Directory?> updateDownloadDirectory() async {
     return null;
   }
 }
+
+/// Changelog de uma release publicada (janela de novidades).
+class ReleaseChangelog {
+  const ReleaseChangelog({
+    required this.version,
+    required this.unstable,
+    required this.notes,
+    required this.pageUrl,
+  });
+  final String version;
+  final bool unstable;
+  final String notes;
+  final String pageUrl;
+
+  /// É a versão instalada agora? (marcador "versão atual")
+  bool get isCurrent => version == appVersion;
+}
+
+/// Releases publicadas, mais nova primeiro (0.1.4).
+Future<List<ReleaseChangelog>> fetchReleaseChangelogs({
+  http.Client? client,
+}) async {
+  final c = client ?? http.Client();
+  try {
+    final resp = await c
+        .get(
+          Uri.parse(updateReleasesUrl),
+          headers: {'User-Agent': appUserAgent},
+        )
+        .timeout(const Duration(seconds: 15));
+    if (resp.statusCode != 200) return const [];
+    final raw = jsonDecode(resp.body);
+    if (raw is! List) return const [];
+    final out = <ReleaseChangelog>[];
+    for (final e in raw.whereType<Map>()) {
+      final tag = '${e['tag_name'] ?? ''}';
+      final v = ReleaseVersion.parse(tag);
+      if (v == null) continue;
+      out.add(
+        ReleaseChangelog(
+          version: v.parts.join('.'),
+          unstable: v.unstable || e['prerelease'] == true,
+          notes: '${e['body'] ?? ''}'.trim(),
+          pageUrl: '${e['html_url'] ?? ''}',
+        ),
+      );
+    }
+    return out;
+  } catch (_) {
+    return const [];
+  } finally {
+    if (client == null) c.close();
+  }
+}

@@ -775,6 +775,10 @@ Future<void> performUpdate(BuildContext context, AvailableUpdate update) async {
   }
 }
 
+/// Atualização conhecida e ainda não instalada: vira cartaz
+/// na Home (0.1.4) mesmo depois de dispensar o popup.
+final pendingUpdateNotifier = ValueNotifier<AvailableUpdate?>(null);
+
 /// Popup de atualização ao abrir (Home): versão, listinha
 /// curta e confirmar/dispensar. Dispensar cala esta versão.
 Future<void> showUpdatePopup(
@@ -1635,6 +1639,7 @@ class _ShellState extends State<Shell> {
       );
       final update = result.update;
       if (!mounted || update == null) return;
+      pendingUpdateNotifier.value = update;
       if (await UpdateAutoCheck.wasDismissed(update.version.label)) {
         return;
       }
@@ -3171,10 +3176,26 @@ class _PosterCardState extends State<PosterCard> {
               duration: const Duration(milliseconds: 150),
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(appSettings.geoRadius(10)),
+                // Borda leve sempre (0.1.4): delimita a capa em
+                // qualquer tema; foco engrossa na cor primária.
                 border: Border.all(
-                  color: _focused ? primary : Colors.transparent,
-                  width: 3,
+                  color: _focused
+                      ? primary
+                      : Theme.of(context).colorScheme.outlineVariant
+                            .withValues(alpha: 0.55),
+                  width: _focused ? 3 : 1,
                 ),
+                color: Theme.of(context).colorScheme.surfaceContainerLow
+                    .withValues(alpha: 0.55),
+                boxShadow: appSettings.cardShadows && !appSettings.isTvLayout
+                    ? [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.22),
+                          blurRadius: 8,
+                          offset: const Offset(0, 3),
+                        ),
+                      ]
+                    : null,
               ),
               // Respiro entre imagem e moldura do destaque.
               padding: const EdgeInsets.all(6),
@@ -3352,6 +3373,36 @@ class _PosterCardState extends State<PosterCard> {
                               },
                             ),
                           ),
+                        // Grade compacta (0.1.4): título dentro da
+                        // capa sobre degradê; foco mostra inteiro.
+                        if (widget.gridWidth != null &&
+                            appSettings.contentViewMode ==
+                                ContentViewMode.compacta)
+                          Positioned(
+                            left: 0,
+                            right: 0,
+                            bottom: 0,
+                            child: Container(
+                              padding: const EdgeInsets.fromLTRB(8, 18, 8, 6),
+                              decoration: const BoxDecoration(
+                                gradient: LinearGradient(
+                                  begin: Alignment.topCenter,
+                                  end: Alignment.bottomCenter,
+                                  colors: [Colors.transparent, Colors.black87],
+                                ),
+                              ),
+                              child: Text(
+                                shownTitle,
+                                maxLines: _focused ? 4 : 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.w600,
+                                  fontSize: 13,
+                                ),
+                              ),
+                            ),
+                          ),
                         // Progresso local (Continuar): barrinha na
                         // base da capa; 100% verde completo.
                         if (!item.isLive)
@@ -3376,16 +3427,20 @@ class _PosterCardState extends State<PosterCard> {
                       ],
                     ),
                   ),
-                  const SizedBox(height: 8),
-                  SizedBox(
-                    height: 40,
-                    child: Text(
-                      shownTitle,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.bodyMedium,
+                  if (!(widget.gridWidth != null &&
+                      appSettings.contentViewMode ==
+                          ContentViewMode.compacta)) ...[
+                    const SizedBox(height: 8),
+                    SizedBox(
+                      height: 40,
+                      child: Text(
+                        shownTitle,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodyMedium,
+                      ),
                     ),
-                  ),
+                  ],
                   Text(
                     [
                       if (item.airDate != null)
@@ -3423,7 +3478,15 @@ class _PosterCardState extends State<PosterCard> {
         alignment: Alignment.topLeft,
         widthFactor: 1,
         heightFactor: 1,
-        child: SizedBox(width: gridW, height: imageH + 72, child: card),
+        child: SizedBox(
+          width: gridW,
+          height:
+              imageH +
+              (appSettings.contentViewMode == ContentViewMode.compacta
+                  ? 30
+                  : 84),
+          child: card,
+        ),
       );
     }
     final base = widget.adaptiveWidth;
@@ -3485,6 +3548,105 @@ CardImageFormat predominantCardFormat(List<MediaItem> items) {
   return CardImageFormat.poster;
 }
 
+/// Remove HTML simples de sinopses (tags e entidades comuns).
+String stripHtml(String raw) => raw
+    .replaceAll(RegExp(r'<[^>]*>'), ' ')
+    .replaceAll('&amp;', '&')
+    .replaceAll('&quot;', '"')
+    .replaceAll('&#39;', "'")
+    .replaceAll('&nbsp;', ' ')
+    .replaceAll(RegExp(r'\s+'), ' ')
+    .trim();
+
+/// Linha da lista detalhada (0.1.4): capa, título, ano/tipo/
+/// nota e sinopse se já veio com o item (sem fetch extra).
+class DetailedListTile extends StatelessWidget {
+  const DetailedListTile({super.key, required this.item, this.focusNode});
+  final MediaItem item;
+  final FocusNode? focusNode;
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Card(
+      color: scheme.surfaceContainerLow,
+      elevation: appSettings.cardShadows ? 2 : 0,
+      margin: const EdgeInsets.only(bottom: 10),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
+        side: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.5)),
+      ),
+      child: InkWell(
+        focusNode: focusNode,
+        borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
+        onTap: () =>
+            Navigator.of(context)
+                .push(fadeSlideRoute(builder: (_) => DetailPage(item: item))),
+        child: Padding(
+          padding: const EdgeInsets.all(10),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(appSettings.geoRadius(8)),
+                child: SizedBox(
+                  width: 72,
+                  height: 108,
+                  child: item.posterUrl == null
+                      ? ColoredBox(color: scheme.surfaceContainerHighest)
+                      : LocalPoster(
+                          url: item.posterUrl!,
+                          width: 72,
+                          height: 108,
+                          cacheWidth: 185,
+                          expand: true,
+                        ),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      displayTitleOf(item),
+                      style: Theme.of(context).textTheme.titleMedium,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      [
+                        if (item.year != null) '${item.year}',
+                        item.typeLabel,
+                        if (item.rating != null)
+                          '★ ${item.rating!.toStringAsFixed(1)}',
+                        if (item.episodeLabel != null) item.episodeLabel!,
+                      ].join(' · '),
+                      style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                        color: scheme.onSurface.withValues(alpha: 0.65),
+                      ),
+                    ),
+                    if (item.overview != null &&
+                        item.overview!.trim().isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        stripHtml(item.overview!),
+                        maxLines: 3,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class PosterGrid extends StatefulWidget {
   const PosterGrid({
     super.key,
@@ -3539,6 +3701,33 @@ class _PosterGridState extends State<PosterGrid> {
           _ => (c.maxWidth / targetW).floor().clamp(2, 8),
         };
         final cellW = (c.maxWidth - 24 - (cols - 1) * 12) / cols;
+        // Lista detalhada (0.1.4): linhas com capa maior e
+        // informações, sem buscar sinopse item a item.
+        if (appSettings.contentViewMode == ContentViewMode.lista) {
+          return NotificationListener<ScrollNotification>(
+            onNotification: (n) {
+              if (widget.onNearEnd != null &&
+                  n.metrics.axis == Axis.vertical &&
+                  n.metrics.extentAfter < 800 &&
+                  _nearEndFiredFor != items.length) {
+                _nearEndFiredFor = items.length;
+                widget.onNearEnd!();
+              }
+              return false;
+            },
+            child: ListView.builder(
+              padding: const EdgeInsets.all(12),
+              itemCount: items.length + (widget.footer == null ? 0 : 1),
+              itemBuilder: (context, i) => i < items.length
+                  ? DetailedListTile(
+                      key: ValueKey('lista|${mediaItemDedupeKey(items[i])}'),
+                      item: items[i],
+                      focusNode: i == 0 ? widget.firstFocusNode : null,
+                    )
+                  : widget.footer!,
+            ),
+          );
+        }
         return NotificationListener<ScrollNotification>(
           onNotification: (n) {
             if (widget.onNearEnd != null &&
@@ -3556,11 +3745,18 @@ class _PosterGridState extends State<PosterGrid> {
               crossAxisCount: cols,
               mainAxisSpacing: 14,
               crossAxisSpacing: 12,
-              childAspectRatio: switch (format) {
-                CardImageFormat.horizontal => compact ? 1.03 : 1.28,
-                CardImageFormat.square => compact ? 0.62 : 0.78,
-                CardImageFormat.poster => compact ? 0.47 : 0.52,
-              },
+              // Altura exata do card (imagem + textos + respiro):
+              // proporção fixa estourava com card estreito (TV 7 col).
+              childAspectRatio:
+                  cellW /
+                  ((switch (format) {
+                        CardImageFormat.horizontal => cellW * 9 / 16,
+                        CardImageFormat.square => cellW,
+                        CardImageFormat.poster => cellW * 1.5,
+                      }) +
+                      (appSettings.contentViewMode == ContentViewMode.compacta
+                          ? 42
+                          : 96)),
             ),
             itemCount: items.length + (widget.footer == null ? 0 : 1),
             itemBuilder: (context, i) => i < items.length
@@ -4253,6 +4449,40 @@ class _HomePageState extends State<HomePage> {
                         },
                         child: HomeBannerCarousel(items: bannerItems),
                       ),
+                    // Cartaz de atualização (0.1.4): aparece na
+                    // Home quando há versão nova; tocar atualiza.
+                    ValueListenableBuilder<AvailableUpdate?>(
+                      valueListenable: pendingUpdateNotifier,
+                      builder: (context, update, _) => update == null
+                          ? const SizedBox.shrink()
+                          : Card(
+                              margin: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .primaryContainer,
+                              child: ListTile(
+                                leading: const Icon(Icons.system_update_alt),
+                                title: Text(
+                                  'PotePlay ${update.version.label}'
+                                  '${update.unstable ? ' (instável)' : ''} disponível',
+                                ),
+                                subtitle: Text(
+                                  update.notes.isEmpty
+                                      ? 'Toque pra atualizar por cima, sem perder nada.'
+                                      : update.notes
+                                            .split('\n')
+                                            .where((l) => l.trim().isNotEmpty)
+                                            .take(2)
+                                            .join(' '),
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                trailing: const Icon(Icons.chevron_right),
+                                onTap: () =>
+                                    unawaited(performUpdate(context, update)),
+                              ),
+                            ),
+                    ),
                     if (_episodeAlerts.isNotEmpty)
                       Card(
                         margin: const EdgeInsets.fromLTRB(12, 12, 12, 4),
@@ -6924,6 +7154,8 @@ class _DiscoverPageState extends State<DiscoverPage> {
     ('companies', 'Estúdios'),
     ('collections', 'Coleções'),
     ('keywords', 'Palavras-chave'),
+    ('streaming', 'Streaming'),
+    ('lists', 'Listas'),
   ];
 
   static const _genres = <String, List<(String, String)>>{
@@ -8117,6 +8349,46 @@ class _DiscoverPageState extends State<DiscoverPage> {
           _searchHasMore = hasMore;
           _warning = warning;
         });
+      } else if (_effectiveMode == 'streaming') {
+        // Streaming (0.1.4): serviços do TMDB filtrados pelo
+        // texto; abrir leva à página do serviço.
+        final providers = await TmdbApi(tmdbKeyNotifier.value.trim())
+            .watchProviders(language: titleTmdbLanguage);
+        if (!mounted) return;
+        final needle = q.toLowerCase();
+        setState(() {
+          _refs = [
+            for (final pr in providers)
+              if (pr.providerId != null &&
+                  pr.name.toLowerCase().contains(needle))
+                TmdbRef(
+                  id: pr.providerId!,
+                  name: pr.name,
+                  subtitle: 'Serviço de streaming',
+                  imagePath: pr.logoPath,
+                ),
+          ];
+          _searchItems = const [];
+          _searchHasMore = false;
+          _warning = _refs.isEmpty
+              ? 'Nenhum serviço com esse nome na região.'
+              : null;
+        });
+      } else if (_effectiveMode == 'lists') {
+        // Listas Simkl (0.1.4): a API só entrega listas pra
+        // contas PRO/VIP e não tem busca global — avisa em vez
+        // de fingir resultado vazio.
+        if (!mounted) return;
+        setState(() {
+          _refs = const [];
+          _searchItems = const [];
+          _searchHasMore = false;
+          _warning =
+              'Listas online do Simkl: a API só entrega o conteúdo '
+              'pra contas PRO/VIP e não oferece busca global de '
+              'listas. Catálogos de extensões continuam no '
+              'Adicionar catálogo da Tela inicial.';
+        });
       } else {
         final r = await TmdbApi(tmdbKeyNotifier.value.trim()).searchRefs(
           _effectiveMode,
@@ -8165,7 +8437,20 @@ class _DiscoverPageState extends State<DiscoverPage> {
   }
 
   void _openRef(TmdbRef ref) {
-    if (_effectiveMode == 'people') {
+    if (_effectiveMode == 'streaming') {
+      Navigator.of(context).push(
+        fadeSlideRoute(
+          builder: (_) => ProviderPage(
+            provider: WatchProviderInfo(
+              providerId: ref.id,
+              name: ref.name,
+              logoPath: ref.imagePath,
+              kind: 'flatrate',
+            ),
+          ),
+        ),
+      );
+    } else if (_effectiveMode == 'people') {
       Navigator.of(context).push(
         fadeSlideRoute(
           builder: (_) => PersonPage(
@@ -8745,7 +9030,24 @@ class _DiscoverPageState extends State<DiscoverPage> {
                               () => _draftSelectType(t.$1),
                               focusNode: _typeFocusNodes[t.$1],
                             ),
-                          if (_tmdbSearch)
+                          if (_tmdbSearch) ...[
+                            // Traço separador (0.1.4): tipos sem
+                            // busca à esquerda, só-busca à direita,
+                            // espaçamento igual dos dois lados.
+                            Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 2,
+                              ),
+                              child: Text(
+                                '—',
+                                style: TextStyle(
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .onSurfaceVariant,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
                             for (final m in _modes.skip(1))
                               _choice(
                                 m.$2,
@@ -8753,6 +9055,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
                                 () => _draftSelectMode(m.$1),
                                 focusNode: _typeFocusNodes[m.$1],
                               ),
+                          ],
                         ]),
                         if (mode == 'titles') ...[
                           const SizedBox(height: 8),
@@ -10462,6 +10765,29 @@ class _CalendarPageState extends State<CalendarPage> {
 /// dentro (descrição), resumo do valor atual e a subpágina. A
 /// descrição existe pra config importante não ficar escondida atrás
 /// de um nome curto — ela aparece na lista e entra na busca.
+/// Círculo dividido nas cores do tema (0.1.4).
+class _ThemeCirclePainter extends CustomPainter {
+  const _ThemeCirclePainter(this.colors);
+  final List<Color> colors;
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = Offset.zero & size;
+    final sweep = 6.283185307179586 / colors.length;
+    for (var i = 0; i < colors.length; i++) {
+      canvas.drawArc(
+        rect,
+        -1.5707963267948966 + sweep * i,
+        sweep,
+        true,
+        Paint()..color = colors[i],
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_ThemeCirclePainter old) => old.colors != colors;
+}
+
 class _SettingsCategory {
   const _SettingsCategory({
     required this.group,
@@ -10865,6 +11191,8 @@ class _SettingsPageState extends State<SettingsPage> {
         a.economicMode,
         !a.closeOnBackAtHome,
         !a.showLibraryBadge || !a.showSourceBadge || !a.showReleaseBadge,
+        !a.cardShadows,
+        a.contentViewMode != ContentViewMode.confortavel,
       ]),
       'Tela inicial' => n([
         a.homeRows.join(',') != AppSettings.defaultHomeRows.join(','),
@@ -10880,6 +11208,8 @@ class _SettingsPageState extends State<SettingsPage> {
       'Player e fontes' => n([
         a.sourceMode != SourceSearchMode.sequential,
         !a.autoPlayEpisode,
+        a.volumeNormalization,
+        a.episodeTapOpensMenu,
         a.alwaysShowSourceButtons,
         !a.gestureBrightness || !a.gestureVolume || !a.gestureSeek,
         !a.pairVolumeWithDevice,
@@ -10970,9 +11300,9 @@ class _SettingsPageState extends State<SettingsPage> {
               label: const Text('Só modificadas'),
               // Preenchimento leve igual aos cards; sem anel
               // fora da TV (moldura só acende no controle).
-              backgroundColor: Theme.of(
-                context,
-              ).colorScheme.surfaceContainerLow,
+              backgroundColor: Theme.of(context)
+                  .colorScheme
+                  .surfaceContainerLow,
               selected: _onlyModified,
               onSelected: (v) => setState(() => _onlyModified = v),
             ),
@@ -11448,7 +11778,31 @@ class _SettingsPageState extends State<SettingsPage> {
               ],
             ),
             const SizedBox(height: 8),
-            c.builder(context),
+            // Agrupamento visual (0.1.4): conteúdo da pasta num
+            // cartão leve, nada flutuando solto no fundo.
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: scheme.surfaceContainerLow.withValues(alpha: 0.65),
+                borderRadius: BorderRadius.circular(appSettings.geoRadius(16)),
+                border: Border.all(
+                  color: scheme.outlineVariant.withValues(alpha: 0.45),
+                ),
+                boxShadow: appSettings.cardShadows && !appSettings.isTvLayout
+                    ? [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.16),
+                          blurRadius: 8,
+                          offset: const Offset(0, 3),
+                        ),
+                      ]
+                    : null,
+              ),
+              child: Material(
+                type: MaterialType.transparency,
+                child: c.builder(context),
+              ),
+            ),
           ],
         ),
       ),
@@ -12131,21 +12485,88 @@ class _SettingsPageState extends State<SettingsPage> {
         ),
         const SizedBox(height: 12),
         _fieldLabel('Cor de destaque'),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            for (final p in palettes)
-              TvFocusFrame(
-                radius: 20,
-                child: ChoiceChip(
-                  avatar: CircleAvatar(backgroundColor: p.seed, radius: 8),
-                  label: Text(p.name),
-                  selected: appSettings.paletteId == p.id,
-                  onSelected: (_) => appSettings.setPalette(p.id),
+        // Temas em retângulos em pé, rolagem lateral (0.1.4):
+        // círculo dividido nas cores do tema + nome embaixo.
+        // Sistema mostra a cor real detectada, não o verde.
+        SizedBox(
+          height: 128,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            itemCount: palettes.length,
+            separatorBuilder: (_, _) => const SizedBox(width: 10),
+            itemBuilder: (context, i) {
+              final p = palettes[i];
+              final seed = p.id == 'sistema'
+                  ? (SystemColors.instance.seed.value ?? p.seed)
+                  : p.seed;
+              final scheme = ColorScheme.fromSeed(
+                seedColor: seed,
+                brightness: Brightness.dark,
+              );
+              final selected = appSettings.paletteId == p.id;
+              return TvFocusFrame(
+                radius: 14,
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(
+                    appSettings.geoRadius(14),
+                  ),
+                  onTap: () => appSettings.setPalette(p.id),
+                  child: Container(
+                    width: 92,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Theme.of(context).colorScheme.surfaceContainerLow,
+                      borderRadius: BorderRadius.circular(
+                        appSettings.geoRadius(14),
+                      ),
+                      border: Border.all(
+                        color: selected
+                            ? Theme.of(context).colorScheme.primary
+                            : Theme.of(context).colorScheme.outlineVariant
+                                  .withValues(alpha: 0.5),
+                        width: selected ? 2.5 : 1,
+                      ),
+                    ),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        CustomPaint(
+                          size: const Size(48, 48),
+                          painter: _ThemeCirclePainter([
+                            scheme.primary,
+                            scheme.secondary,
+                            scheme.tertiary,
+                            p.darkBg ?? scheme.surfaceContainerHighest,
+                          ]),
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          p.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: selected
+                                ? FontWeight.w700
+                                : FontWeight.w500,
+                          ),
+                        ),
+                        if (selected)
+                          Icon(
+                            Icons.check_circle,
+                            size: 16,
+                            color: Theme.of(context).colorScheme.primary,
+                          ),
+                      ],
+                    ),
+                  ),
                 ),
-              ),
-          ],
+              );
+            },
+          ),
         ),
         if (appSettings.paletteId == 'sistema') ...[
           const SizedBox(height: 8),
@@ -12235,6 +12656,43 @@ class _SettingsPageState extends State<SettingsPage> {
           divisions: 6,
           label: '${appSettings.posterColumnsTv}',
           onChanged: (v) => appSettings.setPosterColumnsTv(v.round()),
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Sombras nos cartões e botões'),
+          subtitle: const Text(
+            'Separa cartões e botões do fundo em qualquer tema, '
+            'inclusive tema do papel de parede.',
+          ),
+          value: appSettings.cardShadows,
+          onChanged: appSettings.setCardShadows,
+        ),
+        _fieldLabel('Exibição das páginas de conteúdo'),
+        TvEditGate(
+          current: appSettings.contentViewMode,
+          onRestore: (v) =>
+              appSettings.setContentViewMode(v as ContentViewMode),
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final m in ContentViewMode.values)
+                TvFocusFrame(
+                  radius: 20,
+                  child: ChoiceChip(
+                    label: Text(m.label),
+                    selected: appSettings.contentViewMode == m,
+                    onSelected: (_) => appSettings.setContentViewMode(m),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        const Text(
+          'Compacta põe o título dentro da capa e cabe mais '
+          'fileiras; lista detalhada mostra linhas com capa '
+          'maior e informações.',
+          style: TextStyle(fontSize: 12),
         ),
         Text('Linhas na TV: ${appSettings.posterRowsTv}'),
         TvSafeSlider(
@@ -12485,6 +12943,27 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
           value: appSettings.autoPlayEpisode,
           onChanged: appSettings.setAutoPlayEpisode,
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Normalizar volume'),
+          subtitle: const Text(
+            'Equilibra diálogo baixo e explosão alta. Modo '
+            'econômico usa o filtro leve. Também fica no painel '
+            'de áudio do player.',
+          ),
+          value: appSettings.volumeNormalization,
+          onChanged: appSettings.setVolumeNormalization,
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Toque no episódio abre menu (celular)'),
+          subtitle: const Text(
+            'Ligado: tocar num episódio abre assistir/fontes/'
+            'marcar. Desligado: vai direto pras fontes.',
+          ),
+          value: appSettings.episodeTapOpensMenu,
+          onChanged: appSettings.setEpisodeTapOpensMenu,
         ),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
@@ -13338,24 +13817,150 @@ class _SettingsPageState extends State<SettingsPage> {
               'pela alça de 6 pontinhos; no controle, foque a alça, '
               'OK levanta, setas movem e OK solta.',
         ),
-        TvTextField(
-          controller: _homeRowSearchController,
-          decoration: InputDecoration(
-            prefixIcon: const Icon(Icons.search, size: 20),
-            hintText: 'Buscar carrossel ativo…',
-            isDense: true,
-            suffixIcon: _homeRowSearch.isEmpty
-                ? null
-                : IconButton(
-                    icon: const Icon(Icons.clear, size: 18),
-                    tooltip: 'Limpar busca',
-                    onPressed: () {
-                      _homeRowSearchController.clear();
-                      setState(() => _homeRowSearch = '');
-                    },
+        Row(
+          children: [
+            Expanded(
+              child: TvTextField(
+                controller: _homeRowSearchController,
+                decoration: InputDecoration(
+                  prefixIcon: const Icon(Icons.search, size: 20),
+                  hintText: 'Buscar carrossel ativo…',
+                  isDense: true,
+                  suffixIcon: _homeRowSearch.isEmpty
+                      ? null
+                      : IconButton(
+                          icon: const Icon(Icons.clear, size: 18),
+                          tooltip: 'Limpar busca',
+                          onPressed: () {
+                            _homeRowSearchController.clear();
+                            setState(() => _homeRowSearch = '');
+                          },
+                        ),
+                ),
+                onChanged: (v) => setState(() => _homeRowSearch = v),
+              ),
+            ),
+            const SizedBox(width: 8),
+            FilledButton.icon(
+              icon: const Icon(Icons.add, size: 18),
+              label: const Text('Adicionar catálogo'),
+              onPressed: () async {
+                final all = <(String, String)>[
+                  for (final e in _simklRowLabels.entries)
+                    if (!pinnedHomeRows.contains(e.key)) (e.key, e.value),
+                  // TMDB só com chave: sem chave nem aparece
+                  // (opção morta não entra — regra do app).
+                  if (tmdbAvailable)
+                    for (final e in tmdbRowLabels.entries) (e.key, e.value),
+                  for (final addon in addonStore.enabled)
+                    for (final catalog in addon.manifest.catalogs)
+                      if (!catalogIsAddonStore(catalog))
+                        (
+                          'ext:${AppSettings.catalogKey(addon.manifest.id, catalog.type, catalog.id)}',
+                          '${addon.manifest.name} · ${catalog.name ?? catalog.id}',
+                        ),
+                ];
+                var catalogQuery = '';
+                await showDialog<void>(
+                  context: context,
+                  builder: (context) => StatefulBuilder(
+                    builder: (context, setDialogState) => SimpleDialog(
+                      title: const Text('Adicionar catálogo'),
+                      children: [
+                        const Padding(
+                          padding: EdgeInsets.fromLTRB(24, 0, 24, 8),
+                          child: Text(
+                            'Ative ou desative aqui. Ocultos voltam '
+                            'ao ativar.',
+                            style: TextStyle(fontSize: 12),
+                          ),
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+                          child: TvTextField(
+                            autofocus: true,
+                            decoration: const InputDecoration(
+                              prefixIcon: Icon(Icons.search, size: 20),
+                              hintText: 'Buscar catálogo…',
+                              isDense: true,
+                            ),
+                            onChanged: (v) =>
+                                setDialogState(() => catalogQuery = v),
+                          ),
+                        ),
+                        if (all.every(
+                          (e) => !e.$2.toLowerCase().contains(
+                            catalogQuery.trim().toLowerCase(),
+                          ),
+                        ))
+                          const Padding(
+                            padding: EdgeInsets.fromLTRB(24, 8, 24, 8),
+                            child: Text('Nenhum catálogo com esse nome.'),
+                          ),
+                        for (final (key, label) in all.where(
+                          (e) => e.$2.toLowerCase().contains(
+                            catalogQuery.trim().toLowerCase(),
+                          ),
+                        ))
+                          Builder(
+                            builder: (context) {
+                              final active = effectiveHomeRows().contains(key);
+                              final dup = duplicates[key];
+                              return SwitchListTile(
+                                title: Text(label),
+                                subtitle: Text(
+                                  active
+                                      ? 'Ativo na tela inicial'
+                                      : dup != null
+                                      ? 'Parece repetir uma fileira padrão'
+                                      : 'Desativado',
+                                ),
+                                // Sem check redundante: a chave já
+                                // diz ativo/desativado (Leandro).
+                                // Espaço reservado mesmo sem trocar:
+                                // texto de todas as linhas alinhado
+                                // (Leandro, 18/12/2026).
+                                secondary: dup == null
+                                    ? const SizedBox(width: 48)
+                                    : IconButton(
+                                        icon: const Icon(Icons.swap_horiz),
+                                        tooltip: 'Trocar pela fileira padrão',
+                                        onPressed: () {
+                                          appSettings.swapHomeRow(
+                                            dup.$3,
+                                            dup.$1,
+                                          );
+                                          setDialogState(() {});
+                                        },
+                                      ),
+                                value: active,
+                                onChanged: (v) {
+                                  if (v) {
+                                    appSettings.addHomeRow(key);
+                                  } else {
+                                    appSettings.hideHomeRow(key);
+                                    appSettings.removeHomeRow(key);
+                                  }
+                                  setDialogState(() {});
+                                },
+                              );
+                            },
+                          ),
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: TextButton(
+                            onPressed: () => Navigator.pop(context),
+                            child: const Text('Fechar'),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-          ),
-          onChanged: (v) => setState(() => _homeRowSearch = v),
+                );
+                if (mounted) setState(() {});
+              },
+            ),
+          ],
         ),
         const SizedBox(height: 12),
         if (effective.isEmpty)
@@ -13491,126 +14096,6 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
             );
           },
-        ),
-        const SizedBox(height: 12),
-        Align(
-          alignment: Alignment.centerLeft,
-          child: FilledButton.icon(
-            icon: const Icon(Icons.add, size: 18),
-            label: const Text('Adicionar catálogo'),
-            onPressed: () async {
-              final all = <(String, String)>[
-                for (final e in _simklRowLabels.entries)
-                  if (!pinnedHomeRows.contains(e.key)) (e.key, e.value),
-                // TMDB só com chave: sem chave nem aparece
-                // (opção morta não entra — regra do app).
-                if (tmdbAvailable)
-                  for (final e in tmdbRowLabels.entries) (e.key, e.value),
-                for (final addon in addonStore.enabled)
-                  for (final catalog in addon.manifest.catalogs)
-                    if (!catalogIsAddonStore(catalog))
-                      (
-                        'ext:${AppSettings.catalogKey(addon.manifest.id, catalog.type, catalog.id)}',
-                        '${addon.manifest.name} · ${catalog.name ?? catalog.id}',
-                      ),
-              ];
-              var catalogQuery = '';
-              await showDialog<void>(
-                context: context,
-                builder: (context) => StatefulBuilder(
-                  builder: (context, setDialogState) => SimpleDialog(
-                    title: const Text('Adicionar catálogo'),
-                    children: [
-                      const Padding(
-                        padding: EdgeInsets.fromLTRB(24, 0, 24, 8),
-                        child: Text(
-                          'Ative ou desative aqui. Ocultos voltam '
-                          'ao ativar.',
-                          style: TextStyle(fontSize: 12),
-                        ),
-                      ),
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
-                        child: TvTextField(
-                          autofocus: true,
-                          decoration: const InputDecoration(
-                            prefixIcon: Icon(Icons.search, size: 20),
-                            hintText: 'Buscar catálogo…',
-                            isDense: true,
-                          ),
-                          onChanged: (v) =>
-                              setDialogState(() => catalogQuery = v),
-                        ),
-                      ),
-                      if (all.every(
-                        (e) => !e.$2.toLowerCase().contains(
-                          catalogQuery.trim().toLowerCase(),
-                        ),
-                      ))
-                        const Padding(
-                          padding: EdgeInsets.fromLTRB(24, 8, 24, 8),
-                          child: Text('Nenhum catálogo com esse nome.'),
-                        ),
-                      for (final (key, label) in all.where(
-                        (e) => e.$2.toLowerCase().contains(
-                          catalogQuery.trim().toLowerCase(),
-                        ),
-                      ))
-                        Builder(
-                          builder: (context) {
-                            final active = effectiveHomeRows().contains(key);
-                            final dup = duplicates[key];
-                            return SwitchListTile(
-                              title: Text(label),
-                              subtitle: Text(
-                                active
-                                    ? 'Ativo na tela inicial'
-                                    : dup != null
-                                    ? 'Parece repetir uma fileira padrão'
-                                    : 'Desativado',
-                              ),
-                              // Sem check redundante: a chave já
-                              // diz ativo/desativado (Leandro).
-                              // Espaço reservado mesmo sem trocar:
-                              // texto de todas as linhas alinhado
-                              // (Leandro, 18/12/2026).
-                              secondary: dup == null
-                                  ? const SizedBox(width: 48)
-                                  : IconButton(
-                                      icon: const Icon(Icons.swap_horiz),
-                                      tooltip: 'Trocar pela fileira padrão',
-                                      onPressed: () {
-                                        appSettings.swapHomeRow(dup.$3, dup.$1);
-                                        setDialogState(() {});
-                                      },
-                                    ),
-                              value: active,
-                              onChanged: (v) {
-                                if (v) {
-                                  appSettings.addHomeRow(key);
-                                } else {
-                                  appSettings.hideHomeRow(key);
-                                  appSettings.removeHomeRow(key);
-                                }
-                                setDialogState(() {});
-                              },
-                            );
-                          },
-                        ),
-                      Align(
-                        alignment: Alignment.centerRight,
-                        child: TextButton(
-                          onPressed: () => Navigator.pop(context),
-                          child: const Text('Fechar'),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              );
-              if (mounted) setState(() {});
-            },
-          ),
         ),
       ],
     );
@@ -13945,6 +14430,15 @@ class _SettingsPageState extends State<SettingsPage> {
               'antecipado, com mais novidade e mais bug.',
         ),
         const _UpdateSection(),
+        const SizedBox(height: 12),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: OutlinedButton.icon(
+            icon: const Icon(Icons.history_outlined),
+            label: const Text('Novidades por versão'),
+            onPressed: () => showChangelogWindow(context),
+          ),
+        ),
         const SizedBox(height: 16),
         _sectionHeader(Icons.code_outlined, 'Licença e código-fonte'),
         const Text('Licença: GNU GPL v3 (código aberto).'),
@@ -13953,6 +14447,83 @@ class _SettingsPageState extends State<SettingsPage> {
       ],
     );
   }
+}
+
+/// Janela de changelogs (0.1.4): versões da mais nova pra
+/// mais antiga, com marcador na versão instalada.
+Future<void> showChangelogWindow(BuildContext context) async {
+  await showDialog<void>(
+    context: context,
+    builder: (dialogContext) => AlertDialog(
+      title: const Text('Novidades por versão'),
+      content: SizedBox(
+        width: 560,
+        child: FutureBuilder<List<ReleaseChangelog>>(
+          future: fetchReleaseChangelogs(),
+          builder: (context, snap) {
+            if (snap.connectionState != ConnectionState.done) {
+              return const Padding(
+                padding: EdgeInsets.all(24),
+                child: Center(child: CircularProgressIndicator()),
+              );
+            }
+            final items = snap.data ?? const <ReleaseChangelog>[];
+            if (items.isEmpty) {
+              return const Text(
+                'Não consegui buscar as novidades agora '
+                '(sem internet ou limite do GitHub).',
+              );
+            }
+            return ListView.separated(
+              shrinkWrap: true,
+              itemCount: items.length,
+              separatorBuilder: (_, _) => const Divider(height: 24),
+              itemBuilder: (context, i) {
+                final r = items[i];
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Text(
+                          'PotePlay ${r.version}'
+                          '${r.unstable ? ' (instável)' : ''}',
+                          style: Theme.of(context).textTheme.titleMedium,
+                        ),
+                        if (r.isCurrent) ...[
+                          const SizedBox(width: 8),
+                          Chip(
+                            label: const Text('versão atual'),
+                            visualDensity: VisualDensity.compact,
+                            backgroundColor: Theme.of(context)
+                                .colorScheme
+                                .primaryContainer,
+                          ),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    SelectableText(
+                      r.notes.isEmpty
+                          ? 'Sem texto de novidades nesta versão.'
+                          : r.notes,
+                      style: const TextStyle(fontSize: 13),
+                    ),
+                  ],
+                );
+              },
+            );
+          },
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(dialogContext).pop(),
+          child: const Text('Fechar'),
+        ),
+      ],
+    ),
+  );
 }
 
 /// Atualizações (Configurações → Sobre): interruptor de
@@ -14013,7 +14584,10 @@ class _UpdateSectionState extends State<_UpdateSection> {
             'estável fechar. Pode trazer mais bugs.',
           ),
           value: appSettings.receiveUnstableUpdates,
-          onChanged: (v) { appSettings.setReceiveUnstableUpdates(v); setState(() {}); },
+          onChanged: (v) {
+            appSettings.setReceiveUnstableUpdates(v);
+            setState(() {});
+          },
         ),
         const SizedBox(height: 8),
         Row(
@@ -15134,7 +15708,6 @@ class _DetailPageState extends State<DetailPage> {
   }
 
   bool _episodeMenuOpen = false;
-  Offset? _episodeTapPoint;
 
   /// Segurar OK/opções (TV) ou toque longo num episódio: menu
   /// completo sem precisar caçar botãozinho de marcar.
@@ -15497,6 +16070,18 @@ class _DetailPageState extends State<DetailPage> {
 
   /// Episódio alvo dos botões do topo: próximo não assistido que já
   /// saiu; sem histórico, o primeiro.
+  /// Rótulo Continuar (0.1.4): filme parado no meio ou série
+  /// já começada mostra o episódio alvo (Continuar T1:E4).
+  String? get _continueLabel {
+    if (!_isSeries) return _movieFraction != null ? 'Continuar' : null;
+    final target = _targetEpisode;
+    if (target == null) return null;
+    final started =
+        _watched.isNotEmpty || (_episodeFractions[target.key] ?? 0) > 0;
+    if (!started) return null;
+    return 'Continuar T${target.season ?? 1}:E${target.number}';
+  }
+
   EpisodeItem? get _targetEpisode {
     if (!_isSeries || _episodes.isEmpty) return null;
     for (final ep in _episodes) {
@@ -16123,8 +16708,8 @@ class _DetailPageState extends State<DetailPage> {
       if (showSourceButtons) ...[
         Semantics(
           button: true,
-          label: _movieFraction != null && !_isSeries
-              ? 'Continuar $_displayTitle'
+          label: _continueLabel != null
+              ? '$_continueLabel $_displayTitle'
               : 'Assistir $_displayTitle',
           child: SizedBox(
             // Tamanho fixo nos dois estados: Assistir e
@@ -16152,11 +16737,7 @@ class _DetailPageState extends State<DetailPage> {
                         )
                       : const Icon(Icons.play_arrow, size: 18),
                   label: Text(
-                    _busyPlay
-                        ? 'Procurando…'
-                        : (!_isSeries && _movieFraction != null)
-                        ? 'Continuar'
-                        : 'Assistir',
+                    _busyPlay ? 'Procurando…' : (_continueLabel ?? 'Assistir'),
                   ),
                 ),
                 // Barrinha de onde parou, embutida no botão.
@@ -17753,10 +18334,22 @@ class _DetailPageState extends State<DetailPage> {
                     borderRadius: BorderRadius.circular(
                       appSettings.geoRadius(8),
                     ),
-                    child: SizedBox(
+                    child: Container(
                       width: MediaQuery.sizeOf(context).width >= 1200
-                          ? 112
-                          : 84,
+                          ? 124
+                          : 96,
+                      padding: const EdgeInsets.all(6),
+                      decoration: BoxDecoration(
+                        color: Theme.of(context).colorScheme.surfaceContainerLow
+                            .withValues(alpha: 0.7),
+                        borderRadius: BorderRadius.circular(
+                          appSettings.geoRadius(12),
+                        ),
+                        border: Border.all(
+                          color: Theme.of(context).colorScheme.outlineVariant
+                              .withValues(alpha: 0.45),
+                        ),
+                      ),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
@@ -17948,10 +18541,14 @@ class _DetailPageState extends State<DetailPage> {
       child: InkWell(
         borderRadius: BorderRadius.circular(appSettings.geoRadius(10)),
         focusColor: primary.withValues(alpha: 0.22),
-        onTapDown: (d) => _episodeTapPoint = d.globalPosition,
         onTap: ep.aired
-            ? () => !showSourceButtons
-                  ? _episodeMenu(ep, anchorPoint: _episodeTapPoint)
+            ? () =>
+                  !showSourceButtons ||
+                      (appSettings.effectiveLayout == LayoutMode.phone &&
+                          appSettings.episodeTapOpensMenu)
+                  // Popup central no celular (0.1.4, ligável):
+                  // assistir/fontes/marcar sem reproduzir direto.
+                  ? _episodeMenu(ep)
                   : _showSources(ep)
             : null,
         onLongPress: ep.aired
@@ -17960,8 +18557,27 @@ class _DetailPageState extends State<DetailPage> {
         onSecondaryTapDown: ep.aired
             ? (d) => _episodeMenu(ep, anchorPoint: d.globalPosition)
             : null,
-        child: SizedBox(
+        child: Container(
           width: cardW,
+          padding: const EdgeInsets.all(8),
+          decoration: BoxDecoration(
+            color: Theme.of(context).colorScheme.surfaceContainerLow
+                .withValues(alpha: 0.7),
+            borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
+            border: Border.all(
+              color: Theme.of(context).colorScheme.outlineVariant
+                  .withValues(alpha: 0.45),
+            ),
+            boxShadow: appSettings.cardShadows && !appSettings.isTvLayout
+                ? [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.18),
+                      blurRadius: 6,
+                      offset: const Offset(0, 2),
+                    ),
+                  ]
+                : null,
+          ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -18028,7 +18644,7 @@ class _DetailPageState extends State<DetailPage> {
                                 watched
                                     ? Icons.check_circle
                                     : Icons.check_circle_outline,
-                                color: watched ? primary : Colors.white70,
+                                color: watched ? primary : Colors.white,
                               ),
                               onPressed: ep.aired
                                   ? () => _toggleEpisode(ep)
@@ -18306,7 +18922,7 @@ class DetailTvEpisodes extends StatelessWidget {
                                       ? Icons.check_circle
                                       : Icons.check_circle_outline,
                                   size: 20,
-                                  color: isWatched ? primary : Colors.white70,
+                                  color: isWatched ? primary : Colors.white,
                                 ),
                         ),
                       ),
@@ -18855,7 +19471,7 @@ class _DetailEpisodeColumnState extends State<DetailEpisodeColumn> {
                                 ? Icons.check_circle
                                 : Icons.check_circle_outline,
                             size: 20,
-                            color: watched ? primary : Colors.white70,
+                            color: watched ? primary : Colors.white,
                           ),
                           onPressed: ep.aired
                               ? () => widget.onToggleEpisode(ep)
@@ -22555,7 +23171,7 @@ class _SportsCard extends StatelessWidget {
             ClipRRect(
               borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
               child: SizedBox(
-                height: 118,
+                height: 128,
                 width: double.infinity,
                 child: Stack(
                   fit: StackFit.expand,
