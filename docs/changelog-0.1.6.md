@@ -19,3 +19,15 @@ Correção urgente do vídeo travando nos primeiros segundos na TV fraca, a part
 - PC Linux: AppImage. PC Windows: zip.
 
 Atualizar por cima da versão anterior mantém login, biblioteca e configurações.
+
+## Junto nesta versão: tudo da 0.1.5 (que não chegou a sair)
+
+A 0.1.5 não foi publicada porque o CI parou no `flutter analyze` (3 avisos de informação tratados como erro). As correções dela entram aqui:
+
+- Foco visível em switches e na pílula Escuro/Claro/Sistema (OK entra, lados escolhem, OK confirma, voltar cancela); círculo perfeito na barra horizontal da TV; anel de foco colado nas bordas de qualquer botão/chip/capa e em qualquer tipo de controle de configuração.
+- Detalhe linha por linha; banner da Home sem botões internos no controle, OK abre a página do conteúdo.
+- Adicionar extensão pelo celular (QR) na TV, com página local temporária e confirmação no controle.
+- Calendário: subir de um dia cai em Semana/Mês; Minha Lista com título, contagem, busca e filtros numa linha só; filtros do Descobrir compactos e tipos de busca de volta depois do traço.
+- Criação de perfil leve na TV (emojis recolhidos, teclado não abre sozinho, voltar fecha só o teclado); "Quem vai assistir?" navega só entre usuários, com botão único "Editar perfis".
+- Perfil infantil valendo em todas as telas; sem classificação conhecida o título some.
+- Configurações em grade de cartões em toda interface, inclusive TV.
