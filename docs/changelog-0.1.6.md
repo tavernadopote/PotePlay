@@ -10,6 +10,8 @@ Correção urgente do vídeo travando nos primeiros segundos na TV fraca, a part
 - **Textura no máximo em 720p na TV**, escala barata, descarte de frame atrasado e codecs de hardware seguros.
 - **Menos trabalho disputando com o vídeo:** pré-busca do próximo episódio desligada na TV, diagnóstico espaçado quando o overlay está desligado e normalização de volume com filtro leve na TV.
 
+- **Menu do episódio com foco visível:** segurar OK abre o menu já com anel grosso na primeira opção; setas andam entre assistir/fontes/marcar, OK escolhe e voltar fecha sem escolher.
+
 ## Qual arquivo baixar?
 
 - Celular Android: APK arm64-v8a.

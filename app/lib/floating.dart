@@ -105,8 +105,16 @@ class AnchoredOption<T> {
 /// Menu de opções flutuante ancorado em [anchor] (retângulo
 /// do item clicado/focado) ou em [anchorPoint] (posição do
 /// mouse/toque). Abre colado na âncora, virando pra dentro da
-/// tela nas bordas (o showMenu já cuida disso). Devolve o
-/// valor escolhido ou null se fechou sem escolher.
+/// tela nas bordas. Devolve o valor escolhido ou null se
+/// fechou sem escolher.
+///
+/// Não usa o PopupMenuItem padrão: na TV o realce de foco dele
+/// era praticamente invisível e segurar OK num episódio abria
+/// um menu sem saber onde a navegação estava (Leandro,
+/// 21/12/2026). Aqui cada opção é focável de verdade, nasce
+/// com foco na primeira habilitada, anel grosso + fundo forte
+/// no foco, setas andam, OK/Enter escolhe e voltar/Esc fecha
+/// sem escolher.
 Future<T?> showAnchoredOptions<T>(
   BuildContext context, {
   Rect? anchor,
@@ -114,37 +122,147 @@ Future<T?> showAnchoredOptions<T>(
   required List<AnchoredOption<T>> options,
 }) {
   final overlay = Overlay.of(context).context.findRenderObject() as RenderBox;
-  // Ponto do mouse/toque manda sobre o retângulo do item:
-  // clique direito abre onde o mouse está, igual ao esquerdo
-  // (Leandro, 19/12/2026). Sem âncora nenhuma, centro da
-  // tela — nunca o canto superior esquerdo.
   final rect = anchorPoint != null
       ? anchorPoint & const Size(1, 1)
       : anchor ??
             (Offset(overlay.size.width / 2, overlay.size.height / 2) &
                 const Size(1, 1));
-  final position = RelativeRect.fromRect(rect, Offset.zero & overlay.size);
-  return showMenu<T>(
+  return showGeneralDialog<T>(
     context: context,
-    position: position,
-    shape: RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
-    ),
-    items: [
-      for (final option in options)
-        PopupMenuItem<T>(
-          value: option.value,
-          enabled: option.enabled,
-          child: Row(
-            children: [
-              if (option.icon != null) ...[
-                Icon(option.icon, size: 20),
-                const SizedBox(width: 12),
+    barrierDismissible: true,
+    barrierLabel: 'Fechar',
+    barrierColor: Colors.black54,
+    transitionDuration: const Duration(milliseconds: 120),
+    pageBuilder: (context, _, _) {
+      final size = MediaQuery.sizeOf(context);
+      const menuWidth = 340.0;
+      final width = menuWidth.clamp(0, size.width - 24).toDouble();
+      final left = rect.left.clamp(12, size.width - width - 12).toDouble();
+      // Abaixo da âncora; sem espaço, acima; sempre dentro da tela.
+      final estimatedHeight = options.length * 52.0 + 16;
+      var top = rect.bottom + 6;
+      if (top + estimatedHeight > size.height - 12) {
+        top = rect.top - estimatedHeight - 6;
+      }
+      top = top.clamp(12, size.height - estimatedHeight - 12).toDouble();
+      final firstEnabled = options.indexWhere((o) => o.enabled);
+      return Stack(
+        children: [
+          Positioned(
+            left: left,
+            top: top,
+            width: width,
+            child: Material(
+              color: Theme.of(context).colorScheme.surface,
+              elevation: 8,
+              borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
+              clipBehavior: Clip.antiAlias,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: size.height - 24),
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.all(8),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      for (var i = 0; i < options.length; i++)
+                        _AnchoredOptionTile<T>(
+                          option: options[i],
+                          autofocus: i == firstEnabled,
+                          onChosen: (value) =>
+                              Navigator.of(context).pop(value),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      );
+    },
+    transitionBuilder: (context, animation, _, child) =>
+        FadeTransition(opacity: animation, child: child),
+  );
+}
+
+class _AnchoredOptionTile<T> extends StatefulWidget {
+  const _AnchoredOptionTile({
+    required this.option,
+    required this.autofocus,
+    required this.onChosen,
+  });
+
+  final AnchoredOption<T> option;
+  final bool autofocus;
+  final ValueChanged<T> onChosen;
+
+  @override
+  State<_AnchoredOptionTile<T>> createState() =>
+      _AnchoredOptionTileState<T>();
+}
+
+class _AnchoredOptionTileState<T> extends State<_AnchoredOptionTile<T>> {
+  bool _focused = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final enabled = widget.option.enabled;
+    final radius = BorderRadius.circular(appSettings.geoRadius(10));
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: Material(
+        color: _focused && enabled
+            ? scheme.primary.withValues(alpha: 0.28)
+            : Colors.transparent,
+        borderRadius: radius,
+        child: InkWell(
+          autofocus: widget.autofocus,
+          canRequestFocus: enabled,
+          borderRadius: radius,
+          focusColor: Colors.transparent,
+          onFocusChange: (focused) {
+            if (mounted && focused != _focused) {
+              setState(() => _focused = focused);
+            }
+          },
+          onTap: enabled ? () => widget.onChosen(widget.option.value) : null,
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 48),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              borderRadius: radius,
+              border: Border.all(
+                color: _focused && enabled
+                    ? scheme.primary
+                    : Colors.transparent,
+                width: 3,
+              ),
+            ),
+            child: Row(
+              children: [
+                if (widget.option.icon != null) ...[
+                  Icon(
+                    widget.option.icon,
+                    size: 20,
+                    color: enabled ? null : scheme.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 12),
+                ],
+                Flexible(
+                  child: Text(
+                    widget.option.label,
+                    style: enabled
+                        ? null
+                        : TextStyle(color: scheme.onSurfaceVariant),
+                  ),
+                ),
               ],
-              Flexible(child: Text(option.label)),
-            ],
+            ),
           ),
         ),
-    ],
-  );
+      ),
+    );
+  }
 }
