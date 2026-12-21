@@ -38,6 +38,7 @@ import 'settings.dart';
 import 'skip_segments.dart';
 import 'simkl.dart';
 import 'tmdb.dart';
+import 'tv_add_extension.dart';
 import 'trailers.dart';
 import 'update_check.dart';
 
@@ -2771,6 +2772,7 @@ class _TvFocusFrameState extends State<TvFocusFrame> {
     // Anel só no layout TV (controle). Celular/PC: moldura
     // invisível, sem borda lilás geral.
     final lit = _focused && appSettings.isTvLayout;
+    final radius = appSettings.geoRadius(widget.radius);
     return AnimatedContainer(
       // Na TV sem animação: foco responde na hora e não gasta
       // quadros repintando na TCL de 1 GB.
@@ -2778,20 +2780,211 @@ class _TvFocusFrameState extends State<TvFocusFrame> {
           ? Duration.zero
           : const Duration(milliseconds: 120),
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(
-          appSettings.geoRadius(widget.radius),
-        ),
-        border: Border.all(
-          color: lit ? scheme.primary : Colors.transparent,
-          width: 3,
-        ),
+        borderRadius: BorderRadius.circular(radius),
         color: lit
             ? scheme.primary.withValues(alpha: 0.14)
             : Colors.transparent,
       ),
-      // Material próprio: ListTile/InkWell dentro da moldura
-      // pintam fundo/ink nele, sem assert nem splash escondido.
-      child: Material(type: MaterialType.transparency, child: widget.child),
+      // Anel pintado por cima, colado nas bordas do filho e
+      // com o raio limitado a metade do menor lado: borda de
+      // BoxDecoration com raio maior que o botão encostava
+      // nos lados e descolava em cima/embaixo (gêneros do
+      // Detalhe, Leandro 21/12/2026). ClipRRect impede o
+      // canto do filho de vazar pra fora do anel (capas de
+      // recomendados/similares).
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(radius),
+        child: CustomPaint(
+          foregroundPainter: lit
+              ? TvFocusRingPainter(color: scheme.primary, radius: radius)
+              : null,
+          // Material próprio: ListTile/InkWell dentro da
+          // moldura pintam fundo/ink nele, sem assert nem
+          // splash escondido.
+          child: Material(
+            type: MaterialType.transparency,
+            child: widget.child,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Anel de foco colado nas bordas do controle: raio nunca
+/// passa de metade do menor lado, então chip pílula, botão
+/// e capa ganham o mesmo encaixe independente do tamanho.
+class TvFocusRingPainter extends CustomPainter {
+  const TvFocusRingPainter({required this.color, required this.radius});
+  final Color color;
+  final double radius;
+
+  /// Raio efetivo pra um tamanho: limitado ao encaixe.
+  double effectiveRadius(Size size) {
+    final maxR = (size.shortestSide / 2 - 1.5).clamp(0.0, double.infinity);
+    return radius.clamp(0.0, maxR);
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = (Offset.zero & size).deflate(1.5);
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        rect,
+        Radius.circular(effectiveRadius(size)),
+      ),
+      Paint()
+        ..color = color
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 3,
+    );
+  }
+
+  @override
+  bool shouldRepaint(TvFocusRingPainter old) =>
+      old.color != color || old.radius != radius;
+}
+
+/// Focáveis (nó + retângulo global) de uma subárvore, pra
+/// navegação linha por linha sem depender da travessia
+/// geométrica padrão (que prioriza coluna e pula linha).
+List<(FocusNode, Rect)> tvFocusableRects(Element root) {
+  final out = <(FocusNode, Rect)>[];
+  final seen = <FocusNode>{};
+  void visit(Element e) {
+    final w = e.widget;
+    if (w is Focus && w.focusNode != null) {
+      final node = w.focusNode!;
+      final ctx = node.context;
+      final box = ctx?.findRenderObject();
+      if (node.canRequestFocus &&
+          box is RenderBox &&
+          box.hasSize &&
+          seen.add(node)) {
+        out.add((node, box.localToGlobal(Offset.zero) & box.size));
+      }
+    }
+    e.visitChildren(visit);
+  }
+
+  root.visitChildren(visit);
+  return out;
+}
+
+bool _focusTvNode(FocusNode node) {
+  node.requestFocus();
+  final ctx = node.context;
+  if (ctx != null) {
+    Scrollable.ensureVisible(ctx, alignment: 0.5, duration: Duration.zero);
+  }
+  return true;
+}
+
+/// Navegação por controle linha por linha (Leandro,
+/// 21/12/2026): ↓ desce UMA linha (a próxima, item mais
+/// perto na horizontal), ↑ sobe uma, ←/→ anda na mesma
+/// linha. Sem linha vizinha, [onExitUp]/[onExitDown]
+/// decidem pra onde sai (seção anterior/seguinte).
+class TvRowTraversal extends StatelessWidget {
+  const TvRowTraversal({
+    super.key,
+    required this.child,
+    this.onExitUp,
+    this.onExitDown,
+  });
+  final Widget child;
+  final bool Function(double fromX)? onExitUp;
+  final bool Function(double fromX)? onExitDown;
+
+  @override
+  Widget build(BuildContext context) {
+    return Focus(
+      canRequestFocus: false,
+      onKeyEvent: (node, event) {
+        if (!appSettings.isTvLayout ||
+            (event is! KeyDownEvent && event is! KeyRepeatEvent)) {
+          return KeyEventResult.ignored;
+        }
+        final key = event.logicalKey;
+        if (key != LogicalKeyboardKey.arrowDown &&
+            key != LogicalKeyboardKey.arrowUp &&
+            key != LogicalKeyboardKey.arrowLeft &&
+            key != LogicalKeyboardKey.arrowRight) {
+          return KeyEventResult.ignored;
+        }
+        final primary = FocusManager.instance.primaryFocus;
+        final root = node.context;
+        if (primary == null || root == null) {
+          return KeyEventResult.ignored;
+        }
+        final all = tvFocusableRects(root as Element);
+        final current = all.where((e) => identical(e.$1, primary)).toList();
+        if (current.isEmpty) return KeyEventResult.ignored;
+        final cur = current.first.$2;
+        bool sameRow(Rect r) => r.top < cur.bottom && r.bottom > cur.top;
+        (FocusNode, Rect)? best;
+        if (key == LogicalKeyboardKey.arrowLeft ||
+            key == LogicalKeyboardKey.arrowRight) {
+          final left = key == LogicalKeyboardKey.arrowLeft;
+          for (final e in all) {
+            if (identical(e.$1, primary) || !sameRow(e.$2)) continue;
+            final dx = e.$2.center.dx - cur.center.dx;
+            if (left ? dx >= -1 : dx <= 1) continue;
+            if (best == null ||
+                dx.abs() < (best.$2.center.dx - cur.center.dx).abs()) {
+              best = e;
+            }
+          }
+          if (best == null) return KeyEventResult.ignored;
+          return _focusTvNode(best.$1)
+              ? KeyEventResult.handled
+              : KeyEventResult.ignored;
+        }
+        final down = key == LogicalKeyboardKey.arrowDown;
+        // Linhas vizinhas agrupadas pela sobreposição vertical;
+        // vale a PRIMEIRA linha na direção, nunca a coluna
+        // mais alinhada de uma linha mais longe.
+        final rows = <List<(FocusNode, Rect)>>[];
+        final sorted = [
+          for (final e in all)
+            if (!identical(e.$1, primary) &&
+                (down
+                    ? e.$2.center.dy > cur.bottom - 1
+                    : e.$2.center.dy < cur.top + 1))
+              e,
+        ]..sort(
+            (a, b) => down
+                ? a.$2.center.dy.compareTo(b.$2.center.dy)
+                : b.$2.center.dy.compareTo(a.$2.center.dy),
+          );
+        for (final e in sorted) {
+          final row = rows.where(
+            (r) => e.$2.top < r.first.$2.bottom && e.$2.bottom > r.first.$2.top,
+          );
+          if (row.isEmpty) {
+            rows.add([e]);
+          } else {
+            row.first.add(e);
+          }
+        }
+        if (rows.isEmpty) {
+          final exit = down ? onExitDown : onExitUp;
+          return (exit?.call(cur.center.dx) ?? false)
+              ? KeyEventResult.handled
+              : KeyEventResult.ignored;
+        }
+        for (final e in rows.first) {
+          if (best == null ||
+              (e.$2.center.dx - cur.center.dx).abs() <
+                  (best.$2.center.dx - cur.center.dx).abs()) {
+            best = e;
+          }
+        }
+        return _focusTvNode(best!.$1)
+            ? KeyEventResult.handled
+            : KeyEventResult.ignored;
+      },
+      child: child,
     );
   }
 }
@@ -15053,10 +15246,14 @@ class _CollapsibleChipsState extends State<_CollapsibleChips> {
             // Moldura de foco em todo chip do Detalhe
             // (gênero/tag/onde assistir/criação/palavra-chave):
             // chip do tema não acende sozinho no controle.
-            for (final chip in shown) TvFocusFrame(radius: 20, child: chip),
+            for (final chip in shown)
+              TvFocusFrame(
+                radius: appSettings.geometry.radii.chip,
+                child: chip,
+              ),
             if (hidden > 0)
               TvFocusFrame(
-                radius: 20,
+                radius: appSettings.geometry.radii.chip,
                 child: ActionChip(
                   avatar: Icon(
                     _expanded ? Icons.expand_less : Icons.expand_more,
@@ -15286,6 +15483,14 @@ class _DetailPageState extends State<DetailPage> {
   final Map<String, List<FocusNode>> _belowCarouselNodes = {};
   final _detailScrollController = ScrollController();
 
+  /// Linhas de chips abaixo dos carrosséis (títulos
+  /// alternativos, onde assistir/TV emissora, criação,
+  /// palavras-chave): ↓ de Similares cai na PRIMEIRA linha
+  /// delas, sem pular pra emissora pela coluna (Leandro,
+  /// 21/12/2026 — linha por linha, coluna por coluna).
+  final _belowRowsKey = GlobalKey();
+  static const _belowSections = ['relacionados', 'recomendados', 'similares'];
+
   List<FocusNode> _nodesFor(String section, int count) {
     final nodes = _belowCarouselNodes.putIfAbsent(section, () => []);
     while (nodes.length < count) {
@@ -15294,10 +15499,10 @@ class _DetailPageState extends State<DetailPage> {
     return nodes;
   }
 
-  /// Sobe pra linha de Relacionados (item mais perto na
-  /// horizontal). True se havia pra onde subir.
-  bool _focusRelatedRow(double fromX) {
-    final nodes = _belowCarouselNodes['relacionados'] ?? const [];
+  /// Foca a linha de uma seção de carrossel (item mais
+  /// perto na horizontal). True se havia pra onde ir.
+  bool _focusSectionRow(String section, double fromX) {
+    final nodes = _belowCarouselNodes[section] ?? const [];
     FocusNode? best;
     var bestDist = double.infinity;
     for (final n in nodes) {
@@ -15318,6 +15523,45 @@ class _DetailPageState extends State<DetailPage> {
     if (ctx != null) {
       Scrollable.ensureVisible(ctx, alignment: 0.5, duration: Duration.zero);
     }
+    return true;
+  }
+
+  bool _focusNeighborSection(
+    String section,
+    double fromX, {
+    required bool down,
+  }) {
+    final i = _belowSections.indexOf(section);
+    final order = down
+        ? _belowSections.skip(i + 1)
+        : _belowSections.take(i).toList().reversed;
+    for (final next in order) {
+      if (_focusSectionRow(next, fromX)) return true;
+    }
+    return false;
+  }
+
+  /// Primeira linha de chips abaixo dos carrosséis.
+  bool _focusBelowFirstRow(double fromX) {
+    final root = _belowRowsKey.currentContext;
+    if (root == null) return false;
+    final all = tvFocusableRects(root as Element);
+    if (all.isEmpty) return false;
+    final top = all.map((e) => e.$2.top).reduce((a, b) => a < b ? a : b);
+    final firstRow = [
+      for (final e in all)
+        if (e.$2.top < top + e.$2.height) e,
+    ]..sort(
+        (a, b) => (a.$2.center.dx - fromX)
+            .abs()
+            .compareTo((b.$2.center.dx - fromX).abs()),
+      );
+    firstRow.first.$1.requestFocus();
+    Scrollable.ensureVisible(
+      firstRow.first.$1.context!,
+      alignment: 0.5,
+      duration: Duration.zero,
+    );
     return true;
   }
 
@@ -16708,6 +16952,7 @@ class _DetailPageState extends State<DetailPage> {
                     caseSensitive: false,
                   ).hasMatch(t)))
                 ActionChip(
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   key: ValueKey('detail-tag-$t'),
                   avatar: const Icon(Icons.label_outline, size: 14),
                   label: Text(
@@ -16742,6 +16987,7 @@ class _DetailPageState extends State<DetailPage> {
           chips: [
             for (final g in _item.genres)
               ActionChip(
+                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 label: Text(
                   g,
                   style: TextStyle(
@@ -17711,7 +17957,7 @@ class _DetailPageState extends State<DetailPage> {
               SizedBox(width: width >= 1600 ? 400 : 344, child: panel),
             ],
           ),
-          ...belowRows,
+          if (belowRows.isNotEmpty) _belowRowsTraversal(belowRows),
         ],
       );
     }
@@ -17720,8 +17966,24 @@ class _DetailPageState extends State<DetailPage> {
       children: [
         ...related,
         if (panel != null) ...[const SizedBox(height: 16), panel],
-        ...belowRows,
+        if (belowRows.isNotEmpty) _belowRowsTraversal(belowRows),
       ],
+    );
+  }
+
+  Widget _belowRowsTraversal(List<Widget> belowRows) {
+    return TvRowTraversal(
+      onExitUp: (fromX) {
+        for (final section in _belowSections.reversed) {
+          if (_focusSectionRow(section, fromX)) return true;
+        }
+        return false;
+      },
+      child: Column(
+        key: _belowRowsKey,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: belowRows,
+      ),
     );
   }
 
@@ -17880,6 +18142,7 @@ class _DetailPageState extends State<DetailPage> {
                 // casam busca por título alternativo, então dá pra
                 // achar a obra pelo nome em outro idioma.
                 ActionChip(
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   avatar: const Icon(Icons.search, size: 14),
                   label: Text(
                     t.type == null ? t.name : '${t.name} (${t.type})',
@@ -18034,8 +18297,18 @@ class _DetailPageState extends State<DetailPage> {
     required String section,
   }) {
     final nodes = _nodesFor(section, items.length);
-    return ArrowCarousel(
-      height: 248,
+    return TvRowTraversal(
+      // Linha por linha entre seções: ↓ de Relacionados vai
+      // pra Recomendados, depois Similares, depois primeira
+      // linha de chips (títulos alternativos) — nunca pula
+      // pra TV/emissora pela coluna. ↑ o caminho inverso.
+      onExitDown: (fromX) =>
+          _focusNeighborSection(section, fromX, down: true) ||
+          _focusBelowFirstRow(fromX),
+      onExitUp: (fromX) =>
+          _focusNeighborSection(section, fromX, down: false),
+      child: ArrowCarousel(
+        height: 262,
       child: (controller) => ListView.separated(
         controller: controller,
         scrollDirection: Axis.horizontal,
@@ -18049,26 +18322,8 @@ class _DetailPageState extends State<DetailPage> {
           return CarouselEndStop(
             isFirst: i == 0,
             isLast: i == items.length - 1,
-            child: Focus(
-              canRequestFocus: false,
-              onKeyEvent: (node, event) {
-                // Subir de Recomendados/Similares passa pela
-                // linha de Relacionados antes do elenco.
-                if (section == 'relacionados') {
-                  return KeyEventResult.ignored;
-                }
-                if ((event is KeyDownEvent || event is KeyRepeatEvent) &&
-                    event.logicalKey == LogicalKeyboardKey.arrowUp) {
-                  final box = node.context?.findRenderObject();
-                  final x = box is RenderBox && box.hasSize
-                      ? box.localToGlobal(box.size.center(Offset.zero)).dx
-                      : 0.0;
-                  if (_focusRelatedRow(x)) return KeyEventResult.handled;
-                }
-                return KeyEventResult.ignored;
-              },
-              child: TvFocusFrame(
-                radius: 10,
+            child: TvFocusFrame(
+              radius: 12,
                 child: InkWell(
                   key: ValueKey('detail-$section-$i'),
                   focusColor: Theme.of(context).colorScheme.primary
@@ -18077,7 +18332,7 @@ class _DetailPageState extends State<DetailPage> {
                       .withValues(alpha: 0.12),
                   focusNode: nodes[i],
                   borderRadius: BorderRadius.circular(
-                    appSettings.geoRadius(10),
+                    appSettings.geoRadius(12),
                   ),
                   onLongPress: () => showMediaOptionsMenu(
                     context,
@@ -18092,8 +18347,27 @@ class _DetailPageState extends State<DetailPage> {
                   onTap: () => Navigator.of(
                     context,
                   ).push(fadeSlideRoute(builder: (_) => DetailPage(item: m))),
-                  child: SizedBox(
-                    width: 120,
+                  // Cartão com fundo/borda no mesmo raio da
+                  // moldura: anel cola no cartão inteiro, capa
+                  // não vaza nos cantos.
+                  child: Container(
+                    width: 132,
+                    padding: const EdgeInsets.all(6),
+                    decoration: BoxDecoration(
+                      color: Theme.of(context)
+                          .colorScheme
+                          .surfaceContainerLow
+                          .withValues(alpha: 0.7),
+                      borderRadius: BorderRadius.circular(
+                        appSettings.geoRadius(12),
+                      ),
+                      border: Border.all(
+                        color: Theme.of(context)
+                            .colorScheme
+                            .outlineVariant
+                            .withValues(alpha: 0.45),
+                      ),
+                    ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -18154,6 +18428,7 @@ class _DetailPageState extends State<DetailPage> {
             ),
           );
         },
+        ),
       ),
     );
   }
@@ -18221,6 +18496,7 @@ class _DetailPageState extends State<DetailPage> {
                 ),
                 for (final p in list)
                   ActionChip(
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     avatar: p.logoUrl == null
                         ? null
                         : SmartLogo(
@@ -18265,6 +18541,7 @@ class _DetailPageState extends State<DetailPage> {
               ),
               for (final n in extraNetworks)
                 ActionChip(
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   key: ValueKey('where-network-$n'),
                   avatar: const Icon(Icons.tv, size: 14),
                   label: Text(n, style: const TextStyle(fontSize: 12)),
@@ -18285,6 +18562,7 @@ class _DetailPageState extends State<DetailPage> {
           chips: [
             for (final st in _item.studios)
               ActionChip(
+                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 avatar: const Icon(Icons.business_outlined, size: 14),
                 label: Text(st, style: const TextStyle(fontSize: 12)),
                 visualDensity: VisualDensity.compact,
@@ -18293,6 +18571,7 @@ class _DetailPageState extends State<DetailPage> {
               ),
             if (_item.director != null)
               ActionChip(
+                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 avatar: const Icon(Icons.movie_outlined, size: 14),
                 label: Text(
                   _item.director!,
@@ -18319,6 +18598,7 @@ class _DetailPageState extends State<DetailPage> {
           chips: [
             for (final c in ex.creators)
               ActionChip(
+                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 avatar: const Icon(Icons.person_outline, size: 14),
                 label: Text(c, style: const TextStyle(fontSize: 12)),
                 visualDensity: VisualDensity.compact,
@@ -18335,7 +18615,7 @@ class _DetailPageState extends State<DetailPage> {
           children: [
             Text('Coleção: ', style: theme.textTheme.titleSmall),
             TvFocusFrame(
-              radius: 20,
+              radius: appSettings.geometry.radii.chip,
               child: ActionChip(
                 avatar: const Icon(
                   Icons.collections_bookmark_outlined,
@@ -18364,6 +18644,7 @@ class _DetailPageState extends State<DetailPage> {
           chips: [
             for (final k in ex.keywords)
               ActionChip(
+                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 label: Text(k, style: const TextStyle(fontSize: 12)),
                 visualDensity: VisualDensity.compact,
                 onPressed: () =>
@@ -18399,7 +18680,7 @@ class _DetailPageState extends State<DetailPage> {
                 isFirst: i == 0,
                 isLast: i == _extras!.cast.length - 1,
                 child: TvFocusFrame(
-                  radius: 8,
+                  radius: 12,
                   child: InkWell(
                     focusColor: Theme.of(context).colorScheme.primary
                         .withValues(alpha: 0.32),
@@ -19380,6 +19661,7 @@ class _DetailEpisodeColumnState extends State<DetailEpisodeColumn> {
                     ),
                   if (overflow)
                     ActionChip(
+                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                       label: const Text(
                         'Mostrar mais',
                         style: TextStyle(fontSize: 12),
@@ -19389,6 +19671,7 @@ class _DetailEpisodeColumnState extends State<DetailEpisodeColumn> {
                     ),
                   if (_expanded && !_searching)
                     ActionChip(
+                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                       label: const Text(
                         'Mostrar menos',
                         style: TextStyle(fontSize: 12),
@@ -19638,8 +19921,8 @@ class _ExtensionsManagerState extends State<ExtensionsManager> {
     super.dispose();
   }
 
-  Future<void> _install() async {
-    final url = _controller.text.trim();
+  Future<void> _install({String? fromUrl, bool confirm = false}) async {
+    final url = (fromUrl ?? _controller.text).trim();
     if (url.isEmpty) return;
     setState(() {
       _busy = true;
@@ -19648,6 +19931,34 @@ class _ExtensionsManagerState extends State<ExtensionsManager> {
     try {
       final prepared = await addonStore.prepareInstall(url);
       if (!mounted) return;
+      if (confirm && prepared.existing == null) {
+        // Link veio do celular: confirma na TV antes de
+        // instalar (nome + host, sem mostrar config/token).
+        final host = Uri.tryParse(prepared.url)?.host ?? '';
+        final ok = await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('Instalar extensão?'),
+            content: Text(
+              '${prepared.manifest.name}'
+              '${prepared.manifest.version != null ? ' v${prepared.manifest.version}' : ''}'
+              '${host.isNotEmpty ? '\nOrigem: $host' : ''}',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(false),
+                child: const Text('Cancelar'),
+              ),
+              FilledButton(
+                autofocus: true,
+                onPressed: () => Navigator.of(context).pop(true),
+                child: const Text('Instalar'),
+              ),
+            ],
+          ),
+        );
+        if (ok != true) return;
+      }
       if (prepared.existing != null) {
         final update = await showDialog<bool>(
           context: context,
@@ -19777,6 +20088,23 @@ class _ExtensionsManagerState extends State<ExtensionsManager> {
                 label: const Text('Instalar'),
               ),
             ],
+          ),
+          const SizedBox(height: 10),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: OutlinedButton.icon(
+              key: const ValueKey('add-extension-qr'),
+              onPressed: _busy
+                  ? null
+                  : () async {
+                      final link = await showTvAddExtensionDialog(context);
+                      if (link != null && mounted) {
+                        await _install(fromUrl: link, confirm: true);
+                      }
+                    },
+              icon: const Icon(Icons.qr_code_2, size: 18),
+              label: const Text('Adicionar pelo celular (QR)'),
+            ),
           ),
           if (_error != null) ...[
             const SizedBox(height: 12),

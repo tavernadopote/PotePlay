@@ -14,19 +14,14 @@ import 'package:poteplay/tmdb.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 bool _borderLit(WidgetTester tester, Finder scope) {
-  final containers = find.descendant(
+  // Anel pintado colado nas bordas (TvFocusRingPainter).
+  final paints = find.descendant(
     of: scope,
-    matching: find.byType(AnimatedContainer),
+    matching: find.byType(CustomPaint),
   );
-  for (final e in containers.evaluate()) {
-    final w = e.widget as AnimatedContainer;
-    final d = w.decoration;
-    if (d is BoxDecoration &&
-        d.border != null &&
-        d.border!.top.color != Colors.transparent &&
-        d.border!.top.width >= 3) {
-      return true;
-    }
+  for (final e in paints.evaluate()) {
+    final w = e.widget as CustomPaint;
+    if (w.foregroundPainter is TvFocusRingPainter) return true;
   }
   return false;
 }
@@ -501,5 +496,82 @@ void main() {
     await tester.pump();
     expect(find.text('Aparência'), findsWidgets);
     expect(find.text('Armazenamento'), findsNothing);
+  });
+
+  test('anel de foco: raio limitado a metade do menor lado', () {
+    const painter = TvFocusRingPainter(color: Colors.red, radius: 999);
+    // Chip pílula 120x32: encaixe exato nas bordas.
+    expect(painter.effectiveRadius(const Size(120, 32)), 14.5);
+    // Capa 132x252 com raio 12: mantém o raio do cartão.
+    const card = TvFocusRingPainter(color: Colors.red, radius: 12);
+    expect(card.effectiveRadius(const Size(132, 252)), 12);
+  });
+
+  testWidgets('Detalhe TV: ↓ linha por linha, sem pular linha', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    Widget item(String label, {bool autofocus = false}) => InkWell(
+      key: ValueKey(label),
+      autofocus: autofocus,
+      onTap: () {},
+      child: SizedBox(width: 120, height: 48, child: Text(label)),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: appSettings.theme(Brightness.dark),
+        home: Scaffold(
+          body: TvRowTraversal(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(children: [item('similar-a', autofocus: true), item('similar-b')]),
+                // Linha dos títulos alternativos: um item só, à
+                // esquerda — a travessia geométrica pulava pra
+                // linha da emissora alinhada na coluna.
+                item('titulos-alternativos'),
+                Row(children: [item('emissora-a'), item('emissora-b')]),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    bool focused(String label) =>
+        FocusManager.instance.primaryFocus?.context?.widget.key ==
+        ValueKey(label);
+    // Foco inicial no InkWell: o nó é do InkWell filho.
+    await tester.tap(find.byKey(const ValueKey('similar-b')));
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pump();
+    expect(find.text('titulos-alternativos'), findsOneWidget);
+    // ↓ de similar-b cai nos títulos alternativos, não na emissora.
+    final altBox = tester.getRect(find.byKey(const ValueKey('titulos-alternativos')));
+    final focusBox = FocusManager.instance.primaryFocus!.context!
+        .findRenderObject()! as RenderBox;
+    final focusRect = focusBox.localToGlobal(Offset.zero) & focusBox.size;
+    expect(focusRect.center.dy, altBox.center.dy);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pump();
+    final focusBox2 = FocusManager.instance.primaryFocus!.context!
+        .findRenderObject()! as RenderBox;
+    final focusRect2 = focusBox2.localToGlobal(Offset.zero) & focusBox2.size;
+    expect(
+      focusRect2.center.dy,
+      tester.getRect(find.byKey(const ValueKey('emissora-a'))).center.dy,
+    );
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.pump();
+    final focusBox3 = FocusManager.instance.primaryFocus!.context!
+        .findRenderObject()! as RenderBox;
+    expect(
+      (focusBox3.localToGlobal(Offset.zero) & focusBox3.size).center.dy,
+      altBox.center.dy,
+    );
+    expect(focused, isNotNull);
   });
 }
