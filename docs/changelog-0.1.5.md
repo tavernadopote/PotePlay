@@ -30,3 +30,4 @@ Atualizar por cima da versão anterior mantém login, biblioteca e configuraçõ
 - **Filtros do Descobrir:** chips compactos com anel colado no botão (não mais largo que ele); gênero/ano/país/nota compactos pra caberem os quatro numa linha.
 - **Tipos de busca de volta:** Pessoas, Estúdios, Coleções, Palavras-chave, Streaming e Listas aparecem sempre depois do traço separador, mesmo sem TMDB ativo (sem chave, mostram o convite em vez de sumir).
 - **Criação de perfil na TV leve:** grade de emojis nasce recolhida atrás de "Escolher ícone", capas decodificadas são liberadas antes do diálogo e o teclado não abre sozinho — proteção contra o reinício por memória na TCL. Voltar com o teclado aberto fecha só o teclado, nunca a tela.
+- **"Quem vai assistir?" na TV:** pros lados a navegação anda só entre usuários (antes passava pelo lápis de editar de cada um); o editar virou botão embaixo do nome, alcançável apertando pra baixo a partir do card.

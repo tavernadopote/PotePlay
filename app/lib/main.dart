@@ -22372,6 +22372,11 @@ class _ProfileCardState extends State<_ProfileCard> {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final radius = appSettings.geoRadius(16);
+    // TV (Leandro, 21/12/2026): o lápis no canto do card entrava
+    // no caminho das setas (usuário → lápis → usuário). No layout
+    // TV o editar vira botão embaixo do nome: pros lados anda só
+    // entre usuários e pra baixo alcança o editar daquele perfil.
+    final tv = appSettings.isTvLayout;
     return SizedBox(
       width: 150,
       child: Column(
@@ -22412,7 +22417,7 @@ class _ProfileCardState extends State<_ProfileCard> {
                   ),
                 ),
               ),
-              if (widget.onEdit != null)
+              if (widget.onEdit != null && !tv)
                 Positioned(
                   top: 2,
                   right: 2,
@@ -22452,6 +22457,16 @@ class _ProfileCardState extends State<_ProfileCard> {
               widget.subtitle,
               textAlign: TextAlign.center,
               style: const TextStyle(fontSize: 12),
+            ),
+          if (widget.onEdit != null && tv)
+            TextButton.icon(
+              onPressed: widget.onEdit,
+              icon: const Icon(Icons.edit_outlined, size: 16),
+              label: const Text('Editar'),
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+              ),
             ),
         ],
       ),

@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:poteplay/main.dart';
+import 'package:poteplay/profiles.dart';
 import 'package:poteplay/settings.dart';
 import 'package:poteplay/simkl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -125,5 +126,58 @@ void main() {
     final title = tester.getRect(find.text('Minha Lista · Sua biblioteca'));
     final counter = tester.getRect(find.text('1098 títulos'));
     expect((title.center.dy - counter.center.dy).abs(), lessThan(30));
+  });
+
+  testWidgets('quem assistir TV: lados só usuários, ↓ alcança editar', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    final oldProfiles = profileStore.profiles;
+    final oldActive = profileStore.activeId;
+    addTearDown(() {
+      profileStore.profiles = oldProfiles;
+      profileStore.activeId = oldActive;
+    });
+    profileStore.profiles = const [
+      Profile(id: 'um', name: 'Um', emoji: '🦊'),
+      Profile(id: 'dois', name: 'Dois', emoji: '🐼'),
+    ];
+    profileStore.activeId = 'um';
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: appSettings.theme(Brightness.dark),
+        home: const ProfilesPage(),
+      ),
+    );
+    await tester.pump();
+    // Sem lápis no canto na TV: editar é botão embaixo do nome.
+    expect(find.byTooltip('Editar perfil'), findsNothing);
+    expect(find.text('Editar'), findsNWidgets(2));
+
+    bool focused(String text) =>
+        Focus.of(tester.element(find.text(text))).hasFocus;
+
+    Focus.of(tester.element(find.text('🦊'))).requestFocus();
+    await tester.pump();
+    // → vai direto pro próximo usuário, sem passar pelo editar.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump();
+    expect(focused('🐼'), isTrue);
+    // ← volta direto pro usuário anterior.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.pump();
+    expect(focused('🦊'), isTrue);
+    // ↓ alcança o Editar daquele perfil; ↑ volta pro card.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pump();
+    expect(
+      Focus.of(tester.element(find.text('Editar').first)).hasFocus,
+      isTrue,
+    );
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.pump();
+    expect(focused('🦊'), isTrue);
   });
 }
