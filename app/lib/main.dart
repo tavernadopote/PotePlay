@@ -5380,7 +5380,6 @@ class _HomeBannerCarouselState extends State<HomeBannerCarousel> {
   Timer? _timer;
   int _page = 0;
   bool _focusInside = false;
-  bool _bannerFocused = false;
 
   int get _count =>
       widget.items.length +
@@ -5508,39 +5507,30 @@ class _HomeBannerCarouselState extends State<HomeBannerCarousel> {
       LayoutMode.auto => MediaQuery.sizeOf(context).width >= 720,
     };
     final tv = appSettings.effectiveLayout == LayoutMode.tv;
-    final scheme = Theme.of(context).colorScheme;
     return Focus(
       canRequestFocus: false,
       onFocusChange: (f) => _focusInside = f,
       child: Column(
         children: [
-          Focus(
-            focusNode: tv ? _bannerNode : null,
-            canRequestFocus: tv,
-            onKeyEvent: tv ? _onBannerKey : null,
-            onFocusChange: (f) {
-              if (mounted && f != _bannerFocused) {
-                setState(() => _bannerFocused = f);
-              }
-            },
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 120),
-              margin: tv
-                  ? const EdgeInsets.fromLTRB(6, 6, 6, 0)
-                  : EdgeInsets.zero,
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(appSettings.geoRadius(16)),
-                border: Border.all(
-                  color: tv && _bannerFocused
-                      ? scheme.primary
-                      : Colors.transparent,
-                  width: 3,
-                ),
-              ),
-              child: SizedBox(
-                height: (wide ? 300 : 210) + 16,
-                // Na TV os botões de dentro não são paradas:
-                // quem recebe o foco é o banner inteiro.
+          // O retângulo do banner é UM só: margem 12/12/12/4 e
+          // altura 300/210 aqui, páginas sem margem própria na
+          // TV, e o anel (TvFocusFrame) pintado colado nessas
+          // bordas. Antes o anel era um AnimatedContainer com
+          // margem 6 e raio 16 ao redor de um banner com margem
+          // 12 e raio 14 — borda desalinhada do banner
+          // (Leandro, 21/12/2026).
+          Container(
+            margin: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+            height: wide ? 300 : 210,
+            child: Focus(
+              focusNode: tv ? _bannerNode : null,
+              canRequestFocus: tv,
+              onKeyEvent: tv ? _onBannerKey : null,
+              child: TvFocusFrame(
+                radius: 14,
+                // Na TV os botões de dentro nem aparecem nem são
+                // paradas: quem recebe o foco é o banner inteiro
+                // e OK abre a página do conteúdo.
                 child: ExcludeFocus(
                   excluding: tv,
                   child: PageView(
@@ -5591,9 +5581,13 @@ class _PromoBanner extends StatelessWidget {
       LayoutMode.phone => false,
       LayoutMode.auto => MediaQuery.sizeOf(context).width >= 720,
     };
+    final tv = appSettings.isTvLayout;
     return Container(
       height: wide ? 300 : 210,
-      margin: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+      // Na TV a margem é do carrossel (anel colado no banner).
+      margin: tv
+          ? EdgeInsets.zero
+          : const EdgeInsets.fromLTRB(12, 12, 12, 4),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(appSettings.geoRadius(14)),
         child: Stack(
@@ -5658,8 +5652,11 @@ class _PromoBanner extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(color: Colors.white70, fontSize: 12),
                   ),
-                  const SizedBox(height: 12),
-                  FilledButton.icon(
+                  // Na TV sem botão dentro do banner: OK no
+                  // banner inteiro faz a ação do convite.
+                  if (!tv) const SizedBox(height: 12),
+                  if (!tv)
+                    FilledButton.icon(
                     onPressed: simkl
                         ? (simklAuth.busy ? null : () => loginSimkl(context))
                         : () => Navigator.of(context).push(
@@ -5701,9 +5698,13 @@ class HomeBanner extends StatelessWidget {
       LayoutMode.phone => false,
       LayoutMode.auto => MediaQuery.sizeOf(context).width >= 720,
     };
+    final tv = appSettings.isTvLayout;
     return Container(
       height: wide ? 300 : 210,
-      margin: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+      // Na TV a margem é do carrossel (anel colado no banner).
+      margin: tv
+          ? EdgeInsets.zero
+          : const EdgeInsets.fromLTRB(12, 12, 12, 4),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(appSettings.geoRadius(14)),
         child: Stack(
@@ -5791,8 +5792,12 @@ class HomeBanner extends StatelessWidget {
                       shadows: [Shadow(color: Colors.black87, blurRadius: 6)],
                     ),
                   ),
-                  const SizedBox(height: 12),
-                  Wrap(
+                  // Na TV sem Assistir/Detalhes dentro do
+                  // banner: a seleção do controle basta e OK
+                  // abre a página do conteúdo (não reproduz).
+                  if (!tv) const SizedBox(height: 12),
+                  if (!tv)
+                    Wrap(
                     spacing: 8,
                     runSpacing: 8,
                     children: [

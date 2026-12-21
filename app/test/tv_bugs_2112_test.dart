@@ -281,6 +281,21 @@ void main() {
     await tester.pump();
     expect(FocusManager.instance.primaryFocus?.debugLabel, 'home-banner');
     expect(_borderLit(tester, find.byType(HomeBannerCarousel)), isTrue);
+    // Sem botões dentro do banner na TV: a seleção basta.
+    expect(find.text('Assistir'), findsNothing);
+    expect(find.text('Detalhes'), findsNothing);
+    // Anel colado no banner: mesmo retângulo, sem desalinhar.
+    final ring = find.descendant(
+      of: find.byType(HomeBannerCarousel),
+      matching: find.byWidgetPredicate(
+        (w) => w is CustomPaint && w.foregroundPainter is TvFocusRingPainter,
+      ),
+    );
+    expect(ring, findsOneWidget);
+    expect(
+      tester.getRect(ring),
+      tester.getRect(find.byType(HomeBanner).first),
+    );
     // Direita troca o banner; no limite sai pra navegação.
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
     await tester.pump();
@@ -302,6 +317,21 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
     await tester.pump();
     expect(Focus.of(tester.element(find.text('Fileira'))).hasFocus, isTrue);
+    // OK no banner abre a página do conteúdo, não reproduz.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.pump();
+    expect(FocusManager.instance.primaryFocus?.debugLabel, 'home-banner');
+    // Volta pros destaques (sai dos convites) e abre o título.
+    for (var i = 0; i < 3; i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump();
+    }
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byType(DetailPage), findsOneWidget);
   });
 
   testWidgets('calendário TV: OK no dia abre popup, voltar fecha', (
