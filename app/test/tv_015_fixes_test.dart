@@ -152,9 +152,10 @@ void main() {
       ),
     );
     await tester.pump();
-    // Sem lápis no canto na TV: editar é botão embaixo do nome.
+    // Sem lápis por perfil: editar é um botão separado só.
     expect(find.byTooltip('Editar perfil'), findsNothing);
-    expect(find.text('Editar'), findsNWidgets(2));
+    expect(find.text('Editar'), findsNothing);
+    expect(find.text('Editar perfis'), findsOneWidget);
 
     bool focused(String text) =>
         Focus.of(tester.element(find.text(text))).hasFocus;
@@ -169,15 +170,24 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
     await tester.pump();
     expect(focused('🦊'), isTrue);
-    // ↓ alcança o Editar daquele perfil; ↑ volta pro card.
-    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    // Botão separado liga o modo editar; tocar no perfil edita.
+    await tester.tap(find.text('Editar perfis'));
     await tester.pump();
-    expect(
-      Focus.of(tester.element(find.text('Editar').first)).hasFocus,
-      isTrue,
-    );
-    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
-    await tester.pump();
-    expect(focused('🦊'), isTrue);
+    expect(find.text('Pronto'), findsOneWidget);
+    expect(find.text('Toque num perfil para editar.'), findsOneWidget);
+  });
+
+  test('perfil infantil: filtro vale em qualquer lista, desconhecido some', () {
+    profileStore.profiles = [
+      Profile(id: 'kid', name: 'Kid', kid: true, ageCeiling: 10),
+    ];
+    profileStore.activeId = 'kid';
+    final visible = profileVisibleItems(const [
+      MediaItem(title: 'Livre', certification: 'L'),
+      MediaItem(title: 'Dez', certification: '10'),
+      MediaItem(title: 'Adulto', certification: 'TV-MA'),
+      MediaItem(title: 'Sem classificação'),
+    ]);
+    expect(visible.map((i) => i.title), ['Livre', 'Dez']);
   });
 }

@@ -82,9 +82,11 @@ class Profile {
     hideAdult: j['hideAdult'] != false,
   );
 
-  /// Filtro adulto/idade nas recomendações (Home). Busca e histórico
-  /// não são filtrados. Sem classificação conhecida some no infantil; com classificação, respeita o teto do perfil.
-  bool allowsInRecommendations(MediaItem item) {
+  /// Filtro adulto/idade do perfil em TODAS as telas (Home,
+  /// Descobrir, busca, biblioteca, calendário, relacionados).
+  /// Sem classificação conhecida some no infantil; com
+  /// classificação, respeita o teto do perfil.
+  bool allowsItem(MediaItem item) {
     final cert = item.certificationAge;
     if (kid && (cert == null || (ageCeiling != null && cert > ageCeiling!))) {
       return false;

@@ -306,6 +306,17 @@ class LocalBase {
     if (changed) _scheduleSave();
   }
 
+  /// Classificação já conhecida no aparelho (detalhe/em alta
+  /// trazem; biblioteca/busca do Simkl, não). Consulta síncrona
+  /// e barata pelos índices, só se a base já carregou.
+  String? certificationFor(MediaItem item) {
+    if (!_loaded || item.certification != null) return item.certification;
+    String? key;
+    if (item.simklId != null) key = _bySimkl[_simklIndexKey(item)];
+    if (key == null && item.tmdbId != null) key = _byTmdb[_tmdbIndexKey(item)];
+    return key == null ? null : _entries[key]?.$2.certification;
+  }
+
   void markPreloaded() {
     _preloadedAt = DateTime.now();
     _scheduleSave();

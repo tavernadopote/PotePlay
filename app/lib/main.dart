@@ -461,6 +461,29 @@ final simklAuth = SimklAuth();
 /// Perfis de família locais.
 final profileStore = ProfileStore();
 
+/// Corte do perfil ativo na exibição de qualquer lista:
+/// infantil esconde acima do teto e sem classificação
+/// conhecida (completada da base local quando já vista).
+List<MediaItem> profileVisibleItems(List<MediaItem> items) {
+  final profile = profileStore.active;
+  if (!profile.kid && !profile.hideAdult) return items;
+  return [
+    for (final item in items)
+      if (profile.allowsItem(
+        item.certification == null &&
+                localBase.certificationFor(item) != null
+            ? item.mergedWith(
+                MediaItem(
+                  title: item.title,
+                  certification: localBase.certificationFor(item),
+                ),
+              )
+            : item,
+      ))
+        item,
+  ];
+}
+
 /// Sempre abrir "Quem vai assistir?" ao iniciar (global, não
 /// por perfil — Leandro, 18/12/2026). LIGADO por padrão
 /// (refino 19/12/2026): com 2+ usuários pergunta quem vai
@@ -4010,7 +4033,7 @@ class _PosterGridState extends State<PosterGrid> {
 
   @override
   Widget build(BuildContext context) {
-    final items = widget.items;
+    final items = profileVisibleItems(widget.items);
     return LayoutBuilder(
       builder: (context, c) {
         final format = predominantCardFormat(items);
@@ -4742,7 +4765,7 @@ class _HomePageState extends State<HomePage> {
                 final (home, history, library) = data;
                 // Filtro adulto/idade do perfil só nas recomendações.
                 List<MediaItem> rec(List<MediaItem> items) => items
-                    .where(profileStore.active.allowsInRecommendations)
+                    .where(profileStore.active.allowsItem)
                     .toList();
                 final trendingAnime = rec(home.trendingAnime);
                 final trendingMovies = rec(home.trendingMovies);
@@ -6095,7 +6118,7 @@ class _CarouselState extends State<_Carousel> {
                         style: TextStyle(fontWeight: FontWeight.w600),
                       ),
                       Text(
-                        '${widget.items.length} itens',
+                        '${profileVisibleItems(widget.items).length} itens',
                         style: Theme.of(context).textTheme.labelSmall
                             ?.copyWith(color: scheme.onSurfaceVariant),
                       ),
@@ -6112,7 +6135,8 @@ class _CarouselState extends State<_Carousel> {
 
   @override
   Widget build(BuildContext context) {
-    if (widget.items.isEmpty) return const SizedBox.shrink();
+    final items = profileVisibleItems(widget.items);
+    if (items.isEmpty) return const SizedBox.shrink();
     final wide = switch (appSettings.effectiveLayout) {
       LayoutMode.pc || LayoutMode.tv => true,
       LayoutMode.phone => false,
@@ -6145,10 +6169,8 @@ class _CarouselState extends State<_Carousel> {
       LayoutMode.auto => MediaQuery.sizeOf(context).width >= 720,
       LayoutMode.tv || LayoutMode.phone => false,
     };
-    final shown = widget.items.length > homeRowLimit
-        ? homeRowLimit
-        : widget.items.length;
-    final hasMore = widget.items.length > homeRowLimit;
+    final shown = items.length > homeRowLimit ? homeRowLimit : items.length;
+    final hasMore = items.length > homeRowLimit;
     final list = Stack(
       children: [
         SizedBox(
@@ -6175,7 +6197,7 @@ class _CarouselState extends State<_Carousel> {
                         hideLibraryBadge:
                             widget.rowKey == 'simkl:history' ||
                             widget.rowKey == 'simkl:library',
-                        item: widget.items[i],
+                        item: items[i],
                         onOpen: widget.rowKey == null
                             ? null
                             : () =>
@@ -6228,7 +6250,7 @@ class _CarouselState extends State<_Carousel> {
           children: [
             CarouselSideHeader(
               title: widget.title,
-              count: widget.items.length,
+              count: items.length,
               pinned:
                   widget.rowKey != null &&
                   appSettings.isHomeRowPinned(widget.rowKey!),
@@ -8881,10 +8903,11 @@ class _DiscoverPageState extends State<DiscoverPage> {
       final lang = localizationTarget.language;
       items = items.where((i) => i.hasLocalizedTitleFor(lang)).toList();
     }
-    return organizeItems(items, _f.sort);
+    return organizeItems(profileVisibleItems(items), _f.sort);
   }
 
   bool _passesSearchFilters(MediaItem item) {
+    if (profileVisibleItems([item]).isEmpty) return false;
     if (_f.hideInLibrary &&
         SimklApi.isInLibrary(item, SimklApi.libraryKeysNotifier.value)) {
       return false;
@@ -10698,7 +10721,7 @@ class _CalendarPageState extends State<CalendarPage> {
 
   Map<DateTime, List<MediaItem>> _byDay(List<MediaItem> items) {
     final byDay = <DateTime, List<MediaItem>>{};
-    for (final item in items) {
+    for (final item in profileVisibleItems(items)) {
       final d = item.airDate;
       if (d == null) continue;
       byDay.putIfAbsent(DateTime(d.year, d.month, d.day), () => []).add(item);
@@ -22237,8 +22260,17 @@ Future<void> showSourceData(BuildContext context, StreamSource s) {
 
 /// Tela de perfis: limpa, só os cards de usuário (e o de adicionar).
 /// Toque troca de perfil (PIN se houver); segurar ou lápis edita.
-class ProfilesPage extends StatelessWidget {
+class ProfilesPage extends StatefulWidget {
   const ProfilesPage({super.key});
+  @override
+  State<ProfilesPage> createState() => _ProfilesPageState();
+}
+
+class _ProfilesPageState extends State<ProfilesPage> {
+  // Modo editar separado (Leandro, 21/12/2026): um botão só
+  // liga o modo; aí tocar num perfil edita aquele perfil.
+  // Sem lápis por perfil no caminho das setas do controle.
+  bool _editing = false;
 
   /// Editar (e, dentro da edição, excluir) perfil com PIN
   /// pede o PIN antes: sem isso o lápis/segurar contornava
@@ -22313,8 +22345,9 @@ class ProfilesPage extends StatelessWidget {
                             subtitle: profile.ageLabel,
                             selected: profile.id == profileStore.activeId,
                             hasPin: profile.hasPin,
-                            onTap: () => _select(context, profile),
-                            onEdit: () => _edit(context, profile),
+                            onTap: () => _editing
+                                ? _edit(context, profile)
+                                : _select(context, profile),
                           ),
                       _ProfileCard(
                         emoji: '➕',
@@ -22333,6 +22366,21 @@ class ProfilesPage extends StatelessWidget {
                       ),
                     ],
                   ),
+                  if (!profileStore.needsFirstProfile) ...[
+                    const SizedBox(height: 32),
+                    OutlinedButton.icon(
+                      onPressed: () => setState(() => _editing = !_editing),
+                      icon: Icon(
+                        _editing ? Icons.check : Icons.edit_outlined,
+                      ),
+                      label: Text(_editing ? 'Pronto' : 'Editar perfis'),
+                    ),
+                    if (_editing)
+                      const Padding(
+                        padding: EdgeInsets.only(top: 8),
+                        child: Text('Toque num perfil para editar.'),
+                      ),
+                  ],
                 ],
               ),
             ),
@@ -22401,7 +22449,6 @@ class _ProfileCardState extends State<_ProfileCard> {
                   child: InkWell(
                     borderRadius: BorderRadius.circular(radius),
                     onTap: widget.onTap,
-                    onLongPress: widget.onEdit,
                     onHover: (v) => setState(() => _highlight = v),
                     onFocusChange: (v) => setState(() => _highlight = v),
                     child: SizedBox(
@@ -22417,15 +22464,6 @@ class _ProfileCardState extends State<_ProfileCard> {
                   ),
                 ),
               ),
-              if (widget.onEdit != null && !tv)
-                Positioned(
-                  top: 2,
-                  right: 2,
-                  child: IconButton(
-                    tooltip: 'Editar perfil',
-                    icon: const Icon(Icons.edit_outlined, size: 18),
-                    onPressed: widget.onEdit,
-                  ),
                 ),
             ],
           ),
@@ -22458,15 +22496,6 @@ class _ProfileCardState extends State<_ProfileCard> {
               textAlign: TextAlign.center,
               style: const TextStyle(fontSize: 12),
             ),
-          if (widget.onEdit != null && tv)
-            TextButton.icon(
-              onPressed: widget.onEdit,
-              icon: const Icon(Icons.edit_outlined, size: 16),
-              label: const Text('Editar'),
-              style: TextButton.styleFrom(
-                visualDensity: VisualDensity.compact,
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-              ),
             ),
         ],
       ),
@@ -23466,7 +23495,7 @@ class _TmdbCatalogRowState extends State<_TmdbCatalogRow>
           : SizedBox(height: homeRowPlaceholderHeight(context));
     }
     final visible = items
-        .where(profileStore.active.allowsInRecommendations)
+        .where(profileStore.active.allowsItem)
         .toList();
     if (visible.isEmpty) return const SizedBox.shrink();
     return _Carousel(

@@ -677,15 +677,15 @@ void main() {
         'certification': 'L',
         'ids': {'simkl_id': 11},
       });
-      expect(kid.allowsInRecommendations(adult), isFalse);
-      expect(kid.allowsInRecommendations(teen), isFalse);
-      expect(kid.allowsInRecommendations(livre), isTrue);
+      expect(kid.allowsItem(adult), isFalse);
+      expect(kid.allowsItem(teen), isFalse);
+      expect(kid.allowsItem(livre), isTrue);
       final unknown = MediaItem.fromSimkl({
         'title': 'Sem classificação',
         'endpoint_type': 'movies',
         'ids': {'simkl_id': 12},
       });
-      expect(kid.allowsInRecommendations(unknown), isFalse);
+      expect(kid.allowsItem(unknown), isFalse);
 
       // Persistência + troca de perfil.
       await store.setActive(kid.id);
