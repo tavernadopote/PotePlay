@@ -2997,13 +2997,30 @@ class _TvEditGateState extends State<TvEditGate> {
           _before = widget.current;
         });
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) FocusScope.of(context).nextFocus();
+          if (!mounted) return;
+          // Foco na primeira opção de verdade (segmento da
+          // pílula), não no controle seguinte: era isso que
+          // prendia no Escuro sem dar pra escolher (21/12).
+          final inner = _node.descendants.where(
+            (n) => n.canRequestFocus && n.context != null,
+          );
+          if (inner.isNotEmpty) {
+            inner.first.requestFocus();
+          } else {
+            FocusScope.of(context).nextFocus();
+          }
         });
         return KeyEventResult.handled;
       }
       return KeyEventResult.ignored;
     }
     if (ok) {
+      // OK primeiro ATIVA a opção focada (segmento claro/
+      // sistema), depois confirma e volta pra pílula.
+      final primary = FocusManager.instance.primaryFocus;
+      if (primary != null && primary != _node && primary.context != null) {
+        Actions.maybeInvoke(primary.context!, const ActivateIntent());
+      }
       setState(() => _editing = false);
       _node.requestFocus();
       return KeyEventResult.handled;
@@ -3029,11 +3046,14 @@ class _TvEditGateState extends State<TvEditGate> {
           padding: const EdgeInsets.all(4),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
+            color: Focus.of(context).hasFocus || _editing
+                ? scheme.primary.withValues(alpha: 0.18)
+                : Colors.transparent,
             border: Border.all(
               color: Focus.of(context).hasFocus || _editing
                   ? scheme.primary
                   : Colors.transparent,
-              width: 3,
+              width: 4,
             ),
           ),
           child: Row(

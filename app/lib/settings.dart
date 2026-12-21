@@ -2489,6 +2489,11 @@ class AppSettings extends ChangeNotifier {
           borderRadius: BorderRadius.circular(geometry.radii.card),
         ),
         selectedTileColor: scheme.primary.withValues(alpha: 0.22),
+        // SwitchListTile focado pelo controle: fundo forte na
+        // linha inteira — sem isso o switch focado some na TV
+        // (Leandro, 21/12/2026, todos os switches/AMOLED).
+        focusColor: scheme.primary.withValues(alpha: 0.38),
+        hoverColor: scheme.primary.withValues(alpha: 0.16),
       ),
       chipTheme: ChipThemeData(
         shape: RoundedRectangleBorder(
@@ -2502,6 +2507,19 @@ class AppSettings extends ChangeNotifier {
           (states) => states.contains(WidgetState.focused)
               ? scheme.primary
               : scheme.outline,
+        ),
+        trackOutlineWidth: WidgetStateProperty.resolveWith(
+          (states) => states.contains(WidgetState.focused) ? 3.0 : 1.0,
+        ),
+        thumbColor: WidgetStateProperty.resolveWith(
+          (states) => states.contains(WidgetState.focused)
+              ? scheme.primary
+              : null,
+        ),
+        trackColor: WidgetStateProperty.resolveWith(
+          (states) => states.contains(WidgetState.focused)
+              ? scheme.primary.withValues(alpha: 0.45)
+              : null,
         ),
       ),
       sliderTheme: SliderThemeData(
@@ -2550,7 +2568,20 @@ class AppSettings extends ChangeNotifier {
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(geometry.radii.button),
           ),
-        ).copyWith(overlayColor: strongOverlay(), side: focusSide()),
+        ).copyWith(
+          overlayColor: strongOverlay(),
+          side: focusSide(),
+          backgroundColor: WidgetStateProperty.resolveWith(
+            (states) => states.contains(WidgetState.focused)
+                ? scheme.primary.withValues(alpha: 0.55)
+                : null,
+          ),
+          foregroundColor: WidgetStateProperty.resolveWith(
+            (states) => states.contains(WidgetState.focused)
+                ? scheme.onPrimary
+                : null,
+          ),
+        ),
       ),
       floatingActionButtonTheme: FloatingActionButtonThemeData(
         shape: RoundedRectangleBorder(
