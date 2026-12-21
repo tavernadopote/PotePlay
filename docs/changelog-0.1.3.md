@@ -20,6 +20,8 @@ Leva de correções da TV, a partir do teste do Leandro na TCL em 21/12/2026: fo
 - No topo ou no fim de uma pasta, cima/baixo param ali: não pulam pra coluna do lado. Pra trocar de coluna é esquerda/direita.
 - Seletor de **Layout** com moldura de foco visível em cada opção; busca das Configurações com anel visível.
 - **Cards das Configurações preenchidos com cor leve** em todo aparelho; o anel lilás de foco é só do controle na TV — no celular ele não acende mais em vários cards ao mesmo tempo.
+- **Celular: pastas das Configurações em grade de botões** (ícone, nome e resumo); tocar abre a tela da pasta espaçosa. Na TV continua o mestre-detalhe com as pastas fixas do lado.
+- O interruptor de versões instáveis agora se chama **"Incluir atualizações instáveis"**.
 
 ## Performance na TV fraca
 

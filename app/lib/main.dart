@@ -11181,6 +11181,178 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
+  /// Celular: pastas como grade de botões (ícone, nome, resumo
+  /// e selo de modificadas). Tocar abre a tela da pasta espaçosa,
+  /// em vez da lista comprida de cards. TV continua
+  /// mestre-detalhe com a lista do lado (Leandro, 21/12/2026).
+  Widget _categoryGrid() {
+    final visible = _visible;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final width = MediaQuery.sizeOf(context).width;
+    final cols = width >= 700
+        ? 4
+        : width >= 520
+        ? 3
+        : 2;
+    // Agrupa mantendo a ordem das categorias visíveis.
+    final groups = <String, List<int>>{};
+    for (final i in visible) {
+      groups.putIfAbsent(_categories[i].group, () => []).add(i);
+    }
+    Widget folderButton(int i) {
+      final c = _categories[i];
+      final modified = _modifiedCount(c.title);
+      final radius = BorderRadius.circular(appSettings.geoRadius(16));
+      return Material(
+        color: scheme.surfaceContainerLow,
+        borderRadius: radius,
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          borderRadius: radius,
+          onTap: () => setState(() {
+            _selected = i;
+            _openNarrow = i;
+          }),
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      width: 44,
+                      height: 44,
+                      decoration: BoxDecoration(
+                        color: scheme.primaryContainer,
+                        borderRadius: BorderRadius.circular(
+                          appSettings.geoRadius(14),
+                        ),
+                      ),
+                      child: Icon(
+                        c.icon,
+                        size: 24,
+                        color: scheme.onPrimaryContainer,
+                      ),
+                    ),
+                    if (modified > 0)
+                      Flexible(
+                        child: Align(
+                          alignment: Alignment.centerRight,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: scheme.primary.withValues(alpha: 0.18),
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              '$modified fora do padrão',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w700,
+                                color: scheme.primary,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  c.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Expanded(
+                  child: Text(
+                    c.summary(),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: scheme.primary,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Column(
+      children: [
+        _searchField(),
+        Expanded(
+          child: visible.isEmpty
+              ? Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(
+                        Icons.search_off_outlined,
+                        size: 40,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                      const SizedBox(height: 12),
+                      const Text(
+                        'Nada encontrado por aqui.',
+                        textAlign: TextAlign.center,
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        'Tenta uma palavra do que você quer mexer: '
+                        '“legenda”, “cache”, “login”, “tema”…',
+                        textAlign: TextAlign.center,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                )
+              : CustomScrollView(
+                  controller: _categoryScrollController,
+                  slivers: [
+                    for (final entry in groups.entries) ...[
+                      SliverToBoxAdapter(child: _groupHeader(entry.key)),
+                      SliverPadding(
+                        padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+                        sliver: SliverGrid(
+                          gridDelegate:
+                              SliverGridDelegateWithFixedCrossAxisCount(
+                                crossAxisCount: cols,
+                                crossAxisSpacing: 12,
+                                mainAxisSpacing: 12,
+                                mainAxisExtent: 156,
+                              ),
+                          delegate: SliverChildListDelegate([
+                            for (final i in entry.value) folderButton(i),
+                          ]),
+                        ),
+                      ),
+                    ],
+                    const SliverToBoxAdapter(child: SizedBox(height: 24)),
+                  ],
+                ),
+        ),
+      ],
+    );
+  }
+
   /// Subpágina: cabeçalho com ícone, título (no largo; no estreito
   /// o título já está na barra), descrição do que tem dentro e o
   /// estado atual — depois as seções. Largura máxima centrada pra
@@ -11194,7 +11366,13 @@ class _SettingsPageState extends State<SettingsPage> {
         constraints: const BoxConstraints(maxWidth: 820),
         child: ListView(
           controller: _contentScrollController,
-          padding: EdgeInsets.fromLTRB(wide ? 24 : 16, 16, wide ? 24 : 16, 32),
+          // Celular: tela da pasta espaçosa, respiro maior.
+          padding: EdgeInsets.fromLTRB(
+            wide ? 24 : 20,
+            wide ? 16 : 20,
+            wide ? 24 : 20,
+            wide ? 32 : 48,
+          ),
           children: [
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -11328,9 +11506,12 @@ class _SettingsPageState extends State<SettingsPage> {
   @override
   Widget build(BuildContext context) {
     // TV sempre mestre-detalhe: título no topo, pastas fixas
-    // do lado (mesmo se a largura lógica for menor).
+    // do lado (mesmo se a largura lógica for menor). Celular:
+    // grade de pastas + tela da pasta espaçosa, mesmo deitado.
+    final phone = appSettings.effectiveLayout == LayoutMode.phone;
     final wide =
-        appSettings.isTvLayout || MediaQuery.sizeOf(context).width >= 900;
+        appSettings.isTvLayout ||
+        (!phone && MediaQuery.sizeOf(context).width >= 900);
     return ListenableBuilder(
       listenable: Listenable.merge([
         appSettings,
@@ -11377,7 +11558,7 @@ class _SettingsPageState extends State<SettingsPage> {
         }
         return Scaffold(
           appBar: AppBar(title: const Text('Configurações')),
-          body: _categoryList(wide: false),
+          body: _categoryGrid(),
         );
       },
     );

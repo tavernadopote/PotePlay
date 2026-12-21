@@ -167,7 +167,7 @@ void main() {
     expect(_borderLit(tester, find.byType(Scaffold)), isFalse);
   });
 
-  testWidgets('config celular: cards preenchidos, sem anel geral', (
+  testWidgets('config celular: grade de pastas abre tela espaçosa', (
     tester,
   ) async {
     appSettings.layout = LayoutMode.phone;
@@ -181,15 +181,20 @@ void main() {
       ),
     );
     await tester.pump();
-    final tiles = tester
-        .widgetList<ListTile>(find.byType(ListTile))
-        .toList();
-    expect(tiles, isNotEmpty);
-    for (final t in tiles) {
-      expect(t.tileColor, isNotNull);
-      expect(t.tileColor, isNot(Colors.transparent));
-    }
+    // Grade de botões de pasta, sem lista de cards e sem anel.
+    expect(find.byType(SliverGrid), findsWidgets);
+    expect(find.text('Perfis'), findsOneWidget);
+    expect(find.text('Contas'), findsOneWidget);
     expect(_borderLit(tester, find.byType(SettingsPage)), isFalse);
+    // Tocar na pasta abre a tela dela; voltar retorna pra grade.
+    await tester.tap(find.text('Perfis'));
+    await tester.pumpAndSettle();
+    expect(find.text('Perfil atual'), findsOneWidget);
+    expect(find.byType(SliverGrid), findsNothing);
+    await tester.tap(find.byIcon(Icons.arrow_back));
+    await tester.pumpAndSettle();
+    expect(find.byType(SliverGrid), findsWidgets);
+    expect(find.text('Perfis'), findsOneWidget);
   });
 
   testWidgets('banner TV: inteiro focável, lados trocam, limite sai', (
