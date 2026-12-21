@@ -1046,10 +1046,20 @@ void main() {
     expect(vlc, contains('--http-referrer=https://exemplo/'));
   });
 
-  test('auditoria mpv: framedrop padrão, sem skiploopfilter no auto', () {
+  test('auditoria mpv: framedrop/skiploopfilter só TV fraca e Leve', () {
     final src = File('lib/player.dart').readAsStringSync();
-    expect(src.contains("'framedrop': leve ? 'decoder+vo' : 'vo'"), isTrue);
-    expect(src.contains("'vd-lavc-skiploopfilter': 'nonkey'"), isFalse);
+    // PC Automático: framedrop só no vo, sem skiploopfilter.
+    expect(
+      src.contains(
+        "if (!AppSettings.deviceIsTv || alta)\n        'framedrop': leve ? 'decoder+vo' : 'vo'",
+      ),
+      isTrue,
+    );
+    // TV fraca (0.1.6): descarte decoder+vo e skiploopfilter nonkey
+    // só dentro do bloco da TV; Leve usa 'all'.
+    expect(src.contains('if (AppSettings.deviceIsTv && !alta)'), isTrue);
+    expect(src.contains("'vd-lavc-skiploopfilter': 'nonkey'"), isTrue);
+    expect(src.contains("'vd-lavc-skiploopfilter': 'all'"), isTrue);
     expect(src.contains("'video-sync': appSettings.videoSync"), isTrue);
   });
 
@@ -1208,11 +1218,18 @@ void _regressaoVo() {
   // Regressão FPS picotando embutido (0.0.17): zero-copy
   // (auto-safe/auto) não presta com a textura do media_kit no
   // Linux; o padrão tem que ser copy-back.
-  test('decodificador padrão é auto-copy (copy-back)', () {
+  test('decodificador: Android auto-safe, Linux auto-copy (0.1.6)', () {
     final src = File('lib/settings.dart').readAsStringSync();
     expect(src.contains("DecoderMode.gpuSafe => 'auto-copy'"), isTrue);
+    final playerSrc = File('lib/player.dart').readAsStringSync();
+    expect(
+      playerSrc.contains(
+        "DecoderMode.gpuSafe => android ? 'auto-safe' : 'auto-copy'",
+      ),
+      isTrue,
+    );
     final player = File('lib/player.dart').readAsStringSync();
-    expect(player.contains("'vd-lavc-threads': '0'"), isTrue);
+    expect(player.contains("'vd-lavc-threads': AppSettings.deviceIsTv ? '2' : '0'"), isTrue);
     expect(player.contains("'framedrop': leve ? 'decoder+vo' : 'vo'"), isTrue);
   });
 }
