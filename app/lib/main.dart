@@ -11285,14 +11285,17 @@ class _SettingsPageState extends State<SettingsPage> {
     ];
   }
 
-  Widget _searchField() {
+  Widget _searchField({bool inTitleBar = false}) {
     final scheme = Theme.of(context).colorScheme;
-    // Busca e filtro na mesma linha: na lateral da TV as duas
-    // linhas fixas comiam o espaço dos cards de categoria
-    // (Leandro, 21/12/2026). O filtro vira só ícone, com o nome
-    // no tooltip/semântica e estado pelo preenchimento.
+    // Busca e filtro na mesma linha do título "Configurações":
+    // na lateral da TV as linhas fixas comiam o espaço dos
+    // cards de categoria (Leandro, 21/12/2026). O filtro vira
+    // só ícone, com o nome no tooltip/semântica e estado pelo
+    // preenchimento.
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
+      padding: inTitleBar
+          ? EdgeInsets.zero
+          : const EdgeInsets.fromLTRB(16, 10, 16, 6),
       child: Row(
         children: [
           Expanded(
@@ -11342,7 +11345,9 @@ class _SettingsPageState extends State<SettingsPage> {
                     appSettings.geoRadius(12),
                   ),
                 ),
-                fixedSize: const Size(48, 48),
+                fixedSize: inTitleBar
+                    ? const Size(40, 40)
+                    : const Size(48, 48),
               ),
               onPressed: () =>
                   setState(() => _onlyModified = !_onlyModified),
@@ -11509,9 +11514,9 @@ class _SettingsPageState extends State<SettingsPage> {
         ),
       );
     }
+    // Sem busca aqui: no largo/TV ela mora na linha do título.
     return Column(
       children: [
-        _searchField(),
         Expanded(
           child: visible.isEmpty
               ? Padding(
@@ -11853,7 +11858,7 @@ class _SettingsPageState extends State<SettingsPage> {
   /// TV: ↑ na primeira linha e ↓ na última linha de uma coluna
   /// (pastas ou conteúdo) param ali — não pulam pra coluna do
   /// lado (Leandro, 21/12/2026). De lado é ←/→, como sempre.
-  Widget _stopVerticalEnds(Widget child) {
+  Widget _stopVerticalEnds(Widget child, {bool allowUpExit = false}) {
     return Focus(
       canRequestFocus: false,
       onKeyEvent: (node, event) {
@@ -11894,6 +11899,9 @@ class _SettingsPageState extends State<SettingsPage> {
           edge = up ? (t < edge ? t : edge) : (t > edge ? t : edge);
         }
         final atEdge = up ? myTop <= edge + 1 : myTop >= edge - 1;
+        // Na coluna de pastas, ↑ no topo sai pra busca que mora
+        // na linha do título; ↓ no fim continua parado.
+        if (up && allowUpExit) return KeyEventResult.ignored;
         return atEdge ? KeyEventResult.handled : KeyEventResult.ignored;
       },
       child: child,
@@ -11924,13 +11932,35 @@ class _SettingsPageState extends State<SettingsPage> {
       builder: (context, _) {
         if (wide) {
           return Scaffold(
-            appBar: AppBar(title: const Text('Configurações')),
+            // Linha do título aproveitada: título + busca +
+            // filtro "Só modificadas" (ícone), sem linha
+            // desperdiçada nem busca fixa na lateral.
+            appBar: AppBar(
+              title: Row(
+                children: [
+                  const Text('Configurações'),
+                  const SizedBox(width: 20),
+                  Expanded(
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 430),
+                        child: _searchField(inTitleBar: true),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
             body: Row(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 SizedBox(
                   width: MediaQuery.sizeOf(context).width < 1100 ? 300 : 340,
-                  child: _stopVerticalEnds(_categoryList(wide: true)),
+                  child: _stopVerticalEnds(
+                    _categoryList(wide: true),
+                    allowUpExit: true,
+                  ),
                 ),
                 const VerticalDivider(width: 1),
                 Expanded(

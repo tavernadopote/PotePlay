@@ -449,6 +449,10 @@ void main() {
     final searchCenter = tester.getCenter(find.byType(TvTextField).first);
     final filterCenter = tester.getCenter(find.byTooltip('Só modificadas'));
     expect((searchCenter.dy - filterCenter.dy).abs(), lessThan(4));
+    // E na linha do título, acima da lista de pastas.
+    final titleCenter = tester.getCenter(find.text('Configurações').first);
+    expect((searchCenter.dy - titleCenter.dy).abs(), lessThan(6));
+    expect(searchCenter.dy, lessThan(tester.getCenter(find.text('Perfis').first).dy));
     expect(find.text('Só modificadas'), findsNothing);
     await tester.tap(find.byTooltip('Só modificadas'));
     await tester.pump();
