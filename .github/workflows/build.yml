@@ -202,13 +202,42 @@ jobs:
           retention-days: 30
 
   release:
-    name: Release no GitHub (só em tag v*)
-    if: startsWith(github.ref, 'refs/tags/v')
+    # Tag v* OU commit na main com [publicar vX.Y.Z] /
+    # [publicar vX.Y.Z-instavel] na mensagem: o Graven publica
+    # sem o Leandro precisar mexer no GitHub (21/12/2026). A
+    # action cria a tag nesse commit e a release com o
+    # changelog docs/changelog-<versao>.md.
+    name: Release no GitHub (tag v* ou [publicar v...])
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[publicar v'))
     needs: [android, linux, windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+      - name: Descobrir tag/versão
+        id: tag
+        shell: bash
+        env:
+          HEAD_MSG: ${{ github.event.head_commit.message }}
+        run: |
+          set -e
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            TAG="$GITHUB_REF_NAME"
+          else
+            TAG="$(printf '%s' "$HEAD_MSG" | sed -n 's/.*\[publicar \(v[^]]*\)\].*/\1/p' | head -1)"
+          fi
+          test -n "$TAG"
+          VER="${TAG#v}"
+          CHANGELOG_VER="${VER%-instavel}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "ver=$VER" >> "$GITHUB_OUTPUT"
+          echo "changelog=docs/changelog-$CHANGELOG_VER.md" >> "$GITHUB_OUTPUT"
+          if [[ "$TAG" == *-instavel ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -218,7 +247,7 @@ jobs:
         shell: bash
         run: |
           set -e
-          VER="${GITHUB_REF_NAME#v}"
+          VER="${{ steps.tag.outputs.ver }}"
           mkdir -p dist/final
           cp dist/poteplay-apks/app-arm64-v8a-release.apk \
             "dist/final/PotePlay-$VER-android-arm64-v8a.apk"
@@ -232,8 +261,11 @@ jobs:
       - name: Publicar release com os executáveis
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ steps.tag.outputs.tag }}
+          name: ${{ steps.tag.outputs.tag }}
           files: dist/final/*
           # Tag -instavel = pre-release (canal instável do app);
-          # tag limpa = estável.
-          prerelease: ${{ endsWith(github.ref_name, '-instavel') }}
-          generate_release_notes: true
+          # tag limpa = estável. Notas = changelog da versão,
+          # sem figurinhas (docs/changelog.md).
+          prerelease: ${{ steps.tag.outputs.prerelease }}
+          body_path: ${{ steps.tag.outputs.changelog }}
