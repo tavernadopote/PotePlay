@@ -59,6 +59,7 @@ cp "$APPDIR/poteplay.desktop" "$APPDIR/usr/share/applications/"
 ICON="android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png"
 if [ -f "$ICON" ]; then
   cp "$ICON" "$APPDIR/poteplay.png"
+  cp "$ICON" "$APPDIR/.DirIcon"
   cp "$ICON" "$APPDIR/usr/share/icons/hicolor/256x256/apps/poteplay.png"
 fi
 

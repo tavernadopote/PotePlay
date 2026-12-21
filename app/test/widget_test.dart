@@ -680,6 +680,12 @@ void main() {
       expect(kid.allowsInRecommendations(adult), isFalse);
       expect(kid.allowsInRecommendations(teen), isFalse);
       expect(kid.allowsInRecommendations(livre), isTrue);
+      final unknown = MediaItem.fromSimkl({
+        'title': 'Sem classificação',
+        'endpoint_type': 'movies',
+        'ids': {'simkl_id': 12},
+      });
+      expect(kid.allowsInRecommendations(unknown), isFalse);
 
       // Persistência + troca de perfil.
       await store.setActive(kid.id);

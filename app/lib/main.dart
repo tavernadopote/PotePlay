@@ -968,8 +968,8 @@ Future<void> main(List<String> args) async {
   MediaKit.ensureInitialized();
   // Leveza extrema: cache de imagens pequeno (TV alvo: 1 GB de RAM).
   PaintingBinding.instance.imageCache
-    ..maximumSize = 100
-    ..maximumSizeBytes = 16 << 20;
+    ..maximumSize = 60
+    ..maximumSizeBytes = 12 << 20;
   final prefs = await SharedPreferences.getInstance();
   // Override antigo de client_id: ignorado e limpo.
   await prefs.remove('simkl_client_id');
@@ -7174,7 +7174,9 @@ class _DiscoverPageState extends State<DiscoverPage> {
   }
 
   void _onSearchFocus() {
-    if (_focusNode.hasFocus && _history.isNotEmpty && !_historyOpen) {
+    if (!_focusNode.hasFocus && _historyOpen) {
+      setState(() => _historyOpen = false);
+    } else if (_focusNode.hasFocus && _history.isNotEmpty && !_historyOpen) {
       setState(() => _historyOpen = true);
     }
   }
@@ -14011,7 +14013,7 @@ class _UpdateSectionState extends State<_UpdateSection> {
             'estável fechar. Pode trazer mais bugs.',
           ),
           value: appSettings.receiveUnstableUpdates,
-          onChanged: appSettings.setReceiveUnstableUpdates,
+          onChanged: (v) { appSettings.setReceiveUnstableUpdates(v); setState(() {}); },
         ),
         const SizedBox(height: 8),
         Row(

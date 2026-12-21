@@ -83,11 +83,10 @@ class Profile {
   );
 
   /// Filtro adulto/idade nas recomendações (Home). Busca e histórico
-  /// não são filtrados. Sem classificação conhecida, só gêneros adultos
-  /// óbvios somem; com classificação, respeita o teto do perfil.
+  /// não são filtrados. Sem classificação conhecida some no infantil; com classificação, respeita o teto do perfil.
   bool allowsInRecommendations(MediaItem item) {
     final cert = item.certificationAge;
-    if (kid && cert != null && ageCeiling != null && cert > ageCeiling!) {
+    if (kid && (cert == null || (ageCeiling != null && cert > ageCeiling!))) {
       return false;
     }
     if ((kid || hideAdult) && item.looksAdult) return false;

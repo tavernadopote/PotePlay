@@ -1,3 +1,12 @@
+- Config celular clique episódio menu ou reproduzir direto.
+- Celular episódio popup central assistir espelhar Chromecast fontes marcar; filme botão espelhar.
+- Configuração switch sombras cartões/botões contraste temas papel parede.
+- Reutilizar sombra cartão rastreio padronizar cartões.
+- Cartões/borda sutil similares recomendados elenco capas, organização visual.
+- Borda leve pôsteres contraste temas.
+- Cards episódios fundo sutil sempre, hover/foco contraste maior.
+- Check episódio não marcado contraste todos temas.
+- Botão Assistir vira Continuar T1:E4/metade episódio quando progresso.
 - Cartaz Home nova versão novidades clicar atualizar, igual login/token.
 - Destaque foco padrão único método banner em categorias/capas/nav, nunca ícone invisível.
 - TV foco botão banner Home não rola até topo, banner oculto ancorado; garantir scroll completo ao focar banner.
@@ -175,12 +184,18 @@ primeiro, bug antes de adição):
 
 ## Aguardando o sim do Leandro (não implementar antes)
 
-- **Utilidades de player estilo VLC/MPV**, nesta ordem
-  sugerida: ir pra tempo específico, capítulos, loop A-B,
-  foto do quadro, atalhos de faixa, quadro a quadro,
-  equalizador/normalização, marcadores. Conversão,
-  gravação, efeitos e skins descartados por ora.
-  Detalhe em `docs/levas.md`.
+- **Utilidades VLC/MPV + ideias Kototoro avaliadas**
+  (20/12/2026, `docs/avaliacao-vlc-kototoro.md`): relevante
+  ir pra tempo específico, capítulos (reaproveitar
+  chapter-list), normalização com interruptor/prova na TCL
+  e lista detalhada nas páginas de conteúdo; descartar
+  ciclar faixa, equalizador de bandas, grade em %,
+  transição hero e paleta pela capa; estacionar loop A-B,
+  foto do quadro, quadro a quadro, marcadores e modo por
+  seção, cada um com gatilho. Não fura a fila atual.
+  Sim do Leandro em 20/12 pros quatro relevantes +
+  grade compacta como 3º modo; o resto segue
+  descartado/estacionado como avaliado.
 
 ## P2 — depois da beta
 
@@ -236,3 +251,38 @@ primeiro, bug antes de adição):
 - 0.0.62: verificador de atualização + interruptor de
   instável, antes da tag v0.1.0.
 - 0.0.63: bug rolagem Home (placeholder exato + fileira viva); Actions diagnosticado (assets PNG ausentes no repo).
+Aprovados Leandro (20/12): tempo específico, capítulos,
+normalização, lista detalhada e grade compacta (nome
+dentro da capa, degradê embaixo) como 3º modo na mesma
+leva da lista detalhada. Detalhe:
+docs/avaliacao-vlc-kototoro.md.
+Auditoria de navegação só com controle (20/12): testes
+cobrirem todas as áreas alcançáveis só com setas, OK e
+voltar, sem mouse/toque e sem armadilha de foco.
+Perfil idade teto para baixo, livre mais restrito. Sem classificação: ocultar em perfil infantil (decisão 20/12, Leandro aprovou); borrão na capa só como opção do adulto responsável.
+Buscar listas online Simkl e ativar como carrossel, além catálogos extensões; pesquisar API.
+  Pesquisa 20/12/2026 (api.simkl.org/guides/custom-lists e /all-endpoints):
+  listas personalizadas existem na API (beta), mas leitura é só PRO/VIP
+  (conta grátis recebe premium_only) e NÃO há endpoint de busca global de
+  listas — só GET /lists/user/{userId} (listas de um usuário) e
+  GET /lists/{id} (uma lista pelo ID). Scraping do site é proibido.
+  Ou seja: busca livre de listas pra todo mundo não dá pela API hoje.
+  Caminhos possíveis: (a) suporte opcional pra quem tem PRO/VIP colar
+  link/ID da lista ou ativar as próprias/seguindo como carrossel;
+  (b) deixar engavetado até o Simkl liberar busca/leitura grátis.
+  Decisão Leandro 20/12 noite: abordagem integrada dinâmica (existentes
+  primeiro, online abaixo; listas também no Descobrir), ciente do limite
+  PRO/VIP/sem busca global. Botão ao lado da busca entra de qualquer
+  jeito (vale pros catálogos de extensão também).
+Botão adicionar catálogo ao lado busca carrosséis ativos, não fundo.
+Busca catálogos integrada dinâmica existentes+online abaixo; listas também Descobrir. API Simkl PRO/VIP sem busca global limita.
+Traço separador tipos Descobrir sem busca vs só busca.
+Detalhe aba Listas onde título aparece, respeitar API PRO/VIP.
+Nomes OP/ED anime: Simkl/TMDB não trazem de forma confiável; MyAnimeList tem. Leandro 20/12: não faz falta agora, só reconsiderar se MAL entrar como rastreador. Botão pular abertura segue por AniSkip/IntroDB/capítulos.
+Descobrir pesquisar canais/serviços streaming além listas.
+Traço separador com espaçamento igual botão dos dois lados.
+Janela changelogs GitHub versões recente→antiga, marcador versão atual.
+Cartões agrupar configurações sliders, cor leve sombra configurável.
+Bolinha Sistema mostrar cor real tema aplicado, não verde fixo.
+Seletor temas retângulos em pé prévia 3-4 cores, não pílulas.
+Temas lista lateral rolável círculo dividido cores nome baixo.
