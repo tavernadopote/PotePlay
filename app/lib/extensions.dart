@@ -963,6 +963,18 @@ class StreamSource {
   return (visible: [for (final e in kept) e.$2], hidden: hidden);
 }
 
+/// Teto automático pra TV fraca: se existe fonte até 1080p,
+/// 1440p/4K saem da fila automática (decode, rede e textura
+/// pesados demais pra TCL de 1 GB). A lista manual de Fontes
+/// continua mostrando tudo — quem escolhe na mão manda. Sem
+/// alternativa até 1080p, devolve a lista como veio.
+List<StreamSource> capSourcesForWeakTv(List<StreamSource> sources) {
+  final light = sources
+      .where((s) => s.quality.rank <= SourceQuality.q1080.rank)
+      .toList();
+  return light.isEmpty ? sources : light;
+}
+
 /// Pontos de uma fonte na hierarquia da pessoa (Leandro,
 /// 18/12/2026): cada critério atendido soma, com peso maior
 /// pros critérios do topo da prioridade. Os pesos são

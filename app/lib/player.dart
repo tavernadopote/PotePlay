@@ -456,11 +456,112 @@ PlayerChapter? previousPlayerChapter(
 /// loudnorm (EBU R128, segura diálogo x explosão, mas é
 /// pesado e atrasa um pouco); no modo econômico cai pro
 /// dynaudnorm, leve e em tempo real, pra TV fraca não sofrer.
-String playerNormalizeAf({required bool enabled, required bool economicMode}) {
+String playerNormalizeAf({
+  required bool enabled,
+  required bool economicMode,
+  bool weakTv = false,
+}) {
   if (!enabled) return '';
-  return economicMode
+  // loudnorm é pesado e atrasa o áudio; numa TV fraca ele pode
+  // virar o gargalo mesmo com decode por hardware. O filtro
+  // leve mantém o equilíbrio sem disputar CPU com o vídeo.
+  return economicMode || weakTv
       ? 'lavfi=[dynaudnorm=f=150:g=15:p=0.95]'
       : 'lavfi=[loudnorm=I=-16:TP=-1.5:LRA=11]';
+}
+
+/// Hwdec por plataforma. O `auto-copy` nasceu pro Linux/APU,
+/// onde o zero-copy picotava na textura do Flutter; no Android
+/// ele força mediacodec-copy: cada frame decodificado é copiado
+/// pra RAM e enviado de novo pra textura — numa TCL de 1 GB isso
+/// derruba o vídeo em segundos. Android usa o caminho seguro do
+/// media_kit (`auto-safe`, superfície do MediaCodec), salvo CPU
+/// explícita. Fora do Android, preserva o comportamento provado.
+String playerHwdecValue(DecoderMode decoder, {required bool android}) =>
+    switch (decoder) {
+      DecoderMode.gpuSafe => android ? 'auto-safe' : 'auto-copy',
+      DecoderMode.gpuAuto => 'auto',
+      DecoderMode.cpu => 'no',
+    };
+
+/// Teto da textura do vídeo. TV fraca renderiza no máximo
+/// 1280×720 mesmo se a fonte/painel forem maiores: compor e
+/// copiar 1080p/4K a cada frame custa mais que o ganho visual
+/// numa TCL fraca. Alta continua respeitando o teto na TV.
+({int width, int height}) playerTextureCap({
+  required int videoWidth,
+  required int videoHeight,
+  required double physicalWidth,
+  required double physicalHeight,
+  required bool weakTv,
+  required bool leve,
+}) {
+  var factor = physicalWidth / videoWidth;
+  final byHeight = physicalHeight / videoHeight;
+  if (byHeight < factor) factor = byHeight;
+  if (weakTv) {
+    final tvFactor = 1280 / videoWidth;
+    final tvByHeight = 720 / videoHeight;
+    final tvCap = tvFactor < tvByHeight ? tvFactor : tvByHeight;
+    if (tvCap < factor) factor = tvCap;
+  }
+  if (factor > 1) factor = 1;
+  if (leve) factor *= 0.75;
+  var w = (videoWidth * factor).round().clamp(2, videoWidth);
+  var h = (videoHeight * factor).round().clamp(2, videoHeight);
+  w -= w % 2;
+  h -= h % 2;
+  return (width: w, height: h);
+}
+
+/// Propriedades de rede/cache do mpv. O padrão antigo
+/// (120 s, demuxer de 150 MiB + 50 MiB pra trás) podia segurar
+/// ~200 MiB só de buffer numa TV de ~1 GB: o app disputava
+/// memória com o próprio vídeo e travava no começo. TV fraca
+/// usa janela curta e teto duro; rede lenta pausa pra encher
+/// um colchão pequeno em vez de picotar frame a frame.
+Map<String, String> playerNetworkTuning({
+  required bool weakTv,
+  required bool live,
+  required bool leve,
+  required bool alta,
+  required int cacheSecs,
+}) {
+  if (weakTv) {
+    return {
+      'cache': 'yes',
+      'cache-secs': live ? '12' : '30',
+      'demuxer-max-bytes': live ? '16MiB' : '32MiB',
+      'demuxer-max-back-bytes': '4MiB',
+      'demuxer-readahead-secs': live ? '6' : '12',
+      'demuxer-seekable-cache': 'no',
+      'stream-buffer-size': '512KiB',
+      'network-timeout': '15',
+      'cache-pause': 'yes',
+      'cache-pause-initial': 'no',
+      'cache-pause-wait': '3',
+      if (!alta) 'hls-bitrate': leve ? '1500000' : '4000000',
+    };
+  }
+  return {
+    'cache': 'yes',
+    'cache-secs': live
+        ? '${cacheSecs.clamp(10, 30)}'
+        : '$cacheSecs',
+    'demuxer-max-bytes': live
+        ? '32MiB'
+        : leve
+        ? '75MiB'
+        : '${(cacheSecs * 1.25).round()}MiB',
+    'demuxer-max-back-bytes': live ? '8MiB' : '50MiB',
+    if (live) ...{
+      'demuxer-readahead-secs': '10',
+      'network-timeout': '15',
+      'cache-pause': 'no',
+      'cache-pause-initial': 'no',
+      if (!alta) 'hls-bitrate': leve ? '1500000' : '4000000',
+    },
+  };
 }
 
 /// Legendas das extensões ordenadas pelo idioma preferido
@@ -1693,19 +1794,20 @@ class _PlayerPageState extends State<PlayerPage> {
     final dw = params.dw ?? 0;
     final dh = params.dh ?? 0;
     if (dw <= 0 || dh <= 0) return;
-    if (appSettings.videoQuality == VideoQuality.alta) return;
+    final weakTv = AppSettings.deviceIsTv;
+    if (appSettings.videoQuality == VideoQuality.alta && !weakTv) return;
     final physical = View.of(context).physicalSize;
     if (physical.width <= 0 || physical.height <= 0) return;
-    var factor = physical.width / dw;
-    final byHeight = physical.height / dh;
-    if (byHeight < factor) factor = byHeight;
-    if (factor > 1) factor = 1;
-    if (appSettings.videoQuality == VideoQuality.leve) factor *= 0.75;
-    var w = (dw * factor).round().clamp(2, dw);
-    var h = (dh * factor).round().clamp(2, dh);
-    // Dimensões pares: textura ímpar já derrubou driver.
-    w -= w % 2;
-    h -= h % 2;
+    final cap = playerTextureCap(
+      videoWidth: dw,
+      videoHeight: dh,
+      physicalWidth: physical.width,
+      physicalHeight: physical.height,
+      weakTv: weakTv,
+      leve: appSettings.videoQuality == VideoQuality.leve,
+    );
+    final w = cap.width;
+    final h = cap.height;
     if (w < 2 || h < 2) return;
     if (w == _textureWidth && h == _textureHeight) return;
     _textureWidth = w;
@@ -1771,7 +1873,10 @@ class _PlayerPageState extends State<PlayerPage> {
       configuration: VideoControllerConfiguration(
         // APU (Ryzen 4600G) decodifica na GPU: sem isso o decode
         // cai na CPU e o FPS despenca.
-        hwdec: appSettings.hwdecValue,
+        hwdec: playerHwdecValue(
+          appSettings.decoder,
+          android: Platform.isAndroid,
+        ),
         enableHardwareAcceleration: true,
         // Escala da textura é só pelo teto de tamanho
         // (_capTextureSize); escalar aqui também reduzia duas
@@ -1785,8 +1890,15 @@ class _PlayerPageState extends State<PlayerPage> {
     _open();
     // Diagnóstico a cada 2s: overlay opcional + último resumo
     // salvo pro Sobre (hwdec de verdade? fps? frames caindo?).
+    // Diagnóstico a cada 2 s fazia 7 chamadas nativas + escrita
+    // de preferência disputando com o vídeo; sem overlay ligado,
+    // basta uma coleta espaçada pro Sobre.
     _diagTimer = Timer.periodic(
-      Duration(seconds: widget.item.isLive ? 5 : 2),
+      Duration(
+        seconds: appSettings.playbackDiagnostic
+            ? (widget.item.isLive ? 5 : 2)
+            : 30,
+      ),
       (_) => _collectDiagnostic(),
     );
     _stallTimer = Timer.periodic(
@@ -1934,6 +2046,7 @@ class _PlayerPageState extends State<PlayerPage> {
       playerNormalizeAf(
         enabled: _normalizeVolume,
         economicMode: appSettings.economicMode,
+        weakTv: AppSettings.deviceIsTv,
       ),
     );
   }
@@ -2550,44 +2663,48 @@ class _PlayerPageState extends State<PlayerPage> {
       // libmpv abrir uma JANELA PRÓPRIA ('package:media_kit') ao
       // lado do app — bug visto na 0.0.16. O hwdec continua:
       // decodifica na GPU e entrega o frame pra textura.
-      'hwdec': appSettings.hwdecValue,
+      'hwdec': playerHwdecValue(
+        appSettings.decoder,
+        android: Platform.isAndroid,
+      ),
       // Todos os codecs no hwdec (o padrão 'safe' deixa HEVC
       // 10-bit e afins caírem na CPU sem avisar).
       // Live: só codecs seguros no hwdec — troca de anúncio/
       // descontinuidade do Pluto com hwdec agressivo é suspeito
       // de crash nativo. VOD mantém todos.
       if (appSettings.decoder != DecoderMode.cpu && !live)
-        'hwdec-codecs': 'all',
+        'hwdec-codecs': AppSettings.deviceIsTv
+            ? 'h264,hevc,mpeg4,mpeg2video,vp8,vp9'
+            : 'all',
       // Decode por CPU usando todos os núcleos (0 = automático,
       // igual ao padrão; explícito pra garantir).
-      'vd-lavc-threads': '0',
+      'vd-lavc-threads': AppSettings.deviceIsTv ? '2' : '0',
       // framedrop padrão do mpv é só no vo; descartar também no
       // decoder picota. Só o Leve (compatibilidade) usa os dois.
-      'framedrop': leve ? 'decoder+vo' : 'vo',
+      if (!AppSettings.deviceIsTv || alta)
+        'framedrop': leve ? 'decoder+vo' : 'vo',
       'video-sync': appSettings.videoSync,
-      'cache': 'yes',
-      // Live com cache de VOD (120s/150MiB) faz o mpv tentar
-      // segurar a grade inteira atrás da borda ao vivo: memória
-      // e descontinuidade. Live fica enxuto e perto da borda.
-      'cache-secs': live
-          ? '${appSettings.cacheSecs.clamp(10, 30)}'
-          : '${appSettings.cacheSecs}',
-      'demuxer-max-bytes': live
-          ? '32MiB'
-          : leve
-          ? '75MiB'
-          : '${(appSettings.cacheSecs * 1.25).round()}MiB',
-      'demuxer-max-back-bytes': live ? '8MiB' : '50MiB',
-      if (live) ...{
-        'demuxer-readahead-secs': '10',
-        'network-timeout': '15',
-        'cache-pause': 'no',
-        // Começa a tocar com o que tem: esperar encher cache
-        // em live é spinner eterno (canal que nunca abre).
-        'cache-pause-initial': 'no',
-        // Teto de variante HLS: 1080p+ em live só pesa na APU/TV;
-        // Alta libera.
-        if (!alta) 'hls-bitrate': leve ? '1500000' : '4000000',
+      ...playerNetworkTuning(
+        weakTv: AppSettings.deviceIsTv,
+        live: live,
+        leve: leve,
+        alta: alta,
+        cacheSecs: appSettings.cacheSecs,
+      ),
+      // TV fraca: escala barata mesmo no Automático e descarte
+      // no decoder+vo — manter sincronia importa mais que
+      // segurar frame atrasado até virar congelamento.
+      if (AppSettings.deviceIsTv && !alta) ...{
+        'framedrop': 'decoder+vo',
+        'scale': 'bilinear',
+        'cscale': 'bilinear',
+        'dscale': 'bilinear',
+        'correct-downscaling': 'no',
+        'sigmoid-upscaling': 'no',
+        'deband': 'no',
+        'gpu-dumb-mode': 'yes',
+        'vd-lavc-skiploopfilter': 'nonkey',
+        'blend-subtitles': 'no',
       },
       // Alta: filtros caprichados. Leve: baratos + dumb-mode.
       // Automática: nada — padrão do mpv puro.
@@ -2635,6 +2752,7 @@ class _PlayerPageState extends State<PlayerPage> {
       'af': playerNormalizeAf(
         enabled: _normalizeVolume,
         economicMode: appSettings.economicMode,
+        weakTv: AppSettings.deviceIsTv,
       ),
     };
     for (final e in props.entries) {

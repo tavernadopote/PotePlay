@@ -16569,9 +16569,12 @@ class _DetailPageState extends State<DetailPage> {
               'usando a melhor disponível (${pickNextEpisodeSource(ordered.visible, last: lastChoice) ?? ordered.visible.first.quality.label}).',
             );
           }
+          final autoVisible = AppSettings.deviceIsTv
+              ? capSourcesForWeakTv(ordered.visible)
+              : ordered.visible;
           final chosen =
-              pickNextEpisodeSource(ordered.visible, last: lastChoice) ??
-              ordered.visible.first;
+              pickNextEpisodeSource(autoVisible, last: lastChoice) ??
+              autoVisible.first;
           // Fila de tentativas por pontos da hierarquia: se a
           // escolhida cair, o player desce sozinho mantendo a
           // posição. Sem teste prévio em segundo plano de
@@ -16579,7 +16582,7 @@ class _DetailPageState extends State<DetailPage> {
           // ou contar visualização — a tentativa de verdade é
           // o teste, e fonte morta fica marcada na sessão.
           final attempts = orderSourceAttempts(
-            ordered.visible.where((s) => !identical(s, chosen)).toList(),
+            autoVisible.where((s) => !identical(s, chosen)).toList(),
             hierarchy: appSettings.sourceHierarchy,
             languagePrimary: appSettings.audioPrimary,
             languageSecondary:
@@ -21848,7 +21851,9 @@ Future<EpisodeItem?> _openPlayerInner(
                 showHidden: true,
               ).visible;
               return orderSourceAttempts(
-                ordered,
+                AppSettings.deviceIsTv
+                    ? capSourcesForWeakTv(ordered)
+                    : ordered,
                 hierarchy: appSettings.sourceHierarchy,
                 languagePrimary: appSettings.audioPrimary,
                 languageSecondary:
@@ -21985,7 +21990,10 @@ Future<void> openLiveExtensionItem(BuildContext context, MediaItem item) async {
       languageSecondary: appSettings.audioSecondary ?? appSettings.subPrimary,
       showHidden: true,
     ).visible;
-    final chosen = ordered.isEmpty ? null : ordered.first;
+    final autoOrdered = AppSettings.deviceIsTv
+        ? capSourcesForWeakTv(ordered)
+        : ordered;
+    final chosen = autoOrdered.isEmpty ? null : autoOrdered.first;
     closeLoading();
     if (!context.mounted || userCancelled) return;
     if (chosen == null) {
@@ -22003,7 +22011,7 @@ Future<void> openLiveExtensionItem(BuildContext context, MediaItem item) async {
       null,
       gateAlreadyHeld: true,
       fallbackSources: orderSourceAttempts(
-        ordered.where((s) => !identical(s, chosen)).toList(),
+        autoOrdered.where((s) => !identical(s, chosen)).toList(),
         hierarchy: appSettings.sourceHierarchy,
         languagePrimary: appSettings.audioPrimary,
         languageSecondary: appSettings.audioSecondary ?? appSettings.subPrimary,

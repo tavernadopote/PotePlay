@@ -460,7 +460,8 @@ class AppSettings extends ChangeNotifier {
   int posterColumnsTv = 7;
   int posterRowsTv = 2;
   bool prefetchNextEpisode = true;
-  bool get effectivePrefetchNextEpisode => prefetchNextEpisode && !economicMode;
+  bool get effectivePrefetchNextEpisode =>
+      prefetchNextEpisode && !economicMode && !deviceIsTv;
 
   /// Orientação do player no celular: horizontal fixo padrão.
   PlayerOrientation playerOrientation = PlayerOrientation.landscape;

@@ -2078,7 +2078,9 @@ class ChannelStore extends ChangeNotifier {
             showHidden: true,
           );
           return orderSourceAttempts(
-            ordered.visible,
+            AppSettings.deviceIsTv
+                ? capSourcesForWeakTv(ordered.visible)
+                : ordered.visible,
             hierarchy: appSettings.sourceHierarchy,
             languagePrimary: appSettings.audioPrimary,
             languageSecondary: appSettings.audioSecondary,
