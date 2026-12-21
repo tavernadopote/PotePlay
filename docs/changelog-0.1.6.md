@@ -31,3 +31,5 @@ A 0.1.5 não foi publicada porque o CI parou no `flutter analyze` (3 avisos de i
 - Criação de perfil leve na TV (emojis recolhidos, teclado não abre sozinho, voltar fecha só o teclado); "Quem vai assistir?" navega só entre usuários, com botão único "Editar perfis".
 - Perfil infantil valendo em todas as telas; sem classificação conhecida o título some.
 - Configurações em grade de cartões em toda interface, inclusive TV.
+
+<!-- republicação após limite temporário do Maven no CI -->
