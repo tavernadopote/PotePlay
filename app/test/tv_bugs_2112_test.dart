@@ -111,6 +111,87 @@ void main() {
     expect(_borderLit(tester, find.byType(TvFocusFrame)), isTrue);
   });
 
+  testWidgets('celular: moldura focada não acende anel lilás', (
+    tester,
+  ) async {
+    // Anel é só do controle/TV; no celular o card se separa
+    // pelo preenchimento leve (Leandro, 21/12/2026).
+    appSettings.layout = LayoutMode.phone;
+    final node = FocusNode();
+    addTearDown(node.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: appSettings.theme(Brightness.dark),
+        home: Scaffold(
+          body: TvFocusFrame(
+            radius: 20,
+            child: ChoiceChip(
+              focusNode: node,
+              label: const Text('Anime'),
+              selected: false,
+              onSelected: (_) {},
+            ),
+          ),
+        ),
+      ),
+    );
+    node.requestFocus();
+    await tester.pump();
+    expect(_borderLit(tester, find.byType(TvFocusFrame)), isFalse);
+  });
+
+  testWidgets('TV: foco em ancestral longe não acende vários cards', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: appSettings.theme(Brightness.dark),
+        home: Scaffold(
+          body: Focus(
+            autofocus: true,
+            child: Column(
+              children: [
+                TvFocusFrame(
+                  child: ListTile(title: const Text('Um'), onTap: () {}),
+                ),
+                TvFocusFrame(
+                  child: ListTile(title: const Text('Dois'), onTap: () {}),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(_borderLit(tester, find.byType(Scaffold)), isFalse);
+  });
+
+  testWidgets('config celular: cards preenchidos, sem anel geral', (
+    tester,
+  ) async {
+    appSettings.layout = LayoutMode.phone;
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: appSettings.theme(Brightness.dark),
+        home: const SettingsPage(),
+      ),
+    );
+    await tester.pump();
+    final tiles = tester
+        .widgetList<ListTile>(find.byType(ListTile))
+        .toList();
+    expect(tiles, isNotEmpty);
+    for (final t in tiles) {
+      expect(t.tileColor, isNotNull);
+      expect(t.tileColor, isNot(Colors.transparent));
+    }
+    expect(_borderLit(tester, find.byType(SettingsPage)), isFalse);
+  });
+
   testWidgets('banner TV: inteiro focável, lados trocam, limite sai', (
     tester,
   ) async {

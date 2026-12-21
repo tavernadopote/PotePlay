@@ -575,7 +575,7 @@ class AppSettings extends ChangeNotifier {
   /// só esconde o ícone — listas e ajustes ficam guardados.
   bool channelsEnabled = true;
 
-  /// Receber versões instáveis (pre-release -instavel) no
+  /// Incluir atualizações instáveis (pre-release -instavel) no
   /// verificador de atualização. Vale pro APARELHO, não pro
   /// perfil: chave sem prefixo. Padrão desligado (estável).
   bool receiveUnstableUpdates = false;

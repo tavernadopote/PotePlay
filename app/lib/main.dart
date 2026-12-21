@@ -2659,6 +2659,9 @@ class _FocusBorderInkWellState extends State<FocusBorderInkWell> {
 /// Moldura de foco padrão (método do banner) pra controles que
 /// o tema não alcança: pastas das Configurações, temas,
 /// geometria e navegação — foco nunca invisível na TV.
+/// O anel é SÓ do controle/TV: no celular (toque) e no PC ele
+/// não acende — card se separa pelo preenchimento leve, não
+/// por borda lilás em tudo (Leandro, 21/12/2026).
 class TvFocusFrame extends StatefulWidget {
   const TvFocusFrame({super.key, required this.child, this.radius = 12});
   final Widget child;
@@ -2669,7 +2672,9 @@ class TvFocusFrame extends StatefulWidget {
 
 class _TvFocusFrameState extends State<TvFocusFrame> {
   bool _focused = false;
-  Set<Element> _ancestors = const {};
+  // Ancestrais do mais perto pro mais longe (só os primeiros
+  // contam no acendimento, ver _syncAll).
+  List<Element> _ancestors = const [];
 
   // Coordenador único: antes CADA moldura escutava o
   // FocusManager e varria a árvore a cada tecla — com centenas
@@ -2693,12 +2698,28 @@ class _TvFocusFrameState extends State<TvFocusFrame> {
     for (final f in _frames) {
       if (!f.mounted) continue;
       // Acende se o foco é ela/descendente dela (ela está na
-      // cadeia do foco) ou ancestral dela (foco está nos
-      // ancestrais dela, ex.: nó do TvTextField).
+      // cadeia do foco) ou ancestral COLADO nela (nó de
+      // navegação do TvTextField: Focus pai da moldura, só
+      // com Semantics/escopo de foco no meio). Ancestral
+      // longe (coluna, lista, escopo da tela) não conta: era
+      // isso que acendia vários cards ao mesmo tempo.
+      var ancestorLit = false;
+      if (primary != null) {
+        for (final a in f._ancestors) {
+          if (identical(a, primary)) {
+            ancestorLit = true;
+            break;
+          }
+          final w = a.widget;
+          if (w is! Semantics &&
+              !w.runtimeType.toString().contains('FocusInheritedScope')) {
+            break;
+          }
+        }
+      }
       final related =
           primary != null &&
-          (chain.contains(f.context as Element) ||
-              f._ancestors.contains(primary as Element));
+          (chain.contains(f.context as Element) || ancestorLit);
       if (related != f._focused) {
         f._focused = related;
         f.setState(() {});
@@ -2725,7 +2746,7 @@ class _TvFocusFrameState extends State<TvFocusFrame> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final chain = <Element>{};
+    final chain = <Element>[];
     context.visitAncestorElements((e) {
       chain.add(e);
       return true;
@@ -2736,6 +2757,9 @@ class _TvFocusFrameState extends State<TvFocusFrame> {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    // Anel só no layout TV (controle). Celular/PC: moldura
+    // invisível, sem borda lilás geral.
+    final lit = _focused && appSettings.isTvLayout;
     return AnimatedContainer(
       // Na TV sem animação: foco responde na hora e não gasta
       // quadros repintando na TCL de 1 GB.
@@ -2747,10 +2771,10 @@ class _TvFocusFrameState extends State<TvFocusFrame> {
           appSettings.geoRadius(widget.radius),
         ),
         border: Border.all(
-          color: _focused ? scheme.primary : Colors.transparent,
+          color: lit ? scheme.primary : Colors.transparent,
           width: 3,
         ),
-        color: _focused
+        color: lit
             ? scheme.primary.withValues(alpha: 0.14)
             : Colors.transparent,
       ),
@@ -10942,6 +10966,11 @@ class _SettingsPageState extends State<SettingsPage> {
             child: FilterChip(
               avatar: const Icon(Icons.tune_outlined, size: 16),
               label: const Text('Só modificadas'),
+              // Preenchimento leve igual aos cards; sem anel
+              // fora da TV (moldura só acende no controle).
+              backgroundColor: Theme.of(
+                context,
+              ).colorScheme.surfaceContainerLow,
               selected: _onlyModified,
               onSelected: (v) => setState(() => _onlyModified = v),
             ),
@@ -10969,6 +10998,10 @@ class _SettingsPageState extends State<SettingsPage> {
         child: ListTile(
           dense: compact,
           selected: selected,
+          // Card preenchido com cor leve sempre: é o
+          // preenchimento que separa o card do fundo; o anel
+          // lilás é só foco do controle na TV.
+          tileColor: scheme.surfaceContainerLow,
           selectedTileColor: scheme.primary.withValues(alpha: 0.12),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
@@ -13791,7 +13824,7 @@ class _UpdateSectionState extends State<_UpdateSection> {
       children: [
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
-          title: const Text('Receber versões instáveis'),
+          title: const Text('Incluir atualizações instáveis'),
           subtitle: const Text(
             'Acesso antecipado às modificações novas, antes da '
             'estável fechar. Pode trazer mais bugs.',
