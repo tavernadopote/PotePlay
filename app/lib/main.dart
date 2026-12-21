@@ -2211,14 +2211,22 @@ class _HeaderNavButtonState extends State<_HeaderNavButton> {
                   ),
                   if (widget.label != null) ...[
                     const SizedBox(width: 8),
-                    Text(
-                      widget.label!,
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: widget.selected
-                            ? FontWeight.w700
-                            : FontWeight.w500,
-                        color: fg,
+                    // Flexible: na animação de largura da pílula
+                    // (nome entra/sai ao trocar de aba) o texto
+                    // encolhe em vez de estourar a Row.
+                    Flexible(
+                      child: Text(
+                        widget.label!,
+                        maxLines: 1,
+                        softWrap: false,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: widget.selected
+                              ? FontWeight.w700
+                              : FontWeight.w500,
+                          color: fg,
+                        ),
                       ),
                     ),
                   ],
@@ -5576,12 +5584,12 @@ class _PromoBanner extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final tv = appSettings.isTvLayout;
     final wide = switch (appSettings.effectiveLayout) {
       LayoutMode.pc || LayoutMode.tv => true,
       LayoutMode.phone => false,
       LayoutMode.auto => MediaQuery.sizeOf(context).width >= 720,
     };
-    final tv = appSettings.isTvLayout;
     return Container(
       height: wide ? 300 : 210,
       // Na TV a margem é do carrossel (anel colado no banner).
@@ -11086,7 +11094,12 @@ class _CalendarPageState extends State<CalendarPage> {
                 child: ChoiceChip(
                   key: ValueKey('calendar-${value ? 'month' : 'week'}'),
                   focusNode: node,
-                  label: Text(label),
+                  // Largura igual nos dois chips: alternar
+                  // Semana/Mês não pula a divisória nem o total.
+                  label: SizedBox(
+                    width: 60,
+                    child: Text(label, textAlign: TextAlign.center),
+                  ),
                   selected: _month == value,
                   showCheckmark: false,
                   visualDensity: VisualDensity.compact,
@@ -18419,7 +18432,6 @@ class _DetailPageState extends State<DetailPage> {
                   ),
                 ),
               ),
-            ),
           );
         },
         ),
@@ -22223,7 +22235,6 @@ class _ProfileCard extends StatefulWidget {
     required this.subtitle,
     required this.selected,
     required this.onTap,
-    this.onEdit,
     this.hasPin = false,
   });
   final String emoji;
@@ -22232,7 +22243,6 @@ class _ProfileCard extends StatefulWidget {
   final bool selected;
   final bool hasPin;
   final VoidCallback onTap;
-  final VoidCallback? onEdit;
 
   @override
   State<_ProfileCard> createState() => _ProfileCardState();
@@ -22245,11 +22255,9 @@ class _ProfileCardState extends State<_ProfileCard> {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final radius = appSettings.geoRadius(16);
-    // TV (Leandro, 21/12/2026): o lápis no canto do card entrava
-    // no caminho das setas (usuário → lápis → usuário). No layout
-    // TV o editar vira botão embaixo do nome: pros lados anda só
-    // entre usuários e pra baixo alcança o editar daquele perfil.
-    final tv = appSettings.isTvLayout;
+    // TV (Leandro, 21/12/2026): sem lápis/botão de editar no card
+    // (entrava no caminho das setas); editar é o modo separado
+    // "Editar perfis". Pros lados anda só entre usuários.
     return SizedBox(
       width: 150,
       child: Column(
@@ -22289,7 +22297,6 @@ class _ProfileCardState extends State<_ProfileCard> {
                   ),
                 ),
               ),
-                ),
             ],
           ),
           const SizedBox(height: 12),
@@ -22320,7 +22327,6 @@ class _ProfileCardState extends State<_ProfileCard> {
               widget.subtitle,
               textAlign: TextAlign.center,
               style: const TextStyle(fontSize: 12),
-            ),
             ),
         ],
       ),

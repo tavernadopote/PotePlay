@@ -48,12 +48,11 @@ void main() {
     await tester.pump();
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
     await tester.pump();
-    expect(
-      Focus.of(
-        tester.element(find.byKey(const ValueKey('calendar-week'))),
-      ).hasFocus,
-      isTrue,
+    final chipFocus = find.descendant(
+      of: find.byKey(const ValueKey('calendar-week')),
+      matching: find.byType(Focus),
     );
+    expect((tester.widget(chipFocus.first) as Focus).focusNode!.hasFocus, isTrue);
   });
 
   testWidgets('anel global acende em switch sem moldura própria', (
@@ -66,11 +65,14 @@ void main() {
         theme: appSettings.theme(Brightness.dark),
         home: TvGlobalFocusRing(
           child: Scaffold(
-            body: SwitchListTile(
+            body: SizedBox(
+              width: 500,
+              child: SwitchListTile(
               focusNode: node,
               title: const Text('Preto AMOLED'),
-              value: false,
-              onChanged: (_) {},
+                value: false,
+                onChanged: (_) {},
+              ),
             ),
           ),
         ),

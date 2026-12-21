@@ -929,7 +929,7 @@ void main() {
       find.text('Sobre'),
       200,
       scrollable: find.descendant(
-        of: find.byType(ListView).first,
+        of: find.byType(CustomScrollView).first,
         matching: find.byType(Scrollable),
       ),
     );
@@ -940,7 +940,7 @@ void main() {
       find.text('Player e fontes'),
       -200,
       scrollable: find.descendant(
-        of: find.byType(ListView).first,
+        of: find.byType(CustomScrollView).first,
         matching: find.byType(Scrollable),
       ),
     );
@@ -949,11 +949,12 @@ void main() {
       find.text('Contas'),
       -200,
       scrollable: find.descendant(
-        of: find.byType(ListView).first,
+        of: find.byType(CustomScrollView).first,
         matching: find.byType(Scrollable),
       ),
     );
-    expect(find.textContaining('Principal'), findsWidgets);
+    // Resumo do cartão de Contas na grade.
+    expect(find.textContaining('Simkl'), findsWidgets);
     // Contas: seções Conta do app / Simkl / TMDB; sem
     // Avançado/client_id editável (fixo embutido, decisão
     // do Leandro 15/12/2026).
@@ -970,8 +971,12 @@ void main() {
     expect(find.text('Conta TMDB'), findsOneWidget);
     expect(find.text('Avançado'), findsNothing);
     expect(find.textContaining('client_id'), findsNothing);
-    expect(find.byType(TextField), findsNWidgets(2)); // busca + chave TMDB
-    // Busca filtra as categorias.
+    // Pasta aberta é tela própria: a busca mora na grade
+    // (linha do título), aqui só o campo da chave TMDB.
+    expect(find.byType(TextField), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.arrow_back));
+    await tester.pumpAndSettle();
+    // Busca filtra as categorias da grade.
     await tester.enterText(find.byType(TextField).first, 'paleta');
     await tester.pump();
     expect(find.text('Aparência'), findsWidgets);
@@ -990,7 +995,7 @@ void main() {
       find.text('Extensões'),
       200,
       scrollable: find.descendant(
-        of: find.byType(ListView).first,
+        of: find.byType(CustomScrollView).first,
         matching: find.byType(Scrollable),
       ),
     );

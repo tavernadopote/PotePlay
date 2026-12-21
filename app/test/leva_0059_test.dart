@@ -163,7 +163,9 @@ void main() {
     addTearDown(tester.view.reset);
     await tester.pumpWidget(const MaterialApp(home: LibraryPage()));
     await tester.pump();
-    expect(find.text('Minha Lista'), findsOneWidget);
+    // Cabeçalho compacto em linha única: título + subtítulo
+    // no mesmo Text.rich.
+    expect(find.textContaining('Minha Lista'), findsOneWidget);
     expect(find.byKey(const ValueKey('content-page-search')), findsOneWidget);
     expect(
       find.byKey(const ValueKey('content-page-filters')),

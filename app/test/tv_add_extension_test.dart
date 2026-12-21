@@ -30,7 +30,8 @@ void main() {
       // Ambiente de teste sem rede local: nada a provar aqui.
       return;
     }
-    final url = Uri.parse(receiver.url!);
+    // Conecta pelo loopback: o IP de LAN pode não rotear no CI/VM.
+    final url = Uri.parse(receiver.url!).replace(host: '127.0.0.1');
     final client = HttpClient();
     try {
       final bad = await (await client.getUrl(

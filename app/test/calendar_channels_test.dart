@@ -129,24 +129,24 @@ void main() {
       const MaterialApp(home: CalendarPage(initialItems: [])),
     );
     await tester.pump();
-    final button = find.byType(SegmentedButton<bool>);
-    final sizeBefore = tester.getSize(button);
-    final semanaBefore = tester.getCenter(find.text('Semana'));
-    final mesBefore = tester.getCenter(find.text('Mês'));
-    // Metades iguais: centros a 1/4 e 3/4 da largura total.
-    final left = tester.getTopLeft(button).dx;
-    expect(semanaBefore.dx - left, closeTo(sizeBefore.width / 4, 1));
-    expect(mesBefore.dx - left, closeTo(sizeBefore.width * 3 / 4, 1));
+    // Chips focáveis próprios (0.1.5), de largura igual.
+    final semana = find.byKey(const ValueKey('calendar-week'));
+    final mes = find.byKey(const ValueKey('calendar-month'));
+    final sizeBefore = tester.getSize(semana);
+    expect(tester.getSize(mes), sizeBefore);
+    final semanaBefore = tester.getCenter(semana);
+    final mesBefore = tester.getCenter(mes);
     await tester.tap(find.text('Mês'));
     await tester.pump();
-    // Alternar não muda largura total nem a divisória (centros).
-    expect(tester.getSize(button), sizeBefore);
-    expect(tester.getCenter(find.text('Semana')), semanaBefore);
-    expect(tester.getCenter(find.text('Mês')), mesBefore);
+    // Alternar não muda largura nem centros (nada pula).
+    expect(tester.getSize(semana), sizeBefore);
+    expect(tester.getSize(mes), sizeBefore);
+    expect(tester.getCenter(semana), semanaBefore);
+    expect(tester.getCenter(mes), mesBefore);
     await tester.tap(find.text('Semana'));
     await tester.pump();
-    expect(tester.getSize(button), sizeBefore);
-    expect(tester.getCenter(find.text('Semana')), semanaBefore);
+    expect(tester.getSize(semana), sizeBefore);
+    expect(tester.getCenter(semana), semanaBefore);
   });
 
   testWidgets('canais: categorias | linha canal+EPG, Esportes agrega', (

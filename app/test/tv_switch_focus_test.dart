@@ -89,8 +89,8 @@ void main() {
 
   test('tema: foco forte em switch/lista/pílula', () {
     final theme = appSettings.theme(Brightness.dark);
-    expect(theme.listTileTheme.focusColor, isNotNull);
-    expect(theme.listTileTheme.focusColor!.a, greaterThan(0.3));
+    expect(theme.focusColor, isNotNull);
+    expect(theme.focusColor.a, greaterThan(0.3));
     final width = theme.switchTheme.trackOutlineWidth!
         .resolve({WidgetState.focused});
     expect(width, 3.0);

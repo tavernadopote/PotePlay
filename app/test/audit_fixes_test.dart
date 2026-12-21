@@ -286,8 +286,12 @@ void main() {
     await tester.pumpWidget(const MaterialApp(home: ProfilesPage()));
     await tester.pump();
 
-    // Lápis do perfil com PIN: diálogo de PIN, edição não abre.
-    await tester.tap(find.byTooltip('Editar perfil').first);
+    // Editar é modo separado (0.1.5): liga "Editar perfis" e
+    // toca no card do perfil com PIN: diálogo de PIN, edição
+    // não abre.
+    await tester.tap(find.text('Editar perfis'));
+    await tester.pump();
+    await tester.tap(find.byType(Card).first);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.text('PIN do perfil'), findsOneWidget);
@@ -298,7 +302,7 @@ void main() {
       await tester.tap(find.text('9'));
       await tester.pump();
     }
-    await tester.tap(find.byIcon(Icons.check));
+    await tester.tap(find.byIcon(Icons.check).last);
     await tester.pump();
     expect(find.text('PIN incorreto'), findsOneWidget);
     expect(find.byType(ProfileEditPage), findsNothing);
@@ -308,7 +312,7 @@ void main() {
       await tester.tap(find.text(d));
       await tester.pump();
     }
-    await tester.tap(find.byIcon(Icons.check));
+    await tester.tap(find.byIcon(Icons.check).last);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.byType(ProfileEditPage), findsOneWidget);

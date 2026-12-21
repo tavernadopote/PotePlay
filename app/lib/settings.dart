@@ -2489,11 +2489,9 @@ class AppSettings extends ChangeNotifier {
           borderRadius: BorderRadius.circular(geometry.radii.card),
         ),
         selectedTileColor: scheme.primary.withValues(alpha: 0.22),
-        // SwitchListTile focado pelo controle: fundo forte na
-        // linha inteira — sem isso o switch focado some na TV
-        // (Leandro, 21/12/2026, todos os switches/AMOLED).
-        focusColor: scheme.primary.withValues(alpha: 0.38),
-        hoverColor: scheme.primary.withValues(alpha: 0.16),
+        // SwitchListTile focado: ListTileThemeData não tem
+        // focusColor; quem cobre é o ThemeData.focusColor forte
+        // da TV (acima) + anel global de foco.
       ),
       chipTheme: ChipThemeData(
         shape: RoundedRectangleBorder(

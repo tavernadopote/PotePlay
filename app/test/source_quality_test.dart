@@ -316,7 +316,7 @@ void main() {
       find.text('Player e fontes'),
       200,
       scrollable: find.descendant(
-        of: find.byType(ListView).first,
+        of: find.byType(CustomScrollView).first,
         matching: find.byType(Scrollable),
       ),
     );
@@ -384,11 +384,24 @@ void main() {
       find.text('Sobre'),
       200,
       scrollable: find.descendant(
-        of: find.byType(ListView).first,
+        of: find.byType(CustomScrollView).first,
         matching: find.byType(Scrollable),
       ),
     );
+    await Scrollable.ensureVisible(
+      tester.element(find.text('Sobre').first),
+      alignment: 0.5,
+    );
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Sobre').first);
+    await tester.pumpAndSettle();
+    // Pasta aberta em tela própria: o botão mora mais abaixo
+    // na lista do conteúdo, rola até ele.
+    await tester.scrollUntilVisible(
+      find.text('Copiar diagnóstico'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
     await tester.pumpAndSettle();
     expect(find.text('Copiar diagnóstico'), findsOneWidget);
     await tester.tap(find.text('Copiar diagnóstico'));
