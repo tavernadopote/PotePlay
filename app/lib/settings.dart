@@ -2511,9 +2511,8 @@ class AppSettings extends ChangeNotifier {
           (states) => states.contains(WidgetState.focused) ? 3.0 : 1.0,
         ),
         thumbColor: WidgetStateProperty.resolveWith(
-          (states) => states.contains(WidgetState.focused)
-              ? scheme.primary
-              : null,
+          (states) =>
+              states.contains(WidgetState.focused) ? scheme.primary : null,
         ),
         trackColor: WidgetStateProperty.resolveWith(
           (states) => states.contains(WidgetState.focused)
@@ -2563,24 +2562,25 @@ class AppSettings extends ChangeNotifier {
         ),
       ),
       segmentedButtonTheme: SegmentedButtonThemeData(
-        style: SegmentedButton.styleFrom(
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(geometry.radii.button),
-          ),
-        ).copyWith(
-          overlayColor: strongOverlay(),
-          side: focusSide(),
-          backgroundColor: WidgetStateProperty.resolveWith(
-            (states) => states.contains(WidgetState.focused)
-                ? scheme.primary.withValues(alpha: 0.55)
-                : null,
-          ),
-          foregroundColor: WidgetStateProperty.resolveWith(
-            (states) => states.contains(WidgetState.focused)
-                ? scheme.onPrimary
-                : null,
-          ),
-        ),
+        style:
+            SegmentedButton.styleFrom(
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(geometry.radii.button),
+              ),
+            ).copyWith(
+              overlayColor: strongOverlay(),
+              side: focusSide(),
+              backgroundColor: WidgetStateProperty.resolveWith(
+                (states) => states.contains(WidgetState.focused)
+                    ? scheme.primary.withValues(alpha: 0.55)
+                    : null,
+              ),
+              foregroundColor: WidgetStateProperty.resolveWith(
+                (states) => states.contains(WidgetState.focused)
+                    ? scheme.onPrimary
+                    : null,
+              ),
+            ),
       ),
       floatingActionButtonTheme: FloatingActionButtonThemeData(
         shape: RoundedRectangleBorder(

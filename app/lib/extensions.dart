@@ -2400,24 +2400,28 @@ class AddonStore extends ChangeNotifier {
 String unifiedCatalogType(String raw) {
   final t = raw.trim().toLowerCase();
   return switch (t) {
-    'movie' || 'movies' || 'filme' || 'filmes' || 'film' || 'films' =>
-      'movie',
-    'series' || 'serie' || 'série' || 'séries' || 'tv' || 'show' ||
-    'shows' || 'tvshow' || 'tvshows' =>
-      'tv',
+    'movie' || 'movies' || 'filme' || 'filmes' || 'film' || 'films' => 'movie',
+    'series' ||
+    'serie' ||
+    'série' ||
+    'séries' ||
+    'tv' ||
+    'show' ||
+    'shows' ||
+    'tvshow' ||
+    'tvshows' => 'tv',
     'anime' || 'animes' => 'anime',
     _ => t,
   };
 }
 
 /// Rótulo do tipo unificado pra categoria da extensão.
-String unifiedCatalogTypeLabel(String raw) =>
-    switch (unifiedCatalogType(raw)) {
-      'movie' => 'Filmes',
-      'tv' => 'Séries',
-      'anime' => 'Anime',
-      final other => other.isEmpty ? 'Outros' : other,
-    };
+String unifiedCatalogTypeLabel(String raw) => switch (unifiedCatalogType(raw)) {
+  'movie' => 'Filmes',
+  'tv' => 'Séries',
+  'anime' => 'Anime',
+  final other => other.isEmpty ? 'Outros' : other,
+};
 
 /// Chave da categoria (catálogo) dentro da extensão: tipo
 /// unificado + id. Selecionar categoria no Descobrir filtra
@@ -2430,9 +2434,13 @@ String catalogCategoryKey(AddonCatalog c) =>
 String unifiedExtraName(String raw) {
   final n = raw.trim().toLowerCase();
   return switch (n) {
-    'genre' || 'genero' || 'gênero' || 'genres' || 'category' ||
-    'categoria' || 'categories' =>
-      'genre',
+    'genre' ||
+    'genero' ||
+    'gênero' ||
+    'genres' ||
+    'category' ||
+    'categoria' ||
+    'categories' => 'genre',
     _ => n,
   };
 }

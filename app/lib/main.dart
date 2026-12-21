@@ -470,8 +470,7 @@ List<MediaItem> profileVisibleItems(List<MediaItem> items) {
   return [
     for (final item in items)
       if (profile.allowsItem(
-        item.certification == null &&
-                localBase.certificationFor(item) != null
+        item.certification == null && localBase.certificationFor(item) != null
             ? item.mergedWith(
                 MediaItem(
                   title: item.title,
@@ -1601,47 +1600,47 @@ class _TvTextFieldState extends State<TvTextField> {
         if (!didPop && _editing) _exitEditing();
       },
       child: Focus(
-      focusNode: _navNode,
-      autofocus: widget.autofocus,
-      onKeyEvent: _onKey,
-      child: TvFocusFrame(
-        child: Stack(
-          children: [
-            ExcludeFocus(excluding: !_editing, child: field),
-            if (!_editing && _navFocused)
-              Positioned(
-                // Com ícone(s) no sufixo (seta/limpar do
-                // Descobrir), a dica mora ANTES deles, em
-                // pílula própria — nunca por cima da seta
-                // (Leandro, 21/12/2026).
-                right: widget.decoration?.suffixIcon == null ? 8 : 104,
-                top: 0,
-                bottom: 0,
-                child: Center(
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 3,
-                    ),
-                    decoration: BoxDecoration(
-                      color: scheme.surfaceContainerHighest,
-                      borderRadius: BorderRadius.circular(999),
-                      border: Border.all(color: scheme.primary),
-                    ),
-                    child: Text(
-                      'OK para editar',
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        color: scheme.primary,
+        focusNode: _navNode,
+        autofocus: widget.autofocus,
+        onKeyEvent: _onKey,
+        child: TvFocusFrame(
+          child: Stack(
+            children: [
+              ExcludeFocus(excluding: !_editing, child: field),
+              if (!_editing && _navFocused)
+                Positioned(
+                  // Com ícone(s) no sufixo (seta/limpar do
+                  // Descobrir), a dica mora ANTES deles, em
+                  // pílula própria — nunca por cima da seta
+                  // (Leandro, 21/12/2026).
+                  right: widget.decoration?.suffixIcon == null ? 8 : 104,
+                  top: 0,
+                  bottom: 0,
+                  child: Center(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: scheme.surfaceContainerHighest,
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(color: scheme.primary),
+                      ),
+                      child: Text(
+                        'OK para editar',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: scheme.primary,
+                        ),
                       ),
                     ),
                   ),
                 ),
-              ),
-          ],
+            ],
+          ),
         ),
-      ),
       ),
     );
   }
@@ -2843,10 +2842,7 @@ class _TvFocusFrameState extends State<TvFocusFrame> {
           // Material próprio: ListTile/InkWell dentro da
           // moldura pintam fundo/ink nele, sem assert nem
           // splash escondido.
-          child: Material(
-            type: MaterialType.transparency,
-            child: widget.child,
-          ),
+          child: Material(type: MaterialType.transparency, child: widget.child),
         ),
       ),
     );
@@ -2871,10 +2867,7 @@ class TvFocusRingPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final rect = (Offset.zero & size).deflate(1.5);
     canvas.drawRRect(
-      RRect.fromRectAndRadius(
-        rect,
-        Radius.circular(effectiveRadius(size)),
-      ),
+      RRect.fromRectAndRadius(rect, Radius.circular(effectiveRadius(size))),
       Paint()
         ..color = color
         ..style = PaintingStyle.stroke
@@ -2886,7 +2879,6 @@ class TvFocusRingPainter extends CustomPainter {
   bool shouldRepaint(TvFocusRingPainter old) =>
       old.color != color || old.radius != radius;
 }
-
 
 /// Anel global de foco da TV: desenha o contorno colado no
 /// retângulo do foco primário pra QUALQUER controle que não
@@ -3087,18 +3079,19 @@ class TvRowTraversal extends StatelessWidget {
         // vale a PRIMEIRA linha na direção, nunca a coluna
         // mais alinhada de uma linha mais longe.
         final rows = <List<(FocusNode, Rect)>>[];
-        final sorted = [
-          for (final e in all)
-            if (!identical(e.$1, primary) &&
-                (down
-                    ? e.$2.center.dy > cur.bottom - 1
-                    : e.$2.center.dy < cur.top + 1))
-              e,
-        ]..sort(
-            (a, b) => down
-                ? a.$2.center.dy.compareTo(b.$2.center.dy)
-                : b.$2.center.dy.compareTo(a.$2.center.dy),
-          );
+        final sorted =
+            [
+              for (final e in all)
+                if (!identical(e.$1, primary) &&
+                    (down
+                        ? e.$2.center.dy > cur.bottom - 1
+                        : e.$2.center.dy < cur.top + 1))
+                  e,
+            ]..sort(
+              (a, b) => down
+                  ? a.$2.center.dy.compareTo(b.$2.center.dy)
+                  : b.$2.center.dy.compareTo(a.$2.center.dy),
+            );
         for (final e in sorted) {
           final row = rows.where(
             (r) => e.$2.top < r.first.$2.bottom && e.$2.bottom > r.first.$2.top,
@@ -4077,7 +4070,9 @@ class _PosterGridState extends State<PosterGrid> {
               return false;
             },
             child: ListView.builder(
-              cacheExtent: appSettings.isTvLayout ? 0 : null,
+              scrollCacheExtent: appSettings.isTvLayout
+                  ? const ScrollCacheExtent.pixels(0)
+                  : null,
               padding: const EdgeInsets.all(12),
               itemCount: items.length + (widget.footer == null ? 0 : 1),
               itemBuilder: (context, i) => i < items.length
@@ -4104,7 +4099,9 @@ class _PosterGridState extends State<PosterGrid> {
           child: GridView.builder(
             // TV fraca: sem pré-renderizar linhas fora da tela
             // (1098 títulos na Minha Lista engasgavam a abertura).
-            cacheExtent: appSettings.isTvLayout ? 0 : null,
+            scrollCacheExtent: appSettings.isTvLayout
+                ? const ScrollCacheExtent.pixels(0)
+                : null,
             padding: const EdgeInsets.all(12),
             gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
               crossAxisCount: cols,
@@ -4772,9 +4769,8 @@ class _HomePageState extends State<HomePage> {
                 }
                 final (home, history, library) = data;
                 // Filtro adulto/idade do perfil só nas recomendações.
-                List<MediaItem> rec(List<MediaItem> items) => items
-                    .where(profileStore.active.allowsItem)
-                    .toList();
+                List<MediaItem> rec(List<MediaItem> items) =>
+                    items.where(profileStore.active.allowsItem).toList();
                 final trendingAnime = rec(home.trendingAnime);
                 final trendingMovies = rec(home.trendingMovies);
                 final trendingTv = rec(home.trendingTv);
@@ -5593,9 +5589,7 @@ class _PromoBanner extends StatelessWidget {
     return Container(
       height: wide ? 300 : 210,
       // Na TV a margem é do carrossel (anel colado no banner).
-      margin: tv
-          ? EdgeInsets.zero
-          : const EdgeInsets.fromLTRB(12, 12, 12, 4),
+      margin: tv ? EdgeInsets.zero : const EdgeInsets.fromLTRB(12, 12, 12, 4),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(appSettings.geoRadius(14)),
         child: Stack(
@@ -5665,24 +5659,25 @@ class _PromoBanner extends StatelessWidget {
                   if (!tv) const SizedBox(height: 12),
                   if (!tv)
                     FilledButton.icon(
-                    onPressed: simkl
-                        ? (simklAuth.busy ? null : () => loginSimkl(context))
-                        : () => Navigator.of(context).push(
-                            fadeSlideRoute(
-                              builder: (_) =>
-                                  const SettingsPage(initialCategory: 'Contas'),
+                      onPressed: simkl
+                          ? (simklAuth.busy ? null : () => loginSimkl(context))
+                          : () => Navigator.of(context).push(
+                              fadeSlideRoute(
+                                builder: (_) => const SettingsPage(
+                                  initialCategory: 'Contas',
+                                ),
+                              ),
                             ),
-                          ),
-                    icon: Icon(
-                      simkl ? Icons.key_outlined : Icons.vpn_key_outlined,
-                      size: 18,
+                      icon: Icon(
+                        simkl ? Icons.key_outlined : Icons.vpn_key_outlined,
+                        size: 18,
+                      ),
+                      label: Text(
+                        simkl
+                            ? (simklAuth.busy ? 'Abrindo…' : 'Entrar no Simkl')
+                            : 'Adicionar chave do TMDB',
+                      ),
                     ),
-                    label: Text(
-                      simkl
-                          ? (simklAuth.busy ? 'Abrindo…' : 'Entrar no Simkl')
-                          : 'Adicionar chave do TMDB',
-                    ),
-                  ),
                 ],
               ),
             ),
@@ -5710,9 +5705,7 @@ class HomeBanner extends StatelessWidget {
     return Container(
       height: wide ? 300 : 210,
       // Na TV a margem é do carrossel (anel colado no banner).
-      margin: tv
-          ? EdgeInsets.zero
-          : const EdgeInsets.fromLTRB(12, 12, 12, 4),
+      margin: tv ? EdgeInsets.zero : const EdgeInsets.fromLTRB(12, 12, 12, 4),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(appSettings.geoRadius(14)),
         child: Stack(
@@ -5806,32 +5799,32 @@ class HomeBanner extends StatelessWidget {
                   if (!tv) const SizedBox(height: 12),
                   if (!tv)
                     Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      FilledButton.icon(
-                        onPressed: () => Navigator.of(context).push(
-                          fadeSlideRoute(
-                            builder: (_) => DetailPage(item: item),
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        FilledButton.icon(
+                          onPressed: () => Navigator.of(context).push(
+                            fadeSlideRoute(
+                              builder: (_) => DetailPage(item: item),
+                            ),
                           ),
+                          icon: const Icon(Icons.play_arrow, size: 18),
+                          label: const Text('Assistir'),
                         ),
-                        icon: const Icon(Icons.play_arrow, size: 18),
-                        label: const Text('Assistir'),
-                      ),
-                      OutlinedButton(
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: Colors.white,
-                          side: const BorderSide(color: Colors.white70),
-                        ),
-                        onPressed: () => Navigator.of(context).push(
-                          fadeSlideRoute(
-                            builder: (_) => DetailPage(item: item),
+                        OutlinedButton(
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: Colors.white,
+                            side: const BorderSide(color: Colors.white70),
                           ),
+                          onPressed: () => Navigator.of(context).push(
+                            fadeSlideRoute(
+                              builder: (_) => DetailPage(item: item),
+                            ),
+                          ),
+                          child: const Text('Detalhes'),
                         ),
-                        child: const Text('Detalhes'),
-                      ),
-                    ],
-                  ),
+                      ],
+                    ),
                 ],
               ),
             ),
@@ -10292,9 +10285,7 @@ class _LibraryPageState extends State<LibraryPage> {
                                 const TextSpan(text: 'Minha Lista'),
                                 TextSpan(
                                   text: ' · Sua biblioteca',
-                                  style: Theme.of(context)
-                                      .textTheme
-                                      .bodyMedium,
+                                  style: Theme.of(context).textTheme.bodyMedium,
                                 ),
                               ],
                             ),
@@ -11731,12 +11722,9 @@ class _SettingsPageState extends State<SettingsPage> {
                     appSettings.geoRadius(12),
                   ),
                 ),
-                fixedSize: inTitleBar
-                    ? const Size(40, 40)
-                    : const Size(48, 48),
+                fixedSize: inTitleBar ? const Size(40, 40) : const Size(48, 48),
               ),
-              onPressed: () =>
-                  setState(() => _onlyModified = !_onlyModified),
+              onPressed: () => setState(() => _onlyModified = !_onlyModified),
             ),
           ),
         ],
@@ -11808,80 +11796,80 @@ class _SettingsPageState extends State<SettingsPage> {
               _selected = i;
               _openNarrow = i;
             }),
-          child: Padding(
-            padding: const EdgeInsets.all(14),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Container(
-                      width: 44,
-                      height: 44,
-                      decoration: BoxDecoration(
-                        color: scheme.primaryContainer,
-                        borderRadius: BorderRadius.circular(
-                          appSettings.geoRadius(14),
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Container(
+                        width: 44,
+                        height: 44,
+                        decoration: BoxDecoration(
+                          color: scheme.primaryContainer,
+                          borderRadius: BorderRadius.circular(
+                            appSettings.geoRadius(14),
+                          ),
+                        ),
+                        child: Icon(
+                          c.icon,
+                          size: 24,
+                          color: scheme.onPrimaryContainer,
                         ),
                       ),
-                      child: Icon(
-                        c.icon,
-                        size: 24,
-                        color: scheme.onPrimaryContainer,
-                      ),
-                    ),
-                    if (modified > 0)
-                      Flexible(
-                        child: Align(
-                          alignment: Alignment.centerRight,
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 7,
-                              vertical: 2,
-                            ),
-                            decoration: BoxDecoration(
-                              color: scheme.primary.withValues(alpha: 0.18),
-                              borderRadius: BorderRadius.circular(999),
-                            ),
-                            child: Text(
-                              '$modified fora do padrão',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 10,
-                                fontWeight: FontWeight.w700,
-                                color: scheme.primary,
+                      if (modified > 0)
+                        Flexible(
+                          child: Align(
+                            alignment: Alignment.centerRight,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: scheme.primary.withValues(alpha: 0.18),
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                '$modified fora do padrão',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w700,
+                                  color: scheme.primary,
+                                ),
                               ),
                             ),
                           ),
                         ),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                Text(
-                  c.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.w600,
+                    ],
                   ),
-                ),
-                const SizedBox(height: 4),
-                Expanded(
-                  child: Text(
-                    c.summary(),
-                    maxLines: 2,
+                  const SizedBox(height: 12),
+                  Text(
+                    c.title,
+                    maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.labelSmall?.copyWith(
-                      color: scheme.primary,
+                    style: theme.textTheme.titleMedium?.copyWith(
                       fontWeight: FontWeight.w600,
                     ),
                   ),
-                ),
-              ],
+                  const SizedBox(height: 4),
+                  Expanded(
+                    child: Text(
+                      c.summary(),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: scheme.primary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
-          ),
           ),
         ),
       );
@@ -12163,8 +12151,7 @@ class _SettingsPageState extends State<SettingsPage> {
         // Título + busca + filtro na mesma linha quando cabe
         // (TV/PC/deitado); celular em pé mantém busca no corpo.
         final searchInTitle =
-            appSettings.isTvLayout ||
-            MediaQuery.sizeOf(context).width >= 700;
+            appSettings.isTvLayout || MediaQuery.sizeOf(context).width >= 700;
         return Scaffold(
           appBar: AppBar(
             title: searchInTitle
@@ -15555,14 +15542,15 @@ class _DetailPageState extends State<DetailPage> {
     final all = tvFocusableRects(root as Element);
     if (all.isEmpty) return false;
     final top = all.map((e) => e.$2.top).reduce((a, b) => a < b ? a : b);
-    final firstRow = [
-      for (final e in all)
-        if (e.$2.top < top + e.$2.height) e,
-    ]..sort(
-        (a, b) => (a.$2.center.dx - fromX)
-            .abs()
-            .compareTo((b.$2.center.dx - fromX).abs()),
-      );
+    final firstRow =
+        [
+          for (final e in all)
+            if (e.$2.top < top + e.$2.height) e,
+        ]..sort(
+          (a, b) => (a.$2.center.dx - fromX).abs().compareTo(
+            (b.$2.center.dx - fromX).abs(),
+          ),
+        );
     firstRow.first.$1.requestFocus();
     Scrollable.ensureVisible(
       firstRow.first.$1.context!,
@@ -18315,25 +18303,24 @@ class _DetailPageState extends State<DetailPage> {
       onExitDown: (fromX) =>
           _focusNeighborSection(section, fromX, down: true) ||
           _focusBelowFirstRow(fromX),
-      onExitUp: (fromX) =>
-          _focusNeighborSection(section, fromX, down: false),
+      onExitUp: (fromX) => _focusNeighborSection(section, fromX, down: false),
       child: ArrowCarousel(
         height: 262,
-      child: (controller) => ListView.separated(
-        controller: controller,
-        scrollDirection: Axis.horizontal,
-        // Respiro nas pontas: primeiro card não nasce cortado
-        // na borda nem o foco encosta no limite da lista.
-        padding: const EdgeInsets.symmetric(horizontal: 4),
-        itemCount: items.length,
-        separatorBuilder: (_, _) => const SizedBox(width: 12),
-        itemBuilder: (context, i) {
-          final m = items[i];
-          return CarouselEndStop(
-            isFirst: i == 0,
-            isLast: i == items.length - 1,
-            child: TvFocusFrame(
-              radius: 12,
+        child: (controller) => ListView.separated(
+          controller: controller,
+          scrollDirection: Axis.horizontal,
+          // Respiro nas pontas: primeiro card não nasce cortado
+          // na borda nem o foco encosta no limite da lista.
+          padding: const EdgeInsets.symmetric(horizontal: 4),
+          itemCount: items.length,
+          separatorBuilder: (_, _) => const SizedBox(width: 12),
+          itemBuilder: (context, i) {
+            final m = items[i];
+            return CarouselEndStop(
+              isFirst: i == 0,
+              isLast: i == items.length - 1,
+              child: TvFocusFrame(
+                radius: 12,
                 child: InkWell(
                   key: ValueKey('detail-$section-$i'),
                   focusColor: Theme.of(context).colorScheme.primary
@@ -18364,17 +18351,13 @@ class _DetailPageState extends State<DetailPage> {
                     width: 132,
                     padding: const EdgeInsets.all(6),
                     decoration: BoxDecoration(
-                      color: Theme.of(context)
-                          .colorScheme
-                          .surfaceContainerLow
+                      color: Theme.of(context).colorScheme.surfaceContainerLow
                           .withValues(alpha: 0.7),
                       borderRadius: BorderRadius.circular(
                         appSettings.geoRadius(12),
                       ),
                       border: Border.all(
-                        color: Theme.of(context)
-                            .colorScheme
-                            .outlineVariant
+                        color: Theme.of(context).colorScheme.outlineVariant
                             .withValues(alpha: 0.45),
                       ),
                     ),
@@ -18435,8 +18418,8 @@ class _DetailPageState extends State<DetailPage> {
                   ),
                 ),
               ),
-          );
-        },
+            );
+          },
         ),
       ),
     );
@@ -19966,7 +19949,7 @@ class _ExtensionsManagerState extends State<ExtensionsManager> {
             ],
           ),
         );
-        if (ok != true) return;
+        if (ok != true || !mounted) return;
       }
       if (prepared.existing != null) {
         final update = await showDialog<bool>(
@@ -21851,9 +21834,7 @@ Future<EpisodeItem?> _openPlayerInner(
                 showHidden: true,
               ).visible;
               return orderSourceAttempts(
-                AppSettings.deviceIsTv
-                    ? capSourcesForWeakTv(ordered)
-                    : ordered,
+                AppSettings.deviceIsTv ? capSourcesForWeakTv(ordered) : ordered,
                 hierarchy: appSettings.sourceHierarchy,
                 languagePrimary: appSettings.audioPrimary,
                 languageSecondary:
@@ -22215,9 +22196,7 @@ class _ProfilesPageState extends State<ProfilesPage> {
                     const SizedBox(height: 32),
                     OutlinedButton.icon(
                       onPressed: () => setState(() => _editing = !_editing),
-                      icon: Icon(
-                        _editing ? Icons.check : Icons.edit_outlined,
-                      ),
+                      icon: Icon(_editing ? Icons.check : Icons.edit_outlined),
                       label: Text(_editing ? 'Pronto' : 'Editar perfis'),
                     ),
                     if (_editing)
@@ -22757,51 +22736,56 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
                     icon: Icon(
                       _iconsOpen ? Icons.expand_less : Icons.expand_more,
                     ),
-                    label: Text(_iconsOpen ? 'Fechar ícones' : 'Escolher ícone'),
+                    label: Text(
+                      _iconsOpen ? 'Fechar ícones' : 'Escolher ícone',
+                    ),
                   ),
                 ),
               if (!appSettings.isTvLayout || _iconsOpen) ...[
-              // Ícones em círculos; selecionado = borda verde
-              // destacada, sem setinha (Leandro, 19/12/2026).
-              Wrap(
-                alignment: WrapAlignment.center,
-                spacing: 6,
-                runSpacing: 6,
-                children: [
-                  for (final e in profileEmojis)
-                    Semantics(
-                      button: true,
-                      selected: _emoji == e,
-                      label: 'Ícone $e',
-                      child: TvFocusFrame(
-                        radius: 22,
-                        child: InkWell(
-                        customBorder: const CircleBorder(),
-                        onTap: () => setState(() => _emoji = e),
-                        child: Container(
-                          key: ValueKey('profile-emoji-$e'),
-                          width: 44,
-                          height: 44,
-                          alignment: Alignment.center,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: _emoji == e
-                                ? scheme.primaryContainer
-                                : scheme.surfaceContainerHighest,
-                            border: Border.all(
-                              color: _emoji == e
-                                  ? scheme.primary
-                                  : Colors.transparent,
-                              width: 3,
+                // Ícones em círculos; selecionado = borda verde
+                // destacada, sem setinha (Leandro, 19/12/2026).
+                Wrap(
+                  alignment: WrapAlignment.center,
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final e in profileEmojis)
+                      Semantics(
+                        button: true,
+                        selected: _emoji == e,
+                        label: 'Ícone $e',
+                        child: TvFocusFrame(
+                          radius: 22,
+                          child: InkWell(
+                            customBorder: const CircleBorder(),
+                            onTap: () => setState(() => _emoji = e),
+                            child: Container(
+                              key: ValueKey('profile-emoji-$e'),
+                              width: 44,
+                              height: 44,
+                              alignment: Alignment.center,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: _emoji == e
+                                    ? scheme.primaryContainer
+                                    : scheme.surfaceContainerHighest,
+                                border: Border.all(
+                                  color: _emoji == e
+                                      ? scheme.primary
+                                      : Colors.transparent,
+                                  width: 3,
+                                ),
+                              ),
+                              child: Text(
+                                e,
+                                style: const TextStyle(fontSize: 19),
+                              ),
                             ),
                           ),
-                          child: Text(e, style: const TextStyle(fontSize: 19)),
-                        ),
                         ),
                       ),
-                    ),
-                ],
-              ),
+                  ],
+                ),
               ],
               const SizedBox(height: 10),
               // Dois rostos base; clicar abre as variações de
@@ -22850,30 +22834,30 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
                         child: TvFocusFrame(
                           radius: 22,
                           child: InkWell(
-                          customBorder: const CircleBorder(),
-                          onTap: () => setState(() => _emoji = e),
-                          child: Container(
-                            key: ValueKey('profile-face-$e'),
-                            width: 44,
-                            height: 44,
-                            alignment: Alignment.center,
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              color: _emoji == e
-                                  ? scheme.primaryContainer
-                                  : scheme.surfaceContainerHighest,
-                              border: Border.all(
+                            customBorder: const CircleBorder(),
+                            onTap: () => setState(() => _emoji = e),
+                            child: Container(
+                              key: ValueKey('profile-face-$e'),
+                              width: 44,
+                              height: 44,
+                              alignment: Alignment.center,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
                                 color: _emoji == e
-                                    ? scheme.primary
-                                    : Colors.transparent,
-                                width: 3,
+                                    ? scheme.primaryContainer
+                                    : scheme.surfaceContainerHighest,
+                                border: Border.all(
+                                  color: _emoji == e
+                                      ? scheme.primary
+                                      : Colors.transparent,
+                                  width: 3,
+                                ),
+                              ),
+                              child: Text(
+                                e,
+                                style: const TextStyle(fontSize: 19),
                               ),
                             ),
-                            child: Text(
-                              e,
-                              style: const TextStyle(fontSize: 19),
-                            ),
-                          ),
                           ),
                         ),
                       ),
@@ -23333,9 +23317,7 @@ class _TmdbCatalogRowState extends State<_TmdbCatalogRow>
           ? const SizedBox.shrink()
           : SizedBox(height: homeRowPlaceholderHeight(context));
     }
-    final visible = items
-        .where(profileStore.active.allowsItem)
-        .toList();
+    final visible = items.where(profileStore.active.allowsItem).toList();
     if (visible.isEmpty) return const SizedBox.shrink();
     return _Carousel(
       title: tmdbRowLabels[widget.rowKey] ?? widget.rowKey,

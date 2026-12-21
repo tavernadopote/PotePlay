@@ -545,9 +545,7 @@ Map<String, String> playerNetworkTuning({
   }
   return {
     'cache': 'yes',
-    'cache-secs': live
-        ? '${cacheSecs.clamp(10, 30)}'
-        : '$cacheSecs',
+    'cache-secs': live ? '${cacheSecs.clamp(10, 30)}' : '$cacheSecs',
     'demuxer-max-bytes': live
         ? '32MiB'
         : leve

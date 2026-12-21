@@ -169,8 +169,7 @@ Future<T?> showAnchoredOptions<T>(
                         _AnchoredOptionTile<T>(
                           option: options[i],
                           autofocus: i == firstEnabled,
-                          onChosen: (value) =>
-                              Navigator.of(context).pop(value),
+                          onChosen: (value) => Navigator.of(context).pop(value),
                         ),
                     ],
                   ),
@@ -198,8 +197,7 @@ class _AnchoredOptionTile<T> extends StatefulWidget {
   final ValueChanged<T> onChosen;
 
   @override
-  State<_AnchoredOptionTile<T>> createState() =>
-      _AnchoredOptionTileState<T>();
+  State<_AnchoredOptionTile<T>> createState() => _AnchoredOptionTileState<T>();
 }
 
 class _AnchoredOptionTileState<T> extends State<_AnchoredOptionTile<T>> {
