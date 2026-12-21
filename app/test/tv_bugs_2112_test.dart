@@ -369,7 +369,7 @@ void main() {
     expect(find.byType(AlertDialog), findsNothing);
   });
 
-  testWidgets('configurações TV: ↑ no topo do conteúdo não vai pras pastas', (
+  testWidgets('config TV: grade de cartões principal, controle navega', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(1280, 720);
@@ -382,23 +382,38 @@ void main() {
       ),
     );
     await tester.pump();
-    final button = find.text('Trocar / gerenciar');
-    expect(button, findsOneWidget);
-    await tester.tap(button);
-    await tester.pump();
-    // Toque pode abrir perfis se acertar o botão; foca sem tocar.
-    if (find.byType(SettingsPage).evaluate().isEmpty) {
-      await tester.pageBack();
-      await tester.pump();
-    }
-    Focus.of(tester.element(find.text('Trocar / gerenciar'))).requestFocus();
+    // Grade é a tela principal também na TV, sem lista lateral:
+    // conteúdo da pasta não aparece antes de abrir o cartão.
+    expect(find.byType(SliverGrid), findsWidgets);
+    expect(find.text('Trocar / gerenciar'), findsNothing);
+    // Busca na linha do título e foco nasce no primeiro cartão.
+    expect(find.byType(TvTextField), findsOneWidget);
+    expect(_borderLit(tester, find.byType(SettingsPage)), isTrue);
+    // → anda cartão a cartão; ↑ na primeira linha vai pra busca.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
     await tester.pump();
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
     await tester.pump();
+    final searchFocus = FocusManager.instance.primaryFocus;
     expect(
-      Focus.of(tester.element(find.text('Trocar / gerenciar'))).hasFocus,
-      isTrue,
+      find.ancestor(
+        of: find.byType(TvTextField),
+        matching: find.byType(AppBar),
+      ),
+      findsOneWidget,
     );
+    expect(searchFocus?.debugLabel, isNot('home-banner'));
+    // ↓ volta pra grade e OK abre a pasta em tela própria.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byType(SliverGrid), findsNothing);
+    // Voltar (botão da barra) retorna pra grade.
+    await tester.tap(find.byIcon(Icons.arrow_back));
+    await tester.pump();
+    expect(find.byType(SliverGrid), findsWidgets);
   });
 
   testWidgets('detalhe TV: voltar pras ações mostra a capa inteira', (

@@ -11731,120 +11731,6 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
-  Widget _categoryTile(
-    int i, {
-    required bool selected,
-    required VoidCallback onTap,
-  }) {
-    final c = _categories[i];
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    // TV: pasta compacta, sem descrição e com resumo curto —
-    // mais pastas visíveis sem rolar (Leandro, 21/12/2026).
-    final compact = appSettings.isTvLayout;
-    final modified = _modifiedCount(c.title);
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 2),
-      child: TvFocusFrame(
-        child: ListTile(
-          dense: compact,
-          selected: selected,
-          // Card preenchido com cor leve sempre: é o
-          // preenchimento que separa o card do fundo; o anel
-          // lilás é só foco do controle na TV.
-          tileColor: scheme.surfaceContainerLow,
-          selectedTileColor: scheme.primary.withValues(alpha: 0.12),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
-          ),
-          contentPadding: const EdgeInsets.symmetric(
-            horizontal: 12,
-            vertical: 4,
-          ),
-          leading: Container(
-            width: compact ? 32 : 40,
-            height: compact ? 32 : 40,
-            decoration: BoxDecoration(
-              color: selected
-                  ? scheme.primaryContainer
-                  : scheme.surfaceContainerHighest,
-              borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
-            ),
-            child: Icon(
-              c.icon,
-              size: compact ? 18 : 22,
-              color: selected
-                  ? scheme.onPrimaryContainer
-                  : scheme.onSurfaceVariant,
-            ),
-          ),
-          title: Row(
-            children: [
-              Flexible(child: Text(c.title, overflow: TextOverflow.ellipsis)),
-              if (modified > 0) ...[
-                const SizedBox(width: 8),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 7,
-                    vertical: 2,
-                  ),
-                  decoration: BoxDecoration(
-                    color: scheme.primary.withValues(alpha: 0.18),
-                    borderRadius: BorderRadius.circular(999),
-                  ),
-                  child: Text(
-                    '$modified fora do padrão',
-                    style: TextStyle(
-                      fontSize: 10,
-                      fontWeight: FontWeight.w700,
-                      color: scheme.primary,
-                    ),
-                  ),
-                ),
-              ],
-            ],
-          ),
-          subtitle: compact
-              ? Text(
-                  c.summary(),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.labelSmall?.copyWith(
-                    color: scheme.primary,
-                    fontWeight: FontWeight.w600,
-                  ),
-                )
-              : Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const SizedBox(height: 4),
-                    Text(
-                      c.description,
-                      maxLines: 3,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: scheme.onSurfaceVariant,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      c.summary(),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.labelSmall?.copyWith(
-                        color: scheme.primary,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ],
-                ),
-          trailing: const Icon(Icons.chevron_right, size: 18),
-          onTap: onTap,
-        ),
-      ),
-    );
-  }
-
   /// Cabeçalho de grupo da lista (não focável: é só orientação).
   Widget _groupHeader(String group) {
     final theme = Theme.of(context);
@@ -11867,81 +11753,20 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
-  Widget _categoryList({required bool wide}) {
-    final visible = _visible;
-    final children = <Widget>[];
-    String? lastGroup;
-    for (final i in visible) {
-      if (_categories[i].group != lastGroup) {
-        lastGroup = _categories[i].group;
-        children.add(_groupHeader(lastGroup));
-      }
-      children.add(
-        _categoryTile(
-          i,
-          selected: wide && i == _selected,
-          onTap: () => setState(() {
-            _selected = i;
-            if (!wide) _openNarrow = i;
-          }),
-        ),
-      );
-    }
-    // Sem busca aqui: no largo/TV ela mora na linha do título.
-    return Column(
-      children: [
-        Expanded(
-          child: visible.isEmpty
-              ? Padding(
-                  padding: const EdgeInsets.all(24),
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(
-                        Icons.search_off_outlined,
-                        size: 40,
-                        color: Theme.of(context).colorScheme.onSurfaceVariant,
-                      ),
-                      const SizedBox(height: 12),
-                      const Text(
-                        'Nada encontrado por aqui.',
-                        textAlign: TextAlign.center,
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        'Tenta uma palavra do que você quer mexer: '
-                        '“legenda”, “cache”, “login”, “tema”…',
-                        textAlign: TextAlign.center,
-                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: Theme.of(context).colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
-                  ),
-                )
-              : ListView(
-                  controller: _categoryScrollController,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 4,
-                  ),
-                  children: children,
-                ),
-        ),
-      ],
-    );
-  }
-
-  /// Celular: pastas como grade de botões (ícone, nome, resumo
-  /// e selo de modificadas). Tocar abre a tela da pasta espaçosa,
-  /// em vez da lista comprida de cards. TV continua
-  /// mestre-detalhe com a lista do lado (Leandro, 21/12/2026).
-  Widget _categoryGrid() {
+  /// Pastas como grade de cartões (ícone, nome, resumo e selo
+  /// de modificadas) — padrão em TODA interface, inclusive a
+  /// tela principal de Configurações na TV (Leandro,
+  /// 21/12/2026). OK/toque abre a tela da pasta espaçosa;
+  /// voltar retorna pra grade. Na TV o cartão focado ganha o
+  /// anel do controle e a busca mora na linha do título.
+  Widget _categoryGrid({bool searchInTitle = false}) {
     final visible = _visible;
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final width = MediaQuery.sizeOf(context).width;
-    final cols = width >= 700
+    final cols = width >= 1500
+        ? 5
+        : width >= 700
         ? 4
         : width >= 520
         ? 3
@@ -11955,16 +11780,21 @@ class _SettingsPageState extends State<SettingsPage> {
       final c = _categories[i];
       final modified = _modifiedCount(c.title);
       final radius = BorderRadius.circular(appSettings.geoRadius(16));
-      return Material(
-        color: scheme.surfaceContainerLow,
-        borderRadius: radius,
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
+      return TvFocusFrame(
+        radius: 16,
+        child: Material(
+          color: scheme.surfaceContainerLow,
           borderRadius: radius,
-          onTap: () => setState(() {
-            _selected = i;
-            _openNarrow = i;
-          }),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            borderRadius: radius,
+            // TV: grade já nasce com foco no cartão selecionado
+            // (e voltar da pasta pousa nele de novo).
+            autofocus: appSettings.isTvLayout && i == _selected,
+            onTap: () => setState(() {
+              _selected = i;
+              _openNarrow = i;
+            }),
           child: Padding(
             padding: const EdgeInsets.all(14),
             child: Column(
@@ -12039,13 +11869,14 @@ class _SettingsPageState extends State<SettingsPage> {
               ],
             ),
           ),
+          ),
         ),
       );
     }
 
     return Column(
       children: [
-        _searchField(),
+        if (!searchInTitle) _searchField(),
         Expanded(
           child: visible.isEmpty
               ? Padding(
@@ -12283,13 +12114,10 @@ class _SettingsPageState extends State<SettingsPage> {
 
   @override
   Widget build(BuildContext context) {
-    // TV sempre mestre-detalhe: título no topo, pastas fixas
-    // do lado (mesmo se a largura lógica for menor). Celular:
-    // grade de pastas + tela da pasta espaçosa, mesmo deitado.
-    final phone = appSettings.effectiveLayout == LayoutMode.phone;
-    final wide =
-        appSettings.isTvLayout ||
-        (!phone && MediaQuery.sizeOf(context).width >= 900);
+    // Grade de cartões é o padrão em toda interface, inclusive
+    // TV: nada de lista lateral mestre-detalhe. Pasta aberta
+    // vira tela própria espaçosa; voltar retorna pra grade
+    // (Leandro, 21/12/2026).
     return ListenableBuilder(
       listenable: Listenable.merge([
         appSettings,
@@ -12303,46 +12131,6 @@ class _SettingsPageState extends State<SettingsPage> {
         diskCacheConfigNotifier,
       ]),
       builder: (context, _) {
-        if (wide) {
-          return Scaffold(
-            // Linha do título aproveitada: título + busca +
-            // filtro "Só modificadas" (ícone), sem linha
-            // desperdiçada nem busca fixa na lateral.
-            appBar: AppBar(
-              title: Row(
-                children: [
-                  const Text('Configurações'),
-                  const SizedBox(width: 20),
-                  Expanded(
-                    child: Align(
-                      alignment: Alignment.centerLeft,
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 430),
-                        child: _searchField(inTitleBar: true),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            body: Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                SizedBox(
-                  width: MediaQuery.sizeOf(context).width < 1100 ? 300 : 340,
-                  child: _stopVerticalEnds(
-                    _categoryList(wide: true),
-                    allowUpExit: true,
-                  ),
-                ),
-                const VerticalDivider(width: 1),
-                Expanded(
-                  child: _stopVerticalEnds(_content(_selected, wide: true)),
-                ),
-              ],
-            ),
-          );
-        }
         final open = _openNarrow;
         if (open != null) {
           return Scaffold(
@@ -12353,12 +12141,44 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
               title: Text(_categories[open].title),
             ),
-            body: _content(open, wide: false),
+            body: _stopVerticalEnds(
+              _content(open, wide: false),
+              allowUpExit: true,
+            ),
           );
         }
+        // Título + busca + filtro na mesma linha quando cabe
+        // (TV/PC/deitado); celular em pé mantém busca no corpo.
+        final searchInTitle =
+            appSettings.isTvLayout ||
+            MediaQuery.sizeOf(context).width >= 700;
         return Scaffold(
-          appBar: AppBar(title: const Text('Configurações')),
-          body: _categoryGrid(),
+          appBar: AppBar(
+            title: searchInTitle
+                ? Row(
+                    children: [
+                      const Text('Configurações'),
+                      const SizedBox(width: 20),
+                      Expanded(
+                        child: Align(
+                          alignment: Alignment.centerLeft,
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 430),
+                            child: _searchField(inTitleBar: true),
+                          ),
+                        ),
+                      ),
+                    ],
+                  )
+                : const Text('Configurações'),
+          ),
+          // ↑ na primeira linha da grade sai pra busca do
+          // título; ↓ na última para ali, sem pular pra barra
+          // de navegação.
+          body: _stopVerticalEnds(
+            _categoryGrid(searchInTitle: searchInTitle),
+            allowUpExit: true,
+          ),
         );
       },
     );
