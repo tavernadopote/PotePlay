@@ -80,6 +80,7 @@ void main() {
     // Tap na TV entra em edição; voltar fecha edição sem sair.
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pump();
+    await tester.pump();
     expect(find.text('OK para editar'), findsOneWidget);
     // Seta direita em navegação alcança o filtro ao lado.
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
@@ -95,6 +96,7 @@ void main() {
     expect(find.text('OK para editar'), findsNothing);
     // Voltar sai da edição e pousa de novo no campo.
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
     await tester.pump();
     expect(find.text('OK para editar'), findsOneWidget);
   });
@@ -125,6 +127,10 @@ void main() {
     expect(value, 1.0);
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump();
+    // Rascunho: só aplica no OK (performance na TV).
+    expect(value, 1.0);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pump();
     expect(value, greaterThan(1.0));
   });

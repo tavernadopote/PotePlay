@@ -556,8 +556,12 @@ void main() {
       expect(find.text('Filtros'), findsOneWidget);
       expect(find.text('Filmes'), findsNothing);
 
-      // Foco na barra de pesquisa: ↓ sai do campo.
-      await tester.tap(find.byType(TextField));
+      // Foco de navegação na barra de pesquisa (toque entra
+      // em edição; pousar sem editar é pelo nó): ↓ sai.
+      tester
+          .widget<TvTextField>(find.byType(TvTextField).first)
+          .focusNode
+          ?.requestFocus();
       await tester.pump();
       expect(FocusManager.instance.primaryFocus?.debugLabel, 'discover-search');
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
@@ -569,7 +573,10 @@ void main() {
 
       // ↑ a partir da busca sai do campo (passa pelo convite
       // de login) e chega no cabeçalho.
-      await tester.tap(find.byType(TextField));
+      tester
+          .widget<TvTextField>(find.byType(TvTextField).first)
+          .focusNode
+          ?.requestFocus();
       await tester.pump();
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
       await tester.pump();

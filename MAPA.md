@@ -2,7 +2,7 @@
 
 Documento enxuto para qualquer IA/pessoa pegar o projeto sem reler tudo.
 Atualizar a cada mudança estrutural. Última atualização: 19/12/2026,
-versão **0.1.2** (`app/pubspec.yaml`, ver fim de `docs/passos.md`).
+versão **0.1.3** (+1030, instável em preparação) (`app/pubspec.yaml`, ver fim de `docs/passos.md`).
 
 ## O que é
 
@@ -34,6 +34,12 @@ cache enxuto.
   (estrutura/proporção contam; pôsteres e nomes fictícios dos mockups,
   não).
 - `README.md` — apresentação pública e princípios.
+- `docs/avaliacao-vlc-kototoro.md` — veredito 20/12/2026 das
+  utilidades VLC/MPV e ideias Kototoro contra o app atual:
+  relevante (ir pra tempo, capítulos, normalização com prova de
+  custo, lista detalhada), redundante/descartar (ciclar faixa,
+  equalizador, grade em %, hero, paleta pela capa) e estacionados
+  com gatilho. Nada implementado sem sim do Leandro.
 - `docs/changelog.md` — processo obrigatório de changelog de
   release: toda release ganha `docs/changelog-<versao>.md` em
   Markdown, pt-BR e sem figurinhas, pronto para colar nas Release

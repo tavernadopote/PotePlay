@@ -17,6 +17,11 @@ enum LayoutMode { auto, pc, phone, tv }
 /// inferior.
 enum NavPlacement { side, top }
 
+/// Sem escolha salva, a navegação nasce horizontal no topo
+/// (Leandro, 21/12/2026); coluna só com escolha explícita.
+NavPlacement parseNavPlacement(String? saved) =>
+    saved == 'side' ? NavPlacement.side : NavPlacement.top;
+
 /// Orientação do player no celular (Leandro, 20/12/2026):
 /// horizontal fixo é o padrão; automático acompanha o aparelho.
 enum PlayerOrientation { landscape, auto }
@@ -386,7 +391,7 @@ class AppSettings extends ChangeNotifier {
   bool get isTvLayout => effectiveLayout == LayoutMode.tv;
 
   /// Posição da barra de navegação no PC e na TV (coluna ou cabeçalho).
-  NavPlacement navPlacement = NavPlacement.side;
+  NavPlacement navPlacement = NavPlacement.top;
 
   /// Abas visíveis deste perfil (Configurações sempre visível,
   /// fora do conjunto). Nunca vazio — ver [sanitizeVisibleTabs].
@@ -436,13 +441,13 @@ class AppSettings extends ChangeNotifier {
   bool nextEpisodeAutoplay = true;
 
   /// Cartazes visíveis editáveis: colunas celular/TV e
-  /// linhas TV (padrão TV 4 colunas × 2 linhas).
+  /// linhas TV (padrão TV 7 colunas × 2 linhas: cards
+  /// menores, Leandro gostou testando em 21/12/2026).
   int posterColumnsPhone = 3;
-  int posterColumnsTv = 4;
+  int posterColumnsTv = 7;
   int posterRowsTv = 2;
   bool prefetchNextEpisode = true;
-  bool get effectivePrefetchNextEpisode =>
-      prefetchNextEpisode && !economicMode;
+  bool get effectivePrefetchNextEpisode => prefetchNextEpisode && !economicMode;
 
   /// Orientação do player no celular: horizontal fixo padrão.
   PlayerOrientation playerOrientation = PlayerOrientation.landscape;
@@ -742,7 +747,7 @@ class AppSettings extends ChangeNotifier {
     fontScale = 1.0;
     uiScale = 1.0;
     layout = LayoutMode.auto;
-    navPlacement = NavPlacement.side;
+    navPlacement = NavPlacement.top;
     visibleTabs = {...AppTab.values};
     _seriesTracks.clear();
     sourceMode = SourceSearchMode.sequential;
@@ -760,7 +765,7 @@ class AppSettings extends ChangeNotifier {
     pairVolumeWithDevice = true;
     nextEpisodeAutoplay = true;
     posterColumnsPhone = 3;
-    posterColumnsTv = 4;
+    posterColumnsTv = 7;
     posterRowsTv = 2;
     prefetchNextEpisode = true;
     playerOrientation = PlayerOrientation.landscape;
@@ -850,11 +855,17 @@ class AppSettings extends ChangeNotifier {
         p.getBool('${keyPrefix}keyboard_shortcuts') ?? true;
     remoteShortcutsEnabled = p.getBool('${keyPrefix}remote_shortcuts') ?? true;
     pairVolumeWithDevice = p.getBool('${keyPrefix}pair_volume_device') ?? true;
-    nextEpisodeAutoplay = p.getBool('${keyPrefix}next_episode_autoplay') ?? true;
-    posterColumnsPhone = (p.getInt('${keyPrefix}poster_columns_phone') ?? 3).clamp(2, 6);
-    posterColumnsTv = (p.getInt('${keyPrefix}poster_columns_tv') ?? 4).clamp(2, 8);
+    nextEpisodeAutoplay =
+        p.getBool('${keyPrefix}next_episode_autoplay') ?? true;
+    posterColumnsPhone = (p.getInt('${keyPrefix}poster_columns_phone') ?? 3)
+        .clamp(2, 6);
+    posterColumnsTv = (p.getInt('${keyPrefix}poster_columns_tv') ?? 7).clamp(
+      2,
+      8,
+    );
     posterRowsTv = (p.getInt('${keyPrefix}poster_rows_tv') ?? 2).clamp(1, 4);
-    prefetchNextEpisode = p.getBool('${keyPrefix}prefetch_next_episode') ?? true;
+    prefetchNextEpisode =
+        p.getBool('${keyPrefix}prefetch_next_episode') ?? true;
     playerOrientation = p.getString('${keyPrefix}player_orientation') == 'auto'
         ? PlayerOrientation.auto
         : PlayerOrientation.landscape;
@@ -1033,9 +1044,9 @@ class AppSettings extends ChangeNotifier {
       'tv' => LayoutMode.tv,
       _ => LayoutMode.auto,
     };
-    navPlacement = p.getString('${keyPrefix}nav_placement') == 'top'
-        ? NavPlacement.top
-        : NavPlacement.side;
+    // Padrão horizontal (Leandro, 21/12/2026): só fica na
+    // coluna quem escolheu a coluna explicitamente.
+    navPlacement = parseNavPlacement(p.getString('${keyPrefix}nav_placement'));
     visibleTabs = sanitizeVisibleTabs(
       p.getStringList('${keyPrefix}visible_tabs') ?? const [],
     );

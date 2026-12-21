@@ -1162,6 +1162,9 @@ Ver `docs/passos.md` (histórico completo por versão) e `MAPA.md`.
 ### Proposta aguardando aprovação: utilidades de player (VLC/MPV)
 
 Pesquisa 18/12/2026, NÃO implementar sem o sim do Leandro.
+Avaliação contra o app atual em 20/12/2026:
+`docs/avaliacao-vlc-kototoro.md` (relevante/redundante/
+descartar/estacionar por item; esta lista é a origem).
 Já temos: play/pausa, seek ±5/10s, volume/mudo, tela cheia,
 velocidade, formato/zoom, faixas áudio/legenda + atraso,
 legenda externa/busca, pular abertura/encerramento, próximo/
@@ -1212,3 +1215,10 @@ Sessão ociosa TV (20/12/2026, entra na 0.1.2): tempo configurável (desligado/1
 Estudo Arvio TV (20/12/2026): referência de navegação/configurações por controle registrada em `docs/navegacao-arvio-tv.md`, comparada à gramática atual, sem copiar código.
 
 Estudo Nuvio/Stremio TV (20/12/2026): referências complementares registradas em `docs/navegacao-nuvio-stremio-tv.md` e comparadas ao Arvio/gramática atual — mestre-detalhe e profundidade organizada do Nuvio, contenção do Stremio, sem copiar código e sem adotar slider que altera ao focar.
+
+Confirmado Leandro 2026-12-20: QR Simkl TV conectou bem; Windows colega abriu assistiu sem problemas relatados.
+Confirmado Leandro 2026-12-20: atualização pelo app deu certo.
+
+## 0.1.3 — TV parte 1+2 + performance (21/12/2026, +1030 instável)
+
+Teste do Leandro na TCL: barra horizontal padrão (coluna só explícita), anel de foco visível Descobrir/filtros/busca/navegação/Detalhe (temporada, gêneros via chips colapsáveis, relacionados/recomendados/similares/elenco) — causa raiz: TvFocusFrame escutava Focus filho e não acendia com foco ancestral (busca); dica OK vira pílula antes da seta, 13px, só com foco; banner inteiro focável (lados trocam, limite/cima sai navegação, baixo fileira, OK abre); Detalhe voltar pras ações rola ao topo (capa inteira); Calendário dia focável + popup de mídias, voltar fecha; Configurações TV mestre-detalhe sempre, pastas compactas sem descrição, selo "N fora do padrão" + filtro Só modificadas, ↑/↓ nas pontas não pulam de coluna, seletor Layout em chips com moldura, busca com anel; padrão TV 7 colunas (janela estreita limita). Performance: coordenador único de molduras de foco (sem varrer árvore por tecla), slider em rascunho só aplica no OK (escala/fonte não rebuilda app a cada seta), descarte de OK/voltar repetido e rajada de setas enfileirada, banner decode 960 na TV. Versionamento (Leandro 21/12): correções 0.1.3/0.1.4, features grandes (LAN etc.) só 0.2; ~34 frentes autorizadas, divididas em levas, bugs/performance TV primeiro, changelog por release.

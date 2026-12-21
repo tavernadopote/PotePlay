@@ -1042,50 +1042,56 @@ void main() {
     expect(src.contains("'video-sync': appSettings.videoSync"), isTrue);
   });
 
-  testWidgets('detalhe: sem outdoor, gênero ao lado do pôster, emissora embaixo', (
-    tester,
-  ) async {
-    tester.view.physicalSize = const Size(1280, 800);
-    tester.view.devicePixelRatio = 1.0;
-    addTearDown(tester.view.reset);
-    const item = MediaItem(
-      title: 'Nine to Six',
-      endpointType: 'tv',
-      fanartPath: '2/def',
-      posterPath: '1/abc',
-      network: 'SBS',
-      genres: ['Comedy'],
-      overview: 'Sinopse.',
-    );
-    await tester.pumpWidget(const MaterialApp(home: DetailPage(item: item)));
-    await tester.pump();
-    // Sem outdoor/banner atrás do bloco superior.
-    expect(find.byKey(const ValueKey('detail-banner')), findsNothing);
-    expect(find.byKey(const ValueKey('detail-banner-gradient')), findsNothing);
-    final poster = tester.getRect(find.byKey(const ValueKey('detail-poster')));
-    // Gênero logo abaixo do nome/meta, ao lado do pôster;
-    // emissora desceu pra seção unificada Onde assistir
-    // (19/12/2026), fora do bloco do pôster.
-    for (final label in ['Comedy']) {
-      final r = tester.getRect(find.text(label));
-      expect(r.left, greaterThan(poster.right), reason: label);
-      expect(r.top, greaterThan(poster.top), reason: label);
-      expect(r.bottom, lessThan(poster.bottom), reason: label);
-    }
-    // Assistir visível sem rolar numa janela 1280x800.
-    expect(tester.getRect(find.text('Assistir')).bottom, lessThan(800));
+  testWidgets(
+    'detalhe: sem outdoor, gênero ao lado do pôster, emissora embaixo',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      const item = MediaItem(
+        title: 'Nine to Six',
+        endpointType: 'tv',
+        fanartPath: '2/def',
+        posterPath: '1/abc',
+        network: 'SBS',
+        genres: ['Comedy'],
+        overview: 'Sinopse.',
+      );
+      await tester.pumpWidget(const MaterialApp(home: DetailPage(item: item)));
+      await tester.pump();
+      // Sem outdoor/banner atrás do bloco superior.
+      expect(find.byKey(const ValueKey('detail-banner')), findsNothing);
+      expect(
+        find.byKey(const ValueKey('detail-banner-gradient')),
+        findsNothing,
+      );
+      final poster = tester.getRect(
+        find.byKey(const ValueKey('detail-poster')),
+      );
+      // Gênero logo abaixo do nome/meta, ao lado do pôster;
+      // emissora desceu pra seção unificada Onde assistir
+      // (19/12/2026), fora do bloco do pôster.
+      for (final label in ['Comedy']) {
+        final r = tester.getRect(find.text(label));
+        expect(r.left, greaterThan(poster.right), reason: label);
+        expect(r.top, greaterThan(poster.top), reason: label);
+        expect(r.bottom, lessThan(poster.bottom), reason: label);
+      }
+      // Assistir visível sem rolar numa janela 1280x800.
+      expect(tester.getRect(find.text('Assistir')).bottom, lessThan(800));
 
-    // Estreito: mesmo padrão, sem outdoor.
-    tester.view.physicalSize = const Size(400, 800);
-    await tester.pump();
-    expect(find.byKey(const ValueKey('detail-banner')), findsNothing);
-    final posterEstreito = tester.getRect(
-      find.byKey(const ValueKey('detail-poster')),
-    );
-    final comedy = tester.getRect(find.text('Comedy'));
-    expect(comedy.left, greaterThan(posterEstreito.right));
-    expect(comedy.bottom, lessThan(posterEstreito.bottom));
-  });
+      // Estreito: mesmo padrão, sem outdoor.
+      tester.view.physicalSize = const Size(400, 800);
+      await tester.pump();
+      expect(find.byKey(const ValueKey('detail-banner')), findsNothing);
+      final posterEstreito = tester.getRect(
+        find.byKey(const ValueKey('detail-poster')),
+      );
+      final comedy = tester.getRect(find.text('Comedy'));
+      expect(comedy.left, greaterThan(posterEstreito.right));
+      expect(comedy.bottom, lessThan(posterEstreito.bottom));
+    },
+  );
 
   testWidgets('fontes: painel com recarregar, reutiliza busca feita', (
     tester,
@@ -1128,6 +1134,9 @@ void main() {
     tester.view.physicalSize = const Size(1280, 800);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
+    // Coluna é escolha explícita; padrão virou barra no topo.
+    appSettings.navPlacement = NavPlacement.side;
+    addTearDown(() => appSettings.navPlacement = NavPlacement.top);
     await tester.pumpWidget(const MaterialApp(home: Shell()));
     await tester.pump();
     final canais = tester.getCenter(find.byTooltip('Canais'));

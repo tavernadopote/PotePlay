@@ -609,7 +609,6 @@ int shellBackHandledMicros = 0;
 bool get shellBackJustHandled =>
     DateTime.now().microsecondsSinceEpoch - shellBackHandledMicros < 50000;
 
-
 /// Link stremio:// de qualquer site: busca o manifesto e
 /// pede confirmação com nome/logo/host (sem mostrar a parte
 /// de configuração da URL). Já instalada = atualizar.
@@ -679,9 +678,7 @@ Future<void> confirmStremioInstall(String link) async {
   } catch (_) {
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Não consegui ler essa extensão.'),
-        ),
+        const SnackBar(content: Text('Não consegui ler essa extensão.')),
       );
     }
   }
@@ -696,7 +693,6 @@ Future<void> openExternalUrl(String url) async {
     await const MethodChannel('poteplay/auth').invokeMethod('openUrl', url);
   }
 }
-
 
 /// Confirmação da atualização (popup da abertura/Home e botão
 /// em Configurações → Sobre): Android baixa o APK da ABI certa
@@ -720,29 +716,31 @@ Future<void> performUpdate(BuildContext context, AvailableUpdate update) async {
     return;
   }
   final progress = ValueNotifier<double?>(null);
-  unawaited(showDialog<void>(
-    context: context,
-    barrierDismissible: false,
-    builder: (_) => AlertDialog(
-      title: Text('Baixando PotePlay ${update.version.label}'),
-      content: ValueListenableBuilder<double?>(
-        valueListenable: progress,
-        builder: (_, value, _) => Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            LinearProgressIndicator(value: value),
-            const SizedBox(height: 12),
-            Text(
-              value == null
-                  ? 'Baixando…'
-                  : 'Baixando… ${(value * 100).clamp(0, 100).toStringAsFixed(0)}%',
-            ),
-          ],
+  unawaited(
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => AlertDialog(
+        title: Text('Baixando PotePlay ${update.version.label}'),
+        content: ValueListenableBuilder<double?>(
+          valueListenable: progress,
+          builder: (_, value, _) => Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              LinearProgressIndicator(value: value),
+              const SizedBox(height: 12),
+              Text(
+                value == null
+                    ? 'Baixando…'
+                    : 'Baixando… ${(value * 100).clamp(0, 100).toStringAsFixed(0)}%',
+              ),
+            ],
+          ),
         ),
       ),
     ),
-  ));
+  );
   try {
     final apk = await downloadUpdateAsset(
       asset,
@@ -1200,8 +1198,40 @@ class _TvIdleSessionGuardState extends State<TvIdleSessionGuard>
     super.dispose();
   }
 
+  DateTime? _lastArrowAt;
+  LogicalKeyboardKey? _lastArrowKey;
+
   bool _onKey(KeyEvent event) {
     if (event is KeyDownEvent) _schedule();
+    if (!appSettings.isTvLayout) return false;
+    final key = event.logicalKey;
+    // Cliques rápidos acumulados (Leandro, 21/12/2026): com a
+    // TV lenta, repetições enfileiradas executavam depois e o
+    // app "andava sozinho". OK/voltar repetido (segurar ou
+    // fila) é descartado; seta repetida em rajada (<35 ms da
+    // anterior, fila pós-travamento) também — segurar a seta
+    // de verdade repete bem mais espaçado que isso.
+    if (event is KeyRepeatEvent) {
+      if (key == LogicalKeyboardKey.enter ||
+          key == LogicalKeyboardKey.select ||
+          key == LogicalKeyboardKey.gameButtonA ||
+          key == LogicalKeyboardKey.goBack ||
+          key == LogicalKeyboardKey.escape) {
+        return true;
+      }
+      final now = DateTime.now();
+      final last = _lastArrowAt;
+      if (key == _lastArrowKey &&
+          last != null &&
+          now.difference(last).inMilliseconds < 35) {
+        return true;
+      }
+      _lastArrowAt = now;
+      _lastArrowKey = key;
+    } else if (event is KeyDownEvent) {
+      _lastArrowAt = DateTime.now();
+      _lastArrowKey = key;
+    }
     return false;
   }
 
@@ -1340,7 +1370,6 @@ class TextFieldEscapeState extends State<TextFieldEscape> {
       Focus(autofocus: true, child: widget.child);
 }
 
-
 /// TextField em dois estados na TV: navegação pousa sem abrir
 /// teclado e setas (inclusive lados) atravessam pro vizinho —
 /// filtro ao lado alcançável. OK entra em edição (teclado,
@@ -1393,6 +1422,7 @@ class TvTextField extends StatefulWidget {
 
 class _TvTextFieldState extends State<TvTextField> {
   bool _editing = false;
+  bool _navFocused = false;
   // Dois nós na TV: navegação pousa no campo sem editar e o
   // EditableText fica fora do foco (ExcludeFocus), senão ele
   // consome as setas movendo o cursor e o D-pad nunca atravessa
@@ -1405,7 +1435,31 @@ class _TvTextFieldState extends State<TvTextField> {
   FocusNode get _navNode => widget.focusNode ?? _ownNavNode;
 
   @override
+  void initState() {
+    super.initState();
+    _navNode.addListener(_syncNavFocus);
+  }
+
+  @override
+  void didUpdateWidget(TvTextField old) {
+    super.didUpdateWidget(old);
+    if (old.focusNode != widget.focusNode) {
+      (old.focusNode ?? _ownNavNode).removeListener(_syncNavFocus);
+      _navNode.addListener(_syncNavFocus);
+      _syncNavFocus();
+    }
+  }
+
+  void _syncNavFocus() {
+    final focused = _navNode.hasPrimaryFocus;
+    if (mounted && focused != _navFocused) {
+      setState(() => _navFocused = focused);
+    }
+  }
+
+  @override
   void dispose() {
+    _navNode.removeListener(_syncNavFocus);
     _editNode.dispose();
     _ownNavNode.dispose();
     super.dispose();
@@ -1461,8 +1515,7 @@ class _TvTextFieldState extends State<TvTextField> {
       }
       return KeyEventResult.ignored;
     }
-    if (key == LogicalKeyboardKey.escape ||
-        key == LogicalKeyboardKey.goBack) {
+    if (key == LogicalKeyboardKey.escape || key == LogicalKeyboardKey.goBack) {
       _exitEditing();
       return KeyEventResult.handled;
     }
@@ -1501,7 +1554,9 @@ class _TvTextFieldState extends State<TvTextField> {
       maxLines: widget.maxLines,
       minLines: widget.minLines,
       textAlign: widget.textAlign,
-      style: widget.style,
+      // Texto do campo e dica "OK" no mesmo tamanho base:
+      // antes a dica era 10px sobre a seta do sufixo.
+      style: widget.style ?? const TextStyle(fontSize: 14),
       readOnly: widget.readOnly || (tv && !_editing),
       showCursor: !tv || _editing,
       onTap: tv && !_editing ? _enterEditing : null,
@@ -1515,15 +1570,34 @@ class _TvTextFieldState extends State<TvTextField> {
         child: Stack(
           children: [
             ExcludeFocus(excluding: !_editing, child: field),
-            if (!_editing)
+            if (!_editing && _navFocused)
               Positioned(
-                right: 8,
+                // Com ícone(s) no sufixo (seta/limpar do
+                // Descobrir), a dica mora ANTES deles, em
+                // pílula própria — nunca por cima da seta
+                // (Leandro, 21/12/2026).
+                right: widget.decoration?.suffixIcon == null ? 8 : 104,
                 top: 0,
                 bottom: 0,
                 child: Center(
-                  child: Text(
-                    'OK para editar',
-                    style: TextStyle(fontSize: 10, color: scheme.primary),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: scheme.surfaceContainerHighest,
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(color: scheme.primary),
+                    ),
+                    child: Text(
+                      'OK para editar',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: scheme.primary,
+                      ),
+                    ),
                   ),
                 ),
               ),
@@ -1880,13 +1954,15 @@ class _SideNavButtonState extends State<_SideNavButton> {
               height: 48,
               alignment: Alignment.center,
               decoration: BoxDecoration(
-                color: widget.selected
+                color: _focused
+                    ? scheme.primary.withValues(alpha: 0.28)
+                    : widget.selected
                     ? scheme.primary.withValues(alpha: 0.16)
                     : Colors.transparent,
                 borderRadius: BorderRadius.circular(appSettings.geoRadius(24)),
                 border: Border.all(
                   color: _focused ? scheme.primary : Colors.transparent,
-                  width: 3,
+                  width: 4,
                 ),
               ),
               child: IconTheme(
@@ -1935,7 +2011,11 @@ class TvTopNavBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final width = MediaQuery.sizeOf(context).width;
-    final showLabels = width >= 980;
+    // Rótulos em todos só com folga; em 1280 (TV 720p/escala
+    // maior) só o destino selecionado e o perfil têm nome —
+    // senão a barra estoura (overflow de 226px no teste).
+    final showLabels = width >= 1500;
+    final showSelectedLabel = width >= 980;
     final last = shellDestinations.length - 1;
     return SizedBox(
       height: 64,
@@ -1955,7 +2035,7 @@ class TvTopNavBar extends StatelessWidget {
               builder: (context, _) => _HeaderNavButton(
                 focusNode: focusNodes == null ? null : shellProfileFocusNode,
                 tooltip: 'Perfil: ${profileStore.active.name}',
-                label: showLabels ? profileStore.active.name : null,
+                label: showSelectedLabel ? profileStore.active.name : null,
                 leading: Text(
                   profileStore.active.emoji,
                   style: const TextStyle(fontSize: 20),
@@ -1972,7 +2052,9 @@ class TvTopNavBar extends StatelessWidget {
               _HeaderNavButton(
                 focusNode: focusNodes?[i],
                 tooltip: shellDestinations[i].$3,
-                label: showLabels ? shellDestinations[i].$3 : null,
+                label: showLabels || (showSelectedLabel && selectedIndex == i)
+                    ? shellDestinations[i].$3
+                    : null,
                 leading: Icon(
                   selectedIndex == i
                       ? shellDestinations[i].$2
@@ -1987,7 +2069,9 @@ class TvTopNavBar extends StatelessWidget {
             _HeaderNavButton(
               focusNode: focusNodes?.last,
               tooltip: shellDestinations[last].$3,
-              label: showLabels ? shellDestinations[last].$3 : null,
+              label: showLabels || (showSelectedLabel && selectedIndex == last)
+                  ? shellDestinations[last].$3
+                  : null,
               leading: Icon(
                 selectedIndex == last
                     ? shellDestinations[last].$2
@@ -2061,13 +2145,15 @@ class _HeaderNavButtonState extends State<_HeaderNavButton> {
                 vertical: 10,
               ),
               decoration: BoxDecoration(
-                color: widget.selected
+                color: _focused
+                    ? scheme.primary.withValues(alpha: 0.28)
+                    : widget.selected
                     ? scheme.primary.withValues(alpha: 0.16)
                     : Colors.transparent,
                 borderRadius: BorderRadius.circular(appSettings.geoRadius(24)),
                 border: Border.all(
                   color: _focused ? scheme.primary : Colors.transparent,
-                  width: 3,
+                  width: 4,
                 ),
               ),
               child: Row(
@@ -2519,6 +2605,7 @@ class FocusBorderInkWell extends StatefulWidget {
     this.focusNode,
     this.radius = 10,
     this.padding = EdgeInsets.zero,
+    this.autofocus = false,
   });
   final Widget child;
   final VoidCallback? onTap;
@@ -2527,6 +2614,7 @@ class FocusBorderInkWell extends StatefulWidget {
   final FocusNode? focusNode;
   final double radius;
   final EdgeInsets padding;
+  final bool autofocus;
   @override
   State<FocusBorderInkWell> createState() => _FocusBorderInkWellState();
 }
@@ -2543,6 +2631,7 @@ class _FocusBorderInkWellState extends State<FocusBorderInkWell> {
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         focusNode: widget.focusNode,
+        autofocus: widget.autofocus,
         borderRadius: radius,
         hoverColor: scheme.primary.withValues(alpha: 0.12),
         focusColor: scheme.primary.withValues(alpha: 0.32),
@@ -2567,7 +2656,6 @@ class _FocusBorderInkWellState extends State<FocusBorderInkWell> {
   }
 }
 
-
 /// Moldura de foco padrão (método do banner) pra controles que
 /// o tema não alcança: pastas das Configurações, temas,
 /// geometria e navegação — foco nunca invisível na TV.
@@ -2581,28 +2669,94 @@ class TvFocusFrame extends StatefulWidget {
 
 class _TvFocusFrameState extends State<TvFocusFrame> {
   bool _focused = false;
+  Set<Element> _ancestors = const {};
+
+  // Coordenador único: antes CADA moldura escutava o
+  // FocusManager e varria a árvore a cada tecla — com centenas
+  // de chips/cards isso enrijecia a navegação na TCL fraca
+  // (Leandro, 21/12/2026). Agora um listener só calcula a
+  // cadeia de ancestrais do foco uma vez e só acende/apaga
+  // quem mudou; o resto é consulta em conjunto.
+  static final Set<_TvFocusFrameState> _frames = {};
+  static FocusManager? _listeningTo;
+
+  static void _syncAll() {
+    final primary = FocusManager.instance.primaryFocus?.context;
+    final chain = <Element>{};
+    if (primary != null) {
+      chain.add(primary as Element);
+      primary.visitAncestorElements((e) {
+        chain.add(e);
+        return true;
+      });
+    }
+    for (final f in _frames) {
+      if (!f.mounted) continue;
+      // Acende se o foco é ela/descendente dela (ela está na
+      // cadeia do foco) ou ancestral dela (foco está nos
+      // ancestrais dela, ex.: nó do TvTextField).
+      final related =
+          primary != null &&
+          (chain.contains(f.context as Element) ||
+              f._ancestors.contains(primary as Element));
+      if (related != f._focused) {
+        f._focused = related;
+        f.setState(() {});
+      }
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _frames.add(this);
+    if (_listeningTo != FocusManager.instance) {
+      _listeningTo = FocusManager.instance;
+      _listeningTo!.addListener(_syncAll);
+    }
+  }
+
+  @override
+  void dispose() {
+    _frames.remove(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final chain = <Element>{};
+    context.visitAncestorElements((e) {
+      chain.add(e);
+      return true;
+    });
+    _ancestors = chain;
+  }
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return Focus(
-      canRequestFocus: false,
-      onFocusChange: (f) => setState(() => _focused = f),
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 120),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(
-            appSettings.geoRadius(widget.radius),
-          ),
-          border: Border.all(
-            color: _focused ? scheme.primary : Colors.transparent,
-            width: 3,
-          ),
-          color: _focused
-              ? scheme.primary.withValues(alpha: 0.14)
-              : Colors.transparent,
+    return AnimatedContainer(
+      // Na TV sem animação: foco responde na hora e não gasta
+      // quadros repintando na TCL de 1 GB.
+      duration: appSettings.isTvLayout
+          ? Duration.zero
+          : const Duration(milliseconds: 120),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(
+          appSettings.geoRadius(widget.radius),
         ),
-        child: widget.child,
+        border: Border.all(
+          color: _focused ? scheme.primary : Colors.transparent,
+          width: 3,
+        ),
+        color: _focused
+            ? scheme.primary.withValues(alpha: 0.14)
+            : Colors.transparent,
       ),
+      // Material próprio: ListTile/InkWell dentro da moldura
+      // pintam fundo/ink nele, sem assert nem splash escondido.
+      child: Material(type: MaterialType.transparency, child: widget.child),
     );
   }
 }
@@ -2632,13 +2786,18 @@ class TvSafeSlider extends StatefulWidget {
 
 class _TvSafeSliderState extends State<TvSafeSlider> {
   bool _editing = false;
-  double? _before;
+  // Rascunho local: ajustar NÃO chama onChanged a cada passo.
+  // Antes, escala da interface/fonte rebuildava o app inteiro
+  // e salvava a cada seta — era o travamento nas Configurações
+  // na TV (Leandro, 21/12/2026). Só o OK confirma (e aí sim
+  // aplica/salva uma vez); voltar descarta sem tocar em nada.
+  double? _draft;
   final _node = FocusNode();
-  double get _step =>
-      (widget.max - widget.min) / (widget.divisions ?? 20);
+  double get _step => (widget.max - widget.min) / (widget.divisions ?? 20);
+  double get _value => _draft ?? widget.value;
   void _adjust(int dir) {
-    final v = (widget.value + dir * _step).clamp(widget.min, widget.max);
-    widget.onChanged?.call(v.toDouble());
+    final v = (_value + dir * _step).clamp(widget.min, widget.max);
+    setState(() => _draft = v.toDouble());
   }
 
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
@@ -2654,7 +2813,7 @@ class _TvSafeSliderState extends State<TvSafeSlider> {
       if (ok) {
         setState(() {
           _editing = true;
-          _before = widget.value;
+          _draft = widget.value;
         });
         return KeyEventResult.handled;
       }
@@ -2666,7 +2825,12 @@ class _TvSafeSliderState extends State<TvSafeSlider> {
       return KeyEventResult.ignored;
     }
     if (ok) {
-      setState(() => _editing = false);
+      final v = _draft;
+      setState(() {
+        _editing = false;
+        _draft = null;
+      });
+      if (v != null && v != widget.value) widget.onChanged?.call(v);
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.arrowLeft) {
@@ -2681,10 +2845,11 @@ class _TvSafeSliderState extends State<TvSafeSlider> {
         key == LogicalKeyboardKey.arrowDown) {
       return KeyEventResult.handled;
     }
-    if (key == LogicalKeyboardKey.escape ||
-        key == LogicalKeyboardKey.goBack) {
-      if (_before != null) widget.onChanged?.call(_before!);
-      setState(() => _editing = false);
+    if (key == LogicalKeyboardKey.escape || key == LogicalKeyboardKey.goBack) {
+      setState(() {
+        _editing = false;
+        _draft = null;
+      });
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
@@ -2693,13 +2858,21 @@ class _TvSafeSliderState extends State<TvSafeSlider> {
   @override
   Widget build(BuildContext context) {
     if (appSettings.effectiveLayout != LayoutMode.tv) {
+      // Arrastar também só aplica ao soltar (onChangeEnd):
+      // sem rebuild do app inteiro a cada pixel do arrasto.
       return Slider(
-        value: widget.value,
+        value: _value.clamp(widget.min, widget.max),
         min: widget.min,
         max: widget.max,
         divisions: widget.divisions,
         label: widget.label,
-        onChanged: widget.onChanged,
+        onChanged: widget.onChanged == null
+            ? null
+            : (v) => setState(() => _draft = v),
+        onChangeEnd: (v) {
+          setState(() => _draft = null);
+          widget.onChanged?.call(v);
+        },
       );
     }
     final scheme = Theme.of(context).colorScheme;
@@ -2713,39 +2886,43 @@ class _TvSafeSliderState extends State<TvSafeSlider> {
             behavior: HitTestBehavior.opaque,
             onTap: () => _node.requestFocus(),
             child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
-              border: Border.all(
-                color: focused || _editing
-                    ? scheme.primary
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
+                border: Border.all(
+                  color: focused || _editing
+                      ? scheme.primary
+                      : Colors.transparent,
+                  width: 3,
+                ),
+                color: _editing
+                    ? scheme.primary.withValues(alpha: 0.18)
                     : Colors.transparent,
-                width: 3,
               ),
-              color: _editing
-                  ? scheme.primary.withValues(alpha: 0.18)
-                  : Colors.transparent,
-            ),
-            child: Row(
-              children: [
-                Expanded(
-                  child: ExcludeFocus(
-                    child: Slider(
-                      value: widget.value,
-                      min: widget.min,
-                      max: widget.max,
-                      divisions: widget.divisions,
-                      label: widget.label,
-                      onChanged: _editing ? widget.onChanged : null,
+              child: Row(
+                children: [
+                  Expanded(
+                    child: ExcludeFocus(
+                      child: Slider(
+                        value: _value.clamp(widget.min, widget.max),
+                        min: widget.min,
+                        max: widget.max,
+                        divisions: widget.divisions,
+                        label: widget.label,
+                        onChanged: _editing
+                            ? (v) => setState(() => _draft = v)
+                            : null,
+                      ),
                     ),
                   ),
-                ),
-                Text(
-                  _editing ? '← → ajustar · OK confirma' : 'OK para ajustar',
-                  style: TextStyle(fontSize: 11, color: scheme.primary),
-                ),
-              ],
-            ),
+                  Text(
+                    _editing
+                        ? '${widget.max <= 2 ? '${(_value * 100).round()}%' : _value.round()} · ← → · OK confirma'
+                        : 'OK para ajustar',
+                    style: TextStyle(fontSize: 11, color: scheme.primary),
+                  ),
+                ],
+              ),
             ),
           );
         },
@@ -2753,7 +2930,6 @@ class _TvSafeSliderState extends State<TvSafeSlider> {
     );
   }
 }
-
 
 /// Portão D-pad pra seletores (segmented/chips): uma parada de
 /// foco, seta navega sem alterar, OK entra em edição, setas
@@ -2803,8 +2979,7 @@ class _TvEditGateState extends State<TvEditGate> {
       _node.requestFocus();
       return KeyEventResult.handled;
     }
-    if (key == LogicalKeyboardKey.escape ||
-        key == LogicalKeyboardKey.goBack) {
+    if (key == LogicalKeyboardKey.escape || key == LogicalKeyboardKey.goBack) {
       widget.onRestore(_before);
       setState(() => _editing = false);
       _node.requestFocus();
@@ -2836,10 +3011,7 @@ class _TvEditGateState extends State<TvEditGate> {
             mainAxisSize: MainAxisSize.min,
             children: [
               Flexible(
-                child: ExcludeFocus(
-                  excluding: !_editing,
-                  child: widget.child,
-                ),
+                child: ExcludeFocus(excluding: !_editing, child: widget.child),
               ),
               const SizedBox(width: 8),
               Text(
@@ -3334,7 +3506,12 @@ class _PosterGridState extends State<PosterGrid> {
         };
         final cols = switch (appSettings.effectiveLayout) {
           LayoutMode.phone => appSettings.posterColumnsPhone,
-          LayoutMode.tv => appSettings.posterColumnsTv,
+          // 7 colunas é o padrão TV, mas janela estreita não
+          // espreme card abaixo de ~110px (overflow do título).
+          LayoutMode.tv => appSettings.posterColumnsTv.clamp(
+            2,
+            (c.maxWidth / 110).floor().clamp(2, 8),
+          ),
           _ => (c.maxWidth / targetW).floor().clamp(2, 8),
         };
         final cellW = (c.maxWidth - 24 - (cols - 1) * 12) / cols;
@@ -3639,11 +3816,14 @@ class _StreamingGridPageState extends State<StreamingGridPage> {
             _ => p.kind == _kind,
           };
         }).toList();
-        Widget chip(String value, String label) => FilterChip(
-          label: Text(label, style: const TextStyle(fontSize: 12)),
-          selected: _kind == value,
-          visualDensity: VisualDensity.compact,
-          onSelected: (_) => setState(() => _kind = value),
+        Widget chip(String value, String label) => TvFocusFrame(
+          radius: 20,
+          child: FilterChip(
+            label: Text(label, style: const TextStyle(fontSize: 12)),
+            selected: _kind == value,
+            visualDensity: VisualDensity.compact,
+            onSelected: (_) => setState(() => _kind = value),
+          ),
         );
         return Scaffold(
           appBar: AppBar(title: const Text('Serviços de streaming')),
@@ -4585,9 +4765,11 @@ class HomeBannerCarousel extends StatefulWidget {
 
 class _HomeBannerCarouselState extends State<HomeBannerCarousel> {
   final _controller = PageController();
+  final _bannerNode = FocusNode(debugLabel: 'home-banner');
   Timer? _timer;
   int _page = 0;
   bool _focusInside = false;
+  bool _bannerFocused = false;
 
   int get _count =>
       widget.items.length +
@@ -4628,7 +4810,72 @@ class _HomeBannerCarouselState extends State<HomeBannerCarousel> {
     simklAuth.removeListener(_restart);
     tmdbKeyNotifier.removeListener(_restart);
     _controller.dispose();
+    _bannerNode.dispose();
     super.dispose();
+  }
+
+  /// TV: o banner INTEIRO é uma parada de foco (Leandro,
+  /// 21/12/2026), não os botões dentro dele. ←/→ troca o
+  /// banner; no limite, sai pra navegação; ↑/↓ sai do banner
+  /// (cima = navegação, baixo = primeira fileira); OK abre o
+  /// título (ou a ação do convite Simkl/TMDB).
+  KeyEventResult _onBannerKey(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    final key = event.logicalKey;
+    void goNav() {
+      final index = shellTabNotifier.value.clamp(
+        0,
+        shellNavFocusNodes.length - 1,
+      );
+      final nav = shellNavFocusNodes[index];
+      if (nav.context != null) nav.requestFocus();
+    }
+
+    if (key == LogicalKeyboardKey.arrowLeft ||
+        key == LogicalKeyboardKey.arrowRight) {
+      final next = _page + (key == LogicalKeyboardKey.arrowRight ? 1 : -1);
+      if (next < 0 || next >= _count) {
+        goNav();
+      } else {
+        _controller.animateToPage(
+          next,
+          duration: const Duration(milliseconds: 350),
+          curve: Curves.easeOutCubic,
+        );
+      }
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowUp) {
+      goNav();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowDown) {
+      _bannerNode.focusInDirection(TraversalDirection.down);
+      return KeyEventResult.handled;
+    }
+    final ok =
+        key == LogicalKeyboardKey.enter ||
+        key == LogicalKeyboardKey.select ||
+        key == LogicalKeyboardKey.gameButtonA;
+    if (ok && event is KeyDownEvent) {
+      if (_page < widget.items.length) {
+        Navigator.of(context).push(
+          fadeSlideRoute(builder: (_) => DetailPage(item: widget.items[_page])),
+        );
+      } else if (!simklAuth.isLoggedIn && _page == widget.items.length) {
+        if (!simklAuth.busy) loginSimkl(context);
+      } else {
+        Navigator.of(context).push(
+          fadeSlideRoute(
+            builder: (_) => const SettingsPage(initialCategory: 'Contas'),
+          ),
+        );
+      }
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
   }
 
   @override
@@ -4649,17 +4896,49 @@ class _HomeBannerCarouselState extends State<HomeBannerCarousel> {
       LayoutMode.phone => false,
       LayoutMode.auto => MediaQuery.sizeOf(context).width >= 720,
     };
+    final tv = appSettings.effectiveLayout == LayoutMode.tv;
+    final scheme = Theme.of(context).colorScheme;
     return Focus(
       canRequestFocus: false,
       onFocusChange: (f) => _focusInside = f,
       child: Column(
         children: [
-          SizedBox(
-            height: (wide ? 300 : 210) + 16,
-            child: PageView(
-              controller: _controller,
-              onPageChanged: (i) => setState(() => _page = i),
-              children: pages,
+          Focus(
+            focusNode: tv ? _bannerNode : null,
+            canRequestFocus: tv,
+            onKeyEvent: tv ? _onBannerKey : null,
+            onFocusChange: (f) {
+              if (mounted && f != _bannerFocused) {
+                setState(() => _bannerFocused = f);
+              }
+            },
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 120),
+              margin: tv
+                  ? const EdgeInsets.fromLTRB(6, 6, 6, 0)
+                  : EdgeInsets.zero,
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(appSettings.geoRadius(16)),
+                border: Border.all(
+                  color: tv && _bannerFocused
+                      ? scheme.primary
+                      : Colors.transparent,
+                  width: 3,
+                ),
+              ),
+              child: SizedBox(
+                height: (wide ? 300 : 210) + 16,
+                // Na TV os botões de dentro não são paradas:
+                // quem recebe o foco é o banner inteiro.
+                child: ExcludeFocus(
+                  excluding: tv,
+                  child: PageView(
+                    controller: _controller,
+                    onPageChanged: (i) => setState(() => _page = i),
+                    children: pages,
+                  ),
+                ),
+              ),
             ),
           ),
           if (pages.length > 1)
@@ -4825,7 +5104,9 @@ class HomeBanner extends StatelessWidget {
               Image.network(
                 item.fanartUrl!,
                 fit: BoxFit.cover,
-                cacheWidth: wide ? 1600 : 960,
+                // TV decodifica menor: banner 1600px em RAM numa
+                // TCL de 1 GB pesa e atrasa a troca de foco.
+                cacheWidth: appSettings.isTvLayout ? 960 : (wide ? 1280 : 960),
                 errorBuilder: (_, _, _) => ColoredBox(
                   color: Theme.of(context).colorScheme.surfaceContainerHighest,
                 ),
@@ -5258,8 +5539,7 @@ class _CarouselState extends State<_Carousel> {
             final byCols =
                 (size.width - (appSettings.homeSideHeader ? 300 : 140)) /
                 appSettings.posterColumnsTv;
-            final byRows =
-                (size.height / appSettings.posterRowsTv - 96) / 1.5;
+            final byRows = (size.height / appSettings.posterRowsTv - 96) / 1.5;
             return byCols < byRows ? byCols : byRows;
           })().clamp(120.0, 380.0)
         : (wide
@@ -5282,76 +5562,75 @@ class _CarouselState extends State<_Carousel> {
         : widget.items.length;
     final hasMore = widget.items.length > homeRowLimit;
     final list = Stack(
-        children: [
-          SizedBox(
-            height: cardW * 1.5 + 72,
-            child: ListView.builder(
-              controller: _controller,
-              scrollDirection: Axis.horizontal,
-              padding: EdgeInsets.symmetric(horizontal: sideHeader ? 4 : 12),
-              itemCount: shown + (hasMore ? 1 : 0),
-              itemBuilder: (context, i) => CarouselEndStop(
-                // Com cabeçalho lateral, esquerda no primeiro
-                // card alcança o cabeçalho; sem ele, alcança a
-                // navegação do Shell (allowLeftExit).
-                allowLeftExit: !sideHeader,
-                passLeft: sideHeader,
-                isFirst: i == 0,
-                isLast: i == shown + (hasMore ? 1 : 0) - 1,
-                child: i >= shown
-                    ? _seeAllCard(cardW)
-                    : Padding(
-                        padding: const EdgeInsets.only(right: 12),
-                        child: PosterCard(
-                          adaptiveWidth: cardW,
-                          hideLibraryBadge:
-                              widget.rowKey == 'simkl:history' ||
-                              widget.rowKey == 'simkl:library',
-                          item: widget.items[i],
-                          onOpen: widget.rowKey == null
-                              ? null
-                              : () => appSettings.recordHomeRowUse(
-                                  widget.rowKey!,
-                                ),
-                        ),
+      children: [
+        SizedBox(
+          height: cardW * 1.5 + 72,
+          child: ListView.builder(
+            controller: _controller,
+            scrollDirection: Axis.horizontal,
+            padding: EdgeInsets.symmetric(horizontal: sideHeader ? 4 : 12),
+            itemCount: shown + (hasMore ? 1 : 0),
+            itemBuilder: (context, i) => CarouselEndStop(
+              // Com cabeçalho lateral, esquerda no primeiro
+              // card alcança o cabeçalho; sem ele, alcança a
+              // navegação do Shell (allowLeftExit).
+              allowLeftExit: !sideHeader,
+              passLeft: sideHeader,
+              isFirst: i == 0,
+              isLast: i == shown + (hasMore ? 1 : 0) - 1,
+              child: i >= shown
+                  ? _seeAllCard(cardW)
+                  : Padding(
+                      padding: const EdgeInsets.only(right: 12),
+                      child: PosterCard(
+                        adaptiveWidth: cardW,
+                        hideLibraryBadge:
+                            widget.rowKey == 'simkl:history' ||
+                            widget.rowKey == 'simkl:library',
+                        item: widget.items[i],
+                        onOpen: widget.rowKey == null
+                            ? null
+                            : () =>
+                                  appSettings.recordHomeRowUse(widget.rowKey!),
                       ),
+                    ),
+            ),
+          ),
+        ),
+        // Setas visíveis no PC quando há pra onde rolar:
+        // esquerda some no início, direita some no fim
+        // (onde mora o card "Ver tudo").
+        if (pcMode && _canLeft)
+          Positioned(
+            left: 4,
+            top: 0,
+            bottom: 0,
+            child: Center(
+              child: ExcludeFocus(
+                child: IconButton.filledTonal(
+                  tooltip: 'Voltar',
+                  icon: const Icon(Icons.chevron_left),
+                  onPressed: () => _scroll(-cardW * 4),
+                ),
               ),
             ),
           ),
-          // Setas visíveis no PC quando há pra onde rolar:
-          // esquerda some no início, direita some no fim
-          // (onde mora o card "Ver tudo").
-          if (pcMode && _canLeft)
-            Positioned(
-              left: 4,
-              top: 0,
-              bottom: 0,
-              child: Center(
-                child: ExcludeFocus(
-                  child: IconButton.filledTonal(
-                    tooltip: 'Voltar',
-                    icon: const Icon(Icons.chevron_left),
-                    onPressed: () => _scroll(-cardW * 4),
-                  ),
+        if (pcMode && _canRight)
+          Positioned(
+            right: 4,
+            top: 0,
+            bottom: 0,
+            child: Center(
+              child: ExcludeFocus(
+                child: IconButton.filledTonal(
+                  tooltip: 'Avançar',
+                  icon: const Icon(Icons.chevron_right),
+                  onPressed: () => _scroll(cardW * 4),
                 ),
               ),
             ),
-          if (pcMode && _canRight)
-            Positioned(
-              right: 4,
-              top: 0,
-              bottom: 0,
-              child: Center(
-                child: ExcludeFocus(
-                  child: IconButton.filledTonal(
-                    tooltip: 'Avançar',
-                    icon: const Icon(Icons.chevron_right),
-                    onPressed: () => _scroll(cardW * 4),
-                  ),
-                ),
-              ),
-            ),
-        ],
+          ),
+      ],
     );
     if (sideHeader) {
       return Padding(
@@ -5733,12 +6012,15 @@ class _TitleListFiltersPanelState extends State<_TitleListFiltersPanel> {
     ),
   );
 
-  Widget _chip(String label, bool selected, VoidCallback onTap) => ChoiceChip(
-    label: Text(label, style: const TextStyle(fontSize: 12)),
-    selected: selected,
-    visualDensity: VisualDensity.compact,
-    showCheckmark: false,
-    onSelected: (_) => setState(onTap),
+  Widget _chip(String label, bool selected, VoidCallback onTap) => TvFocusFrame(
+    radius: 20,
+    child: ChoiceChip(
+      label: Text(label, style: const TextStyle(fontSize: 12)),
+      selected: selected,
+      visualDensity: VisualDensity.compact,
+      showCheckmark: false,
+      onSelected: (_) => setState(onTap),
+    ),
   );
 
   @override
@@ -8070,33 +8352,36 @@ class _DiscoverPageState extends State<DiscoverPage> {
     required List<(T, String)> options,
     required ValueChanged<T> onChanged,
   }) {
-    return Container(
-      constraints: const BoxConstraints(maxWidth: 300),
-      padding: const EdgeInsets.symmetric(horizontal: 6),
-      decoration: BoxDecoration(
-        border: Border.all(
-          color: Theme.of(context).colorScheme.onSurface
-              .withValues(alpha: 0.24),
+    return TvFocusFrame(
+      radius: 20,
+      child: Container(
+        constraints: const BoxConstraints(maxWidth: 300),
+        padding: const EdgeInsets.symmetric(horizontal: 6),
+        decoration: BoxDecoration(
+          border: Border.all(
+            color: Theme.of(context).colorScheme.onSurface
+                .withValues(alpha: 0.24),
+          ),
+          borderRadius: BorderRadius.circular(appSettings.geoRadius(20)),
         ),
-        borderRadius: BorderRadius.circular(appSettings.geoRadius(20)),
-      ),
-      child: DropdownButton<T>(
-        value: value,
-        isDense: true,
-        isExpanded: true,
-        underline: const SizedBox.shrink(),
-        style: TextStyle(
-          fontSize: 13,
-          color: Theme.of(context).colorScheme.onSurface,
+        child: DropdownButton<T>(
+          value: value,
+          isDense: true,
+          isExpanded: true,
+          underline: const SizedBox.shrink(),
+          style: TextStyle(
+            fontSize: 13,
+            color: Theme.of(context).colorScheme.onSurface,
+          ),
+          dropdownColor: Theme.of(context).colorScheme.surfaceContainerHigh,
+          items: [
+            for (final o in options)
+              DropdownMenuItem(value: o.$1, child: Text(o.$2)),
+          ],
+          onChanged: (v) {
+            if (v != null) onChanged(v);
+          },
         ),
-        dropdownColor: Theme.of(context).colorScheme.surfaceContainerHigh,
-        items: [
-          for (final o in options)
-            DropdownMenuItem(value: o.$1, child: Text(o.$2)),
-        ],
-        onChanged: (v) {
-          if (v != null) onChanged(v);
-        },
       ),
     );
   }
@@ -8107,11 +8392,16 @@ class _DiscoverPageState extends State<DiscoverPage> {
     VoidCallback onPick, {
     FocusNode? focusNode,
   }) {
-    return ChoiceChip(
-      focusNode: focusNode,
-      label: Text(label),
-      selected: selected,
-      onSelected: (_) => onPick(),
+    // Chip do tema não tem borda de foco: moldura padrão por
+    // fora, senão o controle anda invisível nos filtros.
+    return TvFocusFrame(
+      radius: 20,
+      child: ChoiceChip(
+        focusNode: focusNode,
+        label: Text(label),
+        selected: selected,
+        onSelected: (_) => onPick(),
+      ),
     );
   }
 
@@ -8222,23 +8512,27 @@ class _DiscoverPageState extends State<DiscoverPage> {
     required bool value,
     required ValueChanged<bool> onChanged,
   }) {
-    return InkWell(
-      key: key,
-      borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
-      onTap: () => onChanged(!value),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(label, style: const TextStyle(fontSize: 13)),
-            const SizedBox(width: 6),
-            Switch(
-              value: value,
-              onChanged: onChanged,
-              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            ),
-          ],
+    return TvFocusFrame(
+      child: InkWell(
+        key: key,
+        borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
+        onTap: () => onChanged(!value),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(label, style: const TextStyle(fontSize: 13)),
+              const SizedBox(width: 6),
+              ExcludeFocus(
+                child: Switch(
+                  value: value,
+                  onChanged: onChanged,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -9735,16 +10029,17 @@ class _CalendarPageState extends State<CalendarPage> {
     return byDay;
   }
 
-  Widget _miniRow(MediaItem item) {
+  Widget _miniRow(MediaItem item, {bool autofocus = false}) {
     final d = item.airDate;
     final time = d == null
         ? ''
         : '${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
-    return InkWell(
+    return FocusBorderInkWell(
+      autofocus: autofocus,
+      radius: 8,
       onTap: () =>
           Navigator.of(context)
               .push(fadeSlideRoute(builder: (_) => DetailPage(item: item))),
-      borderRadius: BorderRadius.circular(appSettings.geoRadius(6)),
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 3),
         child: Row(
@@ -9784,6 +10079,40 @@ class _CalendarPageState extends State<CalendarPage> {
     );
   }
 
+  /// TV: OK no dia abre popup com as mídias daquele dia;
+  /// voltar fecha o popup e o foco volta pro dia (Leandro,
+  /// 21/12/2026). Antes o foco andava pelas mídias dentro
+  /// da coluna, sem anel visível.
+  void _openDayPopup(DateTime day, List<MediaItem> dayItems) {
+    final label =
+        '${_names[day.weekday % 7]} '
+        '${day.day.toString().padLeft(2, '0')}/'
+        '${day.month.toString().padLeft(2, '0')}';
+    showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(label),
+        content: SizedBox(
+          width: 520,
+          child: dayItems.isEmpty
+              ? const Text('Nada seu neste dia.')
+              : ListView.builder(
+                  shrinkWrap: true,
+                  itemCount: dayItems.length,
+                  itemBuilder: (context, j) =>
+                      _miniRow(dayItems[j], autofocus: j == 0),
+                ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('Fechar'),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _weekView(List<MediaItem> items) {
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
@@ -9808,7 +10137,8 @@ class _CalendarPageState extends State<CalendarPage> {
                     final day = sunday.add(Duration(days: i));
                     final dayItems = byDay[day] ?? const <MediaItem>[];
                     final isToday = day == today;
-                    return Container(
+                    final tv = appSettings.effectiveLayout == LayoutMode.tv;
+                    final column = Container(
                       width: colW,
                       height: colH,
                       margin: EdgeInsets.only(right: i == 6 ? 0 : 8),
@@ -9854,14 +10184,25 @@ class _CalendarPageState extends State<CalendarPage> {
                           Expanded(
                             child: dayItems.isEmpty
                                 ? const Text('—')
-                                : ListView.builder(
-                                    itemCount: dayItems.length,
-                                    itemBuilder: (context, j) =>
-                                        _miniRow(dayItems[j]),
+                                : ExcludeFocus(
+                                    // Na TV quem recebe foco é o
+                                    // dia inteiro; mídia é no popup.
+                                    excluding: tv,
+                                    child: ListView.builder(
+                                      itemCount: dayItems.length,
+                                      itemBuilder: (context, j) =>
+                                          _miniRow(dayItems[j]),
+                                    ),
                                   ),
                           ),
                         ],
                       ),
+                    );
+                    if (!tv) return column;
+                    return FocusBorderInkWell(
+                      radius: 10,
+                      onTap: () => _openDayPopup(day, dayItems),
+                      child: column,
                     );
                   },
                 ),
@@ -9922,9 +10263,13 @@ class _CalendarPageState extends State<CalendarPage> {
             final dayItems = byDay[day] ?? const <MediaItem>[];
             final isToday = day == today;
             final isSelected = day == selected;
-            return InkWell(
-              onTap: () => setState(() => _selectedDay = day),
-              borderRadius: BorderRadius.circular(appSettings.geoRadius(8)),
+            final tv = appSettings.effectiveLayout == LayoutMode.tv;
+            return FocusBorderInkWell(
+              radius: 8,
+              onTap: () {
+                setState(() => _selectedDay = day);
+                if (tv) _openDayPopup(day, dayItems);
+              },
               child: Container(
                 padding: const EdgeInsets.all(4),
                 decoration: BoxDecoration(
@@ -10003,7 +10348,12 @@ class _CalendarPageState extends State<CalendarPage> {
         if (selectedItems.isEmpty)
           const Text('Nada sai neste dia.')
         else
-          for (final item in selectedItems) _miniRow(item),
+          ExcludeFocus(
+            excluding: appSettings.effectiveLayout == LayoutMode.tv,
+            child: Column(
+              children: [for (final item in selectedItems) _miniRow(item)],
+            ),
+          ),
       ],
     );
   }
@@ -10216,6 +10566,9 @@ class _SettingsPageState extends State<SettingsPage> {
   final _contentScrollController = ScrollController();
   String _query = '';
   int _selected = 0;
+
+  /// Filtro das pastas: só as com config fora do padrão.
+  bool _onlyModified = false;
 
   /// No estreito, null = mostrando a lista; senão, a categoria aberta.
   int? _openNarrow;
@@ -10457,15 +10810,101 @@ class _SettingsPageState extends State<SettingsPage> {
     ),
   ];
 
+  /// Quantas configurações da pasta estão fora do padrão de
+  /// fábrica (identificador + filtro pedidos em 21/12/2026).
+  /// Comparação com os padrões de AppSettings.loadForProfile.
+  int _modifiedCount(String title) {
+    final a = appSettings;
+    int n(List<bool> flags) => flags.where((f) => f).length;
+    return switch (title) {
+      'Perfis' => n([
+        !profilesOnStartupNotifier.value,
+        tvIdleProfileMinutesNotifier.value != 60,
+      ]),
+      'Contas' => n([simklAuth.isLoggedIn, tmdbKeyNotifier.value.isNotEmpty]),
+      'Aparência' => n([
+        a.themeMode != ThemeMode.dark,
+        a.paletteId != 'verde',
+        a.amoledBlack,
+        a.geometry != GeometryPreset.redondo,
+        a.fontScale != 1.0,
+        a.uiScale != 1.0,
+        a.layout != LayoutMode.auto,
+        a.navPlacement != NavPlacement.top,
+        a.visibleTabs.length != AppTab.values.length,
+        a.posterColumnsPhone != 3,
+        a.posterColumnsTv != 7,
+        a.posterRowsTv != 2,
+        !a.smoothScroll,
+        a.economicMode,
+        !a.closeOnBackAtHome,
+        !a.showLibraryBadge || !a.showSourceBadge || !a.showReleaseBadge,
+      ]),
+      'Tela inicial' => n([
+        a.homeRows.join(',') != AppSettings.defaultHomeRows.join(','),
+        a.hiddenHomeRows.isNotEmpty,
+        !a.homeSideHeader,
+        !a.homeAutoExtensionRows,
+        !a.homeSportsFirst,
+        a.favoriteProviders.isNotEmpty,
+        a.homeCatalogs.isNotEmpty,
+        a.discoverHideInLibrary,
+        a.discoverLocalizedOnly,
+      ]),
+      'Player e fontes' => n([
+        a.sourceMode != SourceSearchMode.sequential,
+        !a.autoPlayEpisode,
+        a.alwaysShowSourceButtons,
+        !a.gestureBrightness || !a.gestureVolume || !a.gestureSeek,
+        !a.pairVolumeWithDevice,
+        !a.nextEpisodeAutoplay,
+        !a.prefetchNextEpisode,
+        a.playerOrientation != PlayerOrientation.landscape,
+        a.allowedQualities.length != SourceQuality.values.length,
+        a.skipMode != SkipMode.button,
+        !a.resumePlayback,
+        a.videoQuality != VideoQuality.auto,
+        a.playerEngine != PlayerEngine.internal,
+        a.decoder != DecoderMode.gpuSafe,
+        a.cacheSecs != 120,
+        a.watchedPercent != 90,
+        a.resumeAskMode != ResumeAskMode.ask,
+      ]),
+      'Localização' => n([
+        a.titleLangMoviesSeries != 'device',
+        a.titleLangAnime != 'device',
+        a.localizationLocale != 'device',
+        a.audioPrimary != 'pt' || a.audioSecondary != null,
+        a.subPrimary != 'pt' || a.subSecondary != null,
+        a.subSize != 55,
+        a.subBackground,
+      ]),
+      'Extensões' => addonStore.addons.length,
+      'Canais' => n([
+        !a.channelsEnabled,
+        channelStore.playlists.isNotEmpty,
+        a.channelsViewMode != ChannelsViewMode.list,
+        a.channelsSourceFilter != null,
+      ]),
+      'Armazenamento' => n([
+        diskCacheConfigNotifier.value.percent != 5,
+        diskCacheConfigNotifier.value.capMb != 50,
+      ]),
+      'Sobre' => n([a.receiveUnstableUpdates]),
+      _ => 0,
+    };
+  }
+
   List<int> get _visible {
     final q = _query.trim().toLowerCase();
     return [
       for (var i = 0; i < _categories.length; i++)
-        if (q.isEmpty ||
-            _categories[i].title.toLowerCase().contains(q) ||
-            _categories[i].group.toLowerCase().contains(q) ||
-            _categories[i].description.toLowerCase().contains(q) ||
-            _categories[i].keywords.contains(q))
+        if ((q.isEmpty ||
+                _categories[i].title.toLowerCase().contains(q) ||
+                _categories[i].group.toLowerCase().contains(q) ||
+                _categories[i].description.toLowerCase().contains(q) ||
+                _categories[i].keywords.contains(q)) &&
+            (!_onlyModified || _modifiedCount(_categories[i].title) > 0))
           i,
     ];
   }
@@ -10473,26 +10912,41 @@ class _SettingsPageState extends State<SettingsPage> {
   Widget _searchField() {
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-      child: TvTextField(
-        controller: _searchController,
-        decoration: InputDecoration(
-          hintText: 'Buscar (legenda, cache)',
-          prefixIcon: const Icon(Icons.search, size: 20),
-          suffixIcon: _query.isEmpty
-              ? null
-              : IconButton(
-                  icon: const Icon(Icons.close, size: 18),
-                  onPressed: () {
-                    _searchController.clear();
-                    setState(() => _query = '');
-                  },
-                ),
-          border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          TvTextField(
+            controller: _searchController,
+            decoration: InputDecoration(
+              hintText: 'Buscar (legenda, cache)',
+              prefixIcon: const Icon(Icons.search, size: 20),
+              suffixIcon: _query.isEmpty
+                  ? null
+                  : IconButton(
+                      icon: const Icon(Icons.close, size: 18),
+                      onPressed: () {
+                        _searchController.clear();
+                        setState(() => _query = '');
+                      },
+                    ),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
+              ),
+              isDense: true,
+            ),
+            onChanged: (v) => setState(() => _query = v),
           ),
-          isDense: true,
-        ),
-        onChanged: (v) => setState(() => _query = v),
+          const SizedBox(height: 8),
+          TvFocusFrame(
+            radius: 20,
+            child: FilterChip(
+              avatar: const Icon(Icons.tune_outlined, size: 16),
+              label: const Text('Só modificadas'),
+              selected: _onlyModified,
+              onSelected: (v) => setState(() => _onlyModified = v),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -10505,63 +10959,101 @@ class _SettingsPageState extends State<SettingsPage> {
     final c = _categories[i];
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+    // TV: pasta compacta, sem descrição e com resumo curto —
+    // mais pastas visíveis sem rolar (Leandro, 21/12/2026).
+    final compact = appSettings.isTvLayout;
+    final modified = _modifiedCount(c.title);
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 2),
       child: TvFocusFrame(
         child: ListTile(
-        selected: selected,
-        selectedTileColor: scheme.primary.withValues(alpha: 0.12),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
-        ),
-        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-        leading: Container(
-          width: 40,
-          height: 40,
-          decoration: BoxDecoration(
-            color: selected
-                ? scheme.primaryContainer
-                : scheme.surfaceContainerHighest,
+          dense: compact,
+          selected: selected,
+          selectedTileColor: scheme.primary.withValues(alpha: 0.12),
+          shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
           ),
-          child: Icon(
-            c.icon,
-            size: 22,
-            color: selected
-                ? scheme.onPrimaryContainer
-                : scheme.onSurfaceVariant,
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 12,
+            vertical: 4,
           ),
-        ),
-        title: Text(
-          c.title,
-          style: theme.textTheme.titleMedium?.copyWith(
-            fontWeight: FontWeight.w600,
+          leading: Container(
+            width: compact ? 32 : 40,
+            height: compact ? 32 : 40,
+            decoration: BoxDecoration(
+              color: selected
+                  ? scheme.primaryContainer
+                  : scheme.surfaceContainerHighest,
+              borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
+            ),
+            child: Icon(
+              c.icon,
+              size: compact ? 18 : 22,
+              color: selected
+                  ? scheme.onPrimaryContainer
+                  : scheme.onSurfaceVariant,
+            ),
           ),
-        ),
-        subtitle: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const SizedBox(height: 4),
-            Text(
-              c.description,
-              maxLines: 3,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: scheme.onSurfaceVariant,
-              ),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              c.summary(),
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.labelSmall?.copyWith(
-                color: scheme.primary,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ],
-        ),
+          title: Row(
+            children: [
+              Flexible(child: Text(c.title, overflow: TextOverflow.ellipsis)),
+              if (modified > 0) ...[
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 7,
+                    vertical: 2,
+                  ),
+                  decoration: BoxDecoration(
+                    color: scheme.primary.withValues(alpha: 0.18),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    '$modified fora do padrão',
+                    style: TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w700,
+                      color: scheme.primary,
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+          subtitle: compact
+              ? Text(
+                  c.summary(),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: scheme.primary,
+                    fontWeight: FontWeight.w600,
+                  ),
+                )
+              : Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const SizedBox(height: 4),
+                    Text(
+                      c.description,
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      c.summary(),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: scheme.primary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
           trailing: const Icon(Icons.chevron_right, size: 18),
           onTap: onTap,
         ),
@@ -10750,9 +11242,62 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
+  /// TV: ↑ na primeira linha e ↓ na última linha de uma coluna
+  /// (pastas ou conteúdo) param ali — não pulam pra coluna do
+  /// lado (Leandro, 21/12/2026). De lado é ←/→, como sempre.
+  Widget _stopVerticalEnds(Widget child) {
+    return Focus(
+      canRequestFocus: false,
+      onKeyEvent: (node, event) {
+        if (appSettings.effectiveLayout != LayoutMode.tv) {
+          return KeyEventResult.ignored;
+        }
+        if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+          return KeyEventResult.ignored;
+        }
+        final up = event.logicalKey == LogicalKeyboardKey.arrowUp;
+        final down = event.logicalKey == LogicalKeyboardKey.arrowDown;
+        if (!up && !down) return KeyEventResult.ignored;
+        final primary = FocusManager.instance.primaryFocus;
+        final primaryCtx = primary?.context;
+        if (primary == null || primaryCtx == null) {
+          return KeyEventResult.ignored;
+        }
+        // Foco fora desta coluna: não interfere.
+        var inside = false;
+        primaryCtx.visitAncestorElements((e) {
+          if (e == node.context) inside = true;
+          return !inside;
+        });
+        if (!inside) return KeyEventResult.ignored;
+        double? topOf(FocusNode n) {
+          final box = n.context?.findRenderObject() as RenderBox?;
+          if (box == null || !box.hasSize) return null;
+          return box.localToGlobal(Offset.zero).dy;
+        }
+
+        final myTop = topOf(primary);
+        if (myTop == null) return KeyEventResult.ignored;
+        var edge = myTop;
+        for (final n in node.descendants) {
+          if (!n.canRequestFocus || n.skipTraversal) continue;
+          final t = topOf(n);
+          if (t == null) continue;
+          edge = up ? (t < edge ? t : edge) : (t > edge ? t : edge);
+        }
+        final atEdge = up ? myTop <= edge + 1 : myTop >= edge - 1;
+        return atEdge ? KeyEventResult.handled : KeyEventResult.ignored;
+      },
+      child: child,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final wide = MediaQuery.sizeOf(context).width >= 900;
+    // TV sempre mestre-detalhe: título no topo, pastas fixas
+    // do lado (mesmo se a largura lógica for menor).
+    final wide =
+        appSettings.isTvLayout || MediaQuery.sizeOf(context).width >= 900;
     return ListenableBuilder(
       listenable: Listenable.merge([
         appSettings,
@@ -10772,9 +11317,14 @@ class _SettingsPageState extends State<SettingsPage> {
             body: Row(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                SizedBox(width: 340, child: _categoryList(wide: true)),
+                SizedBox(
+                  width: MediaQuery.sizeOf(context).width < 1100 ? 300 : 340,
+                  child: _stopVerticalEnds(_categoryList(wide: true)),
+                ),
                 const VerticalDivider(width: 1),
-                Expanded(child: _content(_selected, wide: true)),
+                Expanded(
+                  child: _stopVerticalEnds(_content(_selected, wide: true)),
+                ),
               ],
             ),
           );
@@ -10868,15 +11418,13 @@ class _SettingsPageState extends State<SettingsPage> {
                   children: [
                     for (final option in tvIdleProfileOptions)
                       ChoiceChip(
-                        label: Text(
-                          switch (option) {
-                            0 => 'Desligado',
-                            60 => '1 hora',
-                            120 => '2 horas',
-                            240 => '4 horas',
-                            _ => '$option min',
-                          },
-                        ),
+                        label: Text(switch (option) {
+                          0 => 'Desligado',
+                          60 => '1 hora',
+                          120 => '2 horas',
+                          240 => '4 horas',
+                          _ => '$option min',
+                        }),
                         selected: minutes == option,
                         onSelected: (_) => setTvIdleProfileMinutes(option),
                       ),
@@ -11171,46 +11719,48 @@ class _SettingsPageState extends State<SettingsPage> {
       button: true,
       selected: selected,
       label: 'Geometria ${g.label}',
-      child: TvFocusFrame(child: InkWell(
-        onTap: () => appSettings.setGeometry(g),
-        borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
-        child: Container(
-          width: 132,
-          height: 96,
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            color: selected
-                ? scheme.primary.withValues(alpha: 0.16)
-                : scheme.surfaceContainerHighest.withValues(alpha: 0.5),
-            border: Border.all(
-              color: selected ? scheme.primary : scheme.outlineVariant,
-              width: selected ? 2 : 1,
+      child: TvFocusFrame(
+        child: InkWell(
+          onTap: () => appSettings.setGeometry(g),
+          borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
+          child: Container(
+            width: 132,
+            height: 96,
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: selected
+                  ? scheme.primary.withValues(alpha: 0.16)
+                  : scheme.surfaceContainerHighest.withValues(alpha: 0.5),
+              border: Border.all(
+                color: selected ? scheme.primary : scheme.outlineVariant,
+                width: selected ? 2 : 1,
+              ),
+              borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
             ),
-            borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
-          ),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Container(
-                width: 56,
-                height: 36,
-                decoration: BoxDecoration(
-                  color: selected ? scheme.primary : scheme.onSurfaceVariant,
-                  borderRadius: BorderRadius.circular(symbolRadius),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Container(
+                  width: 56,
+                  height: 36,
+                  decoration: BoxDecoration(
+                    color: selected ? scheme.primary : scheme.onSurfaceVariant,
+                    borderRadius: BorderRadius.circular(symbolRadius),
+                  ),
                 ),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                g.label,
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                const SizedBox(height: 8),
+                Text(
+                  g.label,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
-      ),)
+      ),
     );
   }
 
@@ -11277,39 +11827,41 @@ class _SettingsPageState extends State<SettingsPage> {
       button: true,
       selected: selected,
       label: 'Navegação no PC e na TV: ${n.label}',
-      child: TvFocusFrame(child: InkWell(
-        onTap: () => appSettings.setNavPlacement(n),
-        borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
-        child: Container(
-          width: 176,
-          height: 120,
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            color: selected
-                ? scheme.primary.withValues(alpha: 0.16)
-                : scheme.surfaceContainerHighest.withValues(alpha: 0.5),
-            border: Border.all(
-              color: selected ? scheme.primary : scheme.outlineVariant,
-              width: selected ? 2 : 1,
-            ),
-            borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
-          ),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              SizedBox(height: 48, child: Center(child: diagram)),
-              const SizedBox(height: 8),
-              Text(
-                n.label,
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                ),
+      child: TvFocusFrame(
+        child: InkWell(
+          onTap: () => appSettings.setNavPlacement(n),
+          borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
+          child: Container(
+            width: 176,
+            height: 120,
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: selected
+                  ? scheme.primary.withValues(alpha: 0.16)
+                  : scheme.surfaceContainerHighest.withValues(alpha: 0.5),
+              border: Border.all(
+                color: selected ? scheme.primary : scheme.outlineVariant,
+                width: selected ? 2 : 1,
               ),
-            ],
+              borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
+            ),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                SizedBox(height: 48, child: Center(child: diagram)),
+                const SizedBox(height: 8),
+                Text(
+                  n.label,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
-      ),)
+      ),
     );
   }
 
@@ -11327,23 +11879,23 @@ class _SettingsPageState extends State<SettingsPage> {
           current: appSettings.themeMode,
           onRestore: (v) => appSettings.setThemeMode(v as ThemeMode),
           child: SegmentedButton<ThemeMode>(
-          segments: const [
-            ButtonSegment(
-              value: ThemeMode.dark,
-              icon: Icon(Icons.dark_mode_outlined),
-              label: Text('Escuro'),
-            ),
-            ButtonSegment(
-              value: ThemeMode.light,
-              icon: Icon(Icons.light_mode_outlined),
-              label: Text('Claro'),
-            ),
-            ButtonSegment(
-              value: ThemeMode.system,
-              icon: Icon(Icons.brightness_auto_outlined),
-              label: Text('Sistema'),
-            ),
-          ],
+            segments: const [
+              ButtonSegment(
+                value: ThemeMode.dark,
+                icon: Icon(Icons.dark_mode_outlined),
+                label: Text('Escuro'),
+              ),
+              ButtonSegment(
+                value: ThemeMode.light,
+                icon: Icon(Icons.light_mode_outlined),
+                label: Text('Claro'),
+              ),
+              ButtonSegment(
+                value: ThemeMode.system,
+                icon: Icon(Icons.brightness_auto_outlined),
+                label: Text('Sistema'),
+              ),
+            ],
             selected: {appSettings.themeMode},
             onSelectionChanged: (v) => appSettings.setThemeMode(v.first),
           ),
@@ -11372,7 +11924,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 radius: 20,
                 child: ChoiceChip(
                   avatar: CircleAvatar(backgroundColor: p.seed, radius: 8),
-                label: Text(p.name),
+                  label: Text(p.name),
                   selected: appSettings.paletteId == p.id,
                   onSelected: (_) => appSettings.setPalette(p.id),
                 ),
@@ -11479,34 +12031,31 @@ class _SettingsPageState extends State<SettingsPage> {
         ),
         const SizedBox(height: 24),
         _fieldLabel('Layout'),
+        // Chips com moldura própria: no seletor segmentado a
+        // opção focada no controle era invisível (21/12/2026).
         TvEditGate(
           current: appSettings.layout,
           onRestore: (v) => appSettings.setLayout(v as LayoutMode),
-          child: SegmentedButton<LayoutMode>(
-          segments: const [
-            ButtonSegment(
-              value: LayoutMode.auto,
-              icon: Icon(Icons.auto_awesome_outlined),
-              label: Text('Automático'),
-            ),
-            ButtonSegment(
-              value: LayoutMode.pc,
-              icon: Icon(Icons.computer_outlined),
-              label: Text('PC'),
-            ),
-            ButtonSegment(
-              value: LayoutMode.phone,
-              icon: Icon(Icons.smartphone_outlined),
-              label: Text('Celular'),
-            ),
-            ButtonSegment(
-              value: LayoutMode.tv,
-              icon: Icon(Icons.tv_outlined),
-              label: Text('TV'),
-            ),
-          ],
-            selected: {appSettings.layout},
-            onSelectionChanged: (v) => appSettings.setLayout(v.first),
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final (mode, icon, label) in const [
+                (LayoutMode.auto, Icons.auto_awesome_outlined, 'Automático'),
+                (LayoutMode.pc, Icons.computer_outlined, 'PC'),
+                (LayoutMode.phone, Icons.smartphone_outlined, 'Celular'),
+                (LayoutMode.tv, Icons.tv_outlined, 'TV'),
+              ])
+                TvFocusFrame(
+                  radius: 20,
+                  child: ChoiceChip(
+                    avatar: Icon(icon, size: 16),
+                    label: Text(label),
+                    selected: appSettings.layout == mode,
+                    onSelected: (_) => appSettings.setLayout(mode),
+                  ),
+                ),
+            ],
           ),
         ),
         const SizedBox(height: 8),
@@ -13297,7 +13846,9 @@ class _UpdateSectionState extends State<_UpdateSection> {
                 FilledButton.icon(
                   onPressed: () => performUpdate(context, _update!),
                   icon: const Icon(Icons.download_outlined),
-                  label: Text(Platform.isAndroid ? 'Baixar e instalar' : 'Ver release'),
+                  label: Text(
+                    Platform.isAndroid ? 'Baixar e instalar' : 'Ver release',
+                  ),
                 ),
               if (_update!.pageUrl.isNotEmpty)
                 OutlinedButton.icon(
@@ -13632,19 +14183,25 @@ class _CollapsibleChipsState extends State<_CollapsibleChips> {
           spacing: 8,
           runSpacing: 8,
           children: [
-            ...shown,
+            // Moldura de foco em todo chip do Detalhe
+            // (gênero/tag/onde assistir/criação/palavra-chave):
+            // chip do tema não acende sozinho no controle.
+            for (final chip in shown) TvFocusFrame(radius: 20, child: chip),
             if (hidden > 0)
-              ActionChip(
-                avatar: Icon(
-                  _expanded ? Icons.expand_less : Icons.expand_more,
-                  size: 14,
+              TvFocusFrame(
+                radius: 20,
+                child: ActionChip(
+                  avatar: Icon(
+                    _expanded ? Icons.expand_less : Icons.expand_more,
+                    size: 14,
+                  ),
+                  label: Text(
+                    _expanded ? 'Mostrar menos' : 'Mais $hidden',
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                  visualDensity: VisualDensity.compact,
+                  onPressed: () => setState(() => _expanded = !_expanded),
                 ),
-                label: Text(
-                  _expanded ? 'Mostrar menos' : 'Mais $hidden',
-                  style: const TextStyle(fontSize: 12),
-                ),
-                visualDensity: VisualDensity.compact,
-                onPressed: () => setState(() => _expanded = !_expanded),
               ),
           ],
         );
@@ -13860,6 +14417,7 @@ class _DetailPageState extends State<DetailPage> {
   /// direcional sozinha pulava a linha quando o relacionado
   /// era um só, lá na esquerda (Leandro, 18/12/2026).
   final Map<String, List<FocusNode>> _belowCarouselNodes = {};
+  final _detailScrollController = ScrollController();
 
   List<FocusNode> _nodesFor(String section, int count) {
     final nodes = _belowCarouselNodes.putIfAbsent(section, () => []);
@@ -13925,6 +14483,7 @@ class _DetailPageState extends State<DetailPage> {
     _countDebounce?.cancel();
     _countController.dispose();
     _countFocusNode.dispose();
+    _detailScrollController.dispose();
     for (final nodes in _belowCarouselNodes.values) {
       for (final n in nodes) {
         n.dispose();
@@ -14708,9 +15267,9 @@ class _DetailPageState extends State<DetailPage> {
             ephemeral: true,
             titleOverride: trailer.name,
             onOpenShortcutSettings: () => openShortcutSettings(context),
-      onPrefetchNextEpisode: _item.isLive
-              ? null
-              : (next) => _sourcesEntryFor(_item, next).load(),
+            onPrefetchNextEpisode: _item.isLive
+                ? null
+                : (next) => _sourcesEntryFor(_item, next).load(),
           ),
         ),
       );
@@ -14806,10 +15365,7 @@ class _DetailPageState extends State<DetailPage> {
         onTimeout: () {},
       );
       final lastChoice = lastSourceCache.lookupFor(_item, episode: target);
-      final exactChoice = lastSourceCache.lookupExact(
-        _item,
-        episode: target,
-      );
+      final exactChoice = lastSourceCache.lookupExact(_item, episode: target);
       if (exactChoice != null &&
           identical(exactChoice, lastChoice) &&
           exactChoice.playable &&
@@ -14837,9 +15393,8 @@ class _DetailPageState extends State<DetailPage> {
       }
       await _ensureSourceIds();
       if (!mounted || userCancelled || generation != _playGeneration) return;
-      final prefetched = _sourcesCache[
-        '${_item.endpointType}|${_item.simklId ?? _item.title}|${target?.key ?? ''}'
-      ];
+      final prefetched =
+          _sourcesCache['${_item.endpointType}|${_item.simklId ?? _item.title}|${target?.key ?? ''}'];
       final result = prefetched != null && prefetched.sources.isNotEmpty
           ? SourcesResult(
               sources: List<StreamSource>.of(prefetched.sources),
@@ -14995,6 +15550,7 @@ class _DetailPageState extends State<DetailPage> {
     // com largura pra coluna sem apertar os carrosséis.
     _tvInfoColumns = tvLayout && width >= 1100;
     final mainScroll = CustomScrollView(
+      controller: _detailScrollController,
       slivers: [
         SliverToBoxAdapter(
           child: Padding(
@@ -15163,7 +15719,18 @@ class _DetailPageState extends State<DetailPage> {
           // stepper) na mesma linha, só botões, sem caixa
           // grande (Leandro, 16/12/2026): do Assistir, direita
           // anda pelos botões e baixo cai nos episódios.
-          _actionsRow(context),
+          // Foco voltando pras ações rola até o topo: a capa
+          // aparece inteira, sem o Trailer travado no topo
+          // cortando o pôster (Leandro, 21/12/2026).
+          Focus(
+            canRequestFocus: false,
+            onFocusChange: (f) {
+              if (f && _detailScrollController.hasClients) {
+                _detailScrollController.jumpTo(0);
+              }
+            },
+            child: _actionsRow(context),
+          ),
           const SizedBox(height: 16),
           ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 900),
@@ -16626,78 +17193,87 @@ class _DetailPageState extends State<DetailPage> {
                 }
                 return KeyEventResult.ignored;
               },
-              child: InkWell(
-                key: ValueKey('detail-$section-$i'),
-                focusColor: Theme.of(context).colorScheme.primary
-                    .withValues(alpha: 0.32),
-                hoverColor: Theme.of(context).colorScheme.primary
-                    .withValues(alpha: 0.12),
-                focusNode: nodes[i],
-                borderRadius: BorderRadius.circular(appSettings.geoRadius(10)),
-                onLongPress: () => showMediaOptionsMenu(
-                  context,
-                  m,
-                  anchor: anchorRectOf(context),
-                ),
-                onSecondaryTapDown: (d) => showMediaOptionsMenu(
-                  context,
-                  m,
-                  anchorPoint: d.globalPosition,
-                ),
-                onTap: () => Navigator.of(context)
-                    .push(fadeSlideRoute(builder: (_) => DetailPage(item: m))),
-                child: SizedBox(
-                  width: 120,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(
-                          appSettings.geoRadius(10),
-                        ),
-                        child: Container(
-                          width: 120,
-                          height: 180,
-                          color: Theme.of(context)
-                              .colorScheme
-                              .surfaceContainerHighest,
-                          child: m.posterUrl == null
-                              ? const Center(
-                                  child: Icon(Icons.movie_outlined, size: 36),
-                                )
-                              : Image.network(
-                                  m.posterUrl!,
-                                  fit: BoxFit.cover,
-                                  cacheWidth: 240,
-                                  errorBuilder: (_, _, _) => const Center(
+              child: TvFocusFrame(
+                radius: 10,
+                child: InkWell(
+                  key: ValueKey('detail-$section-$i'),
+                  focusColor: Theme.of(context).colorScheme.primary
+                      .withValues(alpha: 0.32),
+                  hoverColor: Theme.of(context).colorScheme.primary
+                      .withValues(alpha: 0.12),
+                  focusNode: nodes[i],
+                  borderRadius: BorderRadius.circular(
+                    appSettings.geoRadius(10),
+                  ),
+                  onLongPress: () => showMediaOptionsMenu(
+                    context,
+                    m,
+                    anchor: anchorRectOf(context),
+                  ),
+                  onSecondaryTapDown: (d) => showMediaOptionsMenu(
+                    context,
+                    m,
+                    anchorPoint: d.globalPosition,
+                  ),
+                  onTap: () => Navigator.of(
+                    context,
+                  ).push(fadeSlideRoute(builder: (_) => DetailPage(item: m))),
+                  child: SizedBox(
+                    width: 120,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(
+                            appSettings.geoRadius(10),
+                          ),
+                          child: Container(
+                            width: 120,
+                            height: 180,
+                            color: Theme.of(context)
+                                .colorScheme
+                                .surfaceContainerHighest,
+                            child: m.posterUrl == null
+                                ? const Center(
                                     child: Icon(Icons.movie_outlined, size: 36),
+                                  )
+                                : Image.network(
+                                    m.posterUrl!,
+                                    fit: BoxFit.cover,
+                                    cacheWidth: 240,
+                                    errorBuilder: (_, _, _) => const Center(
+                                      child: Icon(
+                                        Icons.movie_outlined,
+                                        size: 36,
+                                      ),
+                                    ),
                                   ),
-                                ),
+                          ),
                         ),
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        displayTitleOf(m),
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
+                        const SizedBox(height: 8),
+                        Text(
+                          displayTitleOf(m),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
-                      ),
-                      Text(
-                        [
-                          if (m.year != null) '${m.year}',
-                          if (m.relationType != null)
-                            _relationLabel(m.relationType),
-                          if (m.usersPercent != null)
-                            '${m.usersPercent} recomendam',
-                        ].join(' · '),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.bodySmall,
-                      ),
-                    ],
+                        Text(
+                          [
+                            if (m.year != null) '${m.year}',
+                            if (m.relationType != null)
+                              _relationLabel(m.relationType),
+                            if (m.usersPercent != null)
+                              '${m.usersPercent} recomendam',
+                          ].join(' · '),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -16884,12 +17460,21 @@ class _DetailPageState extends State<DetailPage> {
         Row(
           children: [
             Text('Coleção: ', style: theme.textTheme.titleSmall),
-            ActionChip(
-              avatar: const Icon(Icons.collections_bookmark_outlined, size: 14),
-              label: Text(ex.collection!, style: const TextStyle(fontSize: 12)),
-              visualDensity: VisualDensity.compact,
-              onPressed: () =>
-                  _openRef('collections', ex.collectionRef, ex.collection!),
+            TvFocusFrame(
+              radius: 20,
+              child: ActionChip(
+                avatar: const Icon(
+                  Icons.collections_bookmark_outlined,
+                  size: 14,
+                ),
+                label: Text(
+                  ex.collection!,
+                  style: const TextStyle(fontSize: 12),
+                ),
+                visualDensity: VisualDensity.compact,
+                onPressed: () =>
+                    _openRef('collections', ex.collectionRef, ex.collection!),
+              ),
             ),
           ],
         ),
@@ -16939,70 +17524,80 @@ class _DetailPageState extends State<DetailPage> {
               return CarouselEndStop(
                 isFirst: i == 0,
                 isLast: i == _extras!.cast.length - 1,
-                child: InkWell(
-                  focusColor: Theme.of(context).colorScheme.primary
-                      .withValues(alpha: 0.32),
-                  hoverColor: Theme.of(context).colorScheme.primary
-                      .withValues(alpha: 0.12),
-                  onTap: () => Navigator.of(
-                    context,
-                  ).push(fadeSlideRoute(builder: (_) => PersonPage(member: c))),
-                  borderRadius: BorderRadius.circular(appSettings.geoRadius(8)),
-                  child: SizedBox(
-                    width: MediaQuery.sizeOf(context).width >= 1200 ? 112 : 84,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(
-                            appSettings.geoRadius(8),
-                          ),
-                          child: Container(
-                            width: MediaQuery.sizeOf(context).width >= 1200
-                                ? 112
-                                : 84,
-                            height: MediaQuery.sizeOf(context).width >= 1200
-                                ? 112
-                                : 84,
-                            color: Theme.of(context)
-                                .colorScheme
-                                .surfaceContainerHighest,
-                            child: c.photoUrl == null
-                                ? const Center(
-                                    child: Icon(Icons.person_outline, size: 36),
-                                  )
-                                : Image.network(
-                                    c.photoUrl!,
-                                    fit: BoxFit.cover,
-                                    cacheWidth: 185,
-                                    errorBuilder: (_, _, _) => const Center(
+                child: TvFocusFrame(
+                  radius: 8,
+                  child: InkWell(
+                    focusColor: Theme.of(context).colorScheme.primary
+                        .withValues(alpha: 0.32),
+                    hoverColor: Theme.of(context).colorScheme.primary
+                        .withValues(alpha: 0.12),
+                    onTap: () => Navigator.of(context).push(
+                      fadeSlideRoute(builder: (_) => PersonPage(member: c)),
+                    ),
+                    borderRadius: BorderRadius.circular(
+                      appSettings.geoRadius(8),
+                    ),
+                    child: SizedBox(
+                      width: MediaQuery.sizeOf(context).width >= 1200
+                          ? 112
+                          : 84,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(
+                              appSettings.geoRadius(8),
+                            ),
+                            child: Container(
+                              width: MediaQuery.sizeOf(context).width >= 1200
+                                  ? 112
+                                  : 84,
+                              height: MediaQuery.sizeOf(context).width >= 1200
+                                  ? 112
+                                  : 84,
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .surfaceContainerHighest,
+                              child: c.photoUrl == null
+                                  ? const Center(
                                       child: Icon(
                                         Icons.person_outline,
                                         size: 36,
                                       ),
+                                    )
+                                  : Image.network(
+                                      c.photoUrl!,
+                                      fit: BoxFit.cover,
+                                      cacheWidth: 185,
+                                      errorBuilder: (_, _, _) => const Center(
+                                        child: Icon(
+                                          Icons.person_outline,
+                                          size: 36,
+                                        ),
+                                      ),
                                     ),
-                                  ),
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        Text(
-                          c.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 12),
-                        ),
-                        if (c.character != null)
-                          Text(
-                            c.character!,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 11,
-                              color: Theme.of(context).colorScheme.onSurface
-                                  .withValues(alpha: 0.62),
                             ),
                           ),
-                      ],
+                          const SizedBox(height: 8),
+                          Text(
+                            c.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                          if (c.character != null)
+                            Text(
+                              c.character!,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: Theme.of(context).colorScheme.onSurface
+                                    .withValues(alpha: 0.62),
+                              ),
+                            ),
+                        ],
+                      ),
                     ),
                   ),
                 ),
@@ -17356,10 +17951,13 @@ class DetailTvEpisodes extends StatelessWidget {
                   isFirst: i == 0,
                   isLast: i == groups.length - 1,
                 ),
-                child: ChoiceChip(
-                  label: Text(name),
-                  selected: name == selected,
-                  onSelected: (_) => onSeason(name),
+                child: TvFocusFrame(
+                  radius: 20,
+                  child: ChoiceChip(
+                    label: Text(name),
+                    selected: name == selected,
+                    onSelected: (_) => onSeason(name),
+                  ),
                 ),
               );
             },

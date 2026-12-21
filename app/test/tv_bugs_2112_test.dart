@@ -1,0 +1,366 @@
+// Bugs TV parte 1 (Leandro, 21/12/2026): barra horizontal
+// padrão, anel de foco visível (busca/filtros/navegação),
+// dica OK sem sobrepor a seta, banner inteiro focável,
+// calendário por dia com popup, Configurações sem pular
+// pras pastas com ↑ no topo e Detalhe com capa inteira ao
+// voltar pras ações.
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:poteplay/main.dart';
+import 'package:poteplay/settings.dart';
+import 'package:poteplay/simkl.dart';
+import 'package:poteplay/tmdb.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+bool _borderLit(WidgetTester tester, Finder scope) {
+  final containers = find.descendant(
+    of: scope,
+    matching: find.byType(AnimatedContainer),
+  );
+  for (final e in containers.evaluate()) {
+    final w = e.widget as AnimatedContainer;
+    final d = w.decoration;
+    if (d is BoxDecoration &&
+        d.border != null &&
+        d.border!.top.color != Colors.transparent &&
+        d.border!.top.width >= 3) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    appSettings.layout = LayoutMode.tv;
+    appSettings.navPlacement = NavPlacement.top;
+    shellTabNotifier.value = 0;
+  });
+  tearDown(() {
+    appSettings.layout = LayoutMode.auto;
+    appSettings.navPlacement = NavPlacement.top;
+    shellTabNotifier.value = 0;
+  });
+
+  test('navegação nasce horizontal; coluna só explícita', () {
+    expect(parseNavPlacement(null), NavPlacement.top);
+    expect(parseNavPlacement('top'), NavPlacement.top);
+    expect(parseNavPlacement('side'), NavPlacement.side);
+  });
+
+  testWidgets('busca TV: anel acende e dica OK não cobre a seta', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: appSettings.theme(Brightness.dark),
+        home: const Scaffold(
+          body: Padding(
+            padding: EdgeInsets.all(24),
+            child: TvTextField(
+              autofocus: true,
+              decoration: InputDecoration(
+                hintText: 'Filme, série ou anime...',
+                prefixIcon: Icon(Icons.search),
+                suffixIcon: Icon(Icons.arrow_forward),
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('OK para editar'), findsOneWidget);
+    expect(_borderLit(tester, find.byType(TvTextField)), isTrue);
+    final hint = tester.getRect(find.text('OK para editar'));
+    final arrow = tester.getRect(find.byIcon(Icons.arrow_forward));
+    expect(hint.right, lessThan(arrow.left));
+    final hintStyle = tester.widget<Text>(find.text('OK para editar')).style;
+    expect(hintStyle?.fontSize, greaterThanOrEqualTo(13));
+  });
+
+  testWidgets('chip em moldura acende com foco dentro', (tester) async {
+    final node = FocusNode();
+    addTearDown(node.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: appSettings.theme(Brightness.dark),
+        home: Scaffold(
+          body: TvFocusFrame(
+            radius: 20,
+            child: ChoiceChip(
+              focusNode: node,
+              label: const Text('Anime'),
+              selected: false,
+              onSelected: (_) {},
+            ),
+          ),
+        ),
+      ),
+    );
+    node.requestFocus();
+    await tester.pump();
+    expect(_borderLit(tester, find.byType(TvFocusFrame)), isTrue);
+  });
+
+  testWidgets('banner TV: inteiro focável, lados trocam, limite sai', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    const items = [
+      MediaItem(
+        title: 'Banner Um',
+        endpointType: 'anime',
+        externalFanartUrl: 'https://example.com/um.jpg',
+      ),
+      MediaItem(
+        title: 'Banner Dois',
+        endpointType: 'anime',
+        externalFanartUrl: 'https://example.com/dois.jpg',
+      ),
+    ];
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: appSettings.theme(Brightness.dark),
+        home: Scaffold(
+          body: Column(
+            children: [
+              TvTopNavBar(
+                selectedIndex: 0,
+                onSelect: (_) {},
+                onProfile: () {},
+                focusNodes: shellNavFocusNodes,
+                visibleIndices: const [0],
+              ),
+              const HomeBannerCarousel(items: items),
+              TextButton(onPressed: () {}, child: const Text('Fileira')),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    shellNavFocusNodes[0].requestFocus();
+    await tester.pump();
+    // Descer da navegação pousa no banner inteiro, não no botão.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pump();
+    expect(FocusManager.instance.primaryFocus?.debugLabel, 'home-banner');
+    expect(_borderLit(tester, find.byType(HomeBannerCarousel)), isTrue);
+    // Direita troca o banner; no limite sai pra navegação.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump();
+    expect(find.text('Banner Dois'), findsWidgets);
+    expect(FocusManager.instance.primaryFocus?.debugLabel, 'home-banner');
+    // Passa os convites Simkl/TMDB até o limite; aí sai pra nav.
+    for (var i = 0; i < 3; i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump();
+    }
+    expect(shellNavFocusNodes[0].hasPrimaryFocus, isTrue);
+    // Voltar ao banner e descer sai pra fileira.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pump();
+    expect(Focus.of(tester.element(find.text('Fileira'))).hasFocus, isTrue);
+  });
+
+  testWidgets('calendário TV: OK no dia abre popup, voltar fecha', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    final now = DateTime.now();
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: appSettings.theme(Brightness.dark),
+        home: CalendarPage(
+          initialItems: [
+            MediaItem(
+              title: 'Anime do Dia',
+              endpointType: 'anime',
+              airDate: DateTime(now.year, now.month, now.day, 20),
+              episodeLabel: 'Ep. 3',
+            ),
+          ],
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('1 título'), findsOneWidget);
+    await tester.tap(find.text('1 título'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byType(AlertDialog), findsOneWidget);
+    expect(find.text('Anime do Dia'), findsWidgets);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byType(AlertDialog), findsNothing);
+  });
+
+  testWidgets('configurações TV: ↑ no topo do conteúdo não vai pras pastas', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: appSettings.theme(Brightness.dark),
+        home: const SettingsPage(),
+      ),
+    );
+    await tester.pump();
+    final button = find.text('Trocar / gerenciar');
+    expect(button, findsOneWidget);
+    await tester.tap(button);
+    await tester.pump();
+    // Toque pode abrir perfis se acertar o botão; foca sem tocar.
+    if (find.byType(SettingsPage).evaluate().isEmpty) {
+      await tester.pageBack();
+      await tester.pump();
+    }
+    Focus.of(tester.element(find.text('Trocar / gerenciar'))).requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.pump();
+    expect(
+      Focus.of(tester.element(find.text('Trocar / gerenciar'))).hasFocus,
+      isTrue,
+    );
+  });
+
+  testWidgets('detalhe TV: voltar pras ações mostra a capa inteira', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1920, 1080);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    appSettings.alwaysShowSourceButtons = true;
+    const item = MediaItem(
+      title: 'Anime Detalhe',
+      endpointType: 'anime',
+      epCount: 4,
+      genres: ['Aventura'],
+      overview: 'Sinopse do anime de teste.',
+      relations: [MediaItem(title: 'Continuação', endpointType: 'anime')],
+      trailers: [TrailerInfo(name: 'Trailer', youtubeId: 'abc')],
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: appSettings.theme(Brightness.dark),
+        home: DetailPage(
+          item: item,
+          initialEpisodes: [
+            for (var n = 1; n <= 4; n++)
+              EpisodeItem(number: n, season: 1, title: 'Ep $n'),
+          ],
+          initialExtras: const TmdbExtras(cast: [CastMember(name: 'Atriz Um')]),
+          initialWatched: const {},
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(Focus.of(tester.element(find.text('Assistir'))).hasFocus, isTrue);
+    // Desce até temporada/episódios e volta pras ações.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.pump();
+    final poster = tester.getRect(find.byKey(const ValueKey('detail-poster')));
+    expect(poster.top, greaterThanOrEqualTo(0));
+    expect(poster.bottom, lessThan(1080));
+    // Temporada e gênero têm moldura de foco própria.
+    expect(find.text('Temporada 1'), findsWidgets);
+    expect(find.text('Aventura'), findsWidgets);
+  });
+
+  test('padrão TV: 7 colunas de cards menores', () {
+    expect(AppSettings().posterColumnsTv, 7);
+  });
+
+  testWidgets('slider TV: ajustar não aplica até OK (performance)', (
+    tester,
+  ) async {
+    var applied = 1.0;
+    var calls = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: appSettings.theme(Brightness.dark),
+        home: Scaffold(
+          body: TvSafeSlider(
+            value: applied,
+            min: 0.8,
+            max: 1.3,
+            divisions: 10,
+            onChanged: (v) {
+              applied = v;
+              calls++;
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.byType(TvSafeSlider));
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump();
+    // Rascunho: nada aplicado/salvo durante o ajuste.
+    expect(calls, 0);
+    expect(applied, 1.0);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(calls, 1);
+    expect(applied, greaterThan(1.0));
+  });
+
+  testWidgets('config TV: selo fora do padrão e filtro só modificadas', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1920, 1080);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    appSettings.posterColumnsTv = 5; // fora do padrão (7)
+    addTearDown(() => appSettings.posterColumnsTv = 7);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: appSettings.theme(Brightness.dark),
+        home: const SettingsPage(),
+      ),
+    );
+    await tester.pump();
+    expect(find.textContaining('fora do padrão'), findsWidgets);
+    await tester.tap(find.text('Só modificadas'));
+    await tester.pump();
+    expect(find.text('Aparência'), findsWidgets);
+    expect(find.text('Armazenamento'), findsNothing);
+  });
+}
