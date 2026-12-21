@@ -1,0 +1,129 @@
+// Correções TV 0.1.5 (teste do Leandro na TCL, 21/12/2026):
+// calendário ↑ pra Semana/Mês, Minha Lista numa linha, anel
+// global em controle sem moldura, perfil leve na TV.
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:poteplay/main.dart';
+import 'package:poteplay/settings.dart';
+import 'package:poteplay/simkl.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    appSettings.layout = LayoutMode.tv;
+    shellTabNotifier.value = 3;
+  });
+  tearDown(() {
+    appSettings.layout = LayoutMode.auto;
+    shellTabNotifier.value = 0;
+  });
+
+  testWidgets('calendário: ↑ do dia cai em Semana, não na navegação', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    final now = DateTime.now();
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: appSettings.theme(Brightness.dark),
+        home: CalendarPage(
+          initialItems: [
+            MediaItem(
+              title: 'Anime do Dia',
+              endpointType: 'anime',
+              airDate: DateTime(now.year, now.month, now.day, 20),
+            ),
+          ],
+        ),
+      ),
+    );
+    await tester.pump();
+    Focus.of(tester.element(find.text('1 título'))).requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.pump();
+    expect(
+      Focus.of(
+        tester.element(find.byKey(const ValueKey('calendar-week'))),
+      ).hasFocus,
+      isTrue,
+    );
+  });
+
+  testWidgets('anel global acende em switch sem moldura própria', (
+    tester,
+  ) async {
+    final node = FocusNode();
+    addTearDown(node.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: appSettings.theme(Brightness.dark),
+        home: TvGlobalFocusRing(
+          child: Scaffold(
+            body: SwitchListTile(
+              focusNode: node,
+              title: const Text('Preto AMOLED'),
+              value: false,
+              onChanged: (_) {},
+            ),
+          ),
+        ),
+      ),
+    );
+    node.requestFocus();
+    await tester.pump();
+    await tester.pump();
+    final paints = find.byType(CustomPaint).evaluate().where(
+      (e) => (e.widget as CustomPaint).foregroundPainter is TvFocusRingPainter,
+    );
+    expect(paints, isNotEmpty);
+  });
+
+  testWidgets('perfil TV: ícones recolhidos, sem teclado automático', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: appSettings.theme(Brightness.dark),
+        home: const Scaffold(body: ProfileEditPage()),
+      ),
+    );
+    await tester.pump();
+    expect(find.byKey(const ValueKey('profile-icons-toggle')), findsOneWidget);
+    expect(find.byKey(const ValueKey('profile-emoji-🦊')), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('profile-icons-toggle')));
+    await tester.pump();
+    expect(find.byKey(const ValueKey('profile-emoji-🦊')), findsOneWidget);
+  });
+
+  testWidgets('cabeçalho de conteúdo: uma linha em 900px', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: appSettings.theme(Brightness.dark),
+        home: Scaffold(
+          body: SizedBox(
+            width: 900,
+            child: ContentPageHeader(
+              identity: const Text('Minha Lista · Sua biblioteca'),
+              filters: const TitleListFilters(showStatus: true),
+              onChanged: (_) {},
+              counterText: '1098 títulos',
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    final title = tester.getRect(find.text('Minha Lista · Sua biblioteca'));
+    final counter = tester.getRect(find.text('1098 títulos'));
+    expect((title.center.dy - counter.center.dy).abs(), lessThan(30));
+  });
+}

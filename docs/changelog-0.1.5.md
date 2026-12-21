@@ -21,3 +21,12 @@ Correção de navegação por controle nas Configurações da TV, a partir do te
 - PC Linux: AppImage. PC Windows: zip.
 
 Atualizar por cima da versão anterior mantém login, biblioteca e configurações.
+
+## Teste na TCL (21/12, segunda rodada)
+
+- **Calendário:** apertar para cima num dia cai na escolha Semana/Mês (chips focáveis próprios), não pula direto pra barra de navegação.
+- **Minha Lista:** título, contagem, busca e filtros numa linha só também em largura média de TV; grade sem pré-renderizar linhas fora da tela na TV (biblioteca grande abre mais leve).
+- **Foco em qualquer controle:** anel global colado no controle focado cobre switch, seletor, dropdown, ListTile e ícone de perfil — nenhum tipo de configuração fica sem borda de navegação.
+- **Filtros do Descobrir:** chips compactos com anel colado no botão (não mais largo que ele); gênero/ano/país/nota compactos pra caberem os quatro numa linha.
+- **Tipos de busca de volta:** Pessoas, Estúdios, Coleções, Palavras-chave, Streaming e Listas aparecem sempre depois do traço separador, mesmo sem TMDB ativo (sem chave, mostram o convite em vez de sumir).
+- **Criação de perfil na TV leve:** grade de emojis nasce recolhida atrás de "Escolher ícone", capas decodificadas são liberadas antes do diálogo e o teclado não abre sozinho — proteção contra o reinício por memória na TCL. Voltar com o teclado aberto fecha só o teclado, nunca a tela.

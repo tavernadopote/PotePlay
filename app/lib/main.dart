@@ -1129,7 +1129,9 @@ class PotePlayApp extends StatelessWidget {
                     }
                   },
                   child: TvIdleSessionGuard(
-                    child: TextFieldEscape(child: child!),
+                    child: TvGlobalFocusRing(
+                      child: TextFieldEscape(child: child!),
+                    ),
                   ),
                 ),
               ),
@@ -1567,7 +1569,15 @@ class _TvTextFieldState extends State<TvTextField> {
       onTap: tv && !_editing ? _enterEditing : null,
     );
     if (!tv) return field;
-    return Focus(
+    return PopScope(
+      // Voltar com teclado aberto fecha só o teclado e
+      // devolve o foco ao campo — nunca fecha a tela/diálogo
+      // (criação de perfil na TV, Leandro 21/12/2026).
+      canPop: !_editing,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _editing) _exitEditing();
+      },
+      child: Focus(
       focusNode: _navNode,
       autofocus: widget.autofocus,
       onKeyEvent: _onKey,
@@ -1608,6 +1618,7 @@ class _TvTextFieldState extends State<TvTextField> {
               ),
           ],
         ),
+      ),
       ),
     );
   }
@@ -2845,6 +2856,106 @@ class TvFocusRingPainter extends CustomPainter {
       old.color != color || old.radius != radius;
 }
 
+
+/// Anel global de foco da TV: desenha o contorno colado no
+/// retângulo do foco primário pra QUALQUER controle que não
+/// tem moldura própria (switch, segmented, dropdown, ícone
+/// de perfil, ListTile...) — tipo de configuração sem borda
+/// era o foco invisível relatado em 21/12/2026. Quem já tem
+/// TvFocusFrame/FocusBorderInkWell não ganha anel duplo.
+class TvGlobalFocusRing extends StatefulWidget {
+  const TvGlobalFocusRing({super.key, required this.child});
+  final Widget child;
+  @override
+  State<TvGlobalFocusRing> createState() => _TvGlobalFocusRingState();
+}
+
+class _TvGlobalFocusRingState extends State<TvGlobalFocusRing> {
+  Rect? _rect;
+  bool _scheduled = false;
+
+  @override
+  void initState() {
+    super.initState();
+    FocusManager.instance.addListener(_schedule);
+    appSettings.addListener(_schedule);
+  }
+
+  @override
+  void dispose() {
+    FocusManager.instance.removeListener(_schedule);
+    appSettings.removeListener(_schedule);
+    super.dispose();
+  }
+
+  void _schedule() {
+    if (_scheduled) return;
+    _scheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _scheduled = false;
+      if (mounted) _measure();
+    });
+  }
+
+  void _measure() {
+    Rect? next;
+    if (appSettings.isTvLayout) {
+      final primary = FocusManager.instance.primaryFocus;
+      final ctx = primary?.context;
+      final box = ctx?.findRenderObject();
+      if (ctx != null && box is RenderBox && box.hasSize) {
+        var framed = false;
+        ctx.visitAncestorElements((e) {
+          if (e.widget is TvFocusFrame || e.widget is FocusBorderInkWell) {
+            framed = true;
+            return false;
+          }
+          return true;
+        });
+        final size = MediaQuery.sizeOf(context);
+        final rect = box.localToGlobal(Offset.zero) & box.size;
+        // Escopo/raiz (quase a tela toda) não é controle.
+        if (!framed &&
+            rect.width < size.width * 0.92 &&
+            rect.height < size.height * 0.92 &&
+            rect.width > 8 &&
+            rect.height > 8) {
+          next = rect;
+        }
+      }
+    }
+    if (next != _rect) setState(() => _rect = next);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final rect = _rect;
+    return NotificationListener<ScrollNotification>(
+      onNotification: (_) {
+        _schedule();
+        return false;
+      },
+      child: Stack(
+        children: [
+          widget.child,
+          if (rect != null && appSettings.isTvLayout)
+            Positioned.fromRect(
+              rect: rect,
+              child: IgnorePointer(
+                child: CustomPaint(
+                  foregroundPainter: TvFocusRingPainter(
+                    color: Theme.of(context).colorScheme.primary,
+                    radius: 20,
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
 /// Focáveis (nó + retângulo global) de uma subárvore, pra
 /// navegação linha por linha sem depender da travessia
 /// geométrica padrão (que prioriza coluna e pula linha).
@@ -3935,6 +4046,7 @@ class _PosterGridState extends State<PosterGrid> {
               return false;
             },
             child: ListView.builder(
+              cacheExtent: appSettings.isTvLayout ? 0 : null,
               padding: const EdgeInsets.all(12),
               itemCount: items.length + (widget.footer == null ? 0 : 1),
               itemBuilder: (context, i) => i < items.length
@@ -3959,6 +4071,9 @@ class _PosterGridState extends State<PosterGrid> {
             return false;
           },
           child: GridView.builder(
+            // TV fraca: sem pré-renderizar linhas fora da tela
+            // (1098 títulos na Minha Lista engasgavam a abertura).
+            cacheExtent: appSettings.isTvLayout ? 0 : null,
             padding: const EdgeInsets.all(12),
             gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
               crossAxisCount: cols,
@@ -6747,7 +6862,7 @@ class ContentPageHeader extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
       child: LayoutBuilder(
         builder: (context, c) {
-          if (c.maxWidth < 1100) {
+          if (c.maxWidth < 760) {
             return Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -6782,8 +6897,8 @@ class ContentPageHeader extends StatelessWidget {
           return Row(
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              identity,
-              const SizedBox(width: 24),
+              Flexible(child: identity),
+              const SizedBox(width: 16),
               Expanded(child: bar),
               if (counterText != null) ...[
                 const SizedBox(width: 16),
@@ -7296,7 +7411,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
   String _draftExtCategory = '';
   String _appliedExtCategory = '';
   DiscoverFilters get _panelFilters => _draft ?? _f;
-  String get _panelMode => _tmdbSearch ? _draftMode : 'titles';
+  String get _panelMode => _draftMode;
   bool get _draftDirty =>
       _draft != null &&
       (_draft != _f ||
@@ -7590,7 +7705,9 @@ class _DiscoverPageState extends State<DiscoverPage> {
     'tmdb' => tmdbAvailable,
     _ => tmdbAvailable && tmdbFeaturesNotifier.value.search,
   };
-  String get _effectiveMode => _tmdbSearch ? _mode : 'titles';
+  // Tipos só-busca aparecem sempre (com traço separador);
+  // sem TMDB eles mostram o convite/chave, não somem.
+  String get _effectiveMode => _mode;
   bool get _searching => _activeQuery.isNotEmpty;
   String get _searchType => _searchAll ? 'all' : _f.type;
 
@@ -7605,7 +7722,6 @@ class _DiscoverPageState extends State<DiscoverPage> {
   @override
   void initState() {
     super.initState();
-    if (!_tmdbSearch) _mode = 'titles';
     simklAuth.addListener(_onAuth);
     searchFocusTick.addListener(_onFocusRequest);
     shellTabNotifier.addListener(_onTab);
@@ -8885,7 +9001,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
     return TvFocusFrame(
       radius: 20,
       child: Container(
-        constraints: const BoxConstraints(maxWidth: 300),
+        constraints: const BoxConstraints(maxWidth: 168),
         padding: const EdgeInsets.symmetric(horizontal: 6),
         decoration: BoxDecoration(
           border: Border.all(
@@ -8897,6 +9013,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
         child: DropdownButton<T>(
           value: value,
           isDense: true,
+          iconSize: 18,
           isExpanded: true,
           underline: const SizedBox.shrink(),
           style: TextStyle(
@@ -8928,8 +9045,12 @@ class _DiscoverPageState extends State<DiscoverPage> {
       radius: 20,
       child: ChoiceChip(
         focusNode: focusNode,
-        label: Text(label),
+        label: Text(label, style: const TextStyle(fontSize: 13)),
         selected: selected,
+        visualDensity: VisualDensity.compact,
+        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
         onSelected: (_) => onPick(),
       ),
     );
@@ -9249,7 +9370,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
                               () => _draftSelectType(t.$1),
                               focusNode: _typeFocusNodes[t.$1],
                             ),
-                          if (_tmdbSearch) ...[
+                          ...[
                             // Traço separador (0.1.4): tipos sem
                             // busca à esquerda, só-busca à direita,
                             // espaçamento igual dos dois lados.
@@ -10124,23 +10245,27 @@ class _LibraryPageState extends State<LibraryPage> {
                       children: [
                         Icon(
                           Icons.bookmark,
-                          size: 40,
+                          size: 28,
                           color: Theme.of(context).colorScheme.primary,
                         ),
-                        const SizedBox(width: 16),
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              'Minha Lista',
-                              style: Theme.of(context).textTheme.titleLarge,
+                        const SizedBox(width: 10),
+                        Flexible(
+                          child: Text.rich(
+                            TextSpan(
+                              children: [
+                                const TextSpan(text: 'Minha Lista'),
+                                TextSpan(
+                                  text: ' · Sua biblioteca',
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .bodyMedium,
+                                ),
+                              ],
                             ),
-                            Text(
-                              'Sua biblioteca',
-                              style: Theme.of(context).textTheme.bodyMedium,
-                            ),
-                          ],
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.titleLarge,
+                          ),
                         ),
                       ],
                     ),
@@ -10489,6 +10614,8 @@ class _CalendarPageState extends State<CalendarPage> {
   List<MediaItem>? _lastMonthItems;
   DateTime? _selectedDay;
   bool _activated = false;
+  final _weekNode = FocusNode(debugLabel: 'calendar-week');
+  final _monthNode = FocusNode(debugLabel: 'calendar-month');
 
   @override
   void initState() {
@@ -10508,6 +10635,8 @@ class _CalendarPageState extends State<CalendarPage> {
 
   @override
   void dispose() {
+    _weekNode.dispose();
+    _monthNode.dispose();
     shellTabNotifier.removeListener(_onTab);
     calendarRefreshTick.removeListener(_onRefreshTick);
     simklAuth.removeListener(_onAuth);
@@ -10916,24 +11045,33 @@ class _CalendarPageState extends State<CalendarPage> {
           // entrava num segmento e empurrava a divisória, a
           // largura pulava ao alternar Semana/Mês). O fundo
           // preenchido já marca a seleção.
-          SegmentedButton<bool>(
-            showSelectedIcon: false,
-            segments: [
-              for (final (value, label) in [(false, 'Semana'), (true, 'Mês')])
-                ButtonSegment(
-                  value: value,
-                  label: SizedBox(
-                    width: 72 * MediaQuery.textScalerOf(context).scale(14) / 14,
-                    child: Center(child: Text(label)),
-                  ),
+          // Semana/Mês como chips focáveis próprios: ↑ do dia
+          // cai aqui (linha acima), não pula pra navegação.
+          for (final (value, label, node) in [
+            (false, 'Semana', _weekNode),
+            (true, 'Mês', _monthNode),
+          ])
+            Padding(
+              padding: const EdgeInsets.only(left: 8),
+              child: TvFocusFrame(
+                radius: 20,
+                child: ChoiceChip(
+                  key: ValueKey('calendar-${value ? 'month' : 'week'}'),
+                  focusNode: node,
+                  label: Text(label),
+                  selected: _month == value,
+                  showCheckmark: false,
+                  visualDensity: VisualDensity.compact,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  onSelected: (_) => setState(() {
+                    _month = value;
+                    if (_month) {
+                      _monthFuture ??= api.personalCalendar(month: true);
+                    }
+                  }),
                 ),
-            ],
-            selected: {_month},
-            onSelectionChanged: (v) => setState(() {
-              _month = v.first;
-              if (_month) _monthFuture ??= api.personalCalendar(month: true);
-            }),
-          ),
+              ),
+            ),
           const SizedBox(width: 12),
         ],
       ),
@@ -10973,7 +11111,15 @@ class _CalendarPageState extends State<CalendarPage> {
               onRetry: _reload,
             );
           }
-          return _month ? _monthView(list) : _weekView(list);
+          return TvRowTraversal(
+            // ↑ da primeira linha de dias vai pra Semana/Mês,
+            // nunca direto pra barra de navegação (favorito).
+            onExitUp: (_) {
+              (_month ? _monthNode : _weekNode).requestFocus();
+              return true;
+            },
+            child: _month ? _monthView(list) : _weekView(list),
+          );
         },
       ),
     );
@@ -22530,6 +22676,21 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
 
   bool get _editing => widget.profile != null;
 
+  /// TV fraca: grade de emojis nasce recolhida (20 emojis
+  /// coloridos + teclado do sistema estouravam a memória da
+  /// TCL e o app reiniciava na criação, 21/12/2026).
+  bool _iconsOpen = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (appSettings.isTvLayout) {
+      // Libera capas decodificadas antes do diálogo/teclado.
+      PaintingBinding.instance.imageCache.clear();
+      PaintingBinding.instance.imageCache.clearLiveImages();
+    }
+  }
+
   @override
   void dispose() {
     _name.dispose();
@@ -22705,6 +22866,18 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
             children: [
               Center(child: Text(_emoji, style: const TextStyle(fontSize: 44))),
               const SizedBox(height: 8),
+              if (appSettings.isTvLayout)
+                Center(
+                  child: TextButton.icon(
+                    key: const ValueKey('profile-icons-toggle'),
+                    onPressed: () => setState(() => _iconsOpen = !_iconsOpen),
+                    icon: Icon(
+                      _iconsOpen ? Icons.expand_less : Icons.expand_more,
+                    ),
+                    label: Text(_iconsOpen ? 'Fechar ícones' : 'Escolher ícone'),
+                  ),
+                ),
+              if (!appSettings.isTvLayout || _iconsOpen) ...[
               // Ícones em círculos; selecionado = borda verde
               // destacada, sem setinha (Leandro, 19/12/2026).
               Wrap(
@@ -22717,7 +22890,9 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
                       button: true,
                       selected: _emoji == e,
                       label: 'Ícone $e',
-                      child: InkWell(
+                      child: TvFocusFrame(
+                        radius: 22,
+                        child: InkWell(
                         customBorder: const CircleBorder(),
                         onTap: () => setState(() => _emoji = e),
                         child: Container(
@@ -22739,10 +22914,12 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
                           ),
                           child: Text(e, style: const TextStyle(fontSize: 19)),
                         ),
+                        ),
                       ),
                     ),
                 ],
               ),
+              ],
               const SizedBox(height: 10),
               // Dois rostos base; clicar abre as variações de
               // idade/cor daquele grupo (minimizado por padrão).
@@ -22787,7 +22964,9 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
                         button: true,
                         selected: _emoji == e,
                         label: 'Rostinho $e',
-                        child: InkWell(
+                        child: TvFocusFrame(
+                          radius: 22,
+                          child: InkWell(
                           customBorder: const CircleBorder(),
                           onTap: () => setState(() => _emoji = e),
                           child: Container(
@@ -22811,6 +22990,7 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
                               e,
                               style: const TextStyle(fontSize: 19),
                             ),
+                          ),
                           ),
                         ),
                       ),
@@ -22860,7 +23040,7 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
               const SizedBox(height: 12),
               TvTextField(
                 controller: _name,
-                autofocus: !_editing,
+                autofocus: !_editing && !appSettings.isTvLayout,
                 decoration: const InputDecoration(
                   labelText: 'Nome',
                   isDense: true,
