@@ -2053,7 +2053,7 @@ class TvTopNavBar extends StatelessWidget {
             for (final (pos, i)
                 in (visibleIndices ?? [for (var j = 0; j < last; j++) j])
                     .indexed) ...[
-              if (pos > 0) const SizedBox(width: 4),
+              if (pos > 0) const SizedBox(width: 6),
               _HeaderNavButton(
                 focusNode: focusNodes?[i],
                 tooltip: shellDestinations[i].$3,
@@ -2141,13 +2141,14 @@ class _HeaderNavButtonState extends State<_HeaderNavButton> {
             onTap: widget.onTap,
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 150),
-              constraints: BoxConstraints(
-                minHeight: 48,
-                minWidth: widget.label == null ? 44 : 48,
-              ),
+              // Ícone sem nome: círculo perfeito 48×48 (antes
+              // 44×48 virava oval esticado na TV, Leandro 21/12).
+              // Com nome continua pílula de 48 de altura.
+              width: widget.label == null ? 48 : null,
+              height: 48,
+              alignment: Alignment.center,
               padding: EdgeInsets.symmetric(
-                horizontal: widget.label == null ? 8 : 16,
-                vertical: 10,
+                horizontal: widget.label == null ? 0 : 16,
               ),
               decoration: BoxDecoration(
                 color: _focused
@@ -2155,7 +2156,12 @@ class _HeaderNavButtonState extends State<_HeaderNavButton> {
                     : widget.selected
                     ? scheme.primary.withValues(alpha: 0.16)
                     : Colors.transparent,
-                borderRadius: BorderRadius.circular(appSettings.geoRadius(24)),
+                shape: widget.label == null
+                    ? BoxShape.circle
+                    : BoxShape.rectangle,
+                borderRadius: widget.label == null
+                    ? null
+                    : BorderRadius.circular(appSettings.geoRadius(24)),
                 border: Border.all(
                   color: _focused ? scheme.primary : Colors.transparent,
                   width: 4,

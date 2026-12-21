@@ -197,6 +197,49 @@ void main() {
     expect(find.text('Perfis'), findsOneWidget);
   });
 
+  testWidgets('barra TV: destaque ícone sem nome é círculo 48x48', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: appSettings.theme(Brightness.dark),
+        home: Scaffold(
+          body: TvTopNavBar(
+            selectedIndex: 0,
+            onSelect: (_) {},
+            onProfile: () {},
+            focusNodes: shellNavFocusNodes,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    // Destino não selecionado em 1280 não tem rótulo: o
+    // destaque tem de ser círculo perfeito, não oval 44x48.
+    final icon = find.byIcon(Icons.explore_outlined);
+    expect(icon, findsOneWidget);
+    final box = tester.getSize(
+      find.ancestor(of: icon, matching: find.byType(AnimatedContainer)).first,
+    );
+    expect(box, const Size(48, 48));
+    final decoration =
+        tester
+                .widget<AnimatedContainer>(
+                  find
+                      .ancestor(
+                        of: icon,
+                        matching: find.byType(AnimatedContainer),
+                      )
+                      .first,
+                )
+                .decoration
+            as BoxDecoration;
+    expect(decoration.shape, BoxShape.circle);
+  });
+
   testWidgets('banner TV: inteiro focável, lados trocam, limite sai', (
     tester,
   ) async {
