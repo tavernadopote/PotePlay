@@ -11286,45 +11286,66 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Widget _searchField() {
+    final scheme = Theme.of(context).colorScheme;
+    // Busca e filtro na mesma linha: na lateral da TV as duas
+    // linhas fixas comiam o espaço dos cards de categoria
+    // (Leandro, 21/12/2026). O filtro vira só ícone, com o nome
+    // no tooltip/semântica e estado pelo preenchimento.
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
+      child: Row(
         children: [
-          TvTextField(
-            controller: _searchController,
-            decoration: InputDecoration(
-              hintText: 'Buscar (legenda, cache)',
-              prefixIcon: const Icon(Icons.search, size: 20),
-              suffixIcon: _query.isEmpty
-                  ? null
-                  : IconButton(
-                      icon: const Icon(Icons.close, size: 18),
-                      onPressed: () {
-                        _searchController.clear();
-                        setState(() => _query = '');
-                      },
-                    ),
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
+          Expanded(
+            child: TvTextField(
+              controller: _searchController,
+              decoration: InputDecoration(
+                hintText: 'Buscar (legenda, cache)',
+                prefixIcon: const Icon(Icons.search, size: 20),
+                suffixIcon: _query.isEmpty
+                    ? null
+                    : IconButton(
+                        icon: const Icon(Icons.close, size: 18),
+                        onPressed: () {
+                          _searchController.clear();
+                          setState(() => _query = '');
+                        },
+                      ),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(
+                    appSettings.geoRadius(12),
+                  ),
+                ),
+                isDense: true,
               ),
-              isDense: true,
+              onChanged: (v) => setState(() => _query = v),
             ),
-            onChanged: (v) => setState(() => _query = v),
           ),
-          const SizedBox(height: 8),
+          const SizedBox(width: 8),
           TvFocusFrame(
-            radius: 20,
-            child: FilterChip(
-              avatar: const Icon(Icons.tune_outlined, size: 16),
-              label: const Text('Só modificadas'),
-              // Preenchimento leve igual aos cards; sem anel
-              // fora da TV (moldura só acende no controle).
-              backgroundColor: Theme.of(context)
-                  .colorScheme
-                  .surfaceContainerLow,
-              selected: _onlyModified,
-              onSelected: (v) => setState(() => _onlyModified = v),
+            radius: appSettings.geoRadius(12),
+            child: IconButton(
+              tooltip: 'Só modificadas',
+              isSelected: _onlyModified,
+              icon: const Icon(Icons.tune_outlined, size: 20),
+              selectedIcon: const Icon(Icons.tune, size: 20),
+              style: IconButton.styleFrom(
+                // Preenchimento leve igual aos cards; ligado,
+                // destaque pra ler o estado de longe na TV.
+                backgroundColor: _onlyModified
+                    ? scheme.primaryContainer
+                    : scheme.surfaceContainerLow,
+                foregroundColor: _onlyModified
+                    ? scheme.onPrimaryContainer
+                    : scheme.onSurfaceVariant,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(
+                    appSettings.geoRadius(12),
+                  ),
+                ),
+                fixedSize: const Size(48, 48),
+              ),
+              onPressed: () =>
+                  setState(() => _onlyModified = !_onlyModified),
             ),
           ),
         ],

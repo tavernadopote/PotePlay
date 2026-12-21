@@ -444,7 +444,13 @@ void main() {
     );
     await tester.pump();
     expect(find.textContaining('fora do padrão'), findsWidgets);
-    await tester.tap(find.text('Só modificadas'));
+    // Busca e filtro na mesma linha (filtro só ícone): centros
+    // alinhados, sem a segunda linha fixa comendo a lateral.
+    final searchCenter = tester.getCenter(find.byType(TvTextField).first);
+    final filterCenter = tester.getCenter(find.byTooltip('Só modificadas'));
+    expect((searchCenter.dy - filterCenter.dy).abs(), lessThan(4));
+    expect(find.text('Só modificadas'), findsNothing);
+    await tester.tap(find.byTooltip('Só modificadas'));
     await tester.pump();
     expect(find.text('Aparência'), findsWidgets);
     expect(find.text('Armazenamento'), findsNothing);

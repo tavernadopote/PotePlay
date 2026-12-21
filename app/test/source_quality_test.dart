@@ -323,10 +323,10 @@ void main() {
     await tester.tap(find.text('Player e fontes').first);
     await tester.pumpAndSettle();
     // Chips compactos lado a lado, um por qualidade, todos ligados.
-    // +1: chip "Só modificadas" da lista de pastas.
+    // ("Só modificadas" da lista de pastas virou ícone, não chip.)
     expect(
       find.byType(FilterChip),
-      findsNWidgets(SourceQuality.values.length + 1),
+      findsNWidgets(SourceQuality.values.length),
     );
     for (final label in [
       '4K',
