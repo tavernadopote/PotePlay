@@ -11,10 +11,12 @@ de comparação, sem explicar o que mudou para quem vai baixar.
    `docs/changelog-<versao>.md` (ex.: `docs/changelog-0.1.2.md`) e
    commitar esse arquivo junto da leva, para ele existir no
    repositório na tag da release.
-2. O arquivo é a fonte das Release notes: copiar o conteúdo inteiro
-   em Markdown (código-fonte, não a prévia renderizada) e colar no
-   campo de notas da release no GitHub, substituindo o texto
-   automático.
+2. O arquivo é a fonte das Release notes. Desde 21/12/2026 a
+   publicação é automatizada: um commit na `main` com
+   `[publicar v<versao>]` (ou `[publicar v<versao>-instavel]`) na
+   mensagem faz o workflow criar a tag e a release usando este
+   arquivo como notas — o Leandro não precisa criar tag/release na
+   mão no GitHub.
 3. Escrever em pt-BR, direto para quem usa o app, **sem emojis nem
    figurinhas** nos títulos ou no corpo.
 4. Basear o texto no que realmente entrou: `docs/levas.md`, fila de
