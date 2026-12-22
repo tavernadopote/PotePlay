@@ -11,6 +11,8 @@
 
 - **Listas do Simkl sem fingir busca:** a API do Simkl não busca listas por nome (só abre uma lista pelo link/ID, e só pra conta PRO/VIP), então digitar "anime" em Listas não cai mais em "Nada encontrado" — a tela explica o limite e o campo pede link ou ID. Colando o link da lista, ela abre com os títulos (conta PRO/VIP); conta gratuita recebe o aviso honesto do Simkl.
 
+- **Listas ganha Trakt e AniList:** buscar em Listas agora procura lista pública pelo nome no Trakt e usuário público na AniList (abrindo as listas dele, personalizadas e de status, sem login). O Trakt exige o Client ID de um app registrado: o oficial do PotePlay ainda está pendente de registro, então por enquanto dá pra colar um Client ID próprio em Configurações → Contas → Trakt. Link/ID de lista do Simkl continua abrindo pra conta PRO/VIP.
+
 ## Qual arquivo baixar?
 
 - Celular Android: APK arm64-v8a.

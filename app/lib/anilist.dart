@@ -5,6 +5,29 @@ import 'package:http/http.dart' as http;
 import 'app_version.dart';
 import 'simkl.dart';
 
+/// Usuário público da AniList (busca por nome, sem login).
+class AniListUserRef {
+  const AniListUserRef({required this.id, required this.name, this.avatarUrl});
+  final int id;
+  final String name;
+  final String? avatarUrl;
+}
+
+/// Uma lista pública de um usuário da AniList: as de status
+/// (Assistindo, Concluídos, Planejados…) e as personalizadas
+/// que ele criou. Só perfil público; privado não abre sem
+/// login do dono.
+class AniListUserList {
+  const AniListUserList({
+    required this.name,
+    required this.isCustom,
+    required this.items,
+  });
+  final String name;
+  final bool isCustom;
+  final List<MediaItem> items;
+}
+
 /// Catálogo AniList só para tag/tema de anime que o endpoint
 /// de gêneros do Simkl não aceita (ex.: Hentai — slug fora do
 /// vocabulário volta `null` e o Descobrir ficava vazio,
@@ -215,6 +238,158 @@ query ($page: Int, $perPage: Int, $sort: [MediaSort], $genres: [String], $tags: 
       hasMore: info?['hasNextPage'] == true,
       total: (info?['total'] as num?)?.toInt(),
     );
+  }
+
+  Future<Map<String, dynamic>> _post(
+    String query,
+    Map<String, dynamic> variables,
+  ) async {
+    final res = await _client
+        .post(
+          Uri.parse(_endpoint),
+          headers: {
+            'Content-Type': 'application/json',
+            'Accept': 'application/json',
+            'User-Agent': 'PotePlay/$appVersion',
+          },
+          body: jsonEncode({'query': query, 'variables': variables}),
+        )
+        .timeout(const Duration(seconds: 20));
+    if (res.statusCode == 429) {
+      throw StateError('AniList pediu uma pausa (limite de chamadas).');
+    }
+    if (res.statusCode != 200) {
+      throw StateError('AniList respondeu ${res.statusCode}');
+    }
+    final data = jsonDecode(utf8.decode(res.bodyBytes));
+    if (data is! Map) throw const FormatException('AniList sem dados');
+    final errors = data['errors'];
+    if (errors is List && errors.isNotEmpty) {
+      final msg = errors.first is Map
+          ? (errors.first as Map)['message']?.toString() ?? ''
+          : '';
+      throw StateError(
+        msg.toLowerCase().contains('private')
+            ? 'Perfil privado na AniList: as listas dele não abrem '
+                  'sem o login do dono.'
+            : 'AniList recusou a consulta.',
+      );
+    }
+    return ((data['data'] as Map?) ?? const {}).cast<String, dynamic>();
+  }
+
+  static const _mediaFields = '''
+      id
+      idMal
+      title { romaji english native }
+      synonyms
+      format
+      status
+      episodes
+      duration
+      seasonYear
+      startDate { year }
+      averageScore
+      popularity
+      genres
+      isAdult
+      description(asHtml: false)
+      coverImage { large medium }
+      bannerImage
+      tags { name isAdult }
+''';
+
+  /// Busca usuários públicos pelo nome (sem login/chave).
+  /// É a porta pras listas: a AniList não busca nome de
+  /// lista entre todos os usuários, só abre as listas de
+  /// um usuário conhecido.
+  Future<List<AniListUserRef>> searchUsers(String query) async {
+    final data = await _post(
+      '''
+query (\$search: String) {
+  Page(page: 1, perPage: 25) {
+    users(search: \$search, sort: SEARCH_MATCH) {
+      id
+      name
+      avatar { large medium }
+    }
+  }
+}
+''',
+      {'search': query.trim()},
+    );
+    final users = (((data['Page'] as Map?)?['users']) as List?) ?? const [];
+    return [
+      for (final raw in users)
+        if (raw is Map &&
+            raw['id'] is num &&
+            '${raw['name']}'.trim().isNotEmpty)
+          AniListUserRef(
+            id: (raw['id'] as num).toInt(),
+            name: '${raw['name']}'.trim(),
+            avatarUrl:
+                ((raw['avatar'] as Map?)?['large'] ??
+                        (raw['avatar'] as Map?)?['medium'])
+                    ?.toString(),
+          ),
+    ];
+  }
+
+  /// Listas públicas de anime de um usuário: status +
+  /// personalizadas, numa chamada só (MediaListCollection).
+  /// Sem login; perfil privado volta erro explicado.
+  Future<List<AniListUserList>> userLists(String userName) async {
+    final data = await _post(
+      '''
+query (\$userName: String) {
+  MediaListCollection(userName: \$userName, type: ANIME, chunk: 1, perChunk: 500) {
+    lists {
+      name
+      isCustomList
+      entries {
+        media {
+$_mediaFields
+        }
+      }
+    }
+  }
+}
+''',
+      {'userName': userName.trim()},
+    );
+    return parseUserLists(data);
+  }
+
+  static List<AniListUserList> parseUserLists(Map<String, dynamic> data) {
+    final lists =
+        (((data['MediaListCollection'] as Map?)?['lists']) as List?) ??
+        const [];
+    final out = <AniListUserList>[];
+    for (final raw in lists) {
+      if (raw is! Map) continue;
+      final name = (raw['name'] ?? '').toString().trim();
+      if (name.isEmpty) continue;
+      final items = <MediaItem>[];
+      for (final entry in (raw['entries'] as List?) ?? const []) {
+        if (entry is! Map) continue;
+        final media = (entry['media'] as Map?)?.cast<String, dynamic>();
+        if (media == null) continue;
+        final item = mediaItemOfAniList(media, tag: name);
+        if (item != null) items.add(item);
+      }
+      out.add(
+        AniListUserList(
+          name: name,
+          isCustom: raw['isCustomList'] == true,
+          items: items,
+        ),
+      );
+    }
+    out.sort((a, b) {
+      if (a.isCustom == b.isCustom) return 0;
+      return a.isCustom ? -1 : 1;
+    });
+    return out;
   }
 
   /// AniList → MediaItem do app. Adulto ganha classificação

@@ -41,6 +41,7 @@ import 'skip_segments.dart';
 import 'simkl.dart';
 import 'tmdb.dart';
 import 'torrent.dart';
+import 'trakt.dart';
 import 'tv_add_extension.dart';
 import 'trailers.dart';
 import 'update_check.dart';
@@ -57,6 +58,16 @@ final overviewLangNotifier = ValueNotifier<String>('auto');
 /// Chave TMDB do próprio usuário (opcional; sem ela, sinopse do Simkl).
 /// Valor efetivo pro perfil ativo (compartilhamento abaixo).
 final tmdbKeyNotifier = ValueNotifier<String>('');
+
+/// Client ID do Trakt colado pela pessoa (Contas → Trakt),
+/// enquanto o oficial do PotePlay não é registrado. É
+/// identificador público do app dela, não segredo; o Client
+/// Secret nunca entra no PotePlay.
+final traktClientIdNotifier = ValueNotifier<String>('');
+
+String get effectiveTraktClientId => officialTraktClientId.isNotEmpty
+    ? officialTraktClientId
+    : traktClientIdNotifier.value.trim();
 
 /// Compartilhar a chave TMDB por perfil (Leandro, 19/12/2026):
 /// caixa grande com caixinhas — dono compartilha ou guarda só
@@ -1077,6 +1088,7 @@ Future<void> main(List<String> args) async {
   await simklAuth.loadForProfile(profileStore.activeId);
   addonStore.setActiveProfile(profileStore.activeId);
   await tmdbKeySharing.reload();
+  traktClientIdNotifier.value = prefs.getString('trakt_client_id') ?? '';
   await addonStore.load();
   await LocalPoster.loadAspectCache();
   await channelStore.load();
@@ -6712,6 +6724,212 @@ class _SimklListPageState extends State<SimklListPage> {
   }
 }
 
+/// Listas públicas de um usuário da AniList (sem login):
+/// personalizadas primeiro, depois as de status. Perfil
+/// privado volta aviso honesto.
+class AniListUserListsPage extends StatefulWidget {
+  const AniListUserListsPage({super.key, required this.user});
+  final AniListUserRef user;
+  @override
+  State<AniListUserListsPage> createState() => _AniListUserListsPageState();
+}
+
+class _AniListUserListsPageState extends State<AniListUserListsPage> {
+  List<AniListUserList>? _lists;
+  int _selected = 0;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final lists = await AniListApi().userLists(widget.user.name);
+      if (mounted) setState(() => _lists = lists);
+    } catch (e) {
+      if (mounted) setState(() => _error = e.toString());
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final lists = _lists;
+    return Scaffold(
+      appBar: AppBar(title: Text(widget.user.name)),
+      body: _error != null
+          ? Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Text(_error!, textAlign: TextAlign.center),
+              ),
+            )
+          : lists == null
+          ? const Center(child: CircularProgressIndicator())
+          : lists.isEmpty
+          ? const Center(
+              child: Text('Esse usuário não tem listas públicas de anime.'),
+            )
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+                  child: Text(
+                    'Listas públicas da AniList (não oficial)',
+                    style: Theme.of(context).textTheme.bodyMedium,
+                  ),
+                ),
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 8,
+                  ),
+                  child: Row(
+                    children: [
+                      for (var i = 0; i < lists.length; i++) ...[
+                        if (i > 0) const SizedBox(width: 8),
+                        ChoiceChip(
+                          label: Text(
+                            '${lists[i].name} · ${lists[i].items.length}',
+                          ),
+                          selected: _selected == i,
+                          onSelected: (_) => setState(() => _selected = i),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                Expanded(
+                  child: lists[_selected].items.isEmpty
+                      ? const Center(child: Text('Lista vazia.'))
+                      : PosterGrid(items: lists[_selected].items),
+                ),
+              ],
+            ),
+    );
+  }
+}
+
+/// Lista pública do Trakt aberta da busca de Listas.
+class TraktListPage extends StatefulWidget {
+  const TraktListPage({super.key, required this.list});
+  final TraktListRef list;
+  @override
+  State<TraktListPage> createState() => _TraktListPageState();
+}
+
+class _TraktListPageState extends State<TraktListPage> {
+  List<MediaItem> _items = const [];
+  int _page = 1;
+  bool _hasMore = false;
+  bool _loading = true;
+  bool _loadingMore = false;
+  String? _error;
+
+  TraktApi get _api => TraktApi(effectiveTraktClientId);
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final r = await _api.listItems(widget.list.id);
+      if (mounted) {
+        setState(() {
+          _items = r.items;
+          _hasMore = r.hasMore;
+          _loading = false;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _error = e.toString();
+          _loading = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _loadMore() async {
+    if (_loadingMore || !_hasMore) return;
+    setState(() => _loadingMore = true);
+    try {
+      final r = await _api.listItems(widget.list.id, page: _page + 1);
+      if (mounted) {
+        setState(() {
+          _page++;
+          _items = [..._items, ...r.items];
+          _hasMore = r.hasMore;
+        });
+      }
+    } catch (_) {
+    } finally {
+      if (mounted) setState(() => _loadingMore = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final list = widget.list;
+    return Scaffold(
+      appBar: AppBar(title: Text(list.name)),
+      body: _error != null
+          ? Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Text(_error!, textAlign: TextAlign.center),
+              ),
+            )
+          : _loading
+          ? const Center(child: CircularProgressIndicator())
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+                  child: Text(
+                    'Lista pública do Trakt'
+                    '${list.userName != null ? ' · de ${list.userName}' : ''}'
+                    '${list.itemCount != null ? ' · ${list.itemCount} títulos' : ''}'
+                    '${list.description != null ? '\n${list.description}' : ''}',
+                    style: Theme.of(context).textTheme.bodyMedium,
+                  ),
+                ),
+                Expanded(
+                  child: _items.isEmpty
+                      ? const Center(child: Text('Lista vazia.'))
+                      : PosterGrid(
+                          items: _items,
+                          onNearEnd: _hasMore ? _loadMore : null,
+                          footer: _hasMore
+                              ? Padding(
+                                  padding: const EdgeInsets.all(16),
+                                  child: FilledButton.tonal(
+                                    onPressed: _loadingMore ? null : _loadMore,
+                                    child: Text(
+                                      _loadingMore
+                                          ? 'Carregando…'
+                                          : 'Carregar mais',
+                                    ),
+                                  ),
+                                )
+                              : null,
+                        ),
+                ),
+              ],
+            ),
+    );
+  }
+}
+
 /// Filtros básicos das páginas de ator e de serviço de
 /// streaming (Leandro, 18/12/2026): tipo, ordenação e
 /// localização, no espaço vazio do cabeçalho.
@@ -7852,6 +8070,8 @@ class _DiscoverPageState extends State<DiscoverPage> {
   bool _extSearching = false;
   List<TmdbRef> _refs = const [];
   final _simklLists = <int, SimklCustomList>{};
+  final _anilistUsers = <int, AniListUserRef>{};
+  final _traktLists = <int, TraktListRef>{};
   int _searchPage = 1;
   int _searchTotalPages = 1;
   bool _searchHasMore = false;
@@ -8090,7 +8310,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
     'companies' => 'Estúdio ou empresa…',
     'collections' => 'Coleção ou franquia…',
     'keywords' => 'Palavra-chave…',
-    'lists' => 'Link ou ID da lista do Simkl…',
+    'lists' => 'Lista no Trakt, usuário na AniList ou link do Simkl…',
     _ => 'Filme, série ou anime…',
   };
 
@@ -9245,40 +9465,83 @@ class _DiscoverPageState extends State<DiscoverPage> {
               : null;
         });
       } else if (_effectiveMode == 'lists') {
-        // Listas Simkl: a API não tem busca global (só lista
-        // pelo id ou listas de um usuário) e só entrega pra
-        // conta PRO/VIP; raspar o site é proibido. Texto
-        // livre ("anime") NÃO é busca — antes caía em "Nada
-        // encontrado" com a explicação escondida no Aviso,
-        // parecendo que a lista não existia (22/12/2026).
-        // Colar link/ID abre a lista de verdade.
+        // Listas (22/12/2026): três origens honestas.
+        // - Link/ID do Simkl abre a lista (só PRO/VIP; a API
+        //   não busca por nome e raspar o site é proibido).
+        // - Trakt busca lista pública pelo nome (precisa do
+        //   Client ID do app; oficial pendente de registro,
+        //   ou o colado em Contas → Trakt).
+        // - AniList busca usuário público e abre as listas
+        //   dele (status + personalizadas), sem login.
         final listId = SimklCustomList.extractListId(q);
-        if (listId == null) {
+        if (listId != null) {
+          final list = await api.customList(listId);
           if (!mounted) return;
           setState(() {
-            _refs = const [];
+            _simklLists[list.id] = list;
+            _refs = [
+              TmdbRef(
+                id: list.id,
+                name: list.name,
+                subtitle:
+                    'Lista do Simkl'
+                    '${list.itemCount != null ? ' · ${list.itemCount} títulos' : ''}',
+              ),
+            ];
             _searchItems = const [];
             _searchHasMore = false;
             _warning = null;
           });
           return;
         }
-        final list = await api.customList(listId);
+        final refs = <TmdbRef>[];
+        String? warning;
+        final trakt = TraktApi(effectiveTraktClientId);
+        if (trakt.configured) {
+          try {
+            for (final list in await trakt.searchLists(q)) {
+              _traktLists[list.id] = list;
+              refs.add(
+                TmdbRef(
+                  id: list.id,
+                  name: list.name,
+                  subtitle:
+                      'Lista do Trakt'
+                      '${list.userName != null ? ' · de ${list.userName}' : ''}'
+                      '${list.itemCount != null ? ' · ${list.itemCount} títulos' : ''}',
+                ),
+              );
+            }
+          } catch (e) {
+            warning = e.toString();
+          }
+        } else {
+          warning =
+              'Busca de listas do Trakt aguardando o registro do '
+              'app (Client ID) — cole um seu em Configurações → '
+              'Contas → Trakt pra usar já. Abaixo, usuários da '
+              'AniList com esse nome.';
+        }
+        try {
+          for (final user in await AniListApi().searchUsers(q)) {
+            _anilistUsers[user.id] = user;
+            refs.add(
+              TmdbRef(
+                id: user.id,
+                name: user.name,
+                subtitle: 'Usuário da AniList · listas públicas',
+              ),
+            );
+          }
+        } catch (e) {
+          warning ??= e.toString();
+        }
         if (!mounted) return;
         setState(() {
-          _simklLists[list.id] = list;
-          _refs = [
-            TmdbRef(
-              id: list.id,
-              name: list.name,
-              subtitle:
-                  'Lista do Simkl'
-                  '${list.itemCount != null ? ' · ${list.itemCount} títulos' : ''}',
-            ),
-          ];
+          _refs = refs;
           _searchItems = const [];
           _searchHasMore = false;
-          _warning = null;
+          _warning = warning;
         });
       } else {
         final r = await TmdbApi(tmdbKeyNotifier.value.trim()).searchRefs(
@@ -9335,9 +9598,14 @@ class _DiscoverPageState extends State<DiscoverPage> {
 
   void _openRef(TmdbRef ref) {
     if (_effectiveMode == 'lists') {
+      final subtitle = ref.subtitle ?? '';
       Navigator.of(context).push(
         fadeSlideRoute(
-          builder: (_) => SimklListPage(ref: ref, initial: _simklLists[ref.id]),
+          builder: (_) => subtitle.startsWith('Lista do Trakt')
+              ? TraktListPage(list: _traktLists[ref.id]!)
+              : subtitle.startsWith('Usuário da AniList')
+              ? AniListUserListsPage(user: _anilistUsers[ref.id]!)
+              : SimklListPage(ref: ref, initial: _simklLists[ref.id]),
         ),
       );
     } else if (_effectiveMode == 'streaming') {
@@ -10586,12 +10854,11 @@ class _DiscoverPageState extends State<DiscoverPage> {
               ? (_loading
                     ? 'Buscando…'
                     : _error ??
-                          'A API do Simkl não busca listas por nome — '
-                              'só abre uma lista pelo link ou ID, e só '
-                              'pra conta PRO/VIP. Cole aqui o link da '
-                              'lista (simkl.com/lists/…) ou o número '
-                              'dela. No site a busca existe, mas o '
-                              'Simkl proíbe raspar as páginas dele.')
+                          'Busque uma lista pública pelo nome no '
+                              'Trakt, um usuário da AniList pra ver as '
+                              'listas públicas dele, ou cole o link/ID '
+                              'de uma lista do Simkl (só abre pra '
+                              'conta PRO/VIP).')
               : _searching
               ? (_loading
                     ? 'Buscando…'
@@ -11921,6 +12188,7 @@ class _SettingsPageState extends State<SettingsPage> {
   // Token nunca exibido/copiável: campo nasce vazio; salvar
   // substitui, lixeira apaga com confirmação.
   final TextEditingController _tmdbController = TextEditingController();
+  final TextEditingController _traktController = TextEditingController();
   final TextEditingController _debridKeyController = TextEditingController();
   final TextEditingController _torrentServerController =
       TextEditingController();
@@ -11999,6 +12267,7 @@ class _SettingsPageState extends State<SettingsPage> {
   @override
   void dispose() {
     _tmdbController.dispose();
+    _traktController.dispose();
     _debridKeyController.dispose();
     _torrentServerController.dispose();
     _searchController.dispose();
@@ -13206,6 +13475,96 @@ class _SettingsPageState extends State<SettingsPage> {
               'grátis, opcional).',
         ),
         _tmdbSection(context),
+        const SizedBox(height: 24),
+        _sectionHeader(
+          Icons.list_alt_outlined,
+          'Trakt',
+          subtitle: 'Busca de listas públicas pelo nome, na aba Listas.',
+        ),
+        _traktSection(context),
+      ],
+    );
+  }
+
+  Widget _traktSection(BuildContext context) {
+    final hasOwn = traktClientIdNotifier.value.trim().isNotEmpty;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text(
+          'O Trakt deixa pesquisar listas públicas pelo nome, '
+          'sem login e sem VIP — mas exige o Client ID de um '
+          'app registrado. O registro oficial do PotePlay está '
+          'pendente (conta Trakt + GitHub verificado e pedido '
+          'de produção somente-leitura). Enquanto isso, quem '
+          'quiser pode registrar um app próprio e colar o '
+          'Client ID aqui; ele fica só neste aparelho. Nunca '
+          'cole o Client Secret: leitura pública não usa '
+          'segredo.',
+          style: TextStyle(fontSize: 12),
+        ),
+        const SizedBox(height: 8),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton.icon(
+            onPressed: () => openExternalUrl(
+              'https://developer.trakt.tv/docs/create-an-app',
+            ),
+            icon: const Icon(Icons.open_in_new, size: 16),
+            label: const Text('Registrar um app no Trakt'),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Flexible(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 280),
+                child: TvTextField(
+                  controller: _traktController,
+                  decoration: InputDecoration(
+                    labelText: hasOwn
+                        ? 'Client ID salvo (cole outro pra trocar)'
+                        : 'Client ID do Trakt',
+                    isDense: true,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            FilledButton(
+              onPressed: () async {
+                final value = _traktController.text.trim();
+                if (value.isEmpty) return;
+                final prefs = await SharedPreferences.getInstance();
+                await prefs.setString('trakt_client_id', value);
+                traktClientIdNotifier.value = value;
+                _traktController.clear();
+                if (context.mounted) {
+                  setState(() {});
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('Client ID do Trakt salvo neste aparelho.'),
+                    ),
+                  );
+                }
+              },
+              child: const Text('Salvar'),
+            ),
+            if (hasOwn)
+              IconButton(
+                tooltip: 'Apagar Client ID',
+                icon: const Icon(Icons.delete_outline),
+                onPressed: () async {
+                  final prefs = await SharedPreferences.getInstance();
+                  await prefs.remove('trakt_client_id');
+                  traktClientIdNotifier.value = '';
+                  if (context.mounted) setState(() {});
+                },
+              ),
+          ],
+        ),
       ],
     );
   }

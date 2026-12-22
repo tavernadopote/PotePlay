@@ -286,3 +286,6 @@ Cartões agrupar configurações sliders, cor leve sombra configurável.
 Bolinha Sistema mostrar cor real tema aplicado, não verde fixo.
 Seletor temas retângulos em pé prévia 3-4 cores, não pílulas.
 Temas lista lateral rolável círculo dividido cores nome baixo.
+
+PENDÊNCIA Trakt (22/12/2026): registrar app oficial do PotePlay — conta Trakt do Leandro + GitHub verificado, app de desenvolvimento e depois pedido de produção somente-leitura; colar o Client ID de produção em `officialTraktClientId` (lib/trakt.dart). Sem isso, busca de listas do Trakt só com Client ID próprio colado em Contas → Trakt. Client Secret nunca no app.
+PENDÊNCIA AniList (22/12/2026): termos da API proíbem uso em serviço concorrente de lista/tracker pra todos os dados (docs.anilist.co/guide/terms-of-use). PotePlay é catálogo/tracker: confirmar enquadramento/pedir permissão (contact@anilist.co) antes de divulgar AniList como recurso; uso atual é leitura pública complementar, sem conta, sem coleta em massa.
