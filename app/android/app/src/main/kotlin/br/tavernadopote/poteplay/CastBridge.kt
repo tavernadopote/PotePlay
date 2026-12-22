@@ -411,7 +411,11 @@ class CastBridge(private val context: Context, messenger: BinaryMessenger) {
                 "volume" to (session?.volume ?: 1.0),
                 "muted" to (session?.isMute == true),
                 "queueLength" to (status?.queueItemCount ?: 0),
-                "queueIndex" to (status?.currentItemIndex ?: -1),
+                "queueIndex" to (status?.let {
+                    it.queueItems.indexOfFirst { item ->
+                        item.itemId == it.currentItemId
+                    }
+                } ?: -1),
                 "activeSubtitleIndex" to activeSubtitle,
                 "error" to lastError
             )
