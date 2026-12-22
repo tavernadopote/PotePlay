@@ -47,6 +47,49 @@ geometria configurável e player interno libmpv.
 - **Nenhuma configuração decorativa**: o que aparece nas configurações
   funciona de verdade.
 
+## Créditos
+
+Tudo que o PotePlay puxa, pega ou se inspira leva crédito. Nenhum destes
+serviços ou projetos endossa o PotePlay. A mesma lista aparece no app em
+Configurações → Sobre → Créditos.
+
+**Fontes de dados e serviços**
+
+- [Simkl](https://simkl.com) — catálogo, busca, biblioteca e rastreio de
+  filme/série (e reserva de anime).
+- [TMDB (The Movie Database)](https://www.themoviedb.org) — sinopse/título
+  em português, elenco, onde assistir e metadado de filme/série, com a
+  chave do próprio usuário. Este produto usa a API do TMDB, mas não é
+  endossado nem certificado pelo TMDB.
+- [AniList](https://anilist.co) — base principal de anime: catálogo sem
+  login, detalhe, relações, listas públicas e rastreio de anime conectado.
+- [Trakt](https://trakt.tv) — listas públicas, catálogo de filme/série e
+  rastreio sincronizado quando conectado.
+- [MyAnimeList](https://myanimelist.net) — faixa etária fina de anime
+  (G/PG/PG-13/R/R+/Rx) pelo idMal e ponte de IDs entre serviços.
+- [Fribb/anime-lists](https://github.com/Fribb/anime-lists) — mapa aberto
+  de IDs de anime entre bancos (ODbL), referência pro pareamento e pra
+  migração de biblioteca em lote.
+
+**Inspirações e referências**
+
+- [Stremio](https://www.stremio.com) — protocolo de extensões/addons que o
+  usuário instala e modelo de catálogo com fontes.
+- Arvio — referência de player Media3 em SurfaceView na TV fraca e de
+  navegação/configurações pensadas pra controle.
+- Nuvio — referência de player (Media3 com libmpv nativo de reserva) e
+  organização de configurações na TV.
+- Kototoro — referência das ilhas de configurações: cada ajuste no seu
+  card, grupo leve por fora.
+- [Seanime](https://github.com/5rahim/seanime) — modelo do servidor da
+  casa: servidor forte servindo página leve, aparelho fraco só exibindo e
+  tocando.
+- [Jellyfin](https://jellyfin.org) — referência de servidor/cliente fino e
+  da escada de reprodução direct play até transcode.
+- [MALSync](https://github.com/MALSync/MALSync) — referência do método de
+  parear anime entre trackers pelos IDs oficiais (AniList idMal, Simkl
+  ids), sem depender da API dele.
+
 ## Licença
 
 Código aberto sob a [GNU GPL v3](LICENSE): pode usar, estudar, modificar e
