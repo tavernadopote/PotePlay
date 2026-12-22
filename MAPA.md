@@ -61,9 +61,12 @@ cache enxuto.
   login aparelho+perfil sem senha no controle, um procura o
   outro por mDNS com QR/IP de reserva, sync por WebSocket sem
   polling, D-pad-first; config de perfil no cliente, núcleo/
-  segredo só no servidor); direct play
-  primeiro, proxy/transcode/torrent no PC como
-  exceção. Núcleo atual reaproveita quase tudo (clientes só
+  segredo só no servidor); reprodução estilo Jellyfin
+  Android TV (casca nativa mínima Media3/SurfaceView, web
+  suspensa tocando, capacidades medidas e escada direct →
+  proxy → remux → direct-stream → transcode com teto/motivo;
+  direct play decodifica na TV, servidor trabalha nas
+  conversões), torrent no PC como exceção. Núcleo atual reaproveita quase tudo (clientes só
   importam `foundation`); Flutter web descartado pro cliente
   fino (pesado pra TCL). Nada implementado ainda — desenho
   e fases registrados, app local continua existindo.

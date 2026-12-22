@@ -49,6 +49,17 @@ Jellyfin aqui é só referência de arquitetura.
   (arquivo intacto), remux (só troca o contêiner), direct stream
   (transcodifica só o áudio) e transcode (reencoda o vídeo) — do mais leve
   pro mais pesado, sempre nessa ordem de preferência.
+- **O cliente Android TV do Jellyfin continua sendo um app nativo
+  instalado**, com Media3/ExoPlayer e decodificação de hardware da TV
+  (mais um decodificador FFmpeg de áudio como reserva). A leveza não vem
+  de "o vídeo rodar no servidor": no direct play, quem decodifica é o
+  chip da TV e o servidor quase não trabalha. Ela vem de o cliente não
+  carregar biblioteca, metadados, busca, extensões e cache pesado — isso
+  fica no servidor — e de o formato ser negociado **antes** de tocar.
+  Quando o arquivo não combina com a TV, o servidor entrega remux, áudio
+  convertido ou vídeo transcodificado num teto que ela aguenta; aí sim o
+  PC trabalha pra TV descansar. Legenda queimada na imagem é o caminho
+  mais pesado e deve ser o último recurso.
 - **Quick Connect**: cliente novo mostra código curto, cliente já logado
   autoriza — pareamento sem digitar senha com controle. É o mesmo gesto do
   QR que o PotePlay já usa.
@@ -298,13 +309,40 @@ Decisões do desenho:
      config mudada) sem polling; resposta com ETag/versão pra não
      rebaixar o que não mudou. Progresso de reprodução sobe em
      batidas espaçadas e no pause/sair, não a cada segundo.
-   - **Streaming sem pesar na TV:** `POST /play` devolve a decisão já
-     tomada pelo servidor — direct (TV toca a URL da fonte no Media3
-     nativo), proxy local com Range (quando header/CORS exige) ou
-     transcode (exceção). Cliente declara capacidades no pareamento
-     (codecs, teto de resolução/bitrate) e o servidor nunca manda
-     acima disso. Pré-busca da próxima fonte/episódio é trabalho do
-     servidor, com a TV só recebendo o pronto.
+   - **Streaming sem pesar na TV (lição do Jellyfin):** a reprodução do
+     cliente fino deve ser **mais leve que a do app completo instalado**,
+     mas pelo motivo certo. O vídeo nunca toca dentro da WebView/MSE: a
+     casca nativa mínima abre o Media3 em `SurfaceView`, com um player só,
+     sem libmpv residente, e a interface web fica oculta e suspensa
+     durante a reprodução (bitmaps/cache de capas liberados antes de
+     tocar, HUD sem redesenho contínuo, progresso em batidas espaçadas).
+     Catálogo, extensões, fontes, legenda, rastreio e cache moram no
+     servidor; na TV sobram rede, decoder de hardware e controles.
+   - **Perfil de capacidades real, não chute:** no pareamento (e quando o
+     aparelho mudar), o cliente mede e declara decodificadores de
+     vídeo/áudio, resolução/fps/bitrate máximos, HDR, passthrough,
+     formatos de legenda, RAM e teto da rede; o painel permite corrigir
+     uma detecção errada. Com isso o servidor primeiro **escolhe a fonte
+     que já combina** (ex.: H.264/AAC 1080p dentro do teto) em vez de
+     aceitar qualquer fonte e transcodificar depois.
+   - **Escada de entrega, do mais leve pro mais pesado:** direct (TV toca
+     a URL da fonte no Media3; servidor quase ocioso) → proxy local com
+     Range (só quando header/CORS exige; vídeo intacto) → remux (troca o
+     contêiner) → direct stream (converte só áudio e/ou legenda de texto)
+     → transcode de vídeo em HLS num formato fácil e com teto (na TCL:
+     H.264/AAC, até 1080p/30 fps e bitrate limitado) → legenda queimada
+     só como último recurso. `POST /play` devolve a decisão pronta, com
+     modo e motivo legíveis no diagnóstico/painel, como o Jellyfin mostra
+     direct play × transcode e a razão da conversão.
+   - **Falha replaneja uma vez, sem loop:** erro de decoder, travamento
+     ou memória baixa fazem o cliente reportar o motivo e o servidor
+     replanejar na mesma posição para o próximo degrau (ou fonte
+     compatível menor), com buffer limitado em bytes pela RAM e sem back
+     buffer na TV fraca. Se nem direct play compatível couber no decoder
+     da TV, cliente fino sozinho não faz milagre: ou o servidor escolhe
+     outra fonte, ou transcodifica — e a tela diz qual caminho foi usado.
+     Pré-busca da próxima fonte/episódio é trabalho do servidor, com a
+     TV só recebendo o pronto.
    - **Navegação por controle é requisito, não adaptação:** foco
      espacial determinístico (seta navega, OK age, voltar recua um
      nível), foco sempre visível e exatamente no tamanho do botão,
@@ -366,10 +404,13 @@ REST JSON + WebSocket de eventos, tudo atrás do token de aparelho:
 - `GET /api/v1/home?profile=` · `GET /api/v1/discover?...` ·
   `GET /api/v1/search?q=` · `GET /api/v1/title/{id}` (detalhe completo)
 - `GET /api/v1/title/{id}/sources` (fontes já filtradas/priorizadas)
-- `POST /api/v1/play` → `{ url, headers?, mode: direct|proxy|transcode,
-  subtitles[], startAt }` — o servidor decide o modo pelas capacidades
-  que o cliente declarou no pareamento (codecs, resolução, bitrate),
-  igual à negociação do Jellyfin.
+- `POST /api/v1/play` → `{ url, headers?, mode:
+  direct|proxy|remux|direct-stream|transcode, reason, subtitles[],
+  startAt }` — o servidor decide o modo pelo perfil de capacidades
+  medido do cliente (decodificadores, resolução/fps/bitrate, HDR,
+  áudio, legenda, RAM/rede), igual à negociação do Jellyfin, e devolve
+  o motivo pra diagnóstico/painel. Erro de decoder/travamento pode
+  pedir um replanejamento único na mesma posição.
 - `POST /api/v1/progress` · `POST /api/v1/track` (status/nota/episódio —
   servidor distribui pra Simkl/AniList/Trakt/Local pela prioridade)
 - `GET /api/v1/channels` · `GET /api/v1/calendar` · `GET /api/v1/library`
@@ -414,11 +455,16 @@ continua sendo o caminho padrão e o transcode é exceção avisada).
    nesta prova se a página no navegador da TV se mostrar instável;
    senão, é o primeiro passo da fase 2.
 2. **Assistir**: `POST /play` direct + player nativo na TV (intent/APK
-   casca mínima), progresso voltando pro servidor. Painel ganha
-   reproduções agora e relatório operacional básico (sessões, modo,
-   erros), com retenção e apagar desde o começo. Critério: mesmo
-   episódio 1080p que reiniciou a TV toca inteiro.
-3. **Proxy/transcode sob demanda** + torrent no servidor pra TV.
+   casca mínima), interface web suspensa durante a reprodução e
+   progresso voltando pro servidor. Painel ganha reproduções agora e
+   relatório operacional básico (sessões, modo/motivo, erros), com
+   retenção e apagar desde o começo. Critério: mesmo episódio 1080p que
+   reiniciou a TV toca inteiro, com RAM livre/frames descartados no
+   diagnóstico e sem o app completo rodando na TV.
+3. **Proxy/remux/direct-stream/transcode sob demanda** pela escada de
+   entrega + torrent no servidor pra TV. Critério: fonte incompatível
+   com a TCL toca pelo degrau mais leve possível, o painel mostra o
+   motivo e uma falha de decoder replaneja uma vez sem loop.
 4. **Teia e painel completo**: celular como controle ("tocar na TV"),
    sincronização de perfis/config entre aparelhos pareados, mapa de
    aparelhos, permissões por perfil/aparelho, relatórios agregados
@@ -464,6 +510,10 @@ continua sendo o caminho padrão e o transcode é exceção avisada).
   https://github.com/5rahim/seanime/blob/main/README.md ·
   https://seanime.app/docs/transcode
 - Jellyfin: docs oficiais de transcodificação (direct play/remux/direct
-  stream/transcode, perfil de capacidades do cliente) e Quick Connect —
+  stream/transcode, perfil de capacidades do cliente), suporte a codecs
+  e Quick Connect; cliente Android TV oficial nativo com Media3/ExoPlayer
+  e decodificador FFmpeg de reserva —
   https://jellyfin.org/docs/general/post-install/transcoding/ ·
-  https://jellyfin.org/docs/general/server/quick-connect/
+  https://jellyfin.org/docs/general/clients/codec-support/ ·
+  https://jellyfin.org/docs/general/server/quick-connect/ ·
+  https://github.com/jellyfin/jellyfin-androidtv
