@@ -122,9 +122,9 @@ void main() {
     expect(state.error?.code, 'ERROR_CODE_DECODER_INIT_FAILED');
   });
 
-  test('versão 0.1.9 com versionCode crescente', () {
-    expect(appVersion, '0.1.9');
-    expect(appVersionCode, 1090);
+  test('versão atual com versionCode crescente', () {
+    expect(appVersion, '0.1.10');
+    expect(appVersionCode, 1100);
   });
 
   test('motor interno entra na transferência sem segredo', () {

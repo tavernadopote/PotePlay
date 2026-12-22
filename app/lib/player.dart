@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_version.dart';
 import 'device.dart';
+import 'error_report.dart';
 import 'extensions.dart';
 import 'languages.dart';
 import 'media3_player.dart';
@@ -3466,13 +3467,42 @@ class _PlayerPageState extends State<PlayerPage> {
     _scheduleHide();
   }
 
+  /// Resumo seguro da fonte atual pro diagnóstico/relatório:
+  /// extensão, qualidade, tamanho e só o servidor (ou P2P).
+  String _sourceReport() => sourceDescriptor(
+    addonName: _source.addonName,
+    qualityLabel: _source.quality.label,
+    url: _source.url,
+    isTorrent: _source.infoHash != null && _source.infoHash!.isNotEmpty,
+    sizeLabel: _source.sizeLabel,
+  );
+
+  /// Relatório de erro opt-in a partir da tela de erro: só com
+  /// o consentimento ligado; prévia exata antes de abrir o
+  /// GitHub (QR na TV), nada enviado automaticamente.
+  Future<void> _reportError() async {
+    final device = await DeviceBridge.deviceInfo();
+    if (!mounted) return;
+    await showErrorReportDialog(
+      context,
+      appVersion: appVersion,
+      device: device,
+      layout: appSettings.isTvLayout ? 'TV (controle)' : 'toque/mouse',
+      diagnostic:
+          '${appSettings.diagnosticReport(_usingMedia3 ? 'Motor de vídeo: Media3/ExoPlayer' : 'Motor de vídeo: libmpv')}\n'
+          'Fonte: ${_sourceReport()}',
+      errorSummary: _error,
+      preferQr: appSettings.isTvLayout,
+    );
+  }
+
   Future<void> _collectDiagnostic() async {
     if (_usingMedia3) {
       if (!_opened) return;
       final text =
           'motor Media3/ExoPlayer · SurfaceView nativa · '
           'vídeo ${_videoWidth ?? '?'}x${_videoHeight ?? '?'} · '
-          'buffer ${_buffer.inSeconds}s';
+          'buffer ${_buffer.inSeconds}s · fonte ${_sourceReport()}';
       appSettings.saveLastDiagnostic(sanitizePlayerLog(text));
       if (mounted && appSettings.playbackDiagnostic) {
         setState(() => _diagnostic = text);
@@ -3498,7 +3528,8 @@ class _PlayerPageState extends State<PlayerPage> {
     final text =
         'codec $codec · hwdec ${hwdec.isEmpty ? 'nenhum (CPU)' : hwdec} · '
         'fps $fps · descartados vo $dropVo/dec $dropDec · avsync $avsync · '
-        'textura ${_textureWidth ?? '?'}x${_textureHeight ?? '?'}';
+        'textura ${_textureWidth ?? '?'}x${_textureHeight ?? '?'} · '
+        'fonte ${_sourceReport()}';
     appSettings.saveLastDiagnostic(sanitizePlayerLog(text));
     if (mounted && appSettings.playbackDiagnostic) {
       setState(() => _diagnostic = text);
@@ -4903,6 +4934,12 @@ class _PlayerPageState extends State<PlayerPage> {
                     onPressed: () => _togglePanel(_PlayerPanel.sources),
                     icon: const Icon(Icons.list_alt, size: 16),
                     label: const Text('Trocar de fonte'),
+                  ),
+                if (appSettings.errorReportsEnabled)
+                  OutlinedButton.icon(
+                    onPressed: _reportError,
+                    icon: const Icon(Icons.bug_report_outlined, size: 16),
+                    label: const Text('Relatar no GitHub'),
                   ),
                 OutlinedButton(
                   onPressed: () => Navigator.of(context).pop(),

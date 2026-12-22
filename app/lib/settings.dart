@@ -844,6 +844,13 @@ class AppSettings extends ChangeNotifier {
   /// fps, frames descartados). Desligado por padrão.
   bool playbackDiagnostic = false;
 
+  /// Relatórios de erro pra melhorar o app (issue pré-preenchida
+  /// no GitHub). DESLIGADO por padrão: ligar só faz aparecer o
+  /// botão de relatar; nada é enviado automaticamente e não há
+  /// token embutido — a pessoa vê a prévia e envia com a própria
+  /// conta. Consentimento não viaja na exportação de configuração.
+  bool errorReportsEnabled = false;
+
   /// Último diagnóstico coletado no player interno (Sobre mostra).
   String? lastPlaybackDiagnostic;
 
@@ -960,6 +967,7 @@ class AppSettings extends ChangeNotifier {
     playerEngine = PlayerEngine.internal;
     internalPlayerEngineMode = InternalPlayerEngineMode.auto;
     playbackDiagnostic = false;
+    errorReportsEnabled = false;
     lastPlaybackDiagnostic = null;
     videoSync = 'audio';
     await load();
@@ -1230,6 +1238,8 @@ class AppSettings extends ChangeNotifier {
       _ => InternalPlayerEngineMode.auto,
     };
     playbackDiagnostic = p.getBool('${keyPrefix}playback_diagnostic') ?? false;
+    errorReportsEnabled =
+        p.getBool('${keyPrefix}error_reports_enabled') ?? false;
     lastPlaybackDiagnostic = p.getString('${keyPrefix}last_diagnostic');
     videoSync = p.getString('${keyPrefix}video_sync') ?? 'audio';
     layout = switch (p.getString('${keyPrefix}layout_mode')) {
@@ -1948,6 +1958,12 @@ class AppSettings extends ChangeNotifier {
   void setInternalPlayerEngineMode(InternalPlayerEngineMode v) {
     internalPlayerEngineMode = v;
     _save('internal_player_engine', v.name);
+    notifyListeners();
+  }
+
+  void setErrorReportsEnabled(bool v) {
+    errorReportsEnabled = v;
+    _save('error_reports_enabled', v);
     notifyListeners();
   }
 

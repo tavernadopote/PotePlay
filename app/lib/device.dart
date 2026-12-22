@@ -19,6 +19,21 @@ class DeviceBridge {
     }
   }
 
+  /// Resumo do aparelho pro relatório de erro opt-in:
+  /// fabricante/modelo, Android, ABI, RAM e se é TV. Sem
+  /// serial, sem ID, sem nome do dono. Fora do Android,
+  /// sistema/versão do Dart.
+  static Future<String> deviceInfo() async {
+    if (!Platform.isAndroid) {
+      return '${Platform.operatingSystem} ${Platform.operatingSystemVersion}';
+    }
+    try {
+      final info = await _channel.invokeMethod<String>('deviceInfo');
+      if (info != null && info.isNotEmpty) return info;
+    } catch (_) {}
+    return 'Android ${Platform.operatingSystemVersion}';
+  }
+
   /// Volume de mídia do aparelho, 0–100. Null fora do Android
   /// ou se o canal falhar (player usa o volume próprio).
   static Future<double?> systemVolume() async {

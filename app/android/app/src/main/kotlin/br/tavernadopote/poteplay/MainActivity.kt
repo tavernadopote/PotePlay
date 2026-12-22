@@ -1,5 +1,6 @@
 package br.tavernadopote.poteplay
 
+import android.app.ActivityManager
 import android.app.UiModeManager
 import android.content.Context
 import android.content.Intent
@@ -85,6 +86,7 @@ class MainActivity : FlutterActivity() {
                 when (call.method) {
                     "supportedAbis" -> result.success(Build.SUPPORTED_ABIS.toList())
                     "isTv" -> result.success(isTvDevice())
+                    "deviceInfo" -> result.success(deviceInfo())
                     "systemVolume" -> result.success(systemVolumePercent())
                     "setSystemVolume" -> {
                         val percent = (call.arguments as? Number)?.toDouble() ?: 100.0
@@ -179,6 +181,20 @@ class MainActivity : FlutterActivity() {
         }
         return packageManager.hasSystemFeature("android.software.leanback") ||
             packageManager.hasSystemFeature("android.hardware.type.television")
+    }
+
+    // Resumo pro relatório de erro opt-in: modelo, Android,
+    // ABI, RAM total e TV ou não. Sem serial/ID/nome do dono.
+    private fun deviceInfo(): String {
+        val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val mem = ActivityManager.MemoryInfo()
+        am?.getMemoryInfo(mem)
+        val ramMb = if (mem.totalMem > 0) mem.totalMem / (1024 * 1024) else 0
+        val abi = Build.SUPPORTED_ABIS.firstOrNull() ?: "?"
+        val kind = if (isTvDevice()) "TV" else "celular/tablet"
+        return "${Build.MANUFACTURER} ${Build.MODEL} ($kind) · " +
+            "Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT}) · " +
+            "$abi · RAM ${ramMb} MB"
     }
 
     private fun audioManager(): AudioManager? =

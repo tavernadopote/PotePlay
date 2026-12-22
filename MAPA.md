@@ -97,6 +97,7 @@ mais leve, sem blur).
 | `config_transfer.dart` | — | Exportar/importar configuração JSON sem segredos (allowlist: PIN/token Simkl/chave TMDB/senha nunca viajam; URL com segredo cortada + marcada). |
 | `local_media.dart` | — | Arquivos locais de uma pasta + download offline (só Android não-TV; progresso/cancelar/retomar Range, headers da fonte, índice JSON). |
 | `episode_alerts.dart` | — | Alerta local de episódio novo a partir do calendário pessoal (banner na Home, sem notificação do sistema, não repete). |
+| `error_report.dart` | — | Relatório de erro opt-in pro GitHub sem token embutido: consentimento desligado por padrão (`errorReportsEnabled`, fora da exportação), prévia exata, issue pré-preenchida no navegador/QR enxuto na TV (≤213 bytes) ou copiar; sanitiza URL/e-mail/token/hash e resume a fonte (extensão/qualidade/servidor). Botão no Sobre e na tela de erro do player. |
 | `qr_text.dart` | — | QR próprio (byte mode, EC M, sem dependência) pra mostrar URL/config e ler com o celular; texto grande demais cai pra texto selecionável. |
 | `tmdb.dart` | — | Extras que o Simkl não tem: sinopse/título pt-BR, elenco/filmografia, onde assistir BR, busca ampliada (pessoa/empresa/coleção/palavra-chave/emissora), com a chave TMDB do usuário (opcional) e toggles por recurso. |
 

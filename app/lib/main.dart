@@ -20,6 +20,7 @@ import 'config_transfer.dart';
 import 'device.dart';
 import 'disk_cache.dart';
 import 'episode_alerts.dart';
+import 'error_report.dart';
 import 'external_player.dart';
 import 'extensions.dart';
 import 'floating.dart';
@@ -15865,6 +15866,23 @@ class _DiagnosticSectionState extends State<_DiagnosticSection> {
         .showSnackBar(const SnackBar(content: Text('Diagnóstico copiado.')));
   }
 
+  /// Relatório opt-in: prévia exata, issue pré-preenchida no
+  /// navegador ou QR pro celular na TV. Nada sai daqui sem a
+  /// pessoa tocar e confirmar no GitHub com a própria conta.
+  Future<void> _report() async {
+    final engineInfo = await _info;
+    final device = await DeviceBridge.deviceInfo();
+    if (!mounted) return;
+    await showErrorReportDialog(
+      context,
+      appVersion: appVersion,
+      device: device,
+      layout: appSettings.isTvLayout ? 'TV (controle)' : 'toque/mouse',
+      diagnostic: appSettings.diagnosticReport(engineInfo),
+      preferQr: appSettings.isTvLayout,
+    );
+  }
+
   @override
   void dispose() {
     _copiedTimer?.cancel();
@@ -15896,10 +15914,28 @@ class _DiagnosticSectionState extends State<_DiagnosticSection> {
           ),
         ),
         const SizedBox(height: 12),
-        FilledButton.tonalIcon(
-          onPressed: _copy,
-          icon: Icon(_copied ? Icons.check : Icons.copy_outlined, size: 18),
-          label: Text(_copied ? 'Copiado!' : 'Copiar diagnóstico'),
+        ListenableBuilder(
+          listenable: appSettings,
+          builder: (context, _) => Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              FilledButton.tonalIcon(
+                onPressed: _copy,
+                icon: Icon(
+                  _copied ? Icons.check : Icons.copy_outlined,
+                  size: 18,
+                ),
+                label: Text(_copied ? 'Copiado!' : 'Copiar diagnóstico'),
+              ),
+              if (appSettings.errorReportsEnabled)
+                FilledButton.tonalIcon(
+                  onPressed: _report,
+                  icon: const Icon(Icons.bug_report_outlined, size: 18),
+                  label: const Text('Relatar no GitHub'),
+                ),
+            ],
+          ),
         ),
         const SizedBox(height: 4),
         const Text(
@@ -15907,6 +15943,19 @@ class _DiagnosticSectionState extends State<_DiagnosticSection> {
           'reprodução e configurações do player — é só colar '
           'onde for pedir ajuda com vídeo travando.',
           style: TextStyle(fontSize: 12),
+        ),
+        const SizedBox(height: 8),
+        ListenableBuilder(
+          listenable: appSettings,
+          builder: (context, _) => SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text(
+              'Ajudar a melhorar o PotePlay (relatórios de erro)',
+            ),
+            subtitle: const Text(errorReportConsentText),
+            value: appSettings.errorReportsEnabled,
+            onChanged: appSettings.setErrorReportsEnabled,
+          ),
         ),
       ],
     );
