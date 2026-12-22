@@ -16,6 +16,9 @@
 - **AniList vira a base principal de anime:** Descobrir, busca e Detalhe de anime vêm da AniList, sem precisar de login — título, sinopse, gêneros, tags, capa, estúdios e nota dela. Filme e série continuam vindo do TMDB. O pareamento entre AniList, MyAnimeList e Simkl fica guardado no aparelho, então cada título pareia uma vez só. Sem AniList ou sem pareamento, volta a ser só Simkl, sem quebrar nada.
 - **Rastreio de anime na AniList (opcional):** em Configurações → Contas → AniList dá pra conectar a conta pelo PIN. Conectado, status, progresso e nota de anime moram na sua lista AniList; sem conectar, continuam no Simkl, como antes. Filme e série sempre no Simkl. O registro oficial do PotePlay na AniList ainda está pendente, então por enquanto é preciso um Client ID próprio (a tela explica); o token fica só no aparelho e nunca é exportado.
 
+- **Caixa de rastreio com abas dinâmicas:** no Detalhe, a caixa Minha lista ganha abas conforme o que está conectado — Local (sempre), Simkl, Trakt e AniList (só anime, nunca filme/série). Editar status, episódios ou nota vai pra aba escolhida; a aba que abre é a da prioridade (anime conectado na AniList, senão Simkl, senão Local). Título vindo de extensão Stremio sem ID conhecido rastreia no Local e a aba sem ponte explica o motivo, sem fingir que salvou lá.
+- **Trakt também rastreia:** em Contas → Trakt dá pra conectar a conta pelo código de aparelho (aprova em trakt.tv/activate, serve pra TV). Conectado, a aba Trakt grava watchlist, histórico e nota — o Trakt não tem Em pausa/Abandonado, e a tela avisa. Precisa do Client ID e Secret de um app próprio enquanto o registro oficial não sai; ficam só no aparelho.
+
 ## Qual arquivo baixar?
 
 - Celular Android: APK arm64-v8a.

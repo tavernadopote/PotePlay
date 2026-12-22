@@ -65,11 +65,15 @@ class TraktListRef {
 /// usuário; só o Client ID do app (oficial quando registrado,
 /// ou o que a pessoa colar em Contas → Trakt).
 class TraktApi {
-  TraktApi(this.clientId, {http.Client? client})
+  TraktApi(this.clientId, {http.Client? client, this.accessToken})
     : _client = client ?? http.Client();
 
   final String clientId;
   final http.Client _client;
+
+  /// Token do perfil conectado (só rastreio; leitura pública
+  /// de listas não usa).
+  final String? accessToken;
 
   bool get configured => clientId.trim().isNotEmpty;
 
@@ -150,6 +154,150 @@ class TraktApi {
       if (item != null) items.add(item);
     }
     return (items: items, hasMore: data.length >= 60);
+  }
+
+  // --- Rastreio (conta conectada) ---
+  //
+  // O Trakt não tem Assistindo/Em pausa/Abandonado como o
+  // Simkl: tem watchlist (quero assistir), histórico
+  // (assistido/progresso) e nota. O mapa honesto:
+  // plantowatch → watchlist; completed/watching → histórico;
+  // hold/dropped não existem lá (a aba avisa).
+
+  Map<String, String> get _authHeaders => {
+    ..._headers,
+    if (accessToken != null && accessToken!.isNotEmpty)
+      'Authorization': 'Bearer $accessToken',
+  };
+
+  /// IDs que o Trakt aceita pra este título.
+  static Map<String, dynamic> idsPayloadOf(MediaItem item) => {
+    for (final k in ['trakt', 'imdb', 'tmdb', 'tvdb', 'slug'])
+      if (item.ids[k] != null) k: int.tryParse(item.ids[k]!) ?? item.ids[k],
+  };
+
+  String _kindOf(MediaItem item) =>
+      item.endpointType == 'movies' ? 'movies' : 'shows';
+
+  Future<void> _postSync(String path, Map<String, dynamic> body) async {
+    if (accessToken == null || accessToken!.isEmpty) {
+      throw StateError('Trakt não conectado neste perfil.');
+    }
+    final res = await _client
+        .post(
+          Uri.parse('https://api.trakt.tv$path'),
+          headers: _authHeaders,
+          body: jsonEncode(body),
+        )
+        .timeout(const Duration(seconds: 20));
+    if (res.statusCode != 200 && res.statusCode != 201) {
+      throw StateError('Trakt respondeu ${res.statusCode} ao salvar.');
+    }
+  }
+
+  Map<String, dynamic> _syncBody(
+    MediaItem item, {
+    int? rating,
+    List<({int season, int episode})>? episodes,
+  }) {
+    final entry = <String, dynamic>{'ids': idsPayloadOf(item)};
+    if (rating != null) entry['rating'] = rating;
+    if (episodes != null && episodes.isNotEmpty) {
+      final bySeason = <int, List<int>>{};
+      for (final e in episodes) {
+        bySeason.putIfAbsent(e.season, () => []).add(e.episode);
+      }
+      entry['seasons'] = [
+        for (final s in bySeason.entries)
+          {
+            'number': s.key,
+            'episodes': [
+              for (final n in s.value) {'number': n},
+            ],
+          },
+      ];
+    }
+    return {
+      _kindOf(item): [entry],
+    };
+  }
+
+  /// Status no vocabulário do app → Trakt.
+  Future<void> setStatus(MediaItem item, String status) async {
+    switch (status) {
+      case 'plantowatch':
+        await _postSync('/sync/watchlist', _syncBody(item));
+      case 'completed':
+      case 'watching':
+        await _postSync('/sync/history', _syncBody(item));
+        await _postSync('/sync/watchlist/remove', _syncBody(item));
+      default:
+        throw StateError(
+          'O Trakt não tem Em pausa/Abandonado: use watchlist, '
+          'histórico ou remova da lista.',
+        );
+    }
+  }
+
+  Future<void> removeFromLibrary(MediaItem item) async {
+    await _postSync('/sync/watchlist/remove', _syncBody(item));
+    await _postSync('/sync/history/remove', _syncBody(item));
+    await _postSync('/sync/ratings/remove', _syncBody(item));
+  }
+
+  Future<void> setRating(MediaItem item, int? rating) async {
+    if (rating == null) {
+      await _postSync('/sync/ratings/remove', _syncBody(item));
+    } else {
+      await _postSync('/sync/ratings', _syncBody(item, rating: rating));
+    }
+  }
+
+  Future<void> setEpisodesWatched(
+    MediaItem item,
+    List<({int season, int episode})> episodes,
+    bool watched,
+  ) async {
+    if (episodes.isEmpty) return;
+    await _postSync(
+      watched ? '/sync/history' : '/sync/history/remove',
+      _syncBody(item, episodes: episodes),
+    );
+  }
+
+  /// Estado conhecido no Trakt: watchlist ou histórico.
+  /// Devolve status do app ou null (não está lá).
+  Future<String?> statusOf(MediaItem item) async {
+    if (accessToken == null || accessToken!.isEmpty) return null;
+    final kind = _kindOf(item);
+    bool matches(List<dynamic> rows) {
+      final wanted = idsPayloadOf(item);
+      for (final raw in rows.whereType<Map>()) {
+        final media = ((raw['movie'] ?? raw['show']) as Map?)
+            ?.cast<String, dynamic>();
+        final ids = (media?['ids'] as Map?)?.cast<String, dynamic>();
+        if (ids == null) continue;
+        for (final e in wanted.entries) {
+          if ('${ids[e.key]}' == '${e.value}') return true;
+        }
+      }
+      return false;
+    }
+
+    Future<List<dynamic>> get(String path) async {
+      final res = await _client
+          .get(Uri.parse('https://api.trakt.tv$path'), headers: _authHeaders)
+          .timeout(const Duration(seconds: 20));
+      if (res.statusCode != 200) return const [];
+      final data = jsonDecode(utf8.decode(res.bodyBytes));
+      return data is List ? data : const [];
+    }
+
+    if (matches(await get('/sync/watchlist/$kind'))) return 'plantowatch';
+    if (matches(await get('/sync/watched/$kind'))) {
+      return item.endpointType == 'movies' ? 'completed' : 'watching';
+    }
+    return null;
   }
 
   static MediaItem? mediaItemOfTrakt(Map<String, dynamic> j) {

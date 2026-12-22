@@ -43,7 +43,9 @@ import 'skip_segments.dart';
 import 'simkl.dart';
 import 'tmdb.dart';
 import 'torrent.dart';
+import 'tracking.dart';
 import 'trakt.dart';
+import 'trakt_auth.dart';
 import 'tv_add_extension.dart';
 import 'trailers.dart';
 import 'update_check.dart';
@@ -1077,6 +1079,7 @@ Future<void> switchProfile(String id) async {
   await appSettings.loadForProfile(id);
   await simklAuth.loadForProfile(id);
   await aniListAuth.loadForProfile(id);
+  await traktAuth.loadForProfile(id);
   addonStore.setActiveProfile(id);
   await tmdbKeySharing.reload();
   unawaited(api.loadLocalLibrary());
@@ -1117,6 +1120,7 @@ Future<void> main(List<String> args) async {
   await appSettings.loadForProfile(profileStore.activeId);
   await simklAuth.loadForProfile(profileStore.activeId);
   await aniListAuth.loadForProfile(profileStore.activeId);
+  await traktAuth.loadForProfile(profileStore.activeId);
   addonStore.setActiveProfile(profileStore.activeId);
   await tmdbKeySharing.reload();
   traktClientIdNotifier.value = prefs.getString('trakt_client_id') ?? '';
@@ -12259,6 +12263,7 @@ class _SettingsPageState extends State<SettingsPage> {
   // substitui, lixeira apaga com confirmação.
   final TextEditingController _tmdbController = TextEditingController();
   final TextEditingController _traktController = TextEditingController();
+  final TextEditingController _traktSecretController = TextEditingController();
   final TextEditingController _anilistTokenController = TextEditingController();
   final TextEditingController _anilistClientController =
       TextEditingController();
@@ -13790,6 +13795,117 @@ class _SettingsPageState extends State<SettingsPage> {
                 },
               ),
           ],
+        ),
+        const SizedBox(height: 16),
+        AnimatedBuilder(
+          animation: traktAuth,
+          builder: (context, _) {
+            if (traktAuth.isConnected) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Conectado como ${traktAuth.userName ?? 'usuário Trakt'}. '
+                    'A aba Trakt aparece na caixa de rastreio do '
+                    'Detalhe (watchlist, histórico e nota; o Trakt '
+                    'não tem Em pausa/Abandonado).',
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                    onPressed: () async {
+                      await traktAuth.disconnect();
+                      if (context.mounted) setState(() {});
+                    },
+                    icon: const Icon(Icons.logout, size: 16),
+                    label: const Text('Sair do Trakt'),
+                  ),
+                ],
+              );
+            }
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Pra rastrear no Trakt, conecte sua conta: '
+                  'cole também o Client Secret do seu app '
+                  '(fica só neste aparelho, nunca exporta) e '
+                  'aprove o código em trakt.tv/activate.',
+                  style: TextStyle(fontSize: 12),
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Flexible(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 280),
+                        child: TvTextField(
+                          controller: _traktSecretController,
+                          obscureText: true,
+                          decoration: InputDecoration(
+                            labelText: traktAuth.hasOwnSecret
+                                ? 'Client Secret salvo (cole outro pra trocar)'
+                                : 'Client Secret do Trakt',
+                            isDense: true,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    FilledButton(
+                      onPressed: traktAuth.busy
+                          ? null
+                          : () async {
+                              try {
+                                await traktAuth.saveOwnCredentials(
+                                  traktClientIdNotifier.value,
+                                  _traktSecretController.text,
+                                );
+                                _traktSecretController.clear();
+                                final code = await traktAuth
+                                    .requestDeviceCode();
+                                if (!context.mounted) return;
+                                unawaited(
+                                  openExternalUrl(code.verificationUrl),
+                                );
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                      'Aprove o código ${code.userCode} '
+                                      'em ${code.verificationUrl}',
+                                    ),
+                                    duration: const Duration(seconds: 30),
+                                  ),
+                                );
+                                final name = await traktAuth.pollDeviceToken(
+                                  deviceCode: code.deviceCode,
+                                  interval: code.interval,
+                                  expiresIn: code.expiresIn,
+                                );
+                                if (context.mounted) {
+                                  setState(() {});
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text('Trakt conectado: $name.'),
+                                    ),
+                                  );
+                                }
+                              } catch (e) {
+                                if (context.mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(content: Text(e.toString())),
+                                  );
+                                }
+                              }
+                            },
+                      child: const Text('Conectar Trakt'),
+                    ),
+                  ],
+                ),
+              ],
+            );
+          },
         ),
       ],
     );
@@ -17656,20 +17772,22 @@ class _DetailPageState extends State<DetailPage> {
   Future<void> _setUserRating(int? rating) async {
     setState(() => _busyRating = true);
     try {
-      await api.setUserRating(_item, rating, syncToSimkl: !_onAniList);
-      if (_onAniList) {
+      await api.setUserRating(_item, rating, syncToSimkl: _tabSyncsSimkl);
+      if (_tab == TrackerKind.anilist) {
         await syncAnimeToAniList(
           _item,
           rating: rating,
           clearRating: rating == null,
         );
+      } else if (_tab == TrackerKind.trakt) {
+        await _traktApi.setRating(_item, rating);
       }
       if (mounted) {
         setState(() => _userRating = rating);
         _snack(
           rating == null
               ? 'Nota removida.'
-              : 'Sua nota: $rating/10 (salva no ${_onAniList ? 'AniList' : 'Simkl'}).',
+              : 'Sua nota: $rating/10 (salva no ${_tab.label}).',
         );
       }
     } catch (e) {
@@ -17849,12 +17967,71 @@ class _DetailPageState extends State<DetailPage> {
 
   bool get _onAniList => animeTracksOnAniList(_item);
 
+  /// Aba escolhida na caixa de rastreio (null = padrão da
+  /// prioridade). Edição na caixa vai pra aba; marcar
+  /// episódio na lista/player segue a prioridade.
+  TrackerKind? _trackerTab;
+
+  List<TrackerKind> get _trackerTabs => trackingTabsFor(
+    _item,
+    simklConnected: simklAuth.isLoggedIn,
+    traktConnected: traktAuth.isConnected,
+    anilistConnected: aniListAuth.isConnected,
+  );
+
+  TrackerKind get _tab {
+    final tabs = _trackerTabs;
+    if (_trackerTab != null && tabs.contains(_trackerTab)) {
+      return _trackerTab!;
+    }
+    return defaultTrackerFor(
+      _item,
+      simklConnected: simklAuth.isLoggedIn,
+      traktConnected: traktAuth.isConnected,
+      anilistConnected: aniListAuth.isConnected,
+    );
+  }
+
+  TraktApi get _traktApi =>
+      TraktApi(effectiveTraktClientId, accessToken: traktAuth.accessToken);
+
   /// Anime com AniList conectada: progresso/status sobem pra
   /// ela (Simkl não recebe); sem conexão, Simkl como antes.
   Future<void> _syncAniList({int? progress, String? status}) async {
     if (!_onAniList) return;
     await syncAnimeToAniList(_item, progress: progress, appStatus: status);
   }
+
+  /// Edição na caixa vai pra aba escolhida: Local só aparelho,
+  /// Simkl/AniList/Trakt cada um o seu. Sem ponte de ID, a
+  /// aba avisa em vez de fingir que salvou lá.
+  Future<void> _syncTab({
+    int? progress,
+    String? status,
+    List<EpisodeItem> episodes = const [],
+    bool episodesWatched = true,
+  }) async {
+    final tab = _tab;
+    final reason = cannotTrackReason(tab, _item);
+    if (reason != null) throw StateError(reason);
+    switch (tab) {
+      case TrackerKind.local:
+      case TrackerKind.simkl:
+        break; // local/Simkl já gravados por quem chamou
+      case TrackerKind.anilist:
+        await syncAnimeToAniList(_item, progress: progress, appStatus: status);
+      case TrackerKind.trakt:
+        if (episodes.isNotEmpty) {
+          await _traktApi.setEpisodesWatched(_item, [
+            for (final e in episodes)
+              (season: e.season ?? 1, episode: e.number),
+          ], episodesWatched);
+        }
+        if (status != null) await _traktApi.setStatus(_item, status);
+    }
+  }
+
+  bool get _tabSyncsSimkl => _tab == TrackerKind.simkl;
 
   Future<void> _toggleEpisode(EpisodeItem ep) async {
     // Sem login marca na biblioteca local; pareia ao conectar.
@@ -17999,7 +18176,12 @@ class _DetailPageState extends State<DetailPage> {
     setState(() => _busyList = true);
     try {
       if (!_isSeries && status == 'completed') {
-        await api.setMovieWatched(_item, true);
+        if (_tab == TrackerKind.simkl || _tab == TrackerKind.local) {
+          await api.setMovieWatched(_item, true);
+        } else {
+          await api.setListStatus(_item, status, syncToSimkl: false);
+          await _syncTab(status: status);
+        }
       } else if (_isSeries && status == 'completed') {
         // Assistido = todos os episódios exibidos marcados
         // (Leandro, 19/12/2026), local primeiro.
@@ -18008,10 +18190,10 @@ class _DetailPageState extends State<DetailPage> {
           _item,
           all.where((e) => !_watched.contains(e.key)).toList(),
           true,
-          syncToSimkl: !_onAniList,
+          syncToSimkl: _tabSyncsSimkl,
         );
-        await api.setListStatus(_item, status, syncToSimkl: !_onAniList);
-        await _syncAniList(progress: all.length, status: status);
+        await api.setListStatus(_item, status, syncToSimkl: _tabSyncsSimkl);
+        await _syncTab(progress: all.length, status: status, episodes: all);
         if (mounted) {
           setState(() {
             _watched = {..._watched, ...all.map((e) => e.key)};
@@ -18019,8 +18201,8 @@ class _DetailPageState extends State<DetailPage> {
           });
         }
       } else {
-        await api.setListStatus(_item, status, syncToSimkl: !_onAniList);
-        await _syncAniList(status: status);
+        await api.setListStatus(_item, status, syncToSimkl: _tabSyncsSimkl);
+        await _syncTab(status: status);
       }
       if (mounted) setState(() => _listStatus = status);
       _snack(
@@ -18061,13 +18243,13 @@ class _DetailPageState extends State<DetailPage> {
         _item,
         toAdd,
         true,
-        syncToSimkl: !_onAniList,
+        syncToSimkl: _tabSyncsSimkl,
       );
       await api.setEpisodesWatched(
         _item,
         toRemove,
         false,
-        syncToSimkl: !_onAniList,
+        syncToSimkl: _tabSyncsSimkl,
       );
       if (mounted) {
         setState(() {
@@ -18092,10 +18274,10 @@ class _DetailPageState extends State<DetailPage> {
         setState(() => _listStatus = 'watching');
       }
       if (status != null && status != _listStatus) {
-        await api.setListStatus(_item, status, syncToSimkl: !_onAniList);
+        await api.setListStatus(_item, status, syncToSimkl: _tabSyncsSimkl);
         if (mounted) setState(() => _listStatus = status);
       }
-      await _syncAniList(progress: n, status: status);
+      await _syncTab(progress: n, status: status, episodes: toAdd);
       await _refreshEpisodeFractions();
       _snack('Progresso salvo: $n de ${regular.length} episódios.');
       return true;
@@ -19046,6 +19228,7 @@ class _DetailPageState extends State<DetailPage> {
     final total = regular.isNotEmpty ? regular.length : (_item.epCount ?? 0);
     final watched = _isSeries ? _watchedRegularCount() : 0;
     return [
+      _trackerTabsRow(context),
       _listSplitButton(context),
       _ratingStar(context),
       if (_isSeries) _tvEpisodeStepper(context, watched, total),
@@ -19426,6 +19609,45 @@ class _DetailPageState extends State<DetailPage> {
   /// Card de rastreio dos modos PC/celular. No TV, Minha
   /// lista mora na linha das ações, sem caixa (ver
   /// `_tvTrackingControls`).
+
+  /// Abas dinâmicas da caixa de rastreio: Local sempre,
+  /// conectados entram, AniList só anime. Aba sem ponte de
+  /// ID mostra o motivo embaixo (título de extensão Stremio
+  /// sem ID conhecido fica no Local até parear).
+  Widget _trackerTabsRow(BuildContext context) {
+    final tabs = _trackerTabs;
+    if (tabs.length < 2) return const SizedBox.shrink();
+    final reason = cannotTrackReason(_tab, _item);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            for (final tab in tabs)
+              ChoiceChip(
+                key: ValueKey('tracker-tab-${tab.name}'),
+                label: Text(tab.label),
+                selected: _tab == tab,
+                onSelected: (_) => setState(() => _trackerTab = tab),
+              ),
+          ],
+        ),
+        if (reason != null) ...[
+          const SizedBox(height: 6),
+          Text(
+            reason,
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+          ),
+        ],
+        const SizedBox(height: 10),
+      ],
+    );
+  }
+
   Widget _trackingCard(BuildContext context, {bool fullWidth = false}) {
     final theme = Theme.of(context);
     final regular = _regularEpisodes;
@@ -19501,6 +19723,7 @@ class _DetailPageState extends State<DetailPage> {
               ? CrossAxisAlignment.stretch
               : CrossAxisAlignment.start,
           children: [
+            _trackerTabsRow(context),
             if (!fullWidth)
               LayoutBuilder(
                 builder: (context, c) {
