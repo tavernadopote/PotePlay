@@ -115,7 +115,7 @@ dependencies {
     // Chromecast sender (Default Media Receiver do Google:
     // sem registro/validação/taxa). Descoberta pelo
     // MediaRouter, lista própria no Dart — sem AppCompat.
-    implementation("com.google.android.gms:play-services-cast-framework:23.0.0")
+    implementation("com.google.android.gms:play-services-cast-framework:22.1.0")
     // 1.9.1 exige compileSdk 37; o Flutter atual compila
     // contra 36. 1.8.1 tem a mesma API que usamos.
     implementation("androidx.mediarouter:mediarouter:1.8.1")
