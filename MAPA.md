@@ -1,8 +1,8 @@
 # PotePlay — mapa do projeto (leia isto em vez do código inteiro)
 
 Documento enxuto para qualquer IA/pessoa pegar o projeto sem reler tudo.
-Atualizar a cada mudança estrutural. Última atualização: 19/12/2026,
-versão **0.1.4** (+1040, instável em preparação) (`app/pubspec.yaml`, ver fim de `docs/passos.md`).
+Atualizar a cada mudança estrutural. Última atualização: 22/12/2026,
+versão **0.1.12** (+1120, instável) (`app/pubspec.yaml`).
 
 ## O que é
 
