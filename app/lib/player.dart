@@ -486,13 +486,30 @@ String playerNormalizeAf({
 /// com `mediacodec-copy` de reserva se o interop falhar no
 /// aparelho — nunca o contrário. Fora do Android, preserva o
 /// comportamento provado.
-String playerHwdecValue(DecoderMode decoder, {required bool android}) =>
-    switch (decoder) {
-      DecoderMode.gpuSafe =>
-        android ? 'mediacodec,mediacodec-copy' : 'auto-copy',
-      DecoderMode.gpuAuto => 'auto',
-      DecoderMode.cpu => 'no',
-    };
+///
+/// TV fraca (TCL do Leandro, 22/12/2026): o zero-copy
+/// `mediacodec` DERRUBOU o app ao abrir episódio, repetido em
+/// outro episódio — crash nativo não tem recuperação nem tela
+/// de erro, é inaceitável em qualquer configuração. Na TV
+/// fraca o caminho é só `mediacodec-copy` (seguro, com textura
+/// 540p/cache curto/framedrop compensando a cópia), mesmo se
+/// o perfil pedir o modo automático. Zero-copy fica só pra
+/// Android forte. O passo estrutural segue sendo Media3/
+/// ExoPlayer como motor padrão da TV fraca.
+String playerHwdecValue(
+  DecoderMode decoder, {
+  required bool android,
+  bool weakTv = false,
+}) => switch (decoder) {
+  DecoderMode.gpuSafe =>
+    !android
+        ? 'auto-copy'
+        : weakTv
+        ? 'mediacodec-copy'
+        : 'mediacodec,mediacodec-copy',
+  DecoderMode.gpuAuto => android && weakTv ? 'mediacodec-copy' : 'auto',
+  DecoderMode.cpu => 'no',
+};
 
 /// O HUD precisa redesenhar com o evento de posição? Com a
 /// interface escondida e sem painel/cartão/botão de pular na
@@ -1835,6 +1852,78 @@ class _PlayerPageState extends State<PlayerPage> {
   /// Primeiro botão da barra de baixo (play/pause): é pra ele
   /// que o foco vai quando uma seta acorda a interface na TV.
   final _bottomFirstFocusNode = FocusNode(debugLabel: 'player-bottom-first');
+
+  /// Travessia explícita da barra de baixo na TV (Leandro,
+  /// 22/12/2026): a travessia geométrica padrão congelava em
+  /// episódio anterior/próximo e nunca alcançava Fontes/
+  /// Áudio/Legendas do outro lado do Spacer; pra baixo ela
+  /// caía nos números do tempo. Agora ←/→ anda na ordem real
+  /// dos botões, ↓ vai só pra barra de tempo (slider) e os
+  /// números não são navegáveis.
+  final Map<int, FocusNode> _bottomNodes = {};
+  List<FocusNode> _bottomOrder = [];
+  int _bottomSlot = 0;
+  FocusNode? _lastBottomNode;
+  final _timelineFocusNode = FocusNode(debugLabel: 'player-timeline');
+
+  FocusNode _nextBottomNode() {
+    final slot = _bottomSlot++;
+    final node = slot == 0
+        ? _bottomFirstFocusNode
+        : _bottomNodes.putIfAbsent(
+            slot,
+            () => FocusNode(debugLabel: 'player-bottom-$slot'),
+          );
+    _bottomOrder.add(node);
+    return node;
+  }
+
+  KeyEventResult _onBottomBarKey(FocusNode node, KeyEvent event) {
+    if (appSettings.effectiveLayout != LayoutMode.tv ||
+        _panel != _PlayerPanel.none ||
+        (event is! KeyDownEvent && event is! KeyRepeatEvent)) {
+      return KeyEventResult.ignored;
+    }
+    final key = event.logicalKey;
+    final primary = FocusManager.instance.primaryFocus;
+    if (primary == _timelineFocusNode) {
+      switch (key) {
+        case LogicalKeyboardKey.arrowLeft:
+          _seekBy(-10);
+        case LogicalKeyboardKey.arrowRight:
+          _seekBy(10);
+        case LogicalKeyboardKey.arrowUp:
+          (_lastBottomNode ?? _bottomFirstFocusNode).requestFocus();
+        case LogicalKeyboardKey.arrowDown:
+          break; // já é a última linha: fica na barra de tempo
+        default:
+          return KeyEventResult.ignored;
+      }
+      _poke();
+      return KeyEventResult.handled;
+    }
+    if (primary == null) return KeyEventResult.ignored;
+    final idx = _bottomOrder.indexOf(primary);
+    if (idx < 0) return KeyEventResult.ignored;
+    switch (key) {
+      case LogicalKeyboardKey.arrowLeft:
+        if (idx > 0) _bottomOrder[idx - 1].requestFocus();
+      case LogicalKeyboardKey.arrowRight:
+        if (idx < _bottomOrder.length - 1) {
+          _bottomOrder[idx + 1].requestFocus();
+        }
+      case LogicalKeyboardKey.arrowDown:
+        if (!widget.item.isLive) {
+          _lastBottomNode = primary;
+          _timelineFocusNode.requestFocus();
+        }
+      default:
+        return KeyEventResult.ignored;
+    }
+    _poke();
+    return KeyEventResult.handled;
+  }
+
   final GlobalKey _currentEpisodeKey = GlobalKey();
 
   /// Textura do vídeo no máximo no tamanho físico da janela:
@@ -1938,6 +2027,7 @@ class _PlayerPageState extends State<PlayerPage> {
         hwdec: playerHwdecValue(
           appSettings.decoder,
           android: Platform.isAndroid,
+          weakTv: AppSettings.deviceIsTv,
         ),
         enableHardwareAcceleration: true,
         // Escala da textura é só pelo teto de tamanho
@@ -2792,6 +2882,7 @@ class _PlayerPageState extends State<PlayerPage> {
       'hwdec': playerHwdecValue(
         appSettings.decoder,
         android: Platform.isAndroid,
+        weakTv: AppSettings.deviceIsTv,
       ),
       // Todos os codecs no hwdec (o padrão 'safe' deixa HEVC
       // 10-bit e afins caírem na CPU sem avisar).
@@ -3190,6 +3281,10 @@ class _PlayerPageState extends State<PlayerPage> {
     _feedbackTimer?.cancel();
     _playerFocusNode.dispose();
     _bottomFirstFocusNode.dispose();
+    for (final n in _bottomNodes.values) {
+      n.dispose();
+    }
+    _timelineFocusNode.dispose();
     _gotoController.dispose();
     _diagTimer?.cancel();
     if (!widget.item.isLive) _save(report: true);
@@ -4711,6 +4806,10 @@ class _PlayerPageState extends State<PlayerPage> {
             total == 0 ? 1.0 : total,
           );
     final remaining = _duration - _position;
+    // Ordem real dos botões desta construção, pra travessia
+    // explícita ←/→ da TV (ver _onBottomBarKey).
+    _bottomSlot = 0;
+    _bottomOrder = [];
     return Container(
       color: const Color(0xCC0A0A0A),
       padding: EdgeInsets.fromLTRB(
@@ -4719,205 +4818,216 @@ class _PlayerPageState extends State<PlayerPage> {
         8,
         6 + MediaQuery.paddingOf(context).bottom,
       ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Row(
-            children: [
-              _smallButton(
-                _playing ? Icons.pause : Icons.play_arrow,
-                _playing ? 'Pausar' : 'Tocar',
-                () {
-                  if (_playing) _save(report: true);
-                  _guard(_player.playOrPause);
-                },
-                focusNode: _bottomFirstFocusNode,
-              ),
-              if (!widget.item.isLive)
-                _smallButton(Icons.replay_10, 'Voltar 10s', () {
-                  final target = _position - const Duration(seconds: 10);
-                  _guard(
-                    () => _player.seek(
-                      target < Duration.zero ? Duration.zero : target,
-                    ),
-                  );
-                }),
-              if (!widget.item.isLive)
-                _smallButton(Icons.forward_10, 'Avançar 10s', () {
-                  _guard(
-                    () => _player.seek(_position + const Duration(seconds: 10)),
-                  );
-                }),
-              // Tela estreita: sem ícone extra pra barra não
-              // estourar; o tempo atual (linha da timeline)
-              // abre o mesmo painel ao tocar.
-              if (!widget.item.isLive &&
-                  MediaQuery.sizeOf(context).width >= 600)
-                _smallButton(
-                  Icons.schedule,
-                  'Ir para tempo',
-                  _openGotoPanel,
-                  active: _panel == _PlayerPanel.gotoTime,
-                ),
-              if (!widget.item.isLive && _chapters.isNotEmpty)
-                _smallButton(
-                  Icons.bookmarks_outlined,
-                  'Capítulos',
-                  () => _togglePanel(_PlayerPanel.chapters),
-                  active: _panel == _PlayerPanel.chapters,
-                ),
-              if (_previousEpisode != null)
-                _smallButton(
-                  Icons.skip_previous,
-                  'Episódio anterior',
-                  () => _chooseEpisode(_previousEpisode!),
-                ),
-              if (_nextEpisode != null)
-                _smallButton(
-                  Icons.skip_next,
-                  'Próximo episódio',
-                  () => _chooseEpisode(_nextEpisode!),
-                ),
-              const Spacer(),
-              if (widget.episodes.isNotEmpty)
-                _smallButton(
-                  Icons.video_library_outlined,
-                  'Episódios',
-                  () => _togglePanel(_PlayerPanel.episodes),
-                  active: _panel == _PlayerPanel.episodes,
-                ),
-              if (widget.sourcesPanelBuilder != null)
-                _smallButton(
-                  Icons.list_alt,
-                  'Fontes',
-                  () => _togglePanel(_PlayerPanel.sources),
-                  active: _panel == _PlayerPanel.sources,
-                ),
-              // Áudio SEMPRE visível, mesmo com uma faixa só: o
-              // atraso de áudio mora nesse painel.
-              _smallButton(
-                Icons.audiotrack_outlined,
-                'Áudio',
-                () => _togglePanel(_PlayerPanel.audio),
-                active: _panel == _PlayerPanel.audio,
-              ),
-              _smallButton(
-                Icons.subtitles_outlined,
-                'Legendas',
-                () => _togglePanel(_PlayerPanel.subtitles),
-                active: _panel == _PlayerPanel.subtitles,
-              ),
-              _smallButton(
-                Icons.high_quality_outlined,
-                'Qualidade',
-                () => _togglePanel(_PlayerPanel.quality),
-                active: _panel == _PlayerPanel.quality,
-              ),
-              _smallButton(
-                Icons.aspect_ratio,
-                'Formato de tela',
-                () => _togglePanel(_PlayerPanel.aspect),
-                active: _panel == _PlayerPanel.aspect,
-              ),
-              if (!widget.item.isLive)
-                TextButton(
-                  onPressed: () => _togglePanel(_PlayerPanel.speed),
-                  style: TextButton.styleFrom(
-                    foregroundColor: _panel == _PlayerPanel.speed
-                        ? accent
-                        : Colors.white,
-                    backgroundColor: _panel == _PlayerPanel.speed
-                        ? Colors.white12
-                        : null,
-                    padding: const EdgeInsets.symmetric(horizontal: 6),
-                    minimumSize: Size.zero,
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                  child: Text(
-                    playerSpeedLabel(_speed),
-                    style: const TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ),
-              // Tela estreita: sem slider de volume (o ícone
-              // vira mudo/som) pra barra não estourar.
-              _smallButton(
-                _volume == 0 ? Icons.volume_off : Icons.volume_up,
-                _volume == 0 ? 'Som' : 'Mudo',
-                _toggleMute,
-              ),
-              // Na TV sem slider de volume: ele prendia ←/→ da
-              // navegação e o volume já é o do aparelho/controle.
-              if (MediaQuery.sizeOf(context).width >= 600 &&
-                  appSettings.effectiveLayout != LayoutMode.tv)
-                Listener(
-                  onPointerSignal: _onScrollVolume,
-                  child: SizedBox(
-                    width: 90,
-                    child: SliderTheme(
-                      data: SliderTheme.of(context).copyWith(
-                        trackHeight: 2,
-                        thumbShape: const RoundSliderThumbShape(
-                          enabledThumbRadius: 6,
-                        ),
-                        activeTrackColor: accent,
-                        inactiveTrackColor: Colors.white24,
-                        thumbColor: accent,
-                      ),
-                      child: Slider(
-                        value: _volume.clamp(0.0, 100.0),
-                        max: 100,
-                        onChanged: _applyVolume,
-                      ),
-                    ),
-                  ),
-                ),
-              _smallButton(
-                _fullscreen ? Icons.fullscreen_exit : Icons.fullscreen,
-                _fullscreen ? 'Sair da tela cheia' : 'Tela cheia',
-                _toggleFullscreen,
-                active: _fullscreen,
-              ),
-            ],
-          ),
-          if (!widget.item.isLive)
+      child: Focus(
+        canRequestFocus: false,
+        onKeyEvent: _onBottomBarKey,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
             Row(
               children: [
-                Tooltip(
-                  message: 'Ir para tempo',
-                  child: TextButton(
-                    onPressed: _openGotoPanel,
+                _smallButton(
+                  _playing ? Icons.pause : Icons.play_arrow,
+                  _playing ? 'Pausar' : 'Tocar',
+                  () {
+                    if (_playing) _save(report: true);
+                    _guard(_player.playOrPause);
+                  },
+                ),
+                if (!widget.item.isLive)
+                  _smallButton(Icons.replay_10, 'Voltar 10s', () {
+                    final target = _position - const Duration(seconds: 10);
+                    _guard(
+                      () => _player.seek(
+                        target < Duration.zero ? Duration.zero : target,
+                      ),
+                    );
+                  }),
+                if (!widget.item.isLive)
+                  _smallButton(Icons.forward_10, 'Avançar 10s', () {
+                    _guard(
+                      () =>
+                          _player.seek(_position + const Duration(seconds: 10)),
+                    );
+                  }),
+                // Tela estreita: sem ícone extra pra barra não
+                // estourar; o tempo atual (linha da timeline)
+                // abre o mesmo painel ao tocar.
+                if (!widget.item.isLive &&
+                    MediaQuery.sizeOf(context).width >= 600)
+                  _smallButton(
+                    Icons.schedule,
+                    'Ir para tempo',
+                    _openGotoPanel,
+                    active: _panel == _PlayerPanel.gotoTime,
+                  ),
+                if (!widget.item.isLive && _chapters.isNotEmpty)
+                  _smallButton(
+                    Icons.bookmarks_outlined,
+                    'Capítulos',
+                    () => _togglePanel(_PlayerPanel.chapters),
+                    active: _panel == _PlayerPanel.chapters,
+                  ),
+                if (_previousEpisode != null)
+                  _smallButton(
+                    Icons.skip_previous,
+                    'Episódio anterior',
+                    () => _chooseEpisode(_previousEpisode!),
+                  ),
+                if (_nextEpisode != null)
+                  _smallButton(
+                    Icons.skip_next,
+                    'Próximo episódio',
+                    () => _chooseEpisode(_nextEpisode!),
+                  ),
+                const Spacer(),
+                if (widget.episodes.isNotEmpty)
+                  _smallButton(
+                    Icons.video_library_outlined,
+                    'Episódios',
+                    () => _togglePanel(_PlayerPanel.episodes),
+                    active: _panel == _PlayerPanel.episodes,
+                  ),
+                if (widget.sourcesPanelBuilder != null)
+                  _smallButton(
+                    Icons.list_alt,
+                    'Fontes',
+                    () => _togglePanel(_PlayerPanel.sources),
+                    active: _panel == _PlayerPanel.sources,
+                  ),
+                // Áudio SEMPRE visível, mesmo com uma faixa só: o
+                // atraso de áudio mora nesse painel.
+                _smallButton(
+                  Icons.audiotrack_outlined,
+                  'Áudio',
+                  () => _togglePanel(_PlayerPanel.audio),
+                  active: _panel == _PlayerPanel.audio,
+                ),
+                _smallButton(
+                  Icons.subtitles_outlined,
+                  'Legendas',
+                  () => _togglePanel(_PlayerPanel.subtitles),
+                  active: _panel == _PlayerPanel.subtitles,
+                ),
+                _smallButton(
+                  Icons.high_quality_outlined,
+                  'Qualidade',
+                  () => _togglePanel(_PlayerPanel.quality),
+                  active: _panel == _PlayerPanel.quality,
+                ),
+                _smallButton(
+                  Icons.aspect_ratio,
+                  'Formato de tela',
+                  () => _togglePanel(_PlayerPanel.aspect),
+                  active: _panel == _PlayerPanel.aspect,
+                ),
+                if (!widget.item.isLive)
+                  TextButton(
+                    focusNode: _nextBottomNode(),
+                    onPressed: () => _togglePanel(_PlayerPanel.speed),
                     style: TextButton.styleFrom(
-                      foregroundColor: Colors.white70,
-                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      foregroundColor: _panel == _PlayerPanel.speed
+                          ? accent
+                          : Colors.white,
+                      backgroundColor: _panel == _PlayerPanel.speed
+                          ? Colors.white12
+                          : null,
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
                       minimumSize: Size.zero,
                       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     ),
                     child: Text(
-                      _fmt(
-                        _seeking
-                            ? Duration(milliseconds: _seekValue.round())
-                            : _position,
+                      playerSpeedLabel(_speed),
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
                       ),
-                      style: const TextStyle(fontSize: 11),
                     ),
                   ),
+                // Tela estreita: sem slider de volume (o ícone
+                // vira mudo/som) pra barra não estourar.
+                _smallButton(
+                  _volume == 0 ? Icons.volume_off : Icons.volume_up,
+                  _volume == 0 ? 'Som' : 'Mudo',
+                  _toggleMute,
                 ),
-                Expanded(
-                  child: Listener(
-                    onPointerSignal: _onScrollSeek,
-                    child: _timeline(accent, total, pos),
+                // Na TV sem slider de volume: ele prendia ←/→ da
+                // navegação e o volume já é o do aparelho/controle.
+                if (MediaQuery.sizeOf(context).width >= 600 &&
+                    appSettings.effectiveLayout != LayoutMode.tv)
+                  Listener(
+                    onPointerSignal: _onScrollVolume,
+                    child: SizedBox(
+                      width: 90,
+                      child: SliderTheme(
+                        data: SliderTheme.of(context).copyWith(
+                          trackHeight: 2,
+                          thumbShape: const RoundSliderThumbShape(
+                            enabledThumbRadius: 6,
+                          ),
+                          activeTrackColor: accent,
+                          inactiveTrackColor: Colors.white24,
+                          thumbColor: accent,
+                        ),
+                        child: Slider(
+                          value: _volume.clamp(0.0, 100.0),
+                          max: 100,
+                          onChanged: _applyVolume,
+                        ),
+                      ),
+                    ),
                   ),
-                ),
-                Text(
-                  '-${_fmt(remaining < Duration.zero ? Duration.zero : remaining)}',
-                  style: const TextStyle(color: Colors.white70, fontSize: 11),
+                _smallButton(
+                  _fullscreen ? Icons.fullscreen_exit : Icons.fullscreen,
+                  _fullscreen ? 'Sair da tela cheia' : 'Tela cheia',
+                  _toggleFullscreen,
+                  active: _fullscreen,
                 ),
               ],
             ),
-        ],
+            if (!widget.item.isLive)
+              Row(
+                children: [
+                  // Números do tempo não são parada de foco na
+                  // TV: ↓ da barra de botões cai só no slider
+                  // (Leandro, 22/12/2026). Toque continua valendo.
+                  ExcludeFocus(
+                    excluding: appSettings.effectiveLayout == LayoutMode.tv,
+                    child: Tooltip(
+                      message: 'Ir para tempo',
+                      child: TextButton(
+                        onPressed: _openGotoPanel,
+                        style: TextButton.styleFrom(
+                          foregroundColor: Colors.white70,
+                          padding: const EdgeInsets.symmetric(horizontal: 4),
+                          minimumSize: Size.zero,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        child: Text(
+                          _fmt(
+                            _seeking
+                                ? Duration(milliseconds: _seekValue.round())
+                                : _position,
+                          ),
+                          style: const TextStyle(fontSize: 11),
+                        ),
+                      ),
+                    ),
+                  ),
+                  Expanded(
+                    child: Listener(
+                      onPointerSignal: _onScrollSeek,
+                      child: _timeline(accent, total, pos),
+                    ),
+                  ),
+                  Text(
+                    '-${_fmt(remaining < Duration.zero ? Duration.zero : remaining)}',
+                    style: const TextStyle(color: Colors.white70, fontSize: 11),
+                  ),
+                ],
+              ),
+          ],
+        ),
       ),
     );
   }
@@ -4931,7 +5041,7 @@ class _PlayerPageState extends State<PlayerPage> {
   }) {
     final primary = Theme.of(context).colorScheme.primary;
     return IconButton(
-      focusNode: focusNode,
+      focusNode: focusNode ?? _nextBottomNode(),
       icon: Icon(icon, color: active ? primary : Colors.white, size: 20),
       // Foco = sobreposição clareada do tamanho/formato exato
       // do botão (sem anel): na TV de longe é o que se enxerga
@@ -5002,6 +5112,7 @@ class _PlayerPageState extends State<PlayerPage> {
                 overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
               ),
               child: Slider(
+                focusNode: _timelineFocusNode,
                 value: pos.clamp(0.0, total == 0 ? 1.0 : total),
                 max: total == 0 ? 1 : total,
                 onChangeStart: (v) => setState(() {

@@ -1335,7 +1335,9 @@ class _TvIdleSessionGuardState extends State<TvIdleSessionGuard>
     _opening = true;
     clearLightSessionCache();
     nav.popUntil((route) => route.isFirst);
-    await nav.push(fadeSlideRoute(builder: (_) => const ProfilesPage()));
+    await nav.push(
+      fadeSlideRoute(builder: (_) => const ProfilesPage(initial: true)),
+    );
     _opening = false;
     _schedule();
   }
@@ -1671,8 +1673,9 @@ class _ShellState extends State<Shell> {
     )) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) {
-          Navigator.of(context)
-              .push(fadeSlideRoute(builder: (_) => const ProfilesPage()));
+          Navigator.of(context).push(
+            fadeSlideRoute(builder: (_) => const ProfilesPage(initial: true)),
+          );
         }
       });
     }
@@ -22981,7 +22984,13 @@ Future<void> showSourceData(BuildContext context, StreamSource s) {
 /// Tela de perfis: limpa, só os cards de usuário (e o de adicionar).
 /// Toque troca de perfil (PIN se houver); segurar ou lápis edita.
 class ProfilesPage extends StatefulWidget {
-  const ProfilesPage({super.key});
+  const ProfilesPage({super.key, this.initial = false});
+
+  /// Abertura do app (ou reabertura por ociosidade na TV):
+  /// sem botão voltar — ainda não há usuário escolhido pra
+  /// onde voltar (Leandro, 22/12/2026). Aberta de dentro do
+  /// app, o voltar continua existindo.
+  final bool initial;
   @override
   State<ProfilesPage> createState() => _ProfilesPageState();
 }
@@ -23030,12 +23039,14 @@ class _ProfilesPageState extends State<ProfilesPage> {
     // App zerado: sem voltar pra usuário que não foi criado
     // (Leandro, 19/12/2026) — nem seta, nem voltar do sistema.
     return PopScope(
-      canPop: !firstRun,
+      canPop: !firstRun && !widget.initial,
       child: Scaffold(
         // Sem título duplicado: o "Quem vai assistir?" é o
         // título central; a barra só carrega o voltar (e no
         // app zerado nem barra tem).
-        appBar: firstRun ? null : AppBar(automaticallyImplyLeading: true),
+        appBar: firstRun || widget.initial
+            ? null
+            : AppBar(automaticallyImplyLeading: true),
         body: ListenableBuilder(
           listenable: profileStore,
           builder: (context, _) => Center(
@@ -23146,32 +23157,45 @@ class _ProfileCardState extends State<_ProfileCard> {
         children: [
           Stack(
             children: [
+              // Uma fonte só de foco (0.1.8): overlay clareado
+              // exato da moldura; a borda antiga de foco saiu
+              // (aparecia círculo clareado + borda ao mesmo
+              // tempo). Borda só marca o perfil ativo quando
+              // ele NÃO está focado. Sem escala na TV.
               AnimatedScale(
-                scale: _highlight ? 1.05 : 1,
-                duration: const Duration(milliseconds: 150),
-                child: Card(
-                  margin: EdgeInsets.zero,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(radius),
-                    side: _highlight || widget.selected
-                        ? BorderSide(
-                            color: scheme.primary,
-                            width: _highlight ? 3 : 2,
-                          )
-                        : BorderSide.none,
-                  ),
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(radius),
-                    onTap: widget.onTap,
-                    onHover: (v) => setState(() => _highlight = v),
-                    onFocusChange: (v) => setState(() => _highlight = v),
-                    child: SizedBox(
-                      width: 150,
-                      height: 150,
-                      child: Center(
-                        child: Text(
-                          widget.emoji,
-                          style: const TextStyle(fontSize: 64),
+                scale: _highlight && !appSettings.isTvLayout ? 1.05 : 1,
+                duration: appSettings.isTvLayout
+                    ? Duration.zero
+                    : const Duration(milliseconds: 150),
+                child: TvFocusFrame(
+                  exactRadius: radius,
+                  child: Card(
+                    margin: EdgeInsets.zero,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(radius),
+                      side: widget.selected && !_highlight
+                          ? BorderSide(color: scheme.primary, width: 2)
+                          : BorderSide.none,
+                    ),
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(radius),
+                      // InkWell transparente: quem clareia é a
+                      // moldura, sem segundo destaque por cima.
+                      focusColor: Colors.transparent,
+                      hoverColor: Colors.transparent,
+                      splashColor: Colors.transparent,
+                      highlightColor: Colors.transparent,
+                      onTap: widget.onTap,
+                      onHover: (v) => setState(() => _highlight = v),
+                      onFocusChange: (v) => setState(() => _highlight = v),
+                      child: SizedBox(
+                        width: 150,
+                        height: 150,
+                        child: Center(
+                          child: Text(
+                            widget.emoji,
+                            style: const TextStyle(fontSize: 64),
+                          ),
                         ),
                       ),
                     ),
