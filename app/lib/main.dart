@@ -2968,7 +2968,22 @@ class _TvGlobalFocusRingState extends State<TvGlobalFocusRing> {
       if (ctx != null && box is RenderBox && box.hasSize) {
         var framed = false;
         ctx.visitAncestorElements((e) {
-          if (e.widget is TvFocusFrame || e.widget is FocusBorderInkWell) {
+          // Uma fonte só de foco (0.1.8): quem já clareia por
+          // conta própria não ganha a sobreposição global por
+          // cima — era o foco duplicado (borda + clareado, ou
+          // dois clareados de raios diferentes) e o Continuar
+          // desalinhado no foco inicial, pois o retângulo
+          // global nascia medido antes do layout assentar.
+          // Botões do tema clareiam pelo overlayColor; cards,
+          // episódio TV e slider têm overlay exato próprio.
+          if (e.widget is TvFocusFrame ||
+              e.widget is FocusBorderInkWell ||
+              e.widget is ButtonStyleButton ||
+              e.widget is PosterCard ||
+              e.widget is _TvEpisodeFocus ||
+              e.widget is TvSafeSlider ||
+              e.widget is PopupMenuButton ||
+              e.widget is DropdownButton) {
             framed = true;
             return false;
           }
@@ -3292,13 +3307,12 @@ class _TvSafeSliderState extends State<TvSafeSlider> {
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
-                border: Border.all(
-                  color: focused || _editing
-                      ? scheme.primary
-                      : Colors.transparent,
-                  width: 3,
-                ),
-                color: _editing
+                // Sem borda de foco (0.1.8): só clareia o
+                // retângulo exato; editando clareia mais leve
+                // pra distinguir do foco de navegação.
+                color: focused && !_editing
+                    ? scheme.primary.withValues(alpha: 0.34)
+                    : _editing
                     ? scheme.primary.withValues(alpha: 0.18)
                     : Colors.transparent,
               ),
@@ -3575,7 +3589,7 @@ class _PosterCardState extends State<PosterCard> {
             ),
             borderRadius: BorderRadius.circular(appSettings.geoRadius(10)),
             hoverColor: primary.withValues(alpha: 0.12),
-            focusColor: primary.withValues(alpha: 0.32),
+            focusColor: Colors.transparent,
             onFocusChange: (f) => setState(() => _focused = f),
             onTap: () {
               widget.onOpen?.call();
@@ -3591,102 +3605,73 @@ class _PosterCardState extends State<PosterCard> {
                 ).push(fadeSlideRoute(builder: (_) => DetailPage(item: item)));
               }
             },
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 150),
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(appSettings.geoRadius(10)),
-                // Borda leve sempre (0.1.4): delimita a capa em
-                // qualquer tema; foco engrossa na cor primária.
-                border: Border.all(
-                  color: _focused
-                      ? primary
-                      : Theme.of(context).colorScheme.outlineVariant
-                            .withValues(alpha: 0.55),
-                  width: _focused ? 3 : 1,
+            child: CustomPaint(
+              foregroundPainter: _focused && appSettings.isTvLayout
+                  ? TvFocusOverlayPainter(
+                      color: primary,
+                      radius: appSettings.geoRadius(10),
+                    )
+                  : null,
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 150),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(
+                    appSettings.geoRadius(10),
+                  ),
+                  // Borda leve de repouso delimita a capa; foco
+                  // NÃO engrossa borda (0.1.8) — quem marca a
+                  // seleção é só a sobreposição clareada exata
+                  // pintada por cima do card inteiro.
+                  border: Border.all(
+                    color: Theme.of(context).colorScheme.outlineVariant
+                        .withValues(alpha: 0.55),
+                    width: 1,
+                  ),
+                  color: Theme.of(context).colorScheme.surfaceContainerLow
+                      .withValues(alpha: 0.55),
+                  boxShadow: appSettings.cardShadows && !appSettings.isTvLayout
+                      ? [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.22),
+                            blurRadius: 8,
+                            offset: const Offset(0, 3),
+                          ),
+                        ]
+                      : null,
                 ),
-                color: Theme.of(context).colorScheme.surfaceContainerLow
-                    .withValues(alpha: 0.55),
-                boxShadow: appSettings.cardShadows && !appSettings.isTvLayout
-                    ? [
-                        BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.22),
-                          blurRadius: 8,
-                          offset: const Offset(0, 3),
-                        ),
-                      ]
-                    : null,
-              ),
-              // Respiro entre imagem e moldura do destaque.
-              padding: const EdgeInsets.all(6),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  // Formato pela imagem real: pôster 2:3,
-                  // logo/quadrado 1:1 contido, capa
-                  // horizontal 16:9. Na grade (célula fixa)
-                  // mantém 2:3 e contém sem cortar.
-                  AspectRatio(
-                    aspectRatio:
-                        widget.adaptiveWidth == null && widget.gridWidth == null
-                        ? 2 / 3
-                        : switch (format) {
-                            CardImageFormat.poster => 2 / 3,
-                            CardImageFormat.square => 1.0,
-                            CardImageFormat.horizontal => 16 / 9,
-                          },
-                    child: Stack(
-                      children: [
-                        Positioned.fill(
-                          child: ClipRRect(
-                            borderRadius: BorderRadius.circular(
-                              appSettings.geoRadius(10),
-                            ),
-                            child: Container(
-                              width: double.infinity,
-                              color: Theme.of(context)
-                                  .colorScheme
-                                  .surfaceContainerHighest,
-                              child: url == null
-                                  ? Center(
-                                      child: Text(
-                                        shownTitle
-                                            .replaceFirst('Exemplo: ', '')
-                                            .characters
-                                            .first,
-                                        style: TextStyle(
-                                          fontSize: 40,
-                                          color: Theme.of(context)
-                                              .colorScheme
-                                              .primary,
-                                        ),
-                                      ),
-                                    )
-                                  : format == CardImageFormat.poster
-                                  ? LocalPoster(
-                                      url: url,
-                                      width: double.infinity,
-                                      height: double.infinity,
-                                      cacheWidth: 342,
-                                      expand: true,
-                                      onAspect: _onAspect,
-                                    )
-                                  // Logo/quadrado e capa
-                                  // horizontal: inteiro, sem
-                                  // corte, placa de contraste
-                                  // quando é logo transparente.
-                                  : SmartLogo(
-                                      url: url,
-                                      width: double.infinity,
-                                      height: double.infinity,
-                                      radius: appSettings.geoRadius(10),
-                                      padding: format == CardImageFormat.square
-                                          ? 14
-                                          : 0,
-                                      fit: BoxFit.contain,
-                                      // Falha rápida com inicial,
-                                      // nunca placeholder cinza
-                                      // eterno (extensão humilde).
-                                      fallback: Center(
+                // Respiro entre imagem e moldura do destaque.
+                padding: const EdgeInsets.all(6),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    // Formato pela imagem real: pôster 2:3,
+                    // logo/quadrado 1:1 contido, capa
+                    // horizontal 16:9. Na grade (célula fixa)
+                    // mantém 2:3 e contém sem cortar.
+                    AspectRatio(
+                      aspectRatio:
+                          widget.adaptiveWidth == null &&
+                              widget.gridWidth == null
+                          ? 2 / 3
+                          : switch (format) {
+                              CardImageFormat.poster => 2 / 3,
+                              CardImageFormat.square => 1.0,
+                              CardImageFormat.horizontal => 16 / 9,
+                            },
+                      child: Stack(
+                        children: [
+                          Positioned.fill(
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(
+                                appSettings.geoRadius(10),
+                              ),
+                              child: Container(
+                                width: double.infinity,
+                                color: Theme.of(context)
+                                    .colorScheme
+                                    .surfaceContainerHighest,
+                                child: url == null
+                                    ? Center(
                                         child: Text(
                                           shownTitle
                                               .replaceFirst('Exemplo: ', '')
@@ -3694,200 +3679,260 @@ class _PosterCardState extends State<PosterCard> {
                                               .first,
                                           style: TextStyle(
                                             fontSize: 40,
-                                            color: primary,
+                                            color: Theme.of(context)
+                                                .colorScheme
+                                                .primary,
+                                          ),
+                                        ),
+                                      )
+                                    : format == CardImageFormat.poster
+                                    ? LocalPoster(
+                                        url: url,
+                                        width: double.infinity,
+                                        height: double.infinity,
+                                        cacheWidth: 342,
+                                        expand: true,
+                                        onAspect: _onAspect,
+                                      )
+                                    // Logo/quadrado e capa
+                                    // horizontal: inteiro, sem
+                                    // corte, placa de contraste
+                                    // quando é logo transparente.
+                                    : SmartLogo(
+                                        url: url,
+                                        width: double.infinity,
+                                        height: double.infinity,
+                                        radius: appSettings.geoRadius(10),
+                                        padding:
+                                            format == CardImageFormat.square
+                                            ? 14
+                                            : 0,
+                                        fit: BoxFit.contain,
+                                        // Falha rápida com inicial,
+                                        // nunca placeholder cinza
+                                        // eterno (extensão humilde).
+                                        fallback: Center(
+                                          child: Text(
+                                            shownTitle
+                                                .replaceFirst('Exemplo: ', '')
+                                                .characters
+                                                .first,
+                                            style: TextStyle(
+                                              fontSize: 40,
+                                              color: primary,
+                                            ),
                                           ),
                                         ),
                                       ),
-                                    ),
+                              ),
                             ),
                           ),
-                        ),
-                        // Selo redondo: já está na biblioteca
-                        // (local ou Simkl — união).
-                        if ((item.simklId != null || item.tmdbId != null) &&
-                            appSettings.showLibraryBadge &&
-                            !widget.hideLibraryBadge)
-                          Positioned(
-                            top: 6,
-                            right: 6,
-                            child: ValueListenableBuilder<Set<String>>(
-                              valueListenable: SimklApi.libraryKeysNotifier,
-                              builder: (context, keys, _) =>
-                                  SimklApi.isInLibrary(item, keys)
-                                  ? Container(
-                                      key: const ValueKey(
-                                        'poster-library-badge',
-                                      ),
-                                      width: appSettings.compactCard ? 22 : 26,
-                                      height: appSettings.compactCard ? 22 : 26,
-                                      decoration: BoxDecoration(
-                                        color: primary,
-                                        shape: BoxShape.circle,
-                                        border: Border.all(
-                                          color: Colors.black26,
-                                          width: 1,
+                          // Selo redondo: já está na biblioteca
+                          // (local ou Simkl — união).
+                          if ((item.simklId != null || item.tmdbId != null) &&
+                              appSettings.showLibraryBadge &&
+                              !widget.hideLibraryBadge)
+                            Positioned(
+                              top: 6,
+                              right: 6,
+                              child: ValueListenableBuilder<Set<String>>(
+                                valueListenable: SimklApi.libraryKeysNotifier,
+                                builder: (context, keys, _) =>
+                                    SimklApi.isInLibrary(item, keys)
+                                    ? Container(
+                                        key: const ValueKey(
+                                          'poster-library-badge',
                                         ),
+                                        width: appSettings.compactCard
+                                            ? 22
+                                            : 26,
+                                        height: appSettings.compactCard
+                                            ? 22
+                                            : 26,
+                                        decoration: BoxDecoration(
+                                          color: primary,
+                                          shape: BoxShape.circle,
+                                          border: Border.all(
+                                            color: Colors.black26,
+                                            width: 1,
+                                          ),
+                                        ),
+                                        child: Icon(
+                                          Icons.bookmark,
+                                          size: appSettings.compactCard
+                                              ? 12
+                                              : 15,
+                                          color: Theme.of(context)
+                                              .colorScheme
+                                              .onPrimary,
+                                        ),
+                                      )
+                                    : const SizedBox.shrink(),
+                              ),
+                            ),
+                          if (appSettings.showSourceBadge)
+                            Positioned(
+                              top: 6,
+                              left: 6,
+                              child: SourcePill(
+                                item: item,
+                                compact: appSettings.compactCard,
+                              ),
+                            ),
+                          // Selo de lançamento/episódio novo:
+                          // embaixo na capa; no card compacto
+                          // sobe pra baixo do selo de fonte, pra
+                          // não cobrir o título dentro da capa.
+                          if (appSettings.showReleaseBadge &&
+                              (item.simklId != null || item.tmdbId != null))
+                            Positioned(
+                              left: 6,
+                              top: appSettings.compactCard
+                                  ? (appSettings.showSourceBadge ? 28 : 6)
+                                  : null,
+                              bottom: appSettings.compactCard ? null : 8,
+                              child: ValueListenableBuilder<Set<String>>(
+                                valueListenable: SimklApi.libraryKeysNotifier,
+                                builder: (context, keys, _) {
+                                  final label = releaseBadgeLabel(
+                                    item,
+                                    inLibrary: SimklApi.isInLibrary(item, keys),
+                                  );
+                                  if (label == null) {
+                                    return const SizedBox.shrink();
+                                  }
+                                  return Container(
+                                    key: const ValueKey('poster-release-badge'),
+                                    padding: EdgeInsets.symmetric(
+                                      horizontal: appSettings.compactCard
+                                          ? 6
+                                          : 8,
+                                      vertical: appSettings.compactCard ? 2 : 3,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: primary,
+                                      borderRadius: BorderRadius.circular(
+                                        appSettings.geoRadius(999),
                                       ),
-                                      child: Icon(
-                                        Icons.bookmark,
-                                        size: appSettings.compactCard ? 12 : 15,
+                                      border: Border.all(
+                                        color: Colors.black26,
+                                        width: 1,
+                                      ),
+                                    ),
+                                    child: Text(
+                                      label,
+                                      style: TextStyle(
+                                        fontSize: appSettings.compactCard
+                                            ? 9
+                                            : 10,
+                                        fontWeight: FontWeight.w700,
                                         color: Theme.of(context)
                                             .colorScheme
                                             .onPrimary,
                                       ),
-                                    )
-                                  : const SizedBox.shrink(),
+                                    ),
+                                  );
+                                },
+                              ),
                             ),
-                          ),
-                        if (appSettings.showSourceBadge)
-                          Positioned(
-                            top: 6,
-                            left: 6,
-                            child: SourcePill(
-                              item: item,
-                              compact: appSettings.compactCard,
+                          // Card compacto (0.1.4/0.1.7): título
+                          // dentro da capa sobre degradê, em
+                          // qualquer tela (grade e carrossel da
+                          // Home); foco mostra inteiro.
+                          if (appSettings.compactCard)
+                            Positioned(
+                              left: 0,
+                              right: 0,
+                              bottom: 0,
+                              child: Container(
+                                padding: const EdgeInsets.fromLTRB(
+                                  8,
+                                  18,
+                                  8,
+                                  10,
+                                ),
+                                decoration: const BoxDecoration(
+                                  gradient: LinearGradient(
+                                    begin: Alignment.topCenter,
+                                    end: Alignment.bottomCenter,
+                                    colors: [
+                                      Colors.transparent,
+                                      Colors.black87,
+                                    ],
+                                  ),
+                                ),
+                                child: Text(
+                                  shownTitle,
+                                  maxLines: _focused ? 4 : 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.w600,
+                                    fontSize: 13,
+                                  ),
+                                ),
+                              ),
                             ),
-                          ),
-                        // Selo de lançamento/episódio novo:
-                        // embaixo na capa; no card compacto
-                        // sobe pra baixo do selo de fonte, pra
-                        // não cobrir o título dentro da capa.
-                        if (appSettings.showReleaseBadge &&
-                            (item.simklId != null || item.tmdbId != null))
-                          Positioned(
-                            left: 6,
-                            top: appSettings.compactCard
-                                ? (appSettings.showSourceBadge ? 28 : 6)
-                                : null,
-                            bottom: appSettings.compactCard ? null : 8,
-                            child: ValueListenableBuilder<Set<String>>(
-                              valueListenable: SimklApi.libraryKeysNotifier,
-                              builder: (context, keys, _) {
-                                final label = releaseBadgeLabel(
+                          // Progresso local (Continuar): barrinha na
+                          // base da capa; 100% verde completo.
+                          if (!item.isLive)
+                            Positioned(
+                              left: 0,
+                              right: 0,
+                              bottom: 0,
+                              child: FutureBuilder<double?>(
+                                future: PlaybackProgress.loadFraction(
                                   item,
-                                  inLibrary: SimklApi.isInLibrary(item, keys),
-                                );
-                                if (label == null) {
-                                  return const SizedBox.shrink();
-                                }
-                                return Container(
-                                  key: const ValueKey('poster-release-badge'),
-                                  padding: EdgeInsets.symmetric(
-                                    horizontal: appSettings.compactCard ? 6 : 8,
-                                    vertical: appSettings.compactCard ? 2 : 3,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: primary,
-                                    borderRadius: BorderRadius.circular(
-                                      appSettings.geoRadius(999),
-                                    ),
-                                    border: Border.all(
-                                      color: Colors.black26,
-                                      width: 1,
-                                    ),
-                                  ),
-                                  child: Text(
-                                    label,
-                                    style: TextStyle(
-                                      fontSize: appSettings.compactCard
-                                          ? 9
-                                          : 10,
-                                      fontWeight: FontWeight.w700,
-                                      color: Theme.of(context)
-                                          .colorScheme
-                                          .onPrimary,
-                                    ),
-                                  ),
-                                );
-                              },
-                            ),
-                          ),
-                        // Card compacto (0.1.4/0.1.7): título
-                        // dentro da capa sobre degradê, em
-                        // qualquer tela (grade e carrossel da
-                        // Home); foco mostra inteiro.
-                        if (appSettings.compactCard)
-                          Positioned(
-                            left: 0,
-                            right: 0,
-                            bottom: 0,
-                            child: Container(
-                              padding: const EdgeInsets.fromLTRB(8, 18, 8, 10),
-                              decoration: const BoxDecoration(
-                                gradient: LinearGradient(
-                                  begin: Alignment.topCenter,
-                                  end: Alignment.bottomCenter,
-                                  colors: [Colors.transparent, Colors.black87],
+                                  null,
                                 ),
-                              ),
-                              child: Text(
-                                shownTitle,
-                                maxLines: _focused ? 4 : 2,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontWeight: FontWeight.w600,
-                                  fontSize: 13,
-                                ),
+                                builder: (context, snap) {
+                                  final f = snap.data;
+                                  if (f == null || f <= 0) {
+                                    return const SizedBox.shrink();
+                                  }
+                                  return EpisodeProgressBar(
+                                    key: const ValueKey('poster-progress'),
+                                    fraction: f,
+                                  );
+                                },
                               ),
                             ),
-                          ),
-                        // Progresso local (Continuar): barrinha na
-                        // base da capa; 100% verde completo.
-                        if (!item.isLive)
-                          Positioned(
-                            left: 0,
-                            right: 0,
-                            bottom: 0,
-                            child: FutureBuilder<double?>(
-                              future: PlaybackProgress.loadFraction(item, null),
-                              builder: (context, snap) {
-                                final f = snap.data;
-                                if (f == null || f <= 0) {
-                                  return const SizedBox.shrink();
-                                }
-                                return EpisodeProgressBar(
-                                  key: const ValueKey('poster-progress'),
-                                  fraction: f,
-                                );
-                              },
-                            ),
-                          ),
-                      ],
+                        ],
+                      ),
                     ),
-                  ),
-                  if (!appSettings.compactCard) ...[
-                    const SizedBox(height: 8),
-                    SizedBox(
-                      height: 40,
-                      child: Text(
-                        shownTitle,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.bodyMedium,
+                    if (!appSettings.compactCard) ...[
+                      const SizedBox(height: 8),
+                      SizedBox(
+                        height: 40,
+                        child: Text(
+                          shownTitle,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.bodyMedium,
+                        ),
+                      ),
+                    ],
+                    Text(
+                      [
+                        if (item.airDate != null)
+                          '${item.airDate!.day.toString().padLeft(2, '0')}/${item.airDate!.month.toString().padLeft(2, '0')} ${item.airDate!.hour.toString().padLeft(2, '0')}:${item.airDate!.minute.toString().padLeft(2, '0')}',
+                        if (item.episodeLabel != null) item.episodeLabel!,
+                        if (item.airDate == null && item.year != null)
+                          '${item.year}',
+                        if (item.airDate == null) item.typeLabel,
+                        if (item.rating != null)
+                          '★ ${item.rating!.toStringAsFixed(1)}',
+                        if (item.isSample) 'exemplo',
+                      ].join(' · '),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: Theme.of(context).colorScheme.onSurface
+                            .withValues(alpha: 0.6),
                       ),
                     ),
                   ],
-                  Text(
-                    [
-                      if (item.airDate != null)
-                        '${item.airDate!.day.toString().padLeft(2, '0')}/${item.airDate!.month.toString().padLeft(2, '0')} ${item.airDate!.hour.toString().padLeft(2, '0')}:${item.airDate!.minute.toString().padLeft(2, '0')}',
-                      if (item.episodeLabel != null) item.episodeLabel!,
-                      if (item.airDate == null && item.year != null)
-                        '${item.year}',
-                      if (item.airDate == null) item.typeLabel,
-                      if (item.rating != null)
-                        '★ ${item.rating!.toStringAsFixed(1)}',
-                      if (item.isSample) 'exemplo',
-                    ].join(' · '),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                      color: Theme.of(context).colorScheme.onSurface
-                          .withValues(alpha: 0.6),
-                    ),
-                  ),
-                ],
+                ),
               ),
             ),
           ),
@@ -6172,7 +6217,7 @@ class _CarouselState extends State<_Carousel> {
                 clipBehavior: Clip.antiAlias,
                 child: InkWell(
                   key: const ValueKey('carousel-see-all'),
-                  focusColor: scheme.primary.withValues(alpha: 0.32),
+                  focusColor: Colors.transparent,
                   hoverColor: scheme.primary.withValues(alpha: 0.12),
                   onTap: widget.onTitleTap ?? _openGrid,
                   child: Column(
@@ -18186,13 +18231,11 @@ class _DetailPageState extends State<DetailPage> {
             Positioned.fill(
               child: IgnorePointer(
                 child: DecoratedBox(
-                  key: const ValueKey('detail-list-split-focus-border'),
+                  key: const ValueKey('detail-list-split-focus-overlay'),
                   decoration: BoxDecoration(
                     borderRadius: BorderRadius.circular(radius),
-                    border: Border.all(
-                      color: theme.colorScheme.primary,
-                      width: 3,
-                    ),
+                    // Só clareia (0.1.8), sem borda antiga.
+                    color: theme.colorScheme.primary.withValues(alpha: 0.34),
                   ),
                 ),
               ),
@@ -19084,8 +19127,7 @@ class _DetailPageState extends State<DetailPage> {
                 radius: 12,
                 child: InkWell(
                   key: ValueKey('detail-$section-$i'),
-                  focusColor: Theme.of(context).colorScheme.primary
-                      .withValues(alpha: 0.32),
+                  focusColor: Colors.transparent,
                   hoverColor: Theme.of(context).colorScheme.primary
                       .withValues(alpha: 0.12),
                   focusNode: nodes[i],
@@ -19435,8 +19477,7 @@ class _DetailPageState extends State<DetailPage> {
                 child: TvFocusFrame(
                   radius: 12,
                   child: InkWell(
-                    focusColor: Theme.of(context).colorScheme.primary
-                        .withValues(alpha: 0.32),
+                    focusColor: Colors.transparent,
                     hoverColor: Theme.of(context).colorScheme.primary
                         .withValues(alpha: 0.12),
                     onTap: () => Navigator.of(context).push(
@@ -20111,7 +20152,7 @@ KeyEventResult _stopAtCarouselEnd(
 
 /// Uma parada de foco por episódio na TV: OK curto = fontes,
 /// segurar OK ou botão de opções/menu = menu do episódio.
-/// Borda bem visível quando focado (controle à distância).
+/// Sobreposição clareada exata quando focado (controle à distância).
 class _TvEpisodeFocus extends StatefulWidget {
   const _TvEpisodeFocus({
     super.key,
@@ -20212,9 +20253,11 @@ class _TvEpisodeFocusState extends State<_TvEpisodeFocus> {
         onPointerDown: (_) => _node.requestFocus(),
         child: AnimatedContainer(
           duration: Duration.zero,
-          padding: const EdgeInsets.all(4),
+          // Sem respiro: a sobreposição é exatamente o card
+          // (280 de largura, raio da capa), não um campo maior
+          // e mais redondo ao redor dele (0.1.8).
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(appSettings.geoRadius(14)),
+            borderRadius: BorderRadius.circular(appSettings.geoRadius(10)),
             color: _focused
                 ? primary.withValues(alpha: 0.34)
                 : Colors.transparent,

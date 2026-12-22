@@ -381,7 +381,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
     expect(
-      find.byKey(const ValueKey('detail-list-split-focus-border')),
+      find.byKey(const ValueKey('detail-list-split-focus-overlay')),
       findsNothing,
     );
     // Tab até o split button (Assistir é a primeira parada).
@@ -390,7 +390,7 @@ void main() {
       await tester.sendKeyEvent(LogicalKeyboardKey.tab);
       await tester.pump();
       found = find
-          .byKey(const ValueKey('detail-list-split-focus-border'))
+          .byKey(const ValueKey('detail-list-split-focus-overlay'))
           .evaluate()
           .isNotEmpty;
     }
