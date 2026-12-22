@@ -103,6 +103,17 @@ flutter {
     source = "../.."
 }
 
+// O mediarouter 1.9.0-beta01 (transitivo) exige compileSdk 37;
+// o Flutter atual compila contra 36 e o checkReleaseAarMetadata
+// derruba o build. Declarar 1.8.1 nao basta: o Gradle resolve
+// pra versao maior do transitivo. Forcar a ultima estavel
+// compativel com compileSdk 36 ate o Flutter subir o padrao.
+configurations.configureEach {
+    resolutionStrategy {
+        force("androidx.mediarouter:mediarouter:1.8.1")
+    }
+}
+
 dependencies {
     // Media3/ExoPlayer: motor padrão do Android TV (SurfaceView
     // nativa, sem frame pela textura do Flutter). Mesma versão
@@ -116,8 +127,8 @@ dependencies {
     // sem registro/validação/taxa). Descoberta pelo
     // MediaRouter, lista própria no Dart — sem AppCompat.
     implementation("com.google.android.gms:play-services-cast-framework:22.1.0")
-    // 1.9.1 exige compileSdk 37; o Flutter atual compila
-    // contra 36. 1.8.1 tem a mesma API que usamos.
+    // 1.8.1: ultima estavel compativel com compileSdk 36
+    // (forcada na resolucao acima contra o transitivo beta).
     implementation("androidx.mediarouter:mediarouter:1.8.1")
     // Pré-requisito oficial do Cast SDK (recursos/temas do
     // framework): sem ele explícito e atual, o link de
