@@ -315,30 +315,43 @@ extension GeometryPresetX on GeometryPreset {
       field: 0,
       panel: 0,
     ),
-    GeometryPreset.suave => (button: 8, chip: 6, card: 8, field: 6, panel: 12),
+    GeometryPreset.suave => (
+      button: 10,
+      chip: 8,
+      card: 10,
+      field: 8,
+      panel: 16,
+    ),
     GeometryPreset.arredondado => (
       button: 999,
-      chip: 8,
-      card: 12,
-      field: 4,
+      chip: 999,
+      card: 16,
+      field: 12,
       panel: 28,
     ),
     GeometryPreset.redondo => (
       button: 999,
       chip: 999,
       card: 24,
-      field: 16,
+      field: 20,
       panel: 32,
     ),
   };
 
   /// Escala um raio fixo do código (pôster, miniatura...).
-  double scale(double current) => switch (this) {
-    GeometryPreset.quadrado => 0,
-    GeometryPreset.suave => current * 0.6,
-    GeometryPreset.arredondado => current,
-    GeometryPreset.redondo => current * 1.8,
-  };
+  /// Teto de 32: sem ele, painel de raio 24 no Bem redondo
+  /// virava 43 e o padding interno encostava na curva.
+  /// Pílula (999) continua pílula.
+  double scale(double current) {
+    if (current >= 999) return this == GeometryPreset.quadrado ? 0 : 999;
+    final scaled = switch (this) {
+      GeometryPreset.quadrado => 0.0,
+      GeometryPreset.suave => current * 0.6,
+      GeometryPreset.arredondado => current,
+      GeometryPreset.redondo => current * 1.8,
+    };
+    return scaled.clamp(0.0, 32.0);
+  }
 }
 
 class Palette {
@@ -2637,6 +2650,7 @@ class AppSettings extends ChangeNotifier {
       ),
       filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(geometry.radii.button),
           ),
@@ -2644,6 +2658,7 @@ class AppSettings extends ChangeNotifier {
       ),
       elevatedButtonTheme: ElevatedButtonThemeData(
         style: ElevatedButton.styleFrom(
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(geometry.radii.button),
           ),
@@ -2651,6 +2666,7 @@ class AppSettings extends ChangeNotifier {
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: OutlinedButton.styleFrom(
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(geometry.radii.button),
           ),
@@ -2658,6 +2674,7 @@ class AppSettings extends ChangeNotifier {
       ),
       textButtonTheme: TextButtonThemeData(
         style: TextButton.styleFrom(
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(geometry.radii.button),
           ),
@@ -2665,6 +2682,7 @@ class AppSettings extends ChangeNotifier {
       ),
       iconButtonTheme: IconButtonThemeData(
         style: IconButton.styleFrom(
+          padding: const EdgeInsets.all(10),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(geometry.radii.button),
           ),
@@ -2680,6 +2698,8 @@ class AppSettings extends ChangeNotifier {
         // da TV (acima) + anel global de foco.
       ),
       chipTheme: ChipThemeData(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        labelPadding: const EdgeInsets.symmetric(horizontal: 4),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(geometry.radii.chip),
         ),

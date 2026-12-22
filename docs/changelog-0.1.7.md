@@ -13,6 +13,10 @@
 - **Motor local só em aparelho forte:** celular/PC podem baixar sequencial e servir para o player por endereço local temporário com token. Na TV o motor local fica bloqueado para não estourar RAM/armazenamento; na TV, P2P só por debrid ou servidor. O modo local avisa que P2P expõe o IP aos pares e envia pedaços enquanto assiste.
 - **Limites reais na pasta Torrent/P2P:** modo, provedor e chave do debrid, endereço do servidor, remover do debrid ao terminar, tamanho máximo do arquivo, tempo de espera e buffer do motor local. Sem opção de enfeite.
 
+- **Tag adulta do Detalhe não abre mais vazio:** clicar em Hentai (ou outra tag fora do vocabulário de gêneros do Simkl) agora busca a tag de verdade na base local e, em anime, completa pelo AniList, voltando ao Simkl pelo ID do MyAnimeList ao abrir o título. É opt-in do perfil adulto naquela página; perfil infantil não vê o chip nem resultado adulto.
+- **Filtro de faixa etária:** Descobrir e busca ganharam **Qualquer faixa / Livre / 10 / 12 / 14 / 16 / 18 anos**, pela classificação conhecida do título (sem classificação, fica fora da faixa escolhida). Perfil infantil só oferece faixas até o teto dele; escolher 18 anos é opt-in do perfil adulto, mesmo com ocultar adulto ligado.
+- **Cantos e bordas sem corte:** painel de filtros ganhou respiro interno que acompanha o raio (Tipo, estado e Aplicar não encostam mais na curva). Auditoria de arredondamento em todas as geometrias: anel de foco da TV usa o raio exato do controle (chip, campo, botão, card, switch), a moldura não recorta mais a borda de filho com raio maior, raio de painel tem teto pra não engolir o padding e botões/chips ganharam respiro interno.
+
 ## Qual arquivo baixar?
 
 - Celular Android: APK arm64-v8a.

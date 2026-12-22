@@ -12,6 +12,7 @@ import 'package:media_kit/media_kit.dart';
 import 'package:dynamic_system_colors/dynamic_system_colors.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'anilist.dart';
 import 'app_version.dart';
 import 'auth.dart';
 import 'channels.dart';
@@ -465,8 +466,15 @@ final profileStore = ProfileStore();
 /// Corte do perfil ativo na exibição de qualquer lista:
 /// infantil esconde acima do teto e sem classificação
 /// conhecida (completada da base local quando já vista).
-List<MediaItem> profileVisibleItems(List<MediaItem> items) {
+List<MediaItem> profileVisibleItems(
+  List<MediaItem> items, {
+  bool explicitAdultOptIn = false,
+}) {
   final profile = profileStore.active;
+  // Clique explícito numa tag adulta é opt-in do perfil
+  // adulto pra aquela página, mesmo com "ocultar adulto"
+  // ligado nas recomendações. Infantil NUNCA entra aqui.
+  if (explicitAdultOptIn && !profile.kid) return items;
   if (!profile.kid && !profile.hideAdult) return items;
   return [
     for (final item in items)
@@ -482,6 +490,35 @@ List<MediaItem> profileVisibleItems(List<MediaItem> items) {
       ))
         item,
   ];
+}
+
+/// Rótulo adulto de chip do Detalhe/filtro (Hentai/Ecchi/
+/// erótico). Infantil não vê o chip; adulto vê e o clique é
+/// o opt-in da página da tag.
+bool isAdultChipLabel(String label) =>
+    RegExp(r'hentai|ecchi|erotic|adult', caseSensitive: false).hasMatch(label);
+
+/// Slug de gênero do Simkl a partir do rótulo do Detalhe.
+String discoverGenreSlug(String label) => label
+    .trim()
+    .toLowerCase()
+    .replaceAll('science fiction', 'science-fiction')
+    .replaceAll(' ', '-');
+
+/// Filtro do clique num gênero/tag do Detalhe: slug que o
+/// endpoint de gêneros do Simkl aceita vira [DiscoverFilters.genre];
+/// o resto (Hentai incluso — fora do vocabulário, voltava
+/// `null`/vazio) vira [DiscoverFilters.tag], que busca na base
+/// local + AniList em perfil adulto.
+DiscoverFilters detailChipDiscoverFilters(
+  String type,
+  String label, {
+  required Set<String> supportedGenreSlugs,
+}) {
+  final slug = discoverGenreSlug(label);
+  return supportedGenreSlugs.contains(slug)
+      ? DiscoverFilters(type: type, genre: slug)
+      : DiscoverFilters(type: type, tag: label.trim());
 }
 
 /// Sempre abrir "Quem vai assistir?" ao iniciar (global, não
@@ -859,6 +896,12 @@ Future<void> showUpdatePopup(
 String mediaItemDedupeKey(MediaItem item) {
   final id = item.simklId != null
       ? 'simkl:${item.simklId}'
+      : item.malId != null
+      ? 'mal:${item.malId}'
+      : item.kitsuId != null
+      ? 'kitsu:${item.kitsuId}'
+      : item.ids['anilist'] != null
+      ? 'anilist:${item.ids['anilist']}'
       : item.tmdbId != null
       ? 'tmdb:${item.tmdbId}'
       : 'titulo:${item.title.toLowerCase()}|${item.year}';
@@ -1579,6 +1622,7 @@ class _TvTextFieldState extends State<TvTextField> {
         // Sem texto de dica: focar mostra o anel e OK edita,
         // como em qualquer controle (Leandro, 21/12/2026).
         child: TvFocusFrame(
+          exactRadius: appSettings.geometry.radii.field,
           child: ExcludeFocus(excluding: !_editing, child: field),
         ),
       ),
@@ -2530,6 +2574,7 @@ class SourcePill extends StatelessWidget {
       final (bg, label) = switch (source) {
         'simkl' => (const Color(0xFF1DB954), 'S'),
         'tmdb' => (const Color(0xFF01B4E4), 'T'),
+        'anilist' => (const Color(0xFF02A9FF), 'A'),
         _ => (const Color(0xFF7C4DFF), 'E'),
       };
       final d = compact ? 18.0 : 22.0;
@@ -2655,7 +2700,9 @@ class _FocusBorderInkWellState extends State<FocusBorderInkWell> {
         onSecondaryTapDown: widget.onSecondaryTapDown,
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 150),
-          padding: widget.padding,
+          // Borda de foco (3) tem respiro próprio: sem isso
+          // ela pintava por cima do conteúdo/canto do filho.
+          padding: widget.padding + const EdgeInsets.all(3),
           decoration: BoxDecoration(
             borderRadius: radius,
             border: Border.all(
@@ -2677,9 +2724,20 @@ class _FocusBorderInkWellState extends State<FocusBorderInkWell> {
 /// não acende — card se separa pelo preenchimento leve, não
 /// por borda lilás em tudo (Leandro, 21/12/2026).
 class TvFocusFrame extends StatefulWidget {
-  const TvFocusFrame({super.key, required this.child, this.radius = 12});
+  const TvFocusFrame({
+    super.key,
+    required this.child,
+    this.radius = 12,
+    this.exactRadius,
+  });
   final Widget child;
+
+  /// Raio-base, escalado pela geometria.
   final double radius;
+
+  /// Raio já final (tema: chip/campo/botão): não escala de
+  /// novo — escalar raio do tema cortava a borda do controle.
+  final double? exactRadius;
   @override
   State<TvFocusFrame> createState() => _TvFocusFrameState();
 }
@@ -2774,7 +2832,7 @@ class _TvFocusFrameState extends State<TvFocusFrame> {
     // Anel só no layout TV (controle). Celular/PC: moldura
     // invisível, sem borda lilás geral.
     final lit = _focused && appSettings.isTvLayout;
-    final radius = appSettings.geoRadius(widget.radius);
+    final radius = widget.exactRadius ?? appSettings.geoRadius(widget.radius);
     return AnimatedContainer(
       // Na TV sem animação: foco responde na hora e não gasta
       // quadros repintando na TCL de 1 GB.
@@ -2788,23 +2846,19 @@ class _TvFocusFrameState extends State<TvFocusFrame> {
             : Colors.transparent,
       ),
       // Anel pintado por cima, colado nas bordas do filho e
-      // com o raio limitado a metade do menor lado: borda de
-      // BoxDecoration com raio maior que o botão encostava
-      // nos lados e descolava em cima/embaixo (gêneros do
-      // Detalhe, Leandro 21/12/2026). ClipRRect impede o
-      // canto do filho de vazar pra fora do anel (capas de
-      // recomendados/similares).
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(radius),
-        child: CustomPaint(
-          foregroundPainter: lit
-              ? TvFocusRingPainter(color: scheme.primary, radius: radius)
-              : null,
-          // Material próprio: ListTile/InkWell dentro da
-          // moldura pintam fundo/ink nele, sem assert nem
-          // splash escondido.
-          child: Material(type: MaterialType.transparency, child: widget.child),
-        ),
+      // com o raio limitado a metade do menor lado. SEM
+      // ClipRRect: recortar o filho no raio da moldura cortava
+      // a borda de qualquer controle cujo raio diferisse dela
+      // (chip pílula em moldura 20, círculo em moldura suave).
+      // Quem recorta é a forma do próprio controle.
+      child: CustomPaint(
+        foregroundPainter: lit
+            ? TvFocusRingPainter(color: scheme.primary, radius: radius)
+            : null,
+        // Material próprio: ListTile/InkWell dentro da
+        // moldura pintam fundo/ink nele, sem assert nem
+        // splash escondido.
+        child: Material(type: MaterialType.transparency, child: widget.child),
       ),
     );
   }
@@ -2856,7 +2910,38 @@ class TvGlobalFocusRing extends StatefulWidget {
 
 class _TvGlobalFocusRingState extends State<TvGlobalFocusRing> {
   Rect? _rect;
+  double _radius = 20;
   bool _scheduled = false;
+
+  /// Raio do anel conforme o controle focado: botão/chip
+  /// pílula, card/ListTile raio de card, campo raio de campo,
+  /// switch pílula. Raio fixo 20 descolava da borda em
+  /// qualquer geometria que não fosse a padrão.
+  double _radiusFor(BuildContext ctx) {
+    final radii = appSettings.geometry.radii;
+    var radius = radii.button;
+    ctx.visitAncestorElements((e) {
+      final w = e.widget;
+      if (w is ListTile || w is SwitchListTile || w is CheckboxListTile) {
+        radius = radii.card;
+        return false;
+      }
+      if (w is TextField || w is TvTextField) {
+        radius = radii.field;
+        return false;
+      }
+      if (w is Switch || w is SegmentedButton) {
+        radius = appSettings.geoRadius(999);
+        return false;
+      }
+      if (w is DropdownButton || w is PopupMenuButton) {
+        radius = appSettings.geoRadius(20);
+        return false;
+      }
+      return true;
+    });
+    return radius;
+  }
 
   @override
   void initState() {
@@ -2905,6 +2990,7 @@ class _TvGlobalFocusRingState extends State<TvGlobalFocusRing> {
             rect.width > 8 &&
             rect.height > 8) {
           next = rect;
+          _radius = _radiusFor(ctx);
         }
       }
     }
@@ -2929,7 +3015,7 @@ class _TvGlobalFocusRingState extends State<TvGlobalFocusRing> {
                 child: CustomPaint(
                   foregroundPainter: TvFocusRingPainter(
                     color: Theme.of(context).colorScheme.primary,
-                    radius: 20,
+                    radius: _radius,
                   ),
                 ),
               ),
@@ -4385,7 +4471,7 @@ class _StreamingGridPageState extends State<StreamingGridPage> {
           };
         }).toList();
         Widget chip(String value, String label) => TvFocusFrame(
-          radius: 20,
+          exactRadius: appSettings.geometry.radii.chip,
           child: FilterChip(
             label: Text(label, style: const TextStyle(fontSize: 12)),
             selected: _kind == value,
@@ -5517,7 +5603,7 @@ class _HomeBannerCarouselState extends State<HomeBannerCarousel> {
               canRequestFocus: tv,
               onKeyEvent: tv ? _onBannerKey : null,
               child: TvFocusFrame(
-                radius: 14,
+                radius: 24,
                 // Na TV os botões de dentro nem aparecem nem são
                 // paradas: quem recebe o foco é o banner inteiro
                 // e OK abre a página do conteúdo.
@@ -6619,7 +6705,7 @@ class _TitleListFiltersPanelState extends State<_TitleListFiltersPanel> {
   );
 
   Widget _chip(String label, bool selected, VoidCallback onTap) => TvFocusFrame(
-    radius: 20,
+    exactRadius: appSettings.geometry.radii.chip,
     child: ChoiceChip(
       label: Text(label, style: const TextStyle(fontSize: 12)),
       selected: selected,
@@ -6634,7 +6720,9 @@ class _TitleListFiltersPanelState extends State<_TitleListFiltersPanel> {
     // Cabeçalho e rodapé fixos, só as seções rolam: Aplicar
     // nunca fica fora da tela em janela baixa (19/12/2026).
     return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
+      // Respiro interno acompanha o raio da janela (24):
+      // Tipo/Sem/Aplicar não encostam na curva do canto.
+      padding: const EdgeInsets.fromLTRB(24, 22, 24, 22),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -6813,7 +6901,7 @@ class _TitleListFiltersPanelState extends State<_TitleListFiltersPanel> {
               ),
             ),
           ),
-          const SizedBox(height: 20),
+          const SizedBox(height: 24),
           Row(
             children: [
               Flexible(
@@ -8031,6 +8119,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
           sort: _panelFilters.sort,
           hideInLibrary: _panelFilters.hideInLibrary,
           localizedOnly: _panelFilters.localizedOnly,
+          ageRating: _panelFilters.ageRating,
         );
       }
     });
@@ -8133,6 +8222,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
         if (g.$1 == _f.genre) parts.add(g.$2);
       }
     }
+    if (_f.hasTag) parts.add(_f.tag);
     if (_f.year != null) {
       parts.add(_f.yearIsDecade ? 'Anos ${_f.year}' : '${_f.year}');
     }
@@ -8149,6 +8239,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
     if (_f.minRating != null) {
       parts.add('Nota ${_f.minRating!.toStringAsFixed(0)}+');
     }
+    if (_f.ageRatingLabel != null) parts.add(_f.ageRatingLabel!);
     if (_f.hideInLibrary) parts.add('Ocultando minha biblioteca');
     if (_f.localizedOnly) parts.add('Localizado');
     if (discoverSourceNotifier.value.startsWith('ext:')) {
@@ -8189,6 +8280,77 @@ class _DiscoverPageState extends State<DiscoverPage> {
 
   // --- Descobrir (sem texto) ---
 
+  /// Página de tag/tema do Detalhe (ex.: Hentai). O endpoint
+  /// de gêneros do Simkl não aceita esse slug (volta `null`),
+  /// então a página nasce da base local + AniList (anime).
+  /// Perfil infantil: vazio, sem rede e sem vazar título.
+  /// Perfil adulto: o clique na tag é o opt-in desta página,
+  /// mesmo com "ocultar adulto" ligado nas recomendações.
+  Future<({List<MediaItem> items, bool hasMore, int? total, String? warning})>
+  _tagDiscoverPage(DiscoverFilters filters, int page) async {
+    if (profileStore.active.kid) {
+      return (
+        items: const <MediaItem>[],
+        hasMore: false,
+        total: 0,
+        warning: 'Conteúdo adulto não aparece em perfil infantil.',
+      );
+    }
+    bool extraFilters(MediaItem item) =>
+        filters.ageMatches(item) &&
+        filters.yearMatches(item.year) &&
+        (filters.minRating == null ||
+            (item.rating ?? 0) >= filters.minRating!) &&
+        (filters.animeType == 'all' ||
+            (item.animeType ?? '').replaceAll(RegExp(r's$'), '') ==
+                filters.animeType.replaceAll(RegExp(r's$'), '')) &&
+        (filters.network == 'all' ||
+            (item.network ?? '').toLowerCase() ==
+                filters.network.toLowerCase());
+    final local = page == 1
+        ? (await localBase.browse(filters)).where(extraFilters).toList()
+        : const <MediaItem>[];
+    if (filters.type != 'anime') {
+      return (
+        items: local,
+        hasMore: false,
+        total: local.length,
+        warning: local.isEmpty
+            ? 'Nada dessa tag na base local do aparelho.'
+            : null,
+      );
+    }
+    try {
+      final remote = await AniListApi().tagPage(
+        filters.tag,
+        page: page,
+        sort: filters.sort,
+      );
+      final merged = <MediaItem>[];
+      final seen = <String>{};
+      // Local primeiro: título já conhecido mantém Simkl/
+      // biblioteca; AniList completa com os outros da tag.
+      for (final item in [...local, ...remote.items.where(extraFilters)]) {
+        if (seen.add(mediaItemDedupeKey(item))) merged.add(item);
+      }
+      return (
+        items: merged,
+        hasMore: remote.hasMore,
+        total: remote.total,
+        warning: null,
+      );
+    } catch (_) {
+      return (
+        items: local,
+        hasMore: false,
+        total: local.length,
+        warning: local.isEmpty
+            ? 'Não deu para buscar essa tag agora. Tente de novo.'
+            : 'Mostrando a base local do aparelho: a busca da tag falhou.',
+      );
+    }
+  }
+
   /// Uma página do Descobrir na fonte escolhida: com TMDB,
   /// filme/série vêm do TMDB com os filtros híbridos mapeados
   /// e anime continua Simkl (território dele); sem TMDB, tudo
@@ -8197,6 +8359,29 @@ class _DiscoverPageState extends State<DiscoverPage> {
   /// Base local NÃO entra aqui — só quando tudo falha.
   Future<({List<MediaItem> items, bool hasMore, int? total, String? warning})>
   _discoverPage(DiscoverFilters filters, bool all, int page) async {
+    // Tag do Detalhe (ou gênero fora do vocabulário do Simkl,
+    // ex.: hentai vindo de filtro antigo) nunca vai pro
+    // endpoint de gêneros: slug desconhecido volta `null`.
+    final supported = {
+      for (final g in _genres[filters.type] ?? const <(String, String)>[]) g.$1,
+    };
+    if (filters.hasTag ||
+        (filters.genre != 'all' && !supported.contains(filters.genre))) {
+      final tagFilters = filters.hasTag
+          ? filters
+          : filters.copyWith(
+              genre: 'all',
+              tag: filters.genre
+                  .split('-')
+                  .map(
+                    (w) => w.isEmpty
+                        ? w
+                        : '${w[0].toUpperCase()}${w.substring(1)}',
+                  )
+                  .join(' '),
+            );
+      return _tagDiscoverPage(tagFilters, page);
+    }
     // Fonte forçada = extensão, ou app zerado (sem login
     // Simkl, sem chave TMDB) com extensão instalada: o
     // Descobrir vem dos catálogos dela, filtrado pelo
@@ -8358,6 +8543,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
     if (!simklAuth.isLoggedIn &&
         !_tmdbSearch &&
         addonStore.enabled.isEmpty &&
+        !_f.hasTag &&
         !discoverSourceNotifier.value.startsWith('ext:')) {
       return;
     }
@@ -8836,7 +9022,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
       'koreandrama': {'koreandrama', 'drama'},
     };
     final wanted = aliases[_norm(_f.genre)] ?? {_norm(_f.genre)};
-    return item.genres.any((g) => wanted.contains(_norm(g)));
+    return [...item.genres, ...item.tags].any((g) => wanted.contains(_norm(g)));
   }
 
   bool _formatMatches(MediaItem item) {
@@ -8899,11 +9085,26 @@ class _DiscoverPageState extends State<DiscoverPage> {
       final lang = localizationTarget.language;
       items = items.where((i) => i.hasLocalizedTitleFor(lang)).toList();
     }
-    return organizeItems(profileVisibleItems(items), _f.sort);
+    if (_f.ageRating != null) {
+      items = items.where(_f.ageMatches).toList();
+    }
+    return organizeItems(
+      profileVisibleItems(items, explicitAdultOptIn: _f.isAdultOptIn),
+      _f.sort,
+    );
   }
 
   bool _passesSearchFilters(MediaItem item) {
-    if (profileVisibleItems([item]).isEmpty) return false;
+    if (profileVisibleItems([
+      item,
+    ], explicitAdultOptIn: _f.isAdultOptIn).isEmpty) {
+      return false;
+    }
+    if (_f.hasTag &&
+        ![...item.genres, ...item.tags].any((g) => _norm(g) == _norm(_f.tag)) &&
+        !(_f.isAdultTag && (item.certificationAge ?? 0) >= 18)) {
+      return false;
+    }
     if (_f.hideInLibrary &&
         SimklApi.isInLibrary(item, SimklApi.libraryKeysNotifier.value)) {
       return false;
@@ -8912,6 +9113,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
         !item.hasLocalizedTitleFor(localizationTarget.language)) {
       return false;
     }
+    if (!_f.ageMatches(item)) return false;
     if (!_f.yearMatches(item.year)) return false;
     if (_f.minRating != null && (item.rating ?? 0) < _f.minRating!) {
       return false;
@@ -8995,7 +9197,12 @@ class _DiscoverPageState extends State<DiscoverPage> {
   }) {
     // Em Todos, vocabulário comum (o de filme, que os três
     // serviços entendem com o mapa de cada um).
-    final all = _genres[searchAll ? 'movie' : f.type]!;
+    final base = _genres[searchAll ? 'movie' : f.type]!;
+    // Hentai não é gênero do endpoint Simkl: entra como tag
+    // explícita, só em perfil adulto (opt-in), nunca infantil.
+    final all = (!searchAll && f.type == 'anime' && !profileStore.active.kid)
+        ? [...base, ('tag:Hentai', 'Hentai')]
+        : base;
     if (!_searching || f.type != 'tv') return all;
     const simklOnly = {
       'adventure',
@@ -9061,7 +9268,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
     // Chip do tema não tem borda de foco: moldura padrão por
     // fora, senão o controle anda invisível nos filtros.
     return TvFocusFrame(
-      radius: 20,
+      exactRadius: appSettings.geometry.radii.chip,
       child: ChoiceChip(
         focusNode: focusNode,
         label: Text(label, style: const TextStyle(fontSize: 13)),
@@ -9080,6 +9287,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
   /// visível sem abrir o painel).
   int get _activeFilterCount => [
     _f.genre != 'all',
+    _f.hasTag,
     _f.year != null,
     _f.country != 'all',
     _f.network != 'all',
@@ -9087,6 +9295,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
     _f.tvType != 'all',
     _f.sort != 'popular-this-month',
     _f.minRating != null,
+    _f.ageRating != null,
     _f.hideInLibrary,
     _f.localizedOnly,
     discoverSourceNotifier.value != 'auto',
@@ -9215,7 +9424,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
   /// (sinônimo/idioma: action = Ação).
   Map<String, String> _extExtraWithGenre() {
     final out = {..._appliedExtExtra};
-    if (_f.genre == 'all') return out;
+    if (_f.genre == 'all' && !_f.hasTag) return out;
     const genreLabels = {
       'action': ['action', 'ação', 'acao'],
       'adventure': ['adventure', 'aventura'],
@@ -9228,6 +9437,9 @@ class _DiscoverPageState extends State<DiscoverPage> {
       'fantasy': ['fantasy', 'fantasia'],
       'history': ['history', 'história', 'historia'],
       'horror': ['horror', 'terror'],
+      'hentai': ['hentai'],
+      'ecchi': ['ecchi'],
+      'harem': ['harem', 'harém'],
       'music': ['music', 'música', 'musica'],
       'mystery': ['mystery', 'mistério', 'misterio'],
       'romance': ['romance'],
@@ -9243,7 +9455,9 @@ class _DiscoverPageState extends State<DiscoverPage> {
       'war': ['war', 'guerra'],
       'western': ['western', 'faroeste'],
     };
-    final wanted = genreLabels[_f.genre] ?? [_f.genre];
+    final wanted =
+        genreLabels[_f.hasTag ? _f.tag.toLowerCase() : _f.genre] ??
+        [_f.hasTag ? _f.tag.toLowerCase() : _f.genre];
     for (final addon in addonStore.enabled) {
       for (final catalog in addon.manifest.catalogs) {
         for (final extra in catalog.extra) {
@@ -9340,6 +9554,10 @@ class _DiscoverPageState extends State<DiscoverPage> {
     final f = _panelFilters;
     final searchAll = _draftSearchAll;
     final genreOptions = _genreOptionsFor(f, searchAll: searchAll);
+    // Raio e respiro combinam: padding menor que a curva fazia
+    // Tipo/Sem/Aplicar encostarem nos cantos arredondados.
+    final panelRadius = appSettings.geometry.radii.panel;
+    final panelInset = panelRadius.clamp(22.0, 28.0);
     Widget wrap(List<Widget> children) => Wrap(
       spacing: 8,
       runSpacing: 8,
@@ -9353,9 +9571,10 @@ class _DiscoverPageState extends State<DiscoverPage> {
         onFocusChange: (hasFocus) => _panelHasFocus = hasFocus,
         onKeyEvent: _onPanelKey,
         child: Material(
+          key: const ValueKey('discover-filters-panel'),
           elevation: 8,
           color: Theme.of(context).colorScheme.surfaceContainerHigh,
-          borderRadius: BorderRadius.circular(appSettings.geoRadius(24)),
+          borderRadius: BorderRadius.circular(panelRadius),
           clipBehavior: Clip.antiAlias,
           child: ConstrainedBox(
             constraints: BoxConstraints(maxHeight: maxHeight),
@@ -9365,7 +9584,12 @@ class _DiscoverPageState extends State<DiscoverPage> {
               children: [
                 Flexible(
                   child: SingleChildScrollView(
-                    padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+                    padding: EdgeInsets.fromLTRB(
+                      panelInset,
+                      panelInset,
+                      panelInset,
+                      4,
+                    ),
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -9497,12 +9721,20 @@ class _DiscoverPageState extends State<DiscoverPage> {
                           const SizedBox(height: 8),
                           wrap([
                             _dropdown<String>(
-                              value: genreOptions.any((g) => g.$1 == f.genre)
+                              value: f.hasTag
+                                  ? 'tag:${f.tag}'
+                                  : genreOptions.any((g) => g.$1 == f.genre)
                                   ? f.genre
                                   : 'all',
                               options: genreOptions,
-                              onChanged: (v) =>
-                                  _updateDraft(f.copyWith(genre: v)),
+                              onChanged: (v) => _updateDraft(
+                                v.startsWith('tag:')
+                                    ? f.copyWith(
+                                        genre: 'all',
+                                        tag: v.substring(4),
+                                      )
+                                    : f.copyWith(genre: v, clearTag: true),
+                              ),
                             ),
                             _dropdown<int>(
                               // Década vem codificada negativa (-2010).
@@ -9535,6 +9767,32 @@ class _DiscoverPageState extends State<DiscoverPage> {
                                 onChanged: (v) =>
                                     _updateDraft(f.copyWith(network: v)),
                               ),
+                            _dropdown<int>(
+                              // Faixa etária: infantil só até o teto
+                              // do perfil; 18 só adulto (opt-in).
+                              value:
+                                  (f.ageRating == null ||
+                                      (profileStore.active.kid &&
+                                          f.ageRating! >
+                                              (profileStore.active.ageCeiling ??
+                                                  0)))
+                                  ? -1
+                                  : f.ageRating!,
+                              options: [
+                                (-1, 'Qualquer faixa'),
+                                (0, 'Livre'),
+                                for (final age in const [10, 12, 14, 16, 18])
+                                  if (!profileStore.active.kid ||
+                                      age <=
+                                          (profileStore.active.ageCeiling ?? 0))
+                                    (age, '$age anos'),
+                              ],
+                              onChanged: (v) => _updateDraft(
+                                v < 0
+                                    ? f.copyWith(clearAgeRating: true)
+                                    : f.copyWith(ageRating: v),
+                              ),
+                            ),
                             _dropdown<double>(
                               value: f.minRating ?? 0,
                               options: const [
@@ -9597,11 +9855,16 @@ class _DiscoverPageState extends State<DiscoverPage> {
                 // Rodapé fixo: Aplicar sempre visível, mesmo no
                 // compacto com o painel rolando.
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+                  padding: EdgeInsets.fromLTRB(
+                    panelInset,
+                    4,
+                    panelInset,
+                    panelInset,
+                  ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      const Divider(height: 16),
+                      const Divider(height: 20),
                       // Rodapé numa linha só: estado à esquerda,
                       // ações à direita.
                       Row(
@@ -10110,6 +10373,10 @@ class _DiscoverPageState extends State<DiscoverPage> {
                   'instale uma extensão, que descobre sem login.'
             : _loading || !_started
             ? 'Carregando…'
+            : _f.hasTag
+            ? profileStore.active.kid
+                  ? 'Conteúdo adulto não aparece em perfil infantil.'
+                  : 'Nada encontrado para a tag “${_f.tag}” com esses filtros.'
             : 'Nada com esses filtros. Tente afrouxar um pouco.',
         onLoadMore: _discoverHasMore ? _loadMoreDiscover : null,
       );
@@ -11071,7 +11338,7 @@ class _CalendarPageState extends State<CalendarPage> {
             Padding(
               padding: const EdgeInsets.only(left: 8),
               child: TvFocusFrame(
-                radius: 20,
+                exactRadius: appSettings.geometry.radii.chip,
                 child: ChoiceChip(
                   key: ValueKey('calendar-${value ? 'month' : 'week'}'),
                   focusNode: node,
@@ -13101,7 +13368,7 @@ class _SettingsPageState extends State<SettingsPage> {
             children: [
               for (final m in ContentViewMode.values)
                 TvFocusFrame(
-                  radius: 20,
+                  exactRadius: appSettings.geometry.radii.chip,
                   child: ChoiceChip(
                     label: Text(m.label),
                     selected: appSettings.contentViewMode == m,
@@ -13146,7 +13413,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 (LayoutMode.tv, Icons.tv_outlined, 'TV'),
               ])
                 TvFocusFrame(
-                  radius: 20,
+                  exactRadius: appSettings.geometry.radii.chip,
                   child: ChoiceChip(
                     avatar: Icon(icon, size: 16),
                     label: Text(label),
@@ -16104,6 +16371,15 @@ class _DetailPageState extends State<DetailPage> {
         setState(() => _item = _item.mergedWith(resolved));
       }
     }
+    // Item AniList (tag adulta): ponte MAL→Simkl pra
+    // episódios/rastreio voltarem pro centro do app.
+    if (_item.simklId == null && _item.malId != null) {
+      final resolved = await a.byExternalId('mal', _item.malId!);
+      if (!mounted) return;
+      if (resolved != null) {
+        setState(() => _item = _item.mergedWith(resolved));
+      }
+    }
     if (!mounted) return;
     if (_item.simklId != null) await _loadDetail();
     if (!mounted) return;
@@ -17422,19 +17698,15 @@ class _DetailPageState extends State<DetailPage> {
   List<Widget> _detailChips(BuildContext context) {
     return [
       // Tags do Simkl (anime): descobrir pelo tema, não só
-      // pelo nome (Leandro, 19/12/2026). Tag adulta só aparece
-      // pra perfil adulto sem ocultar adulto.
+      // pelo nome (Leandro, 19/12/2026). Tag adulta não
+      // aparece em perfil infantil; em perfil adulto o clique
+      // é o opt-in da página, mesmo com ocultar adulto ligado.
       if (_item.tags.isNotEmpty) ...[
         const SizedBox(height: 8),
         _CollapsibleChips(
           chips: [
             for (final t in _item.tags)
-              if (!((profileStore.active.kid ||
-                      profileStore.active.hideAdult) &&
-                  RegExp(
-                    r'hentai|ecchi|erotic|adult',
-                    caseSensitive: false,
-                  ).hasMatch(t)))
+              if (!(profileStore.active.kid && isAdultChipLabel(t)))
                 ActionChip(
                   materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   key: ValueKey('detail-tag-$t'),
@@ -17451,12 +17723,14 @@ class _DetailPageState extends State<DetailPage> {
                   onPressed: () => Navigator.of(context).push(
                     fadeSlideRoute(
                       builder: (_) => DiscoverPage(
-                        initialFilters: DiscoverFilters(
-                          type: 'anime',
-                          genre: t
-                              .toLowerCase()
-                              .replaceAll('science fiction', 'science-fiction')
-                              .replaceAll(' ', '-'),
+                        initialFilters: detailChipDiscoverFilters(
+                          'anime',
+                          t,
+                          supportedGenreSlugs: {
+                            for (final g
+                                in _DiscoverPageState._genres['anime']!)
+                              g.$1,
+                          },
                         ),
                       ),
                     ),
@@ -17470,31 +17744,39 @@ class _DetailPageState extends State<DetailPage> {
         _CollapsibleChips(
           chips: [
             for (final g in _item.genres)
-              ActionChip(
-                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                label: Text(
-                  g,
-                  style: TextStyle(
-                    fontSize: MediaQuery.sizeOf(context).width >= 900 ? 13 : 12,
+              if (!(profileStore.active.kid && isAdultChipLabel(g)))
+                ActionChip(
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  label: Text(
+                    g,
+                    style: TextStyle(
+                      fontSize: MediaQuery.sizeOf(context).width >= 900
+                          ? 13
+                          : 12,
+                    ),
                   ),
-                ),
-                visualDensity: VisualDensity.compact,
-                onPressed: () => Navigator.of(context).push(
-                  fadeSlideRoute(
-                    builder: (_) => DiscoverPage(
-                      initialFilters: DiscoverFilters(
-                        type: _item.endpointType == 'movies'
-                            ? 'movie'
-                            : _item.endpointType,
-                        genre: g
-                            .toLowerCase()
-                            .replaceAll('science fiction', 'science-fiction')
-                            .replaceAll(' ', '-'),
+                  visualDensity: VisualDensity.compact,
+                  onPressed: () => Navigator.of(context).push(
+                    fadeSlideRoute(
+                      builder: (_) => DiscoverPage(
+                        initialFilters: detailChipDiscoverFilters(
+                          _item.endpointType == 'movies'
+                              ? 'movie'
+                              : _item.endpointType,
+                          g,
+                          supportedGenreSlugs: {
+                            for (final option
+                                in _DiscoverPageState
+                                    ._genres[_item.endpointType == 'movies'
+                                    ? 'movie'
+                                    : _item.endpointType]!)
+                              option.$1,
+                          },
+                        ),
                       ),
                     ),
                   ),
                 ),
-              ),
           ],
         ),
       ],
@@ -19168,7 +19450,7 @@ class _DetailPageState extends State<DetailPage> {
                       fadeSlideRoute(builder: (_) => PersonPage(member: c)),
                     ),
                     borderRadius: BorderRadius.circular(
-                      appSettings.geoRadius(8),
+                      appSettings.geoRadius(12),
                     ),
                     child: Container(
                       width: MediaQuery.sizeOf(context).width >= 1200
@@ -19620,7 +19902,7 @@ class DetailTvEpisodes extends StatelessWidget {
                   isLast: i == groups.length - 1,
                 ),
                 child: TvFocusFrame(
-                  radius: 20,
+                  exactRadius: appSettings.geometry.radii.chip,
                   child: ChoiceChip(
                     label: Text(name),
                     selected: name == selected,
@@ -23330,7 +23612,7 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
                         selected: _emoji == e,
                         label: 'Ícone $e',
                         child: TvFocusFrame(
-                          radius: 22,
+                          exactRadius: appSettings.geoRadius(999),
                           child: InkWell(
                             customBorder: const CircleBorder(),
                             onTap: () => setState(() => _emoji = e),
@@ -23407,7 +23689,7 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
                         selected: _emoji == e,
                         label: 'Rostinho $e',
                         child: TvFocusFrame(
-                          radius: 22,
+                          exactRadius: appSettings.geoRadius(999),
                           child: InkWell(
                             customBorder: const CircleBorder(),
                             onTap: () => setState(() => _emoji = e),

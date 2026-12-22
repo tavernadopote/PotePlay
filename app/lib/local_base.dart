@@ -373,7 +373,18 @@ class LocalBase {
       'korean drama': {'korean drama', 'drama'},
     };
     final wanted = aliases[norm(genre)] ?? {norm(genre)};
-    return item.genres.any((g) => wanted.contains(norm(g)));
+    return [...item.genres, ...item.tags].any((g) => wanted.contains(norm(g)));
+  }
+
+  /// Tag/tema do Detalhe na base local: casa gênero OU tag;
+  /// Hentai também casa classificação Rx/R18 (o detalhe do
+  /// Simkl marca assim mesmo quando o gênero some no cache).
+  static bool _tagMatches(MediaItem item, String tag) {
+    if (tag.trim().isEmpty) return true;
+    if (_genreMatches(item, tag)) return true;
+    final t = norm(tag);
+    return (t == 'hentai' || t == 'adult' || t == 'adulto') &&
+        (item.certificationAge ?? 0) >= 18;
   }
 
   /// País do item em ISO alpha-2 minúsculo. O campo `country`
@@ -458,6 +469,8 @@ class LocalBase {
         continue;
       }
       if (!_genreMatches(item, f.genre)) continue;
+      if (!_tagMatches(item, f.tag)) continue;
+      if (!f.ageMatches(item)) continue;
       if (f.type != 'anime' &&
           f.country != 'all' &&
           _countryOf(item) != f.country) {

@@ -58,7 +58,9 @@ Future<T?> showCenteredFloating<T>(
           child: Material(
             color: Theme.of(context).colorScheme.surface,
             elevation: 8,
-            borderRadius: BorderRadius.circular(appSettings.geoRadius(16)),
+            borderRadius: BorderRadius.circular(
+              appSettings.geometry.radii.panel,
+            ),
             clipBehavior: Clip.antiAlias,
             child: ConstrainedBox(
               constraints: BoxConstraints(
@@ -155,12 +157,14 @@ Future<T?> showAnchoredOptions<T>(
             child: Material(
               color: Theme.of(context).colorScheme.surface,
               elevation: 8,
-              borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
+              borderRadius: BorderRadius.circular(
+                appSettings.geometry.radii.card,
+              ),
               clipBehavior: Clip.antiAlias,
               child: ConstrainedBox(
                 constraints: BoxConstraints(maxHeight: size.height - 24),
                 child: SingleChildScrollView(
-                  padding: const EdgeInsets.all(8),
+                  padding: const EdgeInsets.all(12),
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.stretch,

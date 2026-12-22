@@ -272,11 +272,10 @@ class MediaItem {
     return const [];
   }
 
-  MediaItem withIds(Map<String, String> extra) =>
-      MediaItem.fromCacheJson({
-        ...toCacheJson(full: true),
-        'ids': {...ids, ...extra},
-      });
+  MediaItem withIds(Map<String, String> extra) => MediaItem.fromCacheJson({
+    ...toCacheJson(full: true),
+    'ids': {...ids, ...extra},
+  });
 
   MediaItem withSources(List<String> newSources, {String? iconUrl}) =>
       MediaItem.fromCacheJson({
@@ -315,6 +314,9 @@ class MediaItem {
       'R': 16,
       'TV-MA': 18,
       'NC-17': 18,
+      'RX': 18,
+      'R18': 18,
+      '18+': 18,
       '18': 18,
       '16': 16,
       '14': 14,
@@ -353,14 +355,20 @@ class MediaItem {
     return false;
   }
 
-  /// Gêneros adultos óbvios (hentai/ecchi/erótico) p/ filtro de perfil.
-  bool get looksAdult => genres.any((g) {
-    final x = g.toLowerCase();
-    return x.contains('hentai') ||
-        x.contains('ecchi') ||
-        x.contains('erotic') ||
-        x.contains('adult');
-  });
+  /// Sinal adulto óbvio p/ filtro de perfil: gênero, tag ou
+  /// classificação Rx/R18. Tag importa porque o Simkl entrega
+  /// Hentai como gênero no detalhe, mas temas adultos também
+  /// podem vir só em `tags`; sem olhar os dois, vazava.
+  bool get looksAdult =>
+      (certificationAge ?? 0) >= 18 ||
+      [...genres, ...tags].any((g) {
+        final x = g.toLowerCase();
+        return x.contains('hentai') ||
+            x.contains('ecchi') ||
+            x.contains('erotic') ||
+            x.contains('adult') ||
+            x.contains('18 restricted');
+      });
 
   /// Backdrop do banner, pequeno (960px) por leveza.
   String? get fanartUrl =>
@@ -836,6 +844,9 @@ class MediaItem {
     usersPercent: other.usersPercent ?? usersPercent,
     usersCount: other.usersCount ?? usersCount,
     userRating: other.userRating ?? userRating,
+    tags: {...tags, ...other.tags}.toList(),
+    sources: {...sources, ...other.sources}.toList(),
+    extensionIconUrl: other.extensionIconUrl ?? extensionIconUrl,
   );
 
   /// Cópia sem o status pessoal da lista (assistindo/quero
@@ -904,6 +915,9 @@ class MediaItem {
           relationType: relationType,
           usersPercent: usersPercent,
           usersCount: usersCount,
+          tags: tags,
+          sources: sources,
+          extensionIconUrl: extensionIconUrl,
         );
 
   /// Cópia com outro status pessoal (biblioteca local por cima
@@ -1246,6 +1260,8 @@ class DiscoverFilters {
     this.minRating, // filtro local: a API de navegação não filtra nota
     this.hideInLibrary = false, // filtro local: oculta a biblioteca
     this.localizedOnly = false, // só com título localizado (pista)
+    this.tag = '', // tema/tag do Detalhe fora do vocabulário de gênero
+    this.ageRating, // null=todas; 0=Livre, 10, 12, 14, 16, 18
   });
   final String type;
   final String genre;
@@ -1273,6 +1289,55 @@ class DiscoverFilters {
   /// pelo sinal conhecido (hasLocalizedTitleFor).
   final bool localizedOnly;
 
+  /// Tag/tema clicado no Detalhe (ex.: Hentai). Separado de
+  /// [genre] porque o endpoint de gêneros do Simkl NÃO aceita
+  /// todo rótulo do detalhe: slug desconhecido volta `null` e
+  /// a grade ficava vazia (Hentai, 21/12/2026). Tag busca na
+  /// base local + AniList (anime), nunca nesse endpoint.
+  final String tag;
+
+  /// Faixa etária exata (Livre/10/12/14/16/18), filtro local
+  /// sobre a classificação conhecida: sem classificação, fora
+  /// (nunca inventa faixa). Escolher 18 é opt-in adulto da
+  /// página, igual clicar tag adulta; infantil nem oferece
+  /// faixa acima do teto do perfil.
+  final int? ageRating;
+
+  bool get hasTag => tag.trim().isNotEmpty;
+
+  /// Tag adulta explícita: clique nela é opt-in do perfil
+  /// adulto pra ESTA página; perfil infantil nunca vê.
+  bool get isAdultTag =>
+      RegExp(r'hentai|ecchi|erotic|adult', caseSensitive: false).hasMatch(tag);
+
+  /// Opt-in adulto explícito desta página (tag adulta ou
+  /// faixa 18 escolhida): só vale em perfil adulto.
+  bool get isAdultOptIn => isAdultTag || ageRating == 18;
+
+  String? get ageRatingLabel => ageRating == null
+      ? null
+      : ageRating == 0
+      ? 'Livre'
+      : '$ageRating anos';
+
+  /// Faixa brasileira do item a partir da classificação
+  /// conhecida (PG→10, PG-13→14, R→16, TV-MA/Rx→18...).
+  static int? ageBandOf(MediaItem item) {
+    final age = item.certificationAge;
+    if (age == null) return null;
+    return switch (age) {
+      <= 0 => 0,
+      <= 10 => 10,
+      <= 12 => 12,
+      <= 14 => 14,
+      <= 16 => 16,
+      _ => 18,
+    };
+  }
+
+  bool ageMatches(MediaItem item) =>
+      ageRating == null || ageBandOf(item) == ageRating;
+
   @override
   bool operator ==(Object other) =>
       other is DiscoverFilters &&
@@ -1287,7 +1352,9 @@ class DiscoverFilters {
       other.sort == sort &&
       other.minRating == minRating &&
       other.hideInLibrary == hideInLibrary &&
-      other.localizedOnly == localizedOnly;
+      other.localizedOnly == localizedOnly &&
+      other.tag == tag &&
+      other.ageRating == ageRating;
 
   @override
   int get hashCode => Object.hash(
@@ -1303,6 +1370,8 @@ class DiscoverFilters {
     minRating,
     hideInLibrary,
     localizedOnly,
+    tag,
+    ageRating,
   );
 
   bool get isDefault =>
@@ -1315,7 +1384,9 @@ class DiscoverFilters {
       sort == 'popular-this-month' &&
       minRating == null &&
       !hideInLibrary &&
-      !localizedOnly;
+      !localizedOnly &&
+      tag.isEmpty &&
+      ageRating == null;
 
   DiscoverFilters copyWith({
     String? type,
@@ -1332,6 +1403,10 @@ class DiscoverFilters {
     bool clearRating = false,
     bool? hideInLibrary,
     bool? localizedOnly,
+    String? tag,
+    bool clearTag = false,
+    int? ageRating,
+    bool clearAgeRating = false,
   }) => DiscoverFilters(
     type: type ?? this.type,
     genre: genre ?? this.genre,
@@ -1345,6 +1420,8 @@ class DiscoverFilters {
     minRating: clearRating ? null : (minRating ?? this.minRating),
     hideInLibrary: hideInLibrary ?? this.hideInLibrary,
     localizedOnly: localizedOnly ?? this.localizedOnly,
+    tag: clearTag ? '' : (tag ?? this.tag),
+    ageRating: clearAgeRating ? null : (ageRating ?? this.ageRating),
   );
 
   /// O ano do título casa com o filtro (ano exato ou década)?
@@ -2384,6 +2461,32 @@ class SimklApi {
     return null;
   }
 
+  /// Resolve pelo ID externo exato (`mal`, `anidb`, `kitsu`)
+  /// via /search/id. Ponte do item AniList (tag adulta) de
+  /// volta pro Simkl: episódios/rastreio continuam no centro.
+  /// Só aceita candidato anime com o mesmo ID ecoado ou sem
+  /// eco contraditório; falha devolve null, sem inventar obra.
+  Future<MediaItem?> byExternalId(String kind, String id) async {
+    if (!const {'mal', 'anidb', 'kitsu'}.contains(kind) || id.isEmpty) {
+      return null;
+    }
+    try {
+      final data = await _get(_uri('/search/id', {kind: id}));
+      final list = data is List ? data : (data is Map ? [data] : const []);
+      for (final e in list.whereType<Map>()) {
+        final item = MediaItem.fromSimkl(
+          e.cast<String, dynamic>(),
+          fallbackType: 'anime',
+        );
+        if (item.simklId == null || item.endpointType != 'anime') continue;
+        final echoed = item.ids[kind];
+        if (echoed != null && echoed.isNotEmpty && echoed != id) continue;
+        return item;
+      }
+    } catch (_) {}
+    return null;
+  }
+
   /// Candidato da busca título+ano é a mesma obra? Título
   /// normalizado igual (principal ou alternativo) e ano a no
   /// máximo 1 de distância quando os dois lados têm ano.
@@ -3222,8 +3325,7 @@ class SimklApi {
           in (_localLibraries[_profilePrefix] ??
                   const <String, LocalLibraryEntry>{})
               .values)
-        if (e.status != null || e.watched.isNotEmpty)
-          ...libraryKeysOf(e.item),
+        if (e.status != null || e.watched.isNotEmpty) ...libraryKeysOf(e.item),
       for (final e in simklEntries ?? _libraries[_scope]?.entries ?? const [])
         ...libraryKeysOf(e.$2),
     };
@@ -3277,8 +3379,7 @@ class SimklApi {
       return;
     }
     final entry =
-        existing ??
-        LocalLibraryEntry(item: item, updatedAt: _clock());
+        existing ?? LocalLibraryEntry(item: item, updatedAt: _clock());
     // Funde IDs das origens (TMDB+extensão+Simkl) sem perder
     // nenhum: é o que faz a mesma obra ser uma entrada só.
     entry.item = entry.item.mergedWith(item);
@@ -3329,9 +3430,10 @@ class SimklApi {
     for (final e in local.values) {
       final existingKey = merged.keys
           .where(
-            (k) => libraryKeysOf(
-              merged[k]!.$2,
-            ).intersection(libraryKeysOf(e.item)).isNotEmpty,
+            (k) =>
+                libraryKeysOf(merged[k]!.$2)
+                    .intersection(libraryKeysOf(e.item))
+                    .isNotEmpty,
           )
           .firstOrNull;
       final existing = existingKey == null ? null : merged[existingKey];
@@ -3352,9 +3454,10 @@ class SimklApi {
       // põe o título na lista — só sobrepõe se ele já está.
       final currentKey = merged.keys
           .where(
-            (k) => libraryKeysOf(
-              merged[k]!.$2,
-            ).intersection(libraryKeysOf(e.item)).isNotEmpty,
+            (k) =>
+                libraryKeysOf(merged[k]!.$2)
+                    .intersection(libraryKeysOf(e.item))
+                    .isNotEmpty,
           )
           .firstOrNull;
       final current = currentKey == null ? null : merged[currentKey];
@@ -3406,9 +3509,10 @@ class SimklApi {
           remote[e.key] ??
           remote.values
               .where(
-                (r) => libraryKeysOf(
-                  r,
-                ).intersection(libraryKeysOf(e.item)).isNotEmpty,
+                (r) =>
+                    libraryKeysOf(r)
+                        .intersection(libraryKeysOf(e.item))
+                        .isNotEmpty,
               )
               .firstOrNull;
       // Status já na fila (edição offline) ou já igual lá:
@@ -3908,8 +4012,7 @@ class SimklApi {
     }
   }
 
-  String _watchKey(MediaItem item) =>
-      'watch|$_scope|${libraryKeyOf(item)}';
+  String _watchKey(MediaItem item) => 'watch|$_scope|${libraryKeyOf(item)}';
 
   Future<void> _saveWatchState(
     String key,
@@ -4575,8 +4678,7 @@ class SimklApi {
   int? knownUserRating(MediaItem item) {
     {
       final entry = findLocalEntry(
-        _localLibraries[_profilePrefix] ??
-            const <String, LocalLibraryEntry>{},
+        _localLibraries[_profilePrefix] ?? const <String, LocalLibraryEntry>{},
         item,
       );
       if (entry != null && entry.userRatingKnown) return entry.userRating;

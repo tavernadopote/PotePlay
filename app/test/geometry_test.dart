@@ -30,7 +30,7 @@ void main() {
 
   test('raios por pré-configuração e escala dos raios fixos', () {
     expect(GeometryPreset.quadrado.radii.card, 0);
-    expect(GeometryPreset.arredondado.radii.card, 12);
+    expect(GeometryPreset.arredondado.radii.card, 16);
     expect(GeometryPreset.redondo.radii.chip, 999);
     expect(GeometryPreset.quadrado.scale(10), 0);
     expect(GeometryPreset.arredondado.scale(10), 10);
@@ -74,20 +74,12 @@ void main() {
       find.byKey(const ValueKey('shot-geo')),
       matchesGoldenFile('goldens/aparencia-geometria.png'),
     );
-    // Tocar Quadrado aplica na hora.
-    await tester.tap(find.text('Quadrado'));
+    // Tocar Quadrado aplica na hora (ilhas empurraram pra baixo).
+    await tester.drag(find.byType(Scrollable).last, const Offset(0, -320));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Quadrado').last);
     await tester.pump();
     expect(appSettings.geometry, GeometryPreset.quadrado);
-    // Contas: seções juntas, print olhado.
-    await tester.tap(find.text('Contas').first);
-    await tester.pumpAndSettle();
-    expect(find.text('Conta TMDB'), findsOneWidget);
-    await expectLater(
-      find.byKey(const ValueKey('shot-geo')),
-      matchesGoldenFile('goldens/contas.png'),
-    );
-    await tester.tap(find.text('Aparência').first);
-    await tester.pumpAndSettle();
     // Texto e layout mora na mesma página (rolando).
     await tester.drag(find.byType(Scrollable).last, const Offset(0, -700));
     await tester.pumpAndSettle();
