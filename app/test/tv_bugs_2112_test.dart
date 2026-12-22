@@ -441,17 +441,23 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
     expect(Focus.of(tester.element(find.text('Assistir'))).hasFocus, isTrue);
-    // Desce até temporada/episódios e volta pras ações.
+    // Desce até temporada/episódios e volta pras ações, linha por
+    // linha (elenco/relacionados/gêneros são paradas no caminho).
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
     await tester.pump();
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
     await tester.pump();
-    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
-    await tester.pump();
-    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
-    await tester.pump();
-    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
-    await tester.pump();
+    for (var i = 0; i < 8; i++) {
+      final assistir = find.text('Assistir');
+      if (assistir.evaluate().isNotEmpty &&
+          Focus.of(tester.element(assistir)).hasFocus) {
+        break;
+      }
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+    }
+    expect(Focus.of(tester.element(find.text('Assistir'))).hasFocus, isTrue);
     final poster = tester.getRect(find.byKey(const ValueKey('detail-poster')));
     expect(poster.top, greaterThanOrEqualTo(0));
     expect(poster.bottom, lessThan(1080));

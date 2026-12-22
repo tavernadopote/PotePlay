@@ -1218,16 +1218,20 @@ void _regressaoVo() {
   // Regressão FPS picotando embutido (0.0.17): zero-copy
   // (auto-safe/auto) não presta com a textura do media_kit no
   // Linux; o padrão tem que ser copy-back.
-  test('decodificador: Android mediacodec zero-copy, Linux auto-copy', () {
+  test('decodificador: TV fraca mediacodec-copy, forte zero-copy', () {
     final src = File('lib/settings.dart').readAsStringSync();
     expect(src.contains("DecoderMode.gpuSafe => 'auto-copy'"), isTrue);
     final playerSrc = File('lib/player.dart').readAsStringSync();
+    // 0.1.8: zero-copy derrubou a TCL ao abrir episódio; TV fraca
+    // fica só no caminho seguro com cópia, em qualquer modo.
+    expect(playerSrc.contains("weakTv\n        ? 'mediacodec-copy'"), isTrue);
     expect(
       playerSrc.contains(
-        "android ? 'mediacodec,mediacodec-copy' : 'auto-copy'",
+        "android && weakTv ? 'mediacodec-copy' : 'auto'",
       ),
       isTrue,
     );
+    expect(playerSrc.contains("'mediacodec,mediacodec-copy'"), isTrue);
     final player = File('lib/player.dart').readAsStringSync();
     expect(
       player.contains("'vd-lavc-threads': AppSettings.deviceIsTv ? '2' : '0'"),
