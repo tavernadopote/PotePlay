@@ -1685,6 +1685,79 @@ class LocalLibraryEntry {
   }
 }
 
+/// Lista personalizada do Simkl (Custom Lists, beta).
+/// A API NÃO tem busca global de listas: só lê uma lista pelo
+/// id (`GET /lists/{id}`) ou as listas de um usuário pelo id
+/// dele (`GET /lists/user/ID`), e só pra conta PRO/VIP
+/// do chamador — conta gratuita recebe HTTP 200 com
+/// `premium_only` no corpo, sem itens (doc oficial
+/// api.simkl.org/guides/custom-lists, conferida 22/12/2026).
+/// Raspar simkl.com/lists é proibido pelo Simkl.
+class SimklCustomList {
+  const SimklCustomList({
+    required this.id,
+    required this.name,
+    this.description,
+    this.mediaType,
+    this.itemCount,
+    this.items = const [],
+    this.totalPages = 1,
+  });
+  final int id;
+  final String name;
+  final String? description;
+  final String? mediaType;
+  final int? itemCount;
+  final List<MediaItem> items;
+  final int totalPages;
+
+  static bool isPremiumOnly(Object? data) =>
+      data is Map && data['error']?.toString() == 'premium_only';
+
+  static SimklCustomList? fromJson(Map<String, dynamic> j) {
+    final id = asInt(j['id']);
+    final name = (j['name'] ?? '').toString().trim();
+    if (id == null || name.isEmpty) return null;
+    final mediaType = j['media_type']?.toString();
+    final fallback = switch (mediaType) {
+      'movies' => 'movies',
+      'tv' => 'tv',
+      'anime' => 'anime',
+      _ => null,
+    };
+    final pagination = asMap(j['pagination']);
+    return SimklCustomList(
+      id: id,
+      name: name,
+      description: j['description']?.toString(),
+      mediaType: mediaType,
+      itemCount: asInt(asMap(j['counts'])['items']),
+      items: asList(j['items'])
+          .whereType<Map>()
+          .map(
+            (e) => MediaItem.fromSimkl(
+              e.cast<String, dynamic>(),
+              fallbackType: fallback,
+            ),
+          )
+          .where((e) => e.title != 'Sem título')
+          .toList(),
+      totalPages: asInt(pagination['total_pages']) ?? 1,
+    );
+  }
+
+  /// ID de lista a partir do que a pessoa colou: número puro
+  /// ou link do Simkl com /lists/ID no caminho. Texto livre
+  /// ("anime") devolve null — não é busca, e fingir que é
+  /// gerava "Nada encontrado" pra lista que existe no site.
+  static int? extractListId(String query) {
+    final q = query.trim();
+    if (RegExp(r'^\d+$').hasMatch(q)) return int.tryParse(q);
+    final m = RegExp(r'simkl\.com/lists/(\d+)').firstMatch(q);
+    return m == null ? null : int.tryParse(m.group(1)!);
+  }
+}
+
 /// Cliente da API do Simkl (AUTH V2): busca/descobrir exigem login
 /// (Bearer); detalhe por ID é público, sem token (não gasta cota).
 class SimklApi {
@@ -2268,6 +2341,49 @@ class SimklApi {
       }
       rethrow;
     }
+  }
+
+  static const _premiumListsMessage =
+      'Listas do Simkl pela API são só pra contas PRO/VIP '
+      '(a sua é gratuita ou a lista não existe — a API não '
+      'distingue os dois casos). No site do Simkl a lista '
+      'continua visível; aqui dentro, sem PRO/VIP, ela não '
+      'abre.';
+
+  /// Uma lista personalizada pelo id (colar link/ID na busca
+  /// de Listas). Sem busca global na API — ver
+  /// [SimklCustomList].
+  Future<SimklCustomList> customList(int id, {int page = 1}) async {
+    final data = await _get(
+      _uri('/lists/$id', {'page': '$page', 'limit': '100'}),
+      needsAuth: true,
+    );
+    if (SimklCustomList.isPremiumOnly(data)) {
+      throw SimklException(_premiumListsMessage, permanent: true);
+    }
+    final list = data is Map
+        ? SimklCustomList.fromJson(data.cast<String, dynamic>())
+        : null;
+    if (list == null) {
+      throw SimklException('O Simkl não devolveu essa lista.', permanent: true);
+    }
+    return list;
+  }
+
+  /// Listas públicas de um usuário pelo id dele (PRO/VIP).
+  Future<List<SimklCustomList>> userCustomLists(int userId) async {
+    final data = await _get(
+      _uri('/lists/user/$userId', {'limit': '100'}),
+      needsAuth: true,
+    );
+    if (SimklCustomList.isPremiumOnly(data)) {
+      throw SimklException(_premiumListsMessage, permanent: true);
+    }
+    return asList(asMap(data)['lists'])
+        .whereType<Map>()
+        .map((e) => SimklCustomList.fromJson(e.cast<String, dynamic>()))
+        .whereType<SimklCustomList>()
+        .toList();
   }
 
   /// O candidato da ponte TMDB→Simkl é a MESMA obra?

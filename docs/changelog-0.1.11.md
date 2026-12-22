@@ -9,6 +9,8 @@
 
 - **"Mais recentes" mesclado por data real:** a data de lançamento do TMDB agora atravessa até a grade (antes a mescla ordenava só pelo ano), lançamento futuro não lidera mais a lista, e anime de outro país não entra em filtro de país — Todos + Coreia do Sul vinha misturando 2027/2026 ainda não lançado com anime japonês antigo.
 
+- **Listas do Simkl sem fingir busca:** a API do Simkl não busca listas por nome (só abre uma lista pelo link/ID, e só pra conta PRO/VIP), então digitar "anime" em Listas não cai mais em "Nada encontrado" — a tela explica o limite e o campo pede link ou ID. Colando o link da lista, ela abre com os títulos (conta PRO/VIP); conta gratuita recebe o aviso honesto do Simkl.
+
 ## Qual arquivo baixar?
 
 - Celular Android: APK arm64-v8a.

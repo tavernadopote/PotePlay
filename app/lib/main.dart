@@ -6599,6 +6599,119 @@ class _TmdbRefPageState extends State<TmdbRefPage> {
   }
 }
 
+/// Lista personalizada do Simkl aberta pelo link/ID colado
+/// na busca de Listas (a API não tem busca global de listas
+/// e só entrega pra PRO/VIP — ver SimklCustomList).
+class SimklListPage extends StatefulWidget {
+  const SimklListPage({super.key, required this.ref, this.initial});
+  final TmdbRef ref;
+  final SimklCustomList? initial;
+  @override
+  State<SimklListPage> createState() => _SimklListPageState();
+}
+
+class _SimklListPageState extends State<SimklListPage> {
+  SimklCustomList? _list;
+  List<MediaItem> _items = const [];
+  int _page = 1;
+  bool _loadingMore = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _list = widget.initial;
+    _items = widget.initial?.items ?? const [];
+    if (_list == null) _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final list = await api.customList(widget.ref.id);
+      if (mounted) {
+        setState(() {
+          _list = list;
+          _items = list.items;
+        });
+      }
+    } catch (e) {
+      if (mounted) setState(() => _error = e.toString());
+    }
+  }
+
+  bool get _hasMore => _list != null && _page < _list!.totalPages;
+
+  Future<void> _loadMore() async {
+    if (_loadingMore || !_hasMore) return;
+    setState(() => _loadingMore = true);
+    try {
+      final next = await api.customList(widget.ref.id, page: _page + 1);
+      if (mounted) {
+        setState(() {
+          _page++;
+          _items = [..._items, ...next.items];
+        });
+      }
+    } catch (_) {
+      // Botão continua lá pra tentar de novo.
+    } finally {
+      if (mounted) setState(() => _loadingMore = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final list = _list;
+    return Scaffold(
+      appBar: AppBar(title: Text(list?.name ?? widget.ref.name)),
+      body: _error != null
+          ? Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Text(_error!, textAlign: TextAlign.center),
+              ),
+            )
+          : list == null
+          ? const Center(child: CircularProgressIndicator())
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+                  child: Text(
+                    'Lista do Simkl'
+                    '${list.itemCount != null ? ' · ${list.itemCount} títulos' : ''}'
+                    '${list.description != null && list.description!.isNotEmpty ? '\n${list.description}' : ''}',
+                    style: Theme.of(context).textTheme.bodyMedium,
+                  ),
+                ),
+                Expanded(
+                  child: _items.isEmpty
+                      ? const Center(child: Text('Lista vazia.'))
+                      : PosterGrid(
+                          items: _items,
+                          onNearEnd: _hasMore ? _loadMore : null,
+                          footer: _hasMore
+                              ? Padding(
+                                  padding: const EdgeInsets.all(16),
+                                  child: FilledButton.tonal(
+                                    onPressed: _loadingMore ? null : _loadMore,
+                                    child: Text(
+                                      _loadingMore
+                                          ? 'Carregando…'
+                                          : 'Carregar mais',
+                                    ),
+                                  ),
+                                )
+                              : null,
+                        ),
+                ),
+              ],
+            ),
+    );
+  }
+}
+
 /// Filtros básicos das páginas de ator e de serviço de
 /// streaming (Leandro, 18/12/2026): tipo, ordenação e
 /// localização, no espaço vazio do cabeçalho.
@@ -7738,6 +7851,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
   AddonCatalogSearchResult? _extSearch;
   bool _extSearching = false;
   List<TmdbRef> _refs = const [];
+  final _simklLists = <int, SimklCustomList>{};
   int _searchPage = 1;
   int _searchTotalPages = 1;
   bool _searchHasMore = false;
@@ -7976,6 +8090,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
     'companies' => 'Estúdio ou empresa…',
     'collections' => 'Coleção ou franquia…',
     'keywords' => 'Palavra-chave…',
+    'lists' => 'Link ou ID da lista do Simkl…',
     _ => 'Filme, série ou anime…',
   };
 
@@ -9130,19 +9245,40 @@ class _DiscoverPageState extends State<DiscoverPage> {
               : null;
         });
       } else if (_effectiveMode == 'lists') {
-        // Listas Simkl (0.1.4): a API só entrega listas pra
-        // contas PRO/VIP e não tem busca global — avisa em vez
-        // de fingir resultado vazio.
+        // Listas Simkl: a API não tem busca global (só lista
+        // pelo id ou listas de um usuário) e só entrega pra
+        // conta PRO/VIP; raspar o site é proibido. Texto
+        // livre ("anime") NÃO é busca — antes caía em "Nada
+        // encontrado" com a explicação escondida no Aviso,
+        // parecendo que a lista não existia (22/12/2026).
+        // Colar link/ID abre a lista de verdade.
+        final listId = SimklCustomList.extractListId(q);
+        if (listId == null) {
+          if (!mounted) return;
+          setState(() {
+            _refs = const [];
+            _searchItems = const [];
+            _searchHasMore = false;
+            _warning = null;
+          });
+          return;
+        }
+        final list = await api.customList(listId);
         if (!mounted) return;
         setState(() {
-          _refs = const [];
+          _simklLists[list.id] = list;
+          _refs = [
+            TmdbRef(
+              id: list.id,
+              name: list.name,
+              subtitle:
+                  'Lista do Simkl'
+                  '${list.itemCount != null ? ' · ${list.itemCount} títulos' : ''}',
+            ),
+          ];
           _searchItems = const [];
           _searchHasMore = false;
-          _warning =
-              'Listas online do Simkl: a API só entrega o conteúdo '
-              'pra contas PRO/VIP e não oferece busca global de '
-              'listas. Catálogos de extensões continuam no '
-              'Adicionar catálogo da Tela inicial.';
+          _warning = null;
         });
       } else {
         final r = await TmdbApi(tmdbKeyNotifier.value.trim()).searchRefs(
@@ -9198,7 +9334,13 @@ class _DiscoverPageState extends State<DiscoverPage> {
   }
 
   void _openRef(TmdbRef ref) {
-    if (_effectiveMode == 'streaming') {
+    if (_effectiveMode == 'lists') {
+      Navigator.of(context).push(
+        fadeSlideRoute(
+          builder: (_) => SimklListPage(ref: ref, initial: _simklLists[ref.id]),
+        ),
+      );
+    } else if (_effectiveMode == 'streaming') {
       Navigator.of(context).push(
         fadeSlideRoute(
           builder: (_) => ProviderPage(
@@ -10440,7 +10582,17 @@ class _DiscoverPageState extends State<DiscoverPage> {
     if (mode != 'titles') {
       if (_refs.isEmpty) {
         return _empty(
-          _searching
+          mode == 'lists'
+              ? (_loading
+                    ? 'Buscando…'
+                    : _error ??
+                          'A API do Simkl não busca listas por nome — '
+                              'só abre uma lista pelo link ou ID, e só '
+                              'pra conta PRO/VIP. Cole aqui o link da '
+                              'lista (simkl.com/lists/…) ou o número '
+                              'dela. No site a busca existe, mas o '
+                              'Simkl proíbe raspar as páginas dele.')
+              : _searching
               ? (_loading
                     ? 'Buscando…'
                     : 'Nada encontrado para “$_activeQuery”.')
