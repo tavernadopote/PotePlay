@@ -29,3 +29,5 @@
 - PC Linux: AppImage. PC Windows: zip.
 
 Atualizar por cima da versão anterior mantém login, biblioteca e configurações.
+
+**Full Changelog**: https://github.com/tavernadopote/PotePlay/compare/v0.1.6-instavel...v0.1.7-instavel
