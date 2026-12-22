@@ -116,7 +116,9 @@ dependencies {
     // sem registro/validação/taxa). Descoberta pelo
     // MediaRouter, lista própria no Dart — sem AppCompat.
     implementation("com.google.android.gms:play-services-cast-framework:23.0.0")
-    implementation("androidx.mediarouter:mediarouter:1.9.1")
+    // 1.9.1 exige compileSdk 37; o Flutter atual compila
+    // contra 36. 1.8.1 tem a mesma API que usamos.
+    implementation("androidx.mediarouter:mediarouter:1.8.1")
     // Pré-requisito oficial do Cast SDK (recursos/temas do
     // framework): sem ele explícito e atual, o link de
     // recursos do APK quebra com as versões velhas que vêm
