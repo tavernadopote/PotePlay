@@ -972,8 +972,9 @@ void main() {
     expect(find.text('Avançado'), findsNothing);
     expect(find.textContaining('client_id'), findsNothing);
     // Pasta aberta é tela própria: a busca mora na grade
-    // (linha do título), aqui só o campo da chave TMDB.
-    expect(find.byType(TextField), findsOneWidget);
+    // (linha do título); aqui ficam os campos das contas
+    // (chave TMDB, Client ID/token AniList, Trakt).
+    expect(find.byType(TextField), findsWidgets);
     await tester.tap(find.byIcon(Icons.arrow_back));
     await tester.pumpAndSettle();
     // Busca filtra as categorias da grade.
