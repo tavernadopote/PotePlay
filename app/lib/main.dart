@@ -14,6 +14,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'anilist.dart';
 import 'anilist_auth.dart';
+import 'anilist_phone_login.dart';
 import 'anime_pairing.dart';
 import 'app_version.dart';
 import 'auth.dart';
@@ -13600,6 +13601,39 @@ class _SettingsPageState extends State<SettingsPage> {
           );
         }
         final uri = aniListAuth.authorizeUri();
+        final isTv = appSettings.effectiveLayout == LayoutMode.tv;
+        final isPhone = appSettings.effectiveLayout == LayoutMode.phone;
+        // Entrar pelo celular: QR abre página local, o celular
+        // aprova na página oficial da AniList e envia o token
+        // de volta. Na TV é o caminho principal (nada de
+        // digitar token com controle); no PC é alternativa.
+        Future<void> loginByPhone() async {
+          final connected = await showAniListPhoneLoginDialog(
+            context,
+            authorizeUri: uri!,
+            onToken: (token) async {
+              try {
+                await aniListAuth.connectWithToken(token);
+                return null;
+              } catch (e) {
+                return e.toString().replaceFirst('Bad state: ', '');
+              }
+            },
+          );
+          if (connected && context.mounted) {
+            setState(() {});
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  'AniList conectada: '
+                  '${aniListAuth.userName ?? ''}. Rastreio de '
+                  'anime agora é nela.',
+                ),
+              ),
+            );
+          }
+        }
+
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -13607,9 +13641,9 @@ class _SettingsPageState extends State<SettingsPage> {
               'Sem conectar, anime já vem do catálogo AniList e '
               'o rastreio fica no Simkl. Conectando, status, '
               'progresso e nota de anime passam a morar na sua '
-              'lista AniList. O login é por PIN: abra o link, '
-              'aprove e cole aqui o token que a AniList mostrar '
-              '(vale cerca de 1 ano; nunca compartilhe).',
+              'lista AniList. O login é na página web de '
+              'aprovação da AniList (vale cerca de 1 ano; nunca '
+              'compartilhe o token).',
               style: TextStyle(fontSize: 12),
             ),
             const SizedBox(height: 8),
@@ -13617,11 +13651,24 @@ class _SettingsPageState extends State<SettingsPage> {
               const Text(
                 'O registro oficial do PotePlay na AniList está '
                 'pendente. Quem quiser usar já pode registrar um '
-                'app próprio (redirect '
-                'https://anilist.co/api/v2/oauth/pin) e colar o '
-                'Client ID aqui. Nunca cole o Client Secret.',
+                'app próprio: em anilist.co/settings/developer, '
+                '"Create New Client" com redirect '
+                'https://anilist.co/api/v2/oauth/pin, e colar só '
+                'o Client ID aqui. Nunca cole o Client Secret.',
                 style: TextStyle(fontSize: 12),
               ),
+              const SizedBox(height: 8),
+              if (!isTv)
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    onPressed: () => openExternalUrl(
+                      'https://anilist.co/settings/developer',
+                    ),
+                    icon: const Icon(Icons.open_in_new, size: 16),
+                    label: const Text('Registrar um app na AniList'),
+                  ),
+                ),
               const SizedBox(height: 8),
               Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -13652,15 +13699,67 @@ class _SettingsPageState extends State<SettingsPage> {
                 ],
               ),
               const SizedBox(height: 8),
-            ] else
-              Align(
-                alignment: Alignment.centerLeft,
-                child: FilledButton.icon(
-                  onPressed: () => openExternalUrl(uri.toString()),
-                  icon: const Icon(Icons.login, size: 16),
-                  label: const Text('Entrar com AniList (abrir PIN)'),
-                ),
+            ] else ...[
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  if (isTv)
+                    FilledButton.icon(
+                      onPressed: loginByPhone,
+                      icon: const Icon(Icons.qr_code_2, size: 16),
+                      label: const Text(
+                        'Entrar com AniList pelo celular (QR)',
+                      ),
+                    )
+                  else ...[
+                    FilledButton.icon(
+                      onPressed: () => openExternalUrl(uri.toString()),
+                      icon: const Icon(Icons.login, size: 16),
+                      label: const Text('Entrar com AniList'),
+                    ),
+                    if (!isPhone)
+                      OutlinedButton.icon(
+                        onPressed: loginByPhone,
+                        icon: const Icon(Icons.qr_code_2, size: 16),
+                        label: const Text('Entrar pelo celular (QR)'),
+                      ),
+                  ],
+                ],
               ),
+              if (isTv)
+                const Padding(
+                  padding: EdgeInsets.only(top: 8),
+                  child: Text(
+                    'O QR abre no celular a página de aprovação '
+                    'da AniList; você aprova lá e o token volta '
+                    'sozinho pra TV.',
+                    style: TextStyle(fontSize: 12),
+                  ),
+                )
+              else
+                const Padding(
+                  padding: EdgeInsets.only(top: 8),
+                  child: Text(
+                    'Aprove na página da AniList e cole aqui '
+                    'embaixo o token que ela mostrar.',
+                    style: TextStyle(fontSize: 12),
+                  ),
+                ),
+              if (officialAniListClientId.isEmpty &&
+                  aniListAuth.ownClientId.isNotEmpty)
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    onPressed: () async {
+                      await aniListAuth.saveOwnClientId('');
+                      if (context.mounted) setState(() {});
+                    },
+                    icon: const Icon(Icons.delete_outline, size: 16),
+                    label: const Text('Apagar Client ID próprio'),
+                  ),
+                ),
+            ],
             const SizedBox(height: 8),
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -13672,7 +13771,7 @@ class _SettingsPageState extends State<SettingsPage> {
                       controller: _anilistTokenController,
                       obscureText: true,
                       decoration: const InputDecoration(
-                        labelText: 'Token do PIN da AniList',
+                        labelText: 'Token da AniList (reserva)',
                         isDense: true,
                       ),
                     ),

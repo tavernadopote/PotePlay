@@ -11,8 +11,31 @@ import 'app_version.dart';
 /// redirect `https://anilist.co/api/v2/oauth/pin`). Enquanto
 /// vazio, quem quiser usa Client ID próprio em Contas →
 /// AniList. Client Secret nunca entra no app: o fluxo é o
-/// implícito com PIN (token colado pela pessoa).
+/// implícito (página web de aprovação da AniList devolve o
+/// token na página PIN; na TV o celular aprova e envia o
+/// token pelo QR — ver anilist_phone_login.dart). Quando o
+/// registro oficial sair, colar o ID aqui e o campo de ID
+/// próprio some da tela sozinho.
 const officialAniListClientId = '';
+
+/// Extrai o token do que a pessoa colou: o token puro, a
+/// URL inteira da página PIN (`#access_token=…`) ou o par
+/// `access_token=…`. Devolve '' se não houver nada.
+String extractAniListToken(String raw) {
+  var value = raw.trim();
+  final marker = value.indexOf('access_token=');
+  if (marker >= 0) {
+    value = value.substring(marker + 'access_token='.length);
+    final end = value.indexOf(RegExp(r'[&\s#]'));
+    if (end >= 0) value = value.substring(0, end);
+    try {
+      value = Uri.decodeComponent(value);
+    } catch (_) {
+      // Token já veio puro; segue como está.
+    }
+  }
+  return value.replaceAll(RegExp(r'^"|"$'), '').trim();
+}
 
 /// Login AniList por perfil: token colado do PIN, válido
 /// ~1 ano, sem refresh (expirou, conecta de novo). Token
@@ -38,9 +61,11 @@ class AniListAuth extends ChangeNotifier {
       : ownClientId.trim();
   bool get canAuthorize => effectiveClientId.isNotEmpty;
 
-  /// URL de autorização com PIN: a pessoa aprova no navegador
-  /// e a AniList mostra o token pra colar de volta no app.
-  /// Funciona igual em PC, celular e TV (QR do link).
+  /// URL da página web de aprovação da AniList (OAuth
+  /// implícito): a pessoa aprova no navegador e a AniList
+  /// mostra o token na página PIN pra trazer de volta. No
+  /// PC/celular abre direto; na TV quem abre é o celular,
+  /// pelo QR da página local (anilist_phone_login.dart).
   Uri? authorizeUri() {
     if (!canAuthorize) return null;
     return Uri.parse('https://anilist.co/api/v2/oauth/authorize').replace(
@@ -78,7 +103,7 @@ class AniListAuth extends ChangeNotifier {
   /// Valida o token colado pedindo o Viewer; só salva se a
   /// AniList reconhecer. Devolve o nome do usuário.
   Future<String> connectWithToken(String rawToken) async {
-    final token = rawToken.trim();
+    final token = extractAniListToken(rawToken);
     if (token.isEmpty) throw StateError('Cole o token da AniList.');
     _busy = true;
     notifyListeners();
