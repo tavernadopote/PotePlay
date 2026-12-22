@@ -2690,8 +2690,8 @@ class AppSettings extends ChangeNotifier {
         ),
         selectedTileColor: scheme.primary.withValues(alpha: 0.22),
         // SwitchListTile focado: ListTileThemeData não tem
-        // focusColor; quem cobre é o ThemeData.focusColor forte
-        // da TV (acima) + anel global de foco.
+        // focusColor; quem cobre é o ThemeData.focusColor
+        // (sobreposição clareada) + overlay global de foco.
       ),
       chipTheme: ChipThemeData(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),

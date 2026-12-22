@@ -50,26 +50,32 @@ void main() {
   });
 
   group('destaque forte com geometria', () {
-    test('foco/hover bem visíveis nos dois layouts', () {
+    test('sobreposição clareada visível nos dois layouts', () {
       appSettings.layout = LayoutMode.tv;
       final tv = appSettings.theme(Brightness.dark);
-      expect(tv.focusColor.a, greaterThanOrEqualTo(0.4));
-      expect(tv.hoverColor.a, greaterThanOrEqualTo(0.25));
+      // 0.1.7: foco é sobreposição clareada no botão inteiro,
+      // sem anel; alfa moderado pra texto seguir legível.
+      expect(tv.focusColor.a, closeTo(0.34, 0.001));
+      expect(tv.hoverColor.a, closeTo(0.28, 0.001));
       appSettings.layout = LayoutMode.pc;
       final pc = appSettings.theme(Brightness.light);
-      expect(pc.focusColor.a, greaterThanOrEqualTo(0.3));
-      expect(pc.hoverColor.a, greaterThanOrEqualTo(0.15));
+      expect(pc.focusColor.a, closeTo(0.28, 0.001));
+      expect(pc.hoverColor.a, closeTo(0.18, 0.001));
       appSettings.layout = LayoutMode.auto;
     });
 
-    test('overlay dos botões resolve por estado', () {
+    test('overlay dos botões resolve por estado, sem borda de foco', () {
+      appSettings.layout = LayoutMode.tv;
       final theme = appSettings.theme(Brightness.dark);
-      final overlay = theme.filledButtonTheme.style!.overlayColor!;
-      expect(overlay.resolve({WidgetState.focused})!.a, greaterThan(0.3));
-      expect(overlay.resolve({WidgetState.hovered})!.a, greaterThan(0.15));
+      final style = theme.filledButtonTheme.style!;
+      final overlay = style.overlayColor!;
+      expect(overlay.resolve({WidgetState.focused})!.a, closeTo(0.34, 0.001));
+      expect(overlay.resolve({WidgetState.hovered})!.a, closeTo(0.20, 0.001));
       expect(overlay.resolve({}), isNull);
-      final shape = theme.filledButtonTheme.style!.shape!.resolve({});
+      expect(style.side!.resolve({WidgetState.focused}), isNull);
+      final shape = style.shape!.resolve({});
       expect(shape, isA<RoundedRectangleBorder>());
+      appSettings.layout = LayoutMode.auto;
     });
   });
 
