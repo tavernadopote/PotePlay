@@ -50,7 +50,13 @@ cache enxuto.
   (página navegável por controle, vídeo em player nativo
   Media3, nunca MSE no navegador); pareamento por QR, token
   por aparelho, segredos só no servidor, só rede local;
-  direct play primeiro, proxy/transcode/torrent no PC como
+  painel com seção Servidor própria (visão geral, clientes/
+  aparelhos e revogar, perfis/permissões, reproduções agora,
+  relatórios agregados exportáveis, rede/logs/manutenção),
+  API admin separada do token de cliente e privacidade por
+  desenho (dado na casa, detalhe opt-in, retenção/apagar,
+  infantil sem relatório comportamental); direct play
+  primeiro, proxy/transcode/torrent no PC como
   exceção. Núcleo atual reaproveita quase tudo (clientes só
   importam `foundation`); Flutter web descartado pro cliente
   fino (pesado pra TCL). Nada implementado ainda — desenho

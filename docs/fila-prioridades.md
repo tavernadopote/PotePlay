@@ -215,7 +215,7 @@ primeiro, bug antes de adição):
   aparelhos, sincronização sem nuvem. Desenho registrado
   22/12/2026 em `docs/servidor-cliente-fino.md` (Seanime
   modelo, Jellyfin referência; fases: prova isolada →
-  assistir direct → proxy/transcode → teia → servidor Android; painel de configuração + segundo plano, descoberta sem IP manual).
+  assistir direct → proxy/transcode → teia → servidor Android; painel de configuração + segundo plano, descoberta sem IP manual; seção Servidor no painel pra administrar clientes/perfis/reproduções e relatórios agregados com privacidade local).
 - **Chromecast**: celular vira controle de reprodução.
 - **Player Android/TV**: Media3/ExoPlayer padrão no APK,
   libmpv de reserva, cache menor pra TV de ~1 GB.

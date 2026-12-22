@@ -175,6 +175,79 @@ Decisões do desenho:
    - Porta fixa e conhecida (escolher uma alta e estável, ex. na faixa
      8096-like do Jellyfin mas própria) pra endereço nunca virar
      loteria; se ocupada, painel avisa e mostra a alternativa.
+8. **Painel do servidor como painel de serviço de streaming da casa
+   (pedido do Leandro, 22/12/2026).** Além de todas as configurações
+   normais do PotePlay, o app servidor ganha uma seção própria
+   **Servidor**, só de administração. Não é uma tela de catálogo nem
+   uma cópia das Configurações: é onde a pessoa dona do servidor vê e
+   controla quem está conectado, o que está tocando, a saúde do
+   servidor e os relatórios — no espírito do painel do Jellyfin/Plex,
+   mas local, doméstico e sem vigilância como produto.
+   - **Visão geral:** ligado/desligado, versão, tempo ligado, endereço
+     `poteplay.local`/QR, clientes online, reproduções ativas, uso de
+     CPU/RAM/disco/cache, erros recentes e botão **Abrir o PotePlay**.
+     Estado vazio explica o próximo passo (parear a TV, por exemplo),
+     sem gráfico de enfeite.
+   - **Clientes/aparelhos:** lista de aparelhos pareados e pendentes —
+     nome editável, tipo (TV/celular/navegador/launcher), perfis que
+     pode usar, online ou último acesso, versão do cliente e
+     capacidades declaradas (codecs, resolução e bitrate máximos).
+     Ações: aprovar/recusar pareamento, limitar perfis, teto de
+     qualidade, modo permitido (direct/proxy/transcode), encerrar
+     sessão e **revogar token**. Token nunca aparece no painel; IP
+     local só quando ajuda a identificar o aparelho e pode ser
+     ocultado. Cliente revogado perde acesso na hora e precisa parear
+     de novo.
+   - **Usuários/perfis:** criar/editar perfil, faixa etária e trava
+     infantil, PIN opcional, contas conectadas por perfil (Simkl,
+     AniList, Trakt, TMDB, debrid) mostrando só estado — conectado,
+     expirado, reconectar — nunca token/chave. Permissão é por perfil
+     **e** por aparelho: a TV da sala pode só abrir perfis da família,
+     por exemplo, mesmo com outros perfis existindo no servidor.
+   - **Reproduções agora:** quem está assistindo em qual aparelho,
+     título/episódio, progresso, qualidade/bitrate, buffer e modo
+     (direct, proxy, transcode, torrent/debrid no servidor), com erro
+     ou fallback recente. Ações de parar sessão ou mandar aviso só em
+     aparelho da própria casa e pareado; nada de controle escondido de
+     aparelho alheio. Título pode ser ocultado no painel por
+     privacidade (fica “reprodução ativa” + dados técnicos).
+   - **Relatórios:** uso agregado por período, perfil e aparelho —
+     tempo assistido, sessões, conclusão, direct × proxy × transcode,
+     erros/fallbacks, banda na rede local, cache e fontes por
+     extensão (nome da extensão, nunca URL completa, header ou
+     token). “Mais assistidos” e histórico por título só existem se o
+     histórico local detalhado estiver ligado para aquele perfil.
+     Exportar CSV/JSON local e apagar relatórios são ações do painel.
+   - **Rede e acesso:** nome do servidor, porta, anúncio mDNS,
+     QR/pareamentos pendentes com expiração, sessões ativas, somente
+     rede local por padrão e estado de VPN/Tailscale quando a pessoa
+     usar. Abrir pra internet não é um interruptor casual: sem desenho
+     próprio de autenticação, continua fora.
+   - **Biblioteca, extensões e manutenção:** extensões instaladas no
+     servidor, tamanho/limpeza de cache, backup/exportação de
+     configuração **sem segredos**, atualização do servidor, logs e
+     diagnóstico sanitizado pra baixar/compartilhar por vontade da
+     pessoa.
+   - **Papéis separados:** dono/admin administra; perfil assiste;
+     aparelho tem token de menor privilégio só pra API de uso
+     (catálogo, play, progresso). API de administração é separada
+     (`/admin/v1/...`), não aceita token de cliente e o painel só abre
+     no próprio aparelho do servidor ou em sessão admin autenticada,
+     com PIN/senha opcional e bloqueio por inatividade. Ação sensível
+     (revogar, apagar relatório, mudar permissão) pede confirmação e
+     entra num registro local de auditoria.
+   - **Privacidade é regra do desenho, não rodapé:** dado fica no
+     servidor da casa, sem telemetria externa e sem vender/compartilhar
+     relatório. Coleta operacional mínima (sessão, erro, modo de
+     reprodução) separada de relatório detalhado opcional; busca e
+     título detalhado não são registrados por padrão só pra estatística.
+     Retenção configurável (ex.: 7/30/90 dias ou desligado), apagar por
+     perfil/período e exportar os próprios dados. Perfil infantil não
+     gera relatório comportamental. Cada perfil pode ver e apagar o
+     que é dele; admin vê agregado por padrão, e detalhe por título só
+     com o histórico detalhado ligado e aviso claro na tela. Relatório
+     de erro pra fora (GitHub) continua opt-in, com prévia exata, como
+     já é no app.
 
 ## O que reaproveita do código atual (conferido em 22/12/2026)
 
@@ -228,6 +301,21 @@ REST JSON + WebSocket de eventos, tudo atrás do token de aparelho:
   (celular manda, TV obedece: é o Chromecast caseiro sem Google).
 - `GET /` — a página do cliente fino (arquivos estáticos embutidos).
 
+API de administração, separada e atrás de sessão admin (token de
+cliente não entra):
+
+- `GET /admin/v1/overview` — estado, saúde, clientes/reproduções ativas.
+- `GET /admin/v1/clients` · `POST /admin/v1/clients/{id}/approve|revoke`
+  · limites de perfil/qualidade/modo por aparelho.
+- `GET /admin/v1/profiles` · permissões, faixa/PIN e estado das contas
+  (sem segredo).
+- `GET /admin/v1/sessions` · encerrar sessão/reprodução da própria casa.
+- `GET /admin/v1/reports?period=&profile=&client=` — agregado por
+  padrão; detalhe por título só com histórico detalhado ligado.
+  `DELETE` apaga por perfil/período; exportação CSV/JSON local.
+- `GET /admin/v1/logs` — diagnóstico sanitizado (sem URL completa,
+  query, header, token ou histórico).
+
 Proxy de vídeo quando precisar: `GET /stream/{token}` com Range,
 repassando headers da fonte; transcode HLS em `/hls/{token}/...` com
 FFmpeg do PC (Ryzen 4600G: 1080p leve/moderado, sem milagre — direct play
@@ -238,15 +326,21 @@ continua sendo o caminho padrão e o transcode é exceção avisada).
 1. **Prova isolada**: casca servidor mínima (painel de configuração +
    segundo plano no PC) servindo API de leitura (perfis, home, detalhe,
    fontes) + página web mínima navegável por controle, com descoberta
-   mDNS e QR no painel. TV abre a página e navega o catálogo sem o app
-   local e sem digitar IP. Critério: navegar na TCL sem travar nem
-   reiniciar, e achar o servidor sozinha depois de reiniciar o PC.
+   mDNS e QR no painel. Painel já nasce com a seção Servidor mínima:
+   visão geral, clientes pareados/pendentes e revogar. TV abre a
+   página e navega o catálogo sem o app local e sem digitar IP.
+   Critério: navegar na TCL sem travar nem reiniciar, achar o servidor
+   sozinha depois de reiniciar o PC e revogar um cliente pelo painel.
 2. **Assistir**: `POST /play` direct + player nativo na TV (intent/APK
-   casca mínima), progresso voltando pro servidor. Critério: mesmo
+   casca mínima), progresso voltando pro servidor. Painel ganha
+   reproduções agora e relatório operacional básico (sessões, modo,
+   erros), com retenção e apagar desde o começo. Critério: mesmo
    episódio 1080p que reiniciou a TV toca inteiro.
 3. **Proxy/transcode sob demanda** + torrent no servidor pra TV.
-4. **Teia**: celular como controle ("tocar na TV"), sincronização de
-   perfis/config entre aparelhos pareados, mapa de aparelhos.
+4. **Teia e painel completo**: celular como controle ("tocar na TV"),
+   sincronização de perfis/config entre aparelhos pareados, mapa de
+   aparelhos, permissões por perfil/aparelho, relatórios agregados
+   exportáveis e logs sanitizados.
 5. **Servidor no Android** (serviço em primeiro plano + mesmo painel) e,
    só se fizer sentido, nuvem de configuração por cima — nunca no lugar
    do local. Binário sem janela só se alguém pedir; o painel é o padrão.
@@ -264,7 +358,13 @@ continua sendo o caminho padrão e o transcode é exceção avisada).
 - Página em navegador de TV varia muito (WebView velho, foco estranho);
   por isso o APK casca com Media3 é o destino, página é a prova rápida.
 - Segurança: token por aparelho, revogável, só rede local, segredo
-  (Simkl/AniList/Trakt/TMDB/debrid) nunca sai do servidor.
+  (Simkl/AniList/Trakt/TMDB/debrid) nunca sai do servidor. Painel
+  admin é superfície sensível: sessão própria, menor privilégio,
+  confirmação em ação destrutiva e auditoria local.
+- Relatório de usuário pode virar vigilância se nascer errado: por
+  isso agregado por padrão, detalhe opt-in por perfil, retenção curta
+  configurável, apagar/exportar no painel, infantil sem relatório
+  comportamental e nada saindo da casa sem a pessoa mandar.
 - AniList: termos proíbem uso em serviço concorrente de tracker — o
   risco já registrado vale igual aqui; servidor é da pessoa, na casa
   dela, mas divulgar como recurso pede a mesma confirmação.
