@@ -21,7 +21,9 @@
 Criada em 19/12/2026 a pedido do Leandro: metas/lista com
 prioridade definida, **bug sempre na frente de adição**.
 Atualizar aqui quando um item entrar, sair ou mudar de nível;
-o histórico do que já entrou continua em `docs/levas.md`.
+o histórico do que já entrou continua em `docs/levas.md`;
+a visão por tempo (implementado/agora/próximo/futuro) fica em
+`docs/roadmap-tempo.md`, atualizada a cada leva.
 
 Regras que valem pra fila inteira:
 

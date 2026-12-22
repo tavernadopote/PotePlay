@@ -11,6 +11,11 @@
 
 ---
 
+> **Leitura rápida por tempo:** `docs/roadmap-tempo.md` lista todas as
+> ideias organizadas pelo tempo (implementado por data, agora, próximo,
+> futuro, estacionado) — pedido do Leandro em 22/12/2026. Este arquivo
+> segue sendo o desenho detalhado; a fila viva é `docs/fila-prioridades.md`.
+
 ## 1. A ideia em uma frase
 
 Um aplicativo estilo Stremio/Arvio, mas com o **Simkl integrado no coração**:
