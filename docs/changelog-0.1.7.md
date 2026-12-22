@@ -6,6 +6,13 @@
 - **Mais largura útil no celular:** a tela da pasta usa margens menores, então os controles ganham espaço em vez de serem empurrados para baixo.
 - **Modelo de card em todas as telas:** a configuração virou **Modelo de card**, com **Card compacto** (título dentro da capa, economiza espaço), **Card confortável** (o padrão de sempre, título embaixo) e **Lista detalhada** nas páginas de conteúdo. Antes o compacto só valia na grade do Descobrir e a Home ficava diferente; agora Home, Descobrir, Minha Lista e páginas de conteúdo usam o mesmo modelo, e as fileiras da Home encolhem junto no compacto.
 
+- **Legendas de extensão com o arquivo atual:** a busca no recurso `subtitles` agora manda `videoHash`, `videoSize` e `filename` quando a fonte realmente informa esses dados, inclusive depois de trocar de fonte no player. Isso ajuda a extensão a casar a legenda com o arquivo certo. URL de legenda fora de HTTP/HTTPS ou com credencial embutida é recusada.
+- **Torrent/P2P opcional, desligado por padrão:** nova pasta **Configurações → Torrent/P2P**. Enquanto estiver desligado, fonte P2P nem aparece e nenhum motor roda. Ligando, a fonte P2P só toca por escolha manual em Fontes; o Assistir automático, a fila de reserva e o próximo episódio continuam só com HTTP.
+- **Debrid com a chave do usuário:** Real-Debrid, AllDebrid, TorBox e Premiumize usando só a chave colada pelo usuário no aparelho. O torrent vira HTTP leve, bom para TV fraca e Chromecast. Nenhuma chave vem embutida, a chave não é exibida de volta e não entra na exportação de configurações.
+- **Servidor na rede:** dá para apontar um servidor de streaming compatível rodando num aparelho forte; ele faz o P2P e a TV só recebe HTTP leve. O endereço é exatamente o que o usuário salvar, sem descoberta automática e sem servidor embutido.
+- **Motor local só em aparelho forte:** celular/PC podem baixar sequencial e servir para o player por endereço local temporário com token. Na TV o motor local fica bloqueado para não estourar RAM/armazenamento; na TV, P2P só por debrid ou servidor. O modo local avisa que P2P expõe o IP aos pares e envia pedaços enquanto assiste.
+- **Limites reais na pasta Torrent/P2P:** modo, provedor e chave do debrid, endereço do servidor, remover do debrid ao terminar, tamanho máximo do arquivo, tempo de espera e buffer do motor local. Sem opção de enfeite.
+
 ## Qual arquivo baixar?
 
 - Celular Android: APK arm64-v8a.

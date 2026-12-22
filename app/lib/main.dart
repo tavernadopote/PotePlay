@@ -38,6 +38,7 @@ import 'settings.dart';
 import 'skip_segments.dart';
 import 'simkl.dart';
 import 'tmdb.dart';
+import 'torrent.dart';
 import 'tv_add_extension.dart';
 import 'trailers.dart';
 import 'update_check.dart';
@@ -2585,7 +2586,8 @@ class SourcePill extends StatelessWidget {
           'Fontes: ${sources.map((e) => e == 'extension' ? 'extensão' : e.toUpperCase()).join(', ')}',
       child: SizedBox(
         key: const ValueKey('poster-source-pill'),
-        width: (compact ? 18 : 22) +
+        width:
+            (compact ? 18 : 22) +
             (sources.length - 1) * (compact ? 11.0 : 14.0),
         height: compact ? 18 : 22,
         child: Stack(
@@ -3368,7 +3370,6 @@ class _TvEditGateState extends State<TvEditGate> {
   }
 }
 
-
 /// Altura EXATA do PosterCard pra uma largura e formato:
 /// respiro de 6 em volta (imagem tem largura-12) + bloco de
 /// texto (compacto: só ano/tipo/nota; confortável: título
@@ -3382,11 +3383,13 @@ double posterCardHeight(
   CardImageFormat format, {
   required bool compact,
 }) {
-  final imageH = (width - 12) * switch (format) {
-    CardImageFormat.poster => 1.5,
-    CardImageFormat.square => 1.0,
-    CardImageFormat.horizontal => 9 / 16,
-  };
+  final imageH =
+      (width - 12) *
+      switch (format) {
+        CardImageFormat.poster => 1.5,
+        CardImageFormat.square => 1.0,
+        CardImageFormat.horizontal => 9 / 16,
+      };
   // 12 de respiro vertical + meta (~20); confortável soma
   // 8 de respiro + 40 do título de duas linhas.
   return imageH + (compact ? 32 : 80);
@@ -3636,12 +3639,8 @@ class _PosterCardState extends State<PosterCard> {
                                       key: const ValueKey(
                                         'poster-library-badge',
                                       ),
-                                      width: appSettings.compactCard
-                                          ? 22
-                                          : 26,
-                                      height: appSettings.compactCard
-                                          ? 22
-                                          : 26,
+                                      width: appSettings.compactCard ? 22 : 26,
+                                      height: appSettings.compactCard ? 22 : 26,
                                       decoration: BoxDecoration(
                                         color: primary,
                                         shape: BoxShape.circle,
@@ -3652,9 +3651,7 @@ class _PosterCardState extends State<PosterCard> {
                                       ),
                                       child: Icon(
                                         Icons.bookmark,
-                                        size: appSettings.compactCard
-                                            ? 12
-                                            : 15,
+                                        size: appSettings.compactCard ? 12 : 15,
                                         color: Theme.of(context)
                                             .colorScheme
                                             .onPrimary,
@@ -3697,10 +3694,8 @@ class _PosterCardState extends State<PosterCard> {
                                 return Container(
                                   key: const ValueKey('poster-release-badge'),
                                   padding: EdgeInsets.symmetric(
-                                    horizontal:
-                                        appSettings.compactCard ? 6 : 8,
-                                    vertical:
-                                        appSettings.compactCard ? 2 : 3,
+                                    horizontal: appSettings.compactCard ? 6 : 8,
+                                    vertical: appSettings.compactCard ? 2 : 3,
                                   ),
                                   decoration: BoxDecoration(
                                     color: primary,
@@ -3843,9 +3838,7 @@ class _PosterCardState extends State<PosterCard> {
     // altura acompanha o formato da imagem, alinhado no topo
     // da fileira — a fileira reserva a altura do pôster, mas
     // o card em si não estica até lá.
-    final cardWidth = format == CardImageFormat.horizontal
-        ? base * 1.7
-        : base;
+    final cardWidth = format == CardImageFormat.horizontal ? base * 1.7 : base;
     return Align(
       alignment: Alignment.topLeft,
       widthFactor: 1,
@@ -11320,6 +11313,9 @@ class _SettingsPageState extends State<SettingsPage> {
   // Token nunca exibido/copiável: campo nasce vazio; salvar
   // substitui, lixeira apaga com confirmação.
   final TextEditingController _tmdbController = TextEditingController();
+  final TextEditingController _debridKeyController = TextEditingController();
+  final TextEditingController _torrentServerController =
+      TextEditingController();
   final _searchController = TextEditingController();
   final _tmdbSaveFocusNode = FocusNode(debugLabel: 'settings-tmdb-save');
   final _categoryScrollController = ScrollController();
@@ -11395,6 +11391,8 @@ class _SettingsPageState extends State<SettingsPage> {
   @override
   void dispose() {
     _tmdbController.dispose();
+    _debridKeyController.dispose();
+    _torrentServerController.dispose();
     _searchController.dispose();
     _tmdbSaveFocusNode.dispose();
     _categoryScrollController.dispose();
@@ -11493,6 +11491,33 @@ class _SettingsPageState extends State<SettingsPage> {
           '${appSettings.sourceMode == SourceSearchMode.sequential ? 'Uma por vez' : 'Simultânea'}'
           ' · ${appSettings.sourceHierarchy.map((c) => c.label).join(' > ')}',
       builder: _playerContent,
+    ),
+    _SettingsCategory(
+      group: 'Reprodução',
+      icon: Icons.hub_outlined,
+      title: 'Torrent/P2P',
+      description:
+          'Fontes P2P opcionais: debrid com sua chave, servidor '
+          'na rede ou motor neste aparelho. Desligado de fábrica.',
+      keywords:
+          'torrent p2p debrid real-debrid alldebrid torbox premiumize '
+          'magnet seeders servidor streaming chromecast chave api',
+      summary: () => switch (appSettings.torrentMode) {
+        TorrentMode.off => 'Desligado — fonte P2P nem aparece',
+        TorrentMode.debrid =>
+          appSettings.torrentEnabled
+              ? '${appSettings.debridProvider.label} · HTTP leve'
+              : '${appSettings.debridProvider.label} · falta a chave',
+        TorrentMode.server =>
+          appSettings.torrentEnabled
+              ? 'Servidor na rede · HTTP leve'
+              : 'Servidor na rede · falta o endereço',
+        TorrentMode.local =>
+          AppSettings.deviceIsTv
+              ? 'Neste aparelho · bloqueado nesta TV'
+              : 'Neste aparelho',
+      },
+      builder: _torrentContent,
     ),
     _SettingsCategory(
       group: 'Reprodução',
@@ -11633,6 +11658,16 @@ class _SettingsPageState extends State<SettingsPage> {
         a.cacheSecs != 120,
         a.watchedPercent != 90,
         a.resumeAskMode != ResumeAskMode.ask,
+      ]),
+      'Torrent/P2P' => n([
+        a.torrentMode != TorrentMode.off,
+        a.debridProvider != DebridProvider.realDebrid,
+        a.debridApiKey.isNotEmpty,
+        a.torrentServerUrl.isNotEmpty,
+        a.torrentMaxSizeGb != 20,
+        a.torrentWaitMinutes != 5,
+        !a.torrentRemoveFromDebrid,
+        a.torrentLocalBufferMb != 64,
       ]),
       'Localização' => n([
         a.titleLangMoviesSeries != 'device',
@@ -13255,6 +13290,292 @@ class _SettingsPageState extends State<SettingsPage> {
               }
             },
           ),
+      ],
+    );
+  }
+
+  /// Pasta Torrent/P2P: tudo que aparece aqui é usado de
+  /// verdade pelo resolvedor (torrent.dart). Nasce desligado;
+  /// desligado, fonte P2P nem aparece na folha de Fontes.
+  Widget _torrentContent(BuildContext context) {
+    final mode = appSettings.torrentMode;
+    if (_torrentServerController.text.isEmpty &&
+        appSettings.torrentServerUrl.isNotEmpty) {
+      _torrentServerController.text = appSettings.torrentServerUrl;
+    }
+    Widget chips<T>(
+      List<(T, String)> options,
+      T selected,
+      void Function(T) onSelected, {
+      bool Function(T)? enabled,
+    }) {
+      return Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: [
+          for (final (value, label) in options)
+            ChoiceChip(
+              label: Text(label),
+              selected: selected == value,
+              onSelected: enabled != null && !enabled(value)
+                  ? null
+                  : (_) => onSelected(value),
+            ),
+        ],
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _sectionHeader(
+          Icons.hub_outlined,
+          'Torrent/P2P',
+          subtitle:
+              'Opcional e desligado de fábrica. Desligado, fonte P2P '
+              'nem aparece e nenhum motor roda. Ligado, P2P só entra '
+              'quando você escolhe a fonte na mão — Assistir '
+              'automático, troca automática e próximo episódio nunca '
+              'escolhem P2P sozinhos. Nenhum conteúdo, extensão ou '
+              'chave vem embutido no PotePlay.',
+        ),
+        _fieldLabel('Modo'),
+        chips<TorrentMode>(
+          [for (final m in TorrentMode.values) (m, m.label)],
+          mode,
+          appSettings.setTorrentMode,
+          enabled: (m) => m != TorrentMode.local || !AppSettings.deviceIsTv,
+        ),
+        const SizedBox(height: 8),
+        Text(
+          AppSettings.deviceIsTv
+              ? 'Nesta TV o motor local fica bloqueado: ela não tem '
+                    'memória nem armazenamento pra isso. Debrid e '
+                    'servidor na rede podem — o trabalho pesado é de '
+                    'outro aparelho e a TV só toca HTTP leve, o mesmo '
+                    'que um Chromecast tocaria.'
+              : 'Debrid e servidor devolvem HTTP leve (serve pra TV e '
+                    'pro Chromecast no futuro). Neste aparelho roda o '
+                    'motor P2P aqui mesmo, só em aparelho forte.',
+          style: const TextStyle(fontSize: 12),
+        ),
+        if (mode == TorrentMode.debrid) ...[
+          const SizedBox(height: 16),
+          _sectionHeader(
+            Icons.cloud_outlined,
+            'Debrid com a sua chave',
+            subtitle:
+                'O serviço baixa o torrent e devolve HTTP comum. '
+                'A chave é sua, fica só neste perfil/aparelho, nunca '
+                'é exportada nem aparece em log.',
+          ),
+          _fieldLabel('Serviço'),
+          chips<DebridProvider>(
+            [for (final d in DebridProvider.values) (d, d.label)],
+            appSettings.debridProvider,
+            appSettings.setDebridProvider,
+          ),
+          const SizedBox(height: 12),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Flexible(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 320),
+                  child: TvTextField(
+                    controller: _debridKeyController,
+                    obscureText: true,
+                    enableInteractiveSelection: true,
+                    contextMenuBuilder: (context, state) {
+                      return AdaptiveTextSelectionToolbar.buttonItems(
+                        anchors: state.contextMenuAnchors,
+                        buttonItems: [
+                          ContextMenuButtonItem(
+                            type: ContextMenuButtonType.paste,
+                            onPressed: () {
+                              state.pasteText(SelectionChangedCause.toolbar);
+                              state.hideToolbar();
+                            },
+                          ),
+                        ],
+                      );
+                    },
+                    decoration: InputDecoration(
+                      labelText: appSettings.debridApiKey.isNotEmpty
+                          ? 'Chave salva (cole outra pra trocar)'
+                          : 'Chave ${appSettings.debridProvider.label}',
+                      isDense: true,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              FilledButton(
+                onPressed: () {
+                  final value = _debridKeyController.text.trim();
+                  if (value.isEmpty) return;
+                  appSettings.setDebridApiKey(value);
+                  _debridKeyController.clear();
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('Chave debrid salva neste perfil.'),
+                    ),
+                  );
+                },
+                child: const Text('Salvar'),
+              ),
+              if (appSettings.debridApiKey.isNotEmpty)
+                IconButton(
+                  tooltip: 'Apagar chave',
+                  icon: const Icon(Icons.delete_outline),
+                  onPressed: () => appSettings.setDebridApiKey(''),
+                ),
+            ],
+          ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Remover do debrid depois de gerar o link'),
+            subtitle: const Text(
+              'Limpa o torrent da sua conta depois que o link HTTP '
+              'é gerado. Desligado, ele fica na conta do serviço.',
+            ),
+            value: appSettings.torrentRemoveFromDebrid,
+            onChanged: appSettings.setTorrentRemoveFromDebrid,
+          ),
+        ],
+        if (mode == TorrentMode.server) ...[
+          const SizedBox(height: 16),
+          _sectionHeader(
+            Icons.dns_outlined,
+            'Servidor na rede',
+            subtitle:
+                'Um aparelho forte da sua rede roda o P2P e serve '
+                'HTTP leve pra cá. Endereço do servidor de streaming '
+                'compatível com Stremio, por exemplo '
+                'http://192.168.0.10:11470. Nada é procurado sozinho.',
+          ),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Flexible(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 360),
+                  child: TvTextField(
+                    controller: _torrentServerController,
+                    keyboardType: TextInputType.url,
+                    decoration: const InputDecoration(
+                      labelText: 'Endereço do servidor',
+                      hintText: 'http://192.168.0.10:11470',
+                      isDense: true,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              FilledButton(
+                onPressed: () {
+                  final value = _torrentServerController.text.trim();
+                  if (value.isNotEmpty &&
+                      parseTorrentServerUrl(value) == null) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text(
+                          'Endereço inválido. Exemplo: '
+                          'http://192.168.0.10:11470',
+                        ),
+                      ),
+                    );
+                    return;
+                  }
+                  appSettings.setTorrentServerUrl(value);
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('Servidor salvo neste perfil.'),
+                    ),
+                  );
+                },
+                child: const Text('Salvar'),
+              ),
+            ],
+          ),
+        ],
+        if (mode == TorrentMode.local) ...[
+          const SizedBox(height: 16),
+          _sectionHeader(
+            Icons.memory_outlined,
+            'Motor neste aparelho',
+            subtitle:
+                'Aviso: P2P expõe seu IP a peers/trackers e envia '
+                '(upload) os pedaços já baixados enquanto assiste. '
+                'O motor também pode tentar abrir porta no roteador '
+                'e anunciar na rede local. O arquivo fica numa pasta '
+                'temporária e é apagado ao fechar o player.',
+          ),
+          _fieldLabel('Buffer inicial'),
+          chips<int>(
+            const [
+              (16, '16 MB'),
+              (32, '32 MB'),
+              (64, '64 MB'),
+              (128, '128 MB'),
+            ],
+            appSettings.torrentLocalBufferMb,
+            appSettings.setTorrentLocalBufferMb,
+          ),
+          const Text(
+            'Quanto do começo o motor prioriza pra começar sem '
+            'travar. Maior = começo mais seguro, espera maior.',
+            style: TextStyle(fontSize: 12),
+          ),
+        ],
+        if (mode != TorrentMode.off) ...[
+          const SizedBox(height: 16),
+          _sectionHeader(
+            Icons.tune_outlined,
+            'Limites',
+            subtitle: 'Valem pro modo escolhido acima.',
+          ),
+          _fieldLabel('Tamanho máximo do arquivo'),
+          chips<int>(
+            const [
+              (2, '2 GB'),
+              (5, '5 GB'),
+              (10, '10 GB'),
+              (20, '20 GB'),
+              (50, '50 GB'),
+            ],
+            appSettings.torrentMaxSizeGb,
+            appSettings.setTorrentMaxSizeGb,
+          ),
+          const SizedBox(height: 12),
+          _fieldLabel('Tempo máximo de espera'),
+          chips<int>(
+            const [
+              (1, '1 min'),
+              (3, '3 min'),
+              (5, '5 min'),
+              (10, '10 min'),
+              (20, '20 min'),
+            ],
+            appSettings.torrentWaitMinutes,
+            appSettings.setTorrentWaitMinutes,
+          ),
+          const Text(
+            'Tempo esperando debrid, servidor ou peers prepararem '
+            'o vídeo antes de desistir com erro e oferecer outra '
+            'fonte.',
+            style: TextStyle(fontSize: 12),
+          ),
+          const SizedBox(height: 12),
+          Text(
+            appSettings.torrentEnabled
+                ? 'Pronto: fontes P2P aparecem na folha de Fontes, '
+                      'marcadas como P2P, pra você escolher na mão.'
+                : 'Ainda não está pronto: complete o modo acima. '
+                      'Enquanto isso, fonte P2P não aparece.',
+            style: const TextStyle(fontSize: 12),
+          ),
+        ],
       ],
     );
   }
@@ -16690,8 +17011,14 @@ class _DetailPageState extends State<DetailPage> {
         final http = result.sources.where((s) => !s.isP2p).toList();
         if (http.isEmpty) {
           closeLoading();
-          _snack('Só fontes P2P por ora — torrent entra numa etapa própria.');
-          await _showSources(target);
+          _snack(
+            appSettings.torrentEnabled
+                ? 'Só fontes P2P aqui — escolha uma na mão em Fontes '
+                      '(o automático nunca escolhe P2P sozinho).'
+                : 'Só fontes P2P aqui e Torrent/P2P está desligado. '
+                      'Ligue em Configurações → Torrent/P2P se quiser usar.',
+          );
+          if (appSettings.torrentEnabled) await _showSources(target);
         } else {
           var ordered = filterAndSortSources(
             http,
@@ -21373,7 +21700,12 @@ class _SourcesPanelState extends State<SourcesPanel> {
   }
 
   Widget _buildPanel(BuildContext context) {
-    final sources = _entry.sources;
+    // Torrent/P2P desligado: fonte P2P nem aparece (nem na
+    // contagem/filtro). Ligado e pronto, aparece pra escolha
+    // manual — o automático continua só HTTP.
+    final sources = appSettings.torrentEnabled
+        ? _entry.sources
+        : _entry.sources.where((src) => !src.isP2p).toList();
     final searching = _entry.searching;
     final doneCount = _entry.done;
     final totalCount = _entry.total;
@@ -21743,7 +22075,7 @@ class _SourcesPanelState extends State<SourcesPanel> {
       if (isLastUsed && !isCurrent) '↩ última fonte usada',
       s.addonName,
       s.quality.label,
-      s.isP2p ? 'P2P' : 'HTTP',
+      s.isP2p ? 'P2P · ${appSettings.torrentMode.label}' : 'HTTP',
       // Seeders só em P2P; fonte HTTP não mostra.
       if (s.isP2p && s.seeders != null) '👤 ${s.seeders} seeders',
       if (s.sizeLabel != null) s.sizeLabel!,
@@ -21815,7 +22147,7 @@ class _SourcesPanelState extends State<SourcesPanel> {
           ],
         ),
         onTap: () {
-          if (s.isP2p) {
+          if (s.isP2p && !appSettings.torrentEnabled) {
             showSourceData(context, s);
           } else if (_tapHandled) {
             // Clique duplo/repetido não abre dois players.
@@ -21902,15 +22234,81 @@ Future<EpisodeItem?> _openPlayerInner(
   // estimativa do tempo decorrido — perguntamos, sem fingir que
   // sabemos onde ele parou lá dentro.
   if (appSettings.playerEngine != PlayerEngine.internal) {
+    // P2P manual com player externo: resolve pra HTTP antes
+    // (debrid/servidor/motor local) e mantém a sessão viva
+    // enquanto o player de fora toca.
+    TorrentResolution? torrentResolution;
+    var externalSource = source;
+    if (source.isP2p && (source.url == null || source.url!.isEmpty)) {
+      if (!appSettings.torrentEnabled) {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Torrent/P2P está desligado. Ligue em Configurações '
+                '→ Torrent/P2P se quiser usar esta fonte.',
+              ),
+            ),
+          );
+        }
+        return null;
+      }
+      final progress = ValueNotifier<String>('Preparando fonte P2P…');
+      if (context.mounted) {
+        unawaited(
+          showDialog<void>(
+            context: context,
+            barrierDismissible: false,
+            builder: (_) => AlertDialog(
+              content: Row(
+                children: [
+                  const CircularProgressIndicator(),
+                  const SizedBox(width: 16),
+                  Expanded(
+                    child: ValueListenableBuilder<String>(
+                      valueListenable: progress,
+                      builder: (_, message, _) => Text(message),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      }
+      try {
+        torrentResolution = await TorrentResolver(settings: appSettings)
+            .resolve(source, onProgress: (m) => progress.value = m);
+        externalSource = torrentResolution.source;
+      } catch (e) {
+        if (context.mounted) {
+          Navigator.of(context, rootNavigator: true).pop();
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                e is TorrentException
+                    ? e.message
+                    : 'Não consegui preparar esta fonte P2P.',
+              ),
+            ),
+          );
+        }
+        return null;
+      }
+      if (context.mounted) {
+        Navigator.of(context, rootNavigator: true).pop();
+      }
+    }
     final start = item.isLive || !appSettings.resumePlayback
         ? null
         : await PlaybackProgress.load(item, episode);
     final session = await launchExternalPlayer(
       engine: appSettings.playerEngine,
-      source: source,
+      source: externalSource,
       title: displayTitleOf(item),
       start: start,
     );
+    await torrentResolution?.dispose?.call();
     if (!context.mounted) return null;
     if (session.error != null) {
       ScaffoldMessenger.of(context)
@@ -21963,7 +22361,9 @@ Future<EpisodeItem?> _openPlayerInner(
   if (!context.mounted) return null;
   // Última fonte guardada: próximo episódio prefere a mesma
   // (bingeGroup) e o mesmo episódio pode reusar o link.
-  unawaited(lastSourceCache.rememberFor(item, source, episode: episode));
+  if (!source.isP2p) {
+    unawaited(lastSourceCache.rememberFor(item, source, episode: episode));
+  }
   final seriesKey = lastSourceTitleKey(item);
   final remembered = appSettings.seriesTrackPreference(seriesKey);
   final route = fadeSlideRoute<EpisodeItem>(
@@ -22000,9 +22400,13 @@ Future<EpisodeItem?> _openPlayerInner(
                     appSettings.audioSecondary ?? appSettings.subPrimary,
               );
             },
-      onSourceChanged: (chosen) => unawaited(
-        lastSourceCache.rememberFor(item, chosen, episode: episode),
-      ),
+      onSourceChanged: (chosen) {
+        if (!chosen.isP2p) {
+          unawaited(
+            lastSourceCache.rememberFor(item, chosen, episode: episode),
+          );
+        }
+      },
       displayTitle: displayTitleOf(item),
       onOpenShortcutSettings: () => openShortcutSettings(context),
       episode: episode,
@@ -22042,7 +22446,12 @@ Future<EpisodeItem?> _openPlayerInner(
       },
       subtitlesSearch: item.isLive
           ? null
-          : () => addonStore.fetchSubtitles(item, episode),
+          : (current) => addonStore.fetchSubtitles(item, episode, current),
+      torrentResolver: item.isLive || !appSettings.torrentEnabled
+          ? null
+          : (source, onProgress) =>
+                TorrentResolver(settings: appSettings)
+                    .resolve(source, onProgress: onProgress),
       sourcesPanelBuilder: (ctx, current, onChosen, onClose) => SourcesPanel(
         item: item,
         episode: episode,
@@ -22172,6 +22581,13 @@ Future<void> showSourceData(BuildContext context, StreamSource s) {
     ('Extensão', s.addonName),
     ('Qualidade detectada', s.quality.label),
     ('Tipo', s.isP2p ? 'P2P (torrent)' : 'HTTP'),
+    if (s.isP2p)
+      (
+        'Torrent/P2P',
+        appSettings.torrentEnabled
+            ? '${appSettings.torrentMode.label} · escolha manual'
+            : 'desligado — ligue em Configurações → Torrent/P2P',
+      ),
     if (s.name != null && s.name!.trim().isNotEmpty) ('Nome', s.name!.trim()),
     if (s.title != null && s.title!.trim().isNotEmpty)
       ('Título', s.title!.trim()),

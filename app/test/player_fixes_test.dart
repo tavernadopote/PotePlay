@@ -203,7 +203,7 @@ void main() {
                   {
                     'url': ['não', 'é', 'texto'],
                   },
-                  {'infoHash': 'abc', 'fileIdx': 'x'},
+                  {'infoHash': '0123456789abcdef0123456789abcdef01234567', 'fileIdx': 'x'},
                 ],
               }),
             ),
@@ -218,7 +218,7 @@ void main() {
       final found = await client.streams(addon, 'movie', 'tt1');
       expect(found.map((s) => s.url ?? s.infoHash), [
         'https://exemplo/ok.mp4',
-        'abc',
+        '0123456789abcdef0123456789abcdef01234567',
       ]);
     });
 

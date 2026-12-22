@@ -739,7 +739,7 @@ void main() {
               {
                 'name': 'Exemplo 1080p',
                 'title': 'Episódio 1080p\n👤 42 💾 1.4 GB',
-                'infoHash': 'abc123',
+                'infoHash': '0123456789abcdef0123456789abcdef01234567',
                 'fileIdx': 0,
               },
               {

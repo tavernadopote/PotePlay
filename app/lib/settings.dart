@@ -262,6 +262,36 @@ bool isValidTitleLanguage(String? v) =>
 /// do programa maduro dele.
 enum PlayerEngine { internal, mpvSystem, vlc, device }
 
+/// Torrent/P2P (0.1.7): nasce DESLIGADO em todo perfil.
+/// Desligado, fonte P2P nem aparece na folha de Fontes e
+/// nenhum motor roda. Ligado, só entra por escolha manual
+/// da pessoa — Assistir automático, fallback e próximo
+/// episódio nunca escolhem P2P sozinhos.
+enum TorrentMode { off, debrid, server, local }
+
+extension TorrentModeX on TorrentMode {
+  String get label => switch (this) {
+    TorrentMode.off => 'Desligado',
+    TorrentMode.debrid => 'Debrid (HTTP leve)',
+    TorrentMode.server => 'Servidor na rede',
+    TorrentMode.local => 'Neste aparelho',
+  };
+}
+
+/// Debrid com a chave do PRÓPRIO usuário — nenhuma chave
+/// embutida no app. O serviço baixa o torrent e devolve
+/// HTTP comum: a TV fraca só toca o vídeo, sem motor P2P.
+enum DebridProvider { realDebrid, allDebrid, torBox, premiumize }
+
+extension DebridProviderX on DebridProvider {
+  String get label => switch (this) {
+    DebridProvider.realDebrid => 'Real-Debrid',
+    DebridProvider.allDebrid => 'AllDebrid',
+    DebridProvider.torBox => 'TorBox',
+    DebridProvider.premiumize => 'Premiumize',
+  };
+}
+
 /// Geometria da interface: o quanto o app é quadrado ou
 /// arredondado (Leandro, 15/12/2026). Padrão = arredondado
 /// atual do Material 3.
@@ -625,6 +655,46 @@ class AppSettings extends ChangeNotifier {
   /// Null = todas as fontes.
   String? channelsSourceFilter;
 
+  // --- Torrent/P2P (pasta própria, padrão desligado) ---
+
+  TorrentMode torrentMode = TorrentMode.off;
+  DebridProvider debridProvider = DebridProvider.realDebrid;
+
+  /// Chave debrid do usuário, guardada só neste perfil/
+  /// aparelho. Nunca exportada, nunca registrada em log.
+  String debridApiKey = '';
+
+  /// Endereço do servidor de streaming na rede (ex.:
+  /// http://192.168.0.10:11470), rodando num aparelho forte.
+  String torrentServerUrl = '';
+
+  /// Teto de tamanho do arquivo escolhido (GB). Vale pros
+  /// três modos quando o tamanho é conhecido.
+  int torrentMaxSizeGb = 20;
+
+  /// Tempo máximo esperando debrid/servidor/motor local
+  /// preparar o vídeo antes de desistir com erro amigável.
+  int torrentWaitMinutes = 5;
+
+  /// Remover o torrent da conta debrid depois de gerar o
+  /// link HTTP (o link continua válido por um tempo).
+  bool torrentRemoveFromDebrid = true;
+
+  /// Buffer inicial do motor local (MB): zona crítica que
+  /// ele prioriza pra começar a tocar sem travar.
+  int torrentLocalBufferMb = 64;
+
+  /// P2P pronto pra aparecer/tocar: modo ligado, completo
+  /// (chave/endereço) e — no modo local — fora de TV. Na
+  /// TCL fraca o motor local nunca roda; debrid/servidor
+  /// podem, porque o trabalho pesado é de outro aparelho.
+  bool get torrentEnabled => switch (torrentMode) {
+    TorrentMode.off => false,
+    TorrentMode.debrid => debridApiKey.trim().isNotEmpty,
+    TorrentMode.server => torrentServerUrl.trim().isNotEmpty,
+    TorrentMode.local => !deviceIsTv,
+  };
+
   // --- Localização (categoria própria, 17/12/2026) ---
 
   /// Idioma dos títulos de filmes/séries e de animes,
@@ -829,6 +899,14 @@ class AppSettings extends ChangeNotifier {
     channelsEnabled = true;
     channelsViewMode = ChannelsViewMode.list;
     channelsSourceFilter = null;
+    torrentMode = TorrentMode.off;
+    debridProvider = DebridProvider.realDebrid;
+    debridApiKey = '';
+    torrentServerUrl = '';
+    torrentMaxSizeGb = 20;
+    torrentWaitMinutes = 5;
+    torrentRemoveFromDebrid = true;
+    torrentLocalBufferMb = 64;
     titleLangMoviesSeries = 'device';
     titleLangAnime = 'device';
     localizationLocale = 'device';
@@ -982,6 +1060,34 @@ class AppSettings extends ChangeNotifier {
       _ => ChannelsViewMode.list,
     };
     channelsSourceFilter = p.getString('${keyPrefix}channels_source');
+    torrentMode = switch (p.getString('${keyPrefix}torrent_mode')) {
+      'debrid' => TorrentMode.debrid,
+      'server' => TorrentMode.server,
+      'local' => TorrentMode.local,
+      _ => TorrentMode.off,
+    };
+    debridProvider = switch (p.getString('${keyPrefix}debrid_provider')) {
+      'allDebrid' => DebridProvider.allDebrid,
+      'torBox' => DebridProvider.torBox,
+      'premiumize' => DebridProvider.premiumize,
+      _ => DebridProvider.realDebrid,
+    };
+    debridApiKey = p.getString('${keyPrefix}debrid_api_key') ?? '';
+    torrentServerUrl = p.getString('${keyPrefix}torrent_server_url') ?? '';
+    torrentMaxSizeGb =
+        ((p.get('${keyPrefix}torrent_max_size_gb') as num?) ?? 20)
+            .toInt()
+            .clamp(1, 200);
+    torrentWaitMinutes =
+        ((p.get('${keyPrefix}torrent_wait_minutes') as num?) ?? 5)
+            .toInt()
+            .clamp(1, 30);
+    torrentRemoveFromDebrid =
+        p.getBool('${keyPrefix}torrent_remove_debrid') ?? true;
+    torrentLocalBufferMb =
+        ((p.get('${keyPrefix}torrent_local_buffer_mb') as num?) ?? 64)
+            .toInt()
+            .clamp(8, 256);
     titleLangMoviesSeries =
         isValidTitleLanguage(p.getString('${keyPrefix}title_lang_ms'))
         ? p.getString('${keyPrefix}title_lang_ms')!
@@ -1576,6 +1682,58 @@ class AppSettings extends ChangeNotifier {
     notifyListeners();
   }
 
+  void setTorrentMode(TorrentMode v) {
+    // Motor local em TV fraca: nem guarda a escolha — a
+    // TCL não tem RAM/armazenamento pra isso (Leandro,
+    // 21/12/2026). Debrid/servidor continuam liberados.
+    if (v == TorrentMode.local && deviceIsTv) return;
+    torrentMode = v;
+    _save('torrent_mode', v.name);
+    notifyListeners();
+  }
+
+  void setDebridProvider(DebridProvider v) {
+    debridProvider = v;
+    _save('debrid_provider', v.name);
+    notifyListeners();
+  }
+
+  void setDebridApiKey(String v) {
+    debridApiKey = v.trim();
+    _save('debrid_api_key', debridApiKey);
+    notifyListeners();
+  }
+
+  void setTorrentServerUrl(String v) {
+    torrentServerUrl = v.trim();
+    _save('torrent_server_url', torrentServerUrl);
+    notifyListeners();
+  }
+
+  void setTorrentMaxSizeGb(int v) {
+    torrentMaxSizeGb = v.clamp(1, 200);
+    _save('torrent_max_size_gb', torrentMaxSizeGb);
+    notifyListeners();
+  }
+
+  void setTorrentWaitMinutes(int v) {
+    torrentWaitMinutes = v.clamp(1, 30);
+    _save('torrent_wait_minutes', torrentWaitMinutes);
+    notifyListeners();
+  }
+
+  void setTorrentRemoveFromDebrid(bool v) {
+    torrentRemoveFromDebrid = v;
+    _save('torrent_remove_debrid', v);
+    notifyListeners();
+  }
+
+  void setTorrentLocalBufferMb(int v) {
+    torrentLocalBufferMb = v.clamp(8, 256);
+    _save('torrent_local_buffer_mb', torrentLocalBufferMb);
+    notifyListeners();
+  }
+
   void setTitleLangMoviesSeries(String v) {
     if (!isValidTitleLanguage(v)) return;
     titleLangMoviesSeries = v;
@@ -1981,6 +2139,12 @@ class AppSettings extends ChangeNotifier {
     'favorite_providers',
     'channels_enabled',
     'channels_view',
+    'torrent_mode',
+    'debrid_provider',
+    'torrent_max_size_gb',
+    'torrent_wait_minutes',
+    'torrent_remove_debrid',
+    'torrent_local_buffer_mb',
     'title_lang_ms',
     'title_lang_anime',
     'localization_locale',
@@ -2060,6 +2224,14 @@ class AppSettings extends ChangeNotifier {
     'economic_mode': economicMode,
     'favorite_providers': favoriteProviders.map((e) => '$e').toList()..sort(),
     'channels_enabled': channelsEnabled,
+    // Chave debrid e endereço do servidor NUNCA exportam:
+    // são segredo/rede da pessoa, como token Simkl/TMDB.
+    'torrent_mode': torrentMode.name,
+    'debrid_provider': debridProvider.name,
+    'torrent_max_size_gb': torrentMaxSizeGb,
+    'torrent_wait_minutes': torrentWaitMinutes,
+    'torrent_remove_debrid': torrentRemoveFromDebrid,
+    'torrent_local_buffer_mb': torrentLocalBufferMb,
     'channels_view': channelsViewMode.name,
     'title_lang_ms': titleLangMoviesSeries,
     'title_lang_anime': titleLangAnime,
@@ -2218,6 +2390,12 @@ class AppSettings extends ChangeNotifier {
       ];
     }
     boolKey('channels_enabled');
+    enumKey('torrent_mode', {for (final m in TorrentMode.values) m.name});
+    enumKey('debrid_provider', {for (final d in DebridProvider.values) d.name});
+    numKey('torrent_max_size_gb', 1, 200);
+    numKey('torrent_wait_minutes', 1, 30);
+    boolKey('torrent_remove_debrid');
+    numKey('torrent_local_buffer_mb', 8, 256);
     enumKey('channels_view', {for (final m in ChannelsViewMode.values) m.name});
     for (final key in const ['title_lang_ms', 'title_lang_anime']) {
       final v = input[key];

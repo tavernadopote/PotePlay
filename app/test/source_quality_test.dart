@@ -22,7 +22,7 @@ StreamSource _src(
     title: title,
     description: description,
     url: p2p ? null : 'https://exemplo/v.mp4',
-    infoHash: p2p ? 'abc123' : null,
+    infoHash: p2p ? '0123456789abcdef0123456789abcdef01234567' : null,
     seeders: seeders,
     sizeLabel: size,
   );
@@ -90,7 +90,7 @@ void main() {
         'name': 'Extensão\n1080p',
         'title': 'Filme.2024.1080p.dublado.mkv\n👤 42 · 1.4 GB',
         'description': 'linha um\nlinha dois',
-        'infoHash': 'abc123',
+        'infoHash': '0123456789abcdef0123456789abcdef01234567',
         'fileIdx': 3,
         'sources': ['tracker:udp://tracker.exemplo:1337'],
         'subtitles': [
@@ -275,7 +275,7 @@ void main() {
         'name': 'Extensão\n1080p',
         'title': 'Filme.2024.1080p.dublado.mkv\n👤 42 · 1.4 GB',
         'description': 'descrição completa\nda extensão',
-        'infoHash': 'abc123',
+        'infoHash': '0123456789abcdef0123456789abcdef01234567',
         'fileIdx': 3,
         'behaviorHints': {'filename': 'Filme.2024.1080p.dublado.mkv'},
       },
@@ -299,7 +299,7 @@ void main() {
     expect(find.text('Dados da fonte'), findsOneWidget);
     expect(find.textContaining('1080p'), findsWidgets);
     expect(find.textContaining('descrição completa'), findsWidgets);
-    expect(find.textContaining('abc123'), findsWidgets);
+    expect(find.textContaining('0123456789abcdef'), findsWidgets);
     expect(find.text('3'), findsOneWidget); // fileIdx
     expect(find.textContaining('Dublado'), findsWidgets);
   });
@@ -324,10 +324,7 @@ void main() {
     await tester.pumpAndSettle();
     // Chips compactos lado a lado, um por qualidade, todos ligados.
     // ("Só modificadas" da lista de pastas virou ícone, não chip.)
-    expect(
-      find.byType(FilterChip),
-      findsNWidgets(SourceQuality.values.length),
-    );
+    expect(find.byType(FilterChip), findsNWidgets(SourceQuality.values.length));
     for (final label in [
       '4K',
       '1440p',

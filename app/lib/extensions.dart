@@ -556,6 +556,45 @@ List<String> detectSourceLanguages(String text) {
   ];
 }
 
+/// Legenda externa só entra por HTTP(S) com host e sem
+/// credencial embutida na URL: extensão maliciosa não pode
+/// mandar o player abrir `file://` nem outro esquema local
+/// via `sub-add`. Servidor local do próprio usuário
+/// (127.0.0.1/LAN) continua válido — quem instalou a
+/// extensão escolheu confiar nela.
+bool isSafeSubtitleUrl(String raw) {
+  final uri = Uri.tryParse(raw.trim());
+  return uri != null &&
+      (uri.scheme == 'http' || uri.scheme == 'https') &&
+      uri.host.isNotEmpty &&
+      uri.userInfo.isEmpty;
+}
+
+/// Normaliza infoHash BitTorrent v1: 40 hex ou 32 base32
+/// (magnet antigo) viram 40 hex minúsculo. Qualquer outra
+/// coisa — inclusive hash v2 de 64 hex, que o motor local
+/// não sabe buscar metadados — devolve null e a fonte P2P
+/// não é considerada tocável.
+String? normalizeInfoHash(String? raw) {
+  final value = raw?.trim().toLowerCase() ?? '';
+  if (RegExp(r'^[0-9a-f]{40}$').hasMatch(value)) return value;
+  if (!RegExp(r'^[a-z2-7]{32}$').hasMatch(value)) return null;
+  const alphabet = 'abcdefghijklmnopqrstuvwxyz234567';
+  var buffer = 0;
+  var bits = 0;
+  final bytes = <int>[];
+  for (final char in value.split('')) {
+    buffer = (buffer << 5) | alphabet.indexOf(char);
+    bits += 5;
+    if (bits >= 8) {
+      bits -= 8;
+      bytes.add((buffer >> bits) & 0xff);
+    }
+  }
+  if (bytes.length != 20) return null;
+  return bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+}
+
 /// Legenda externa: a que a própria fonte carrega (campo
 /// `subtitles` do stream) ou a do recurso `subtitles` da
 /// extensão. Guardar só o idioma descartava a legenda — o
@@ -603,7 +642,7 @@ class ExternalSubtitle {
     }
 
     final url = str(m['url']);
-    if (url == null) return null;
+    if (url == null || !isSafeSubtitleUrl(url)) return null;
     return ExternalSubtitle(
       lang: str(m['lang']) ?? '',
       url: url,
@@ -641,6 +680,8 @@ class StreamSource {
     this.seeders,
     this.sizeLabel,
     this.videoSizeBytes,
+    this.videoHash,
+    this.fileMustInclude,
     this.notWebReady = false,
     this.bingeGroup,
     this.trackerSources = const [],
@@ -670,6 +711,14 @@ class StreamSource {
 
   /// behaviorHints.videoSize em bytes (tamanho exato, quando vem).
   final int? videoSizeBytes;
+
+  /// behaviorHints.videoHash: hash do arquivo (OpenSubtitles)
+  /// pra extensão de legenda casar a legenda exata.
+  final String? videoHash;
+
+  /// fileMustInclude do stream: padrão que o nome do arquivo
+  /// dentro do torrent precisa casar (escolha do arquivo).
+  final String? fileMustInclude;
 
   /// behaviorHints.notWebReady: a extensão avisa que o arquivo pode
   /// precisar de conversão em player web (no libmpv costuma tocar).
@@ -716,6 +765,8 @@ class StreamSource {
     seeders: seeders,
     sizeLabel: sizeLabel,
     videoSizeBytes: videoSizeBytes,
+    videoHash: videoHash,
+    fileMustInclude: fileMustInclude,
     notWebReady: notWebReady,
     bingeGroup: bingeGroup,
     trackerSources: trackerSources,
@@ -724,7 +775,8 @@ class StreamSource {
     audioUrl: audioUrl,
   );
 
-  bool get isP2p => infoHash != null && infoHash!.isNotEmpty;
+  String? get normalizedInfoHash => normalizeInfoHash(infoHash);
+  bool get isP2p => normalizedInfoHash != null;
   bool get playable => (url != null && url!.isNotEmpty) || isP2p;
 
   /// Texto completo que a extensão entregou, sem cortar linha.
@@ -826,15 +878,26 @@ class StreamSource {
       description: str(j['description']),
       filename: filename,
       url: str(j['url']),
-      infoHash: str(j['infoHash']),
-      fileIdx: integer(j['fileIdx']),
+      infoHash: normalizeInfoHash(str(j['infoHash'])),
+      fileIdx: (integer(j['fileIdx']) ?? -1) >= 0
+          ? integer(j['fileIdx'])
+          : null,
       seeders: _parseSeeders(text),
       sizeLabel: _parseSize(text, hints),
-      videoSizeBytes: integer(hints?['videoSize']),
+      videoSizeBytes: (integer(hints?['videoSize']) ?? 0) > 0
+          ? integer(hints?['videoSize'])
+          : null,
+      videoHash: _validVideoHash(str(hints?['videoHash'])),
+      fileMustInclude: _boundedText(str(j['fileMustInclude']), 300),
       notWebReady: hints?['notWebReady'] == true,
       bingeGroup: str(hints?['bingeGroup']),
       trackerSources: rawSources is List
-          ? rawSources.map((e) => '$e').toList()
+          ? rawSources
+                .whereType<String>()
+                .map((e) => e.trim())
+                .where((e) => e.isNotEmpty && e.length <= 500)
+                .take(50)
+                .toList()
           : const [],
       externalSubtitles: rawSubs is List
           ? [
@@ -849,6 +912,14 @@ class StreamSource {
       httpHeaders: _parseHeaders(j, hints),
     );
   }
+
+  static String? _validVideoHash(String? value) =>
+      value != null && RegExp(r'^[0-9a-fA-F]{8,64}$').hasMatch(value)
+      ? value.toLowerCase()
+      : null;
+
+  static String? _boundedText(String? value, int maxLength) =>
+      value != null && value.length <= maxLength ? value : null;
 
   static Map<String, String> _parseHeaders(
     Map<String, dynamic> j,
@@ -917,11 +988,14 @@ class StreamSource {
   String? languagePrimary,
   String? languageSecondary,
   bool showHidden = false,
+  bool includeP2p = true,
 }) {
   final order = hierarchy == null
       ? hierarchyFromLegacyPriority(priority)
       : sanitizeSourceHierarchy(hierarchy.map((c) => c.name));
-  final indexed = sources.indexed.toList();
+  final indexed = sources.indexed
+      .where((e) => includeP2p || !e.$2.isP2p)
+      .toList();
   final hidden = indexed.where((e) => !allowed.contains(e.$2.quality)).length;
   final kept = showHidden
       ? indexed
@@ -1036,10 +1110,16 @@ List<StreamSource> orderSourceAttempts(
   String? languageSecondary,
   int maxAttempts = 5,
   Set<String>? deadKeys,
+  bool includeP2p = false,
 }) {
   final dead = deadKeys ?? deadSourceKeys;
   final indexed = sources.indexed
-      .where((e) => e.$2.playable && !dead.contains(sourceAttemptKey(e.$2)))
+      .where(
+        (e) =>
+            e.$2.playable &&
+            (includeP2p || !e.$2.isP2p) &&
+            !dead.contains(sourceAttemptKey(e.$2)),
+      )
       .toList();
   indexed.sort((x, y) {
     final byScore =
@@ -1497,6 +1577,44 @@ class LastSourceCache {
   }
 }
 
+/// Identificação do arquivo que está tocando, pros extras do
+/// recurso `subtitles` (videoHash/videoSize/filename). Só vai
+/// o que é real: filename do behaviorHints ou nome de arquivo
+/// de vídeo no fim da URL — nunca título/qualidade inventados,
+/// que casariam a legenda errada.
+Map<String, String> subtitleFileExtras(StreamSource? source) {
+  if (source == null) return const {};
+  final extras = <String, String>{};
+  final hash = source.videoHash?.trim().toLowerCase();
+  if (hash != null && RegExp(r'^[0-9a-f]{8,64}$').hasMatch(hash)) {
+    extras['videoHash'] = hash;
+  }
+  final size = source.videoSizeBytes;
+  if (size != null && size > 0) extras['videoSize'] = '$size';
+  final filename = realVideoFilename(source);
+  if (filename != null) extras['filename'] = filename;
+  return extras;
+}
+
+/// Nome real do arquivo de vídeo da fonte, quando conhecido.
+String? realVideoFilename(StreamSource source) {
+  bool looksLikeVideo(String name) => RegExp(
+    r'\.(mkv|mp4|m4v|avi|mov|webm|wmv|ts|m2ts|mpg|mpeg|flv|ogv)$',
+    caseSensitive: false,
+  ).hasMatch(name.trim());
+  final hinted = source.filename?.trim();
+  if (hinted != null && hinted.isNotEmpty && hinted.length <= 300) {
+    final base = hinted.split(RegExp(r'[/\\]')).last.trim();
+    if (base.isNotEmpty) return base;
+  }
+  final uri = Uri.tryParse(source.url ?? '');
+  if (uri != null && uri.pathSegments.isNotEmpty) {
+    final base = Uri.decodeComponent(uri.pathSegments.last).trim();
+    if (base.length <= 300 && looksLikeVideo(base)) return base;
+  }
+  return null;
+}
+
 /// Cliente do protocolo Stremio. [client] injetável p/ teste com mock.
 class StremioClient {
   StremioClient([http.Client? client]) : _client = client ?? http.Client();
@@ -1657,11 +1775,16 @@ class StremioClient {
   Future<List<ExternalSubtitle>> subtitles(
     InstalledAddon addon,
     String type,
-    String id,
-  ) async {
+    String id, {
+    StreamSource? source,
+  }) async {
+    final extras = subtitleFileExtras(source);
+    final extraPart = extras.isEmpty
+        ? ''
+        : '/${extras.entries.map((e) => '${e.key}=${Uri.encodeComponent(e.value)}').join('&')}';
     final j = await _getJson(
-      '${addon.baseUrl}subtitles/$type/${Uri.encodeComponent(id)}.json'
-      '${addon.querySuffix}',
+      '${addon.baseUrl}subtitles/$type/${Uri.encodeComponent(id)}'
+      '$extraPart.json${addon.querySuffix}',
     );
     final raw = j['subtitles'];
     if (raw is! List) return const [];
@@ -2149,17 +2272,26 @@ class AddonStore extends ChangeNotifier {
   Future<SubtitlesResult> fetchSubtitles(
     MediaItem item, [
     EpisodeItem? episode,
-  ]) => _fetchSubtitles(stremioType(item), streamIdCandidates(item, episode));
+    StreamSource? source,
+  ]) => _fetchSubtitles(
+    stremioType(item),
+    streamIdCandidates(item, episode),
+    source: source,
+  );
 
   /// Idem, pra quem já tem tipo/id Stremio na mão
   /// (ex.: `series`, `tt1234567:1:2`).
-  Future<SubtitlesResult> fetchSubtitlesForId(String type, String id) =>
-      _fetchSubtitles(type, [id]);
+  Future<SubtitlesResult> fetchSubtitlesForId(
+    String type,
+    String id, {
+    StreamSource? source,
+  }) => _fetchSubtitles(type, [id], source: source);
 
   Future<SubtitlesResult> _fetchSubtitles(
     String type,
-    List<String> candidates,
-  ) async {
+    List<String> candidates, {
+    StreamSource? source,
+  }) async {
     final targets = enabled
         .where(
           (a) => candidates.any(
@@ -2175,7 +2307,12 @@ class AddonStore extends ChangeNotifier {
             (id) => addon.manifest.supports('subtitles', type, id),
           )) {
             try {
-              final found = await client.subtitles(addon, type, id);
+              final found = await client.subtitles(
+                addon,
+                type,
+                id,
+                source: source,
+              );
               if (found.isNotEmpty) return (subs: found, error: null);
             } catch (e) {
               lastError = e;

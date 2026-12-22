@@ -15,6 +15,7 @@ import 'languages.dart';
 import 'settings.dart';
 import 'simkl.dart';
 import 'skip_segments.dart';
+import 'torrent.dart';
 
 export 'skip_segments.dart' show SkipSegment, SkipSegmentKind;
 
@@ -1386,6 +1387,7 @@ class PlayerPage extends StatefulWidget {
     this.initialDownmixStereo,
     this.onDownmixChanged,
     this.subtitlesSearch,
+    this.torrentResolver,
     this.liveUrlRefresher,
     this.fallbackSources = const [],
     this.fallbackLoader,
@@ -1484,8 +1486,19 @@ class PlayerPage extends StatefulWidget {
   /// legendas ganha "Buscar nas extensões"; tocar numa adiciona
   /// via sub-add e já seleciona. Null = sem o botão (live,
   /// trailer). Quem sabe os IDs/extensões é o main:
-  /// `subtitlesSearch: () => addonStore.fetchSubtitles(item, episode)`.
-  final Future<SubtitlesResult> Function()? subtitlesSearch;
+  /// Recebe a fonte ATUAL: videoHash/videoSize/filename dela
+  /// vão como extras pra legenda casar o arquivo exato,
+  /// inclusive depois de trocar de fonte.
+  final Future<SubtitlesResult> Function(StreamSource current)? subtitlesSearch;
+
+  /// Resolve fonte P2P escolhida na mão (debrid/servidor/
+  /// motor local conforme a pasta Torrent/P2P). Null = P2P
+  /// não toca aqui. Nunca é chamado pelo automático.
+  final Future<TorrentResolution> Function(
+    StreamSource source,
+    TorrentProgress? onProgress,
+  )?
+  torrentResolver;
 
   /// Live: URL fresca pra reconectar (ex.: sessão Pluto nova
   /// quando a anterior foi invalidada — reconectar na mesma
@@ -1648,6 +1661,10 @@ class _PlayerPageState extends State<PlayerPage> {
 
   late StreamSource _source;
 
+  /// Sessão torrent local ativa (motor + loopback + pasta
+  /// temporária): encerrada ao trocar de fonte/fechar.
+  TorrentResolution? _torrentResolution;
+
   /// Restante da fila de tentativas automáticas.
   final List<StreamSource> _attemptQueue = [];
 
@@ -1693,6 +1710,7 @@ class _PlayerPageState extends State<PlayerPage> {
       _attemptQueue.addAll(
         loaded.where(
           (src) =>
+              !src.isP2p &&
               !sameSourceIdentity(src, _source) &&
               !deadSourceKeys.contains(sourceAttemptKey(src)),
         ),
@@ -1846,6 +1864,7 @@ class _PlayerPageState extends State<PlayerPage> {
     _attemptQueue.addAll(
       widget.fallbackSources.where(
         (s) =>
+            !s.isP2p &&
             !sameSourceIdentity(s, widget.source) &&
             !deadSourceKeys.contains(sourceAttemptKey(s)),
       ),
@@ -2375,7 +2394,62 @@ class _PlayerPageState extends State<PlayerPage> {
     // await vira obsoleto e não mexe mais no estado.
     final gen = ++_openGeneration;
     bool stale() => gen != _openGeneration || !mounted;
-    final url = _source.url;
+    var url = _source.url;
+    if ((url == null || url.isEmpty) && _source.isP2p) {
+      final resolver = widget.torrentResolver;
+      if (resolver == null) {
+        if (await _handleSourceFailure(resumeAt: resumeAt)) return;
+        if (mounted) {
+          setState(() {
+            _error =
+                'Torrent/P2P está desligado. Ligue em Configurações → '
+                'Torrent/P2P se quiser usar esta fonte.';
+            _opened = false;
+            _buffering = false;
+          });
+        }
+        return;
+      }
+      if (mounted) {
+        setState(() {
+          _error = null;
+          _buffering = true;
+          _opened = false;
+          _attemptNotice = 'Preparando fonte P2P…';
+          _controlsVisible = true;
+        });
+      }
+      try {
+        final resolution = await resolver(_source, (message) {
+          if (!stale() && mounted) {
+            setState(() => _attemptNotice = message);
+          }
+        });
+        if (stale()) {
+          await resolution.dispose?.call();
+          return;
+        }
+        final previous = _torrentResolution;
+        _torrentResolution = resolution;
+        _source = resolution.source;
+        url = _source.url;
+        unawaited(previous?.dispose?.call() ?? Future.value());
+      } catch (e) {
+        if (stale()) return;
+        if (await _handleSourceFailure(resumeAt: resumeAt)) return;
+        if (mounted) {
+          setState(() {
+            _error = e is TorrentException
+                ? e.message
+                : 'Não consegui preparar esta fonte P2P.';
+            _opened = false;
+            _buffering = false;
+            _attemptNotice = null;
+          });
+        }
+        return;
+      }
+    }
     if (url == null || url.isEmpty) {
       if (await _handleSourceFailure(resumeAt: resumeAt)) return;
       if (mounted) {
@@ -3027,6 +3101,8 @@ class _PlayerPageState extends State<PlayerPage> {
     }
     HardwareKeyboard.instance.removeHandler(_arrowKeyHandler);
     _openGeneration++;
+    unawaited(_torrentResolution?.dispose?.call() ?? Future.value());
+    _torrentResolution = null;
     if (_resumeChoice != null && !_resumeChoice!.isCompleted) {
       _resumeChoice!.complete(false);
     }
@@ -5614,6 +5690,10 @@ class _PlayerPageState extends State<PlayerPage> {
     );
     await _save();
     if (!mounted) return;
+    if (!chosen.isP2p) {
+      unawaited(_torrentResolution?.dispose?.call() ?? Future.value());
+      _torrentResolution = null;
+    }
     setState(() {
       _source = chosen;
       _tracks = const Tracks();
@@ -6005,7 +6085,7 @@ class _PlayerPageState extends State<PlayerPage> {
       _extSubsError = null;
     });
     try {
-      final result = await search();
+      final result = await search(_source);
       if (!mounted) return;
       sheetSetState(() {
         _extSubsResult = result;

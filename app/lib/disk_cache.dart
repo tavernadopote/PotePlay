@@ -64,6 +64,18 @@ class _Entry {
 /// índice com tamanho/datas, eviction LRU (sai o menos usado
 /// recentemente) sempre que passar do limite. Falha de disco nunca
 /// quebra o app — cache é otimização.
+/// Pasta de cache do app (Android cacheDir / XDG cache /
+/// temp): onde o motor torrent local guarda a sessão
+/// temporária — sistema pode limpar, e o PotePlay apaga
+/// ao fechar o player.
+Future<Directory?> appCacheDirectory() => DiskCache._defaultDirectory();
+
+/// Espaço livre no volume de [dir], quando a plataforma
+/// sabe dizer. Null = desconhecido (quem chama decide o
+/// conservadorismo).
+Future<int?> freeBytesForDirectory(Directory dir) =>
+    DiskCache._defaultFreeBytes(dir);
+
 class DiskCache {
   DiskCache({
     Future<Directory?> Function()? directory,
