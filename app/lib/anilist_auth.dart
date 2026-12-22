@@ -6,17 +6,16 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_version.dart';
 
-/// Client ID oficial do PotePlay na AniList: pendente de
-/// registro (conta do Leandro em anilist.co/settings/developer,
-/// redirect `https://anilist.co/api/v2/oauth/pin`). Enquanto
-/// vazio, quem quiser usa Client ID próprio em Contas →
-/// AniList. Client Secret nunca entra no app: o fluxo é o
-/// implícito (página web de aprovação da AniList devolve o
-/// token na página PIN; na TV o celular aprova e envia o
-/// token pelo QR — ver anilist_phone_login.dart). Quando o
-/// registro oficial sair, colar o ID aqui e o campo de ID
-/// próprio some da tela sozinho.
-const officialAniListClientId = '';
+/// Client ID oficial do PotePlay na AniList (registrado pelo
+/// Leandro em 22/12/2026, redirect
+/// `https://anilist.co/api/v2/oauth/pin`). É identificador
+/// público do app, não segredo: Client Secret nunca entra no
+/// app. O fluxo é o implícito (página web de aprovação da
+/// AniList devolve o token na página PIN; na TV o celular
+/// aprova e envia o token pelo QR — ver
+/// anilist_phone_login.dart). Com o ID oficial preenchido, o
+/// campo de Client ID próprio some da tela sozinho.
+const officialAniListClientId = '61160';
 
 /// Extrai o token do que a pessoa colou: o token puro, a
 /// URL inteira da página PIN (`#access_token=…`) ou o par
