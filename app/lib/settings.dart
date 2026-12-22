@@ -262,6 +262,21 @@ bool isValidTitleLanguage(String? v) =>
 /// do programa maduro dele.
 enum PlayerEngine { internal, mpvSystem, vlc, device }
 
+/// Motor interno: Automático usa Media3/ExoPlayer no Android TV
+/// (Surface nativa, sem cópia de frame pela textura do Flutter) e
+/// libmpv nas outras plataformas; erro do Media3 cai pro libmpv na
+/// mesma fonte/posição. Media3/libmpv forçam o caminho interno
+/// quando a plataforma suporta (Media3 só existe no Android).
+enum InternalPlayerEngineMode { auto, media3, libmpv }
+
+extension InternalPlayerEngineModeX on InternalPlayerEngineMode {
+  String get label => switch (this) {
+    InternalPlayerEngineMode.auto => 'Automático',
+    InternalPlayerEngineMode.media3 => 'Media3',
+    InternalPlayerEngineMode.libmpv => 'libmpv',
+  };
+}
+
 /// Torrent/P2P (0.1.7): nasce DESLIGADO em todo perfil.
 /// Desligado, fonte P2P nem aparece na folha de Fontes e
 /// nenhum motor roda. Ligado, só entra por escolha manual
@@ -822,6 +837,8 @@ class AppSettings extends ChangeNotifier {
 
   /// Motor de reprodução escolhido (interno é o padrão).
   PlayerEngine playerEngine = PlayerEngine.internal;
+  InternalPlayerEngineMode internalPlayerEngineMode =
+      InternalPlayerEngineMode.auto;
 
   /// Diagnóstico de reprodução sobre o vídeo (codec, hwdec real,
   /// fps, frames descartados). Desligado por padrão.
@@ -941,6 +958,7 @@ class AppSettings extends ChangeNotifier {
     resumePlayback = true;
     videoQuality = VideoQuality.auto;
     playerEngine = PlayerEngine.internal;
+    internalPlayerEngineMode = InternalPlayerEngineMode.auto;
     playbackDiagnostic = false;
     lastPlaybackDiagnostic = null;
     videoSync = 'audio';
@@ -1203,6 +1221,13 @@ class AppSettings extends ChangeNotifier {
       'vlc' => PlayerEngine.vlc,
       'device' => PlayerEngine.device,
       _ => PlayerEngine.internal,
+    };
+    internalPlayerEngineMode = switch (p.getString(
+      '${keyPrefix}internal_player_engine',
+    )) {
+      'media3' => InternalPlayerEngineMode.media3,
+      'libmpv' => InternalPlayerEngineMode.libmpv,
+      _ => InternalPlayerEngineMode.auto,
     };
     playbackDiagnostic = p.getBool('${keyPrefix}playback_diagnostic') ?? false;
     lastPlaybackDiagnostic = p.getString('${keyPrefix}last_diagnostic');
@@ -1920,6 +1945,12 @@ class AppSettings extends ChangeNotifier {
     notifyListeners();
   }
 
+  void setInternalPlayerEngineMode(InternalPlayerEngineMode v) {
+    internalPlayerEngineMode = v;
+    _save('internal_player_engine', v.name);
+    notifyListeners();
+  }
+
   void setPlaybackDiagnostic(bool v) {
     playbackDiagnostic = v;
     _save('playback_diagnostic', v);
@@ -2179,6 +2210,7 @@ class AppSettings extends ChangeNotifier {
     'resume',
     'video_quality',
     'player_engine',
+    'internal_player_engine',
     'playback_diagnostic',
     'video_sync',
     'series_track_prefs_v1',
@@ -2267,6 +2299,7 @@ class AppSettings extends ChangeNotifier {
     'resume': resumePlayback,
     'video_quality': videoQuality.name,
     'player_engine': playerEngine.name,
+    'internal_player_engine': internalPlayerEngineMode.name,
     'playback_diagnostic': playbackDiagnostic,
     'video_sync': videoSync,
     'series_track_prefs_v1': {
@@ -2462,6 +2495,9 @@ class AppSettings extends ChangeNotifier {
     boolKey('resume');
     enumKey('video_quality', {for (final q in VideoQuality.values) q.name});
     enumKey('player_engine', {for (final e in PlayerEngine.values) e.name});
+    enumKey('internal_player_engine', {
+      for (final e in InternalPlayerEngineMode.values) e.name,
+    });
     boolKey('playback_diagnostic');
     enumKey('video_sync', {'audio', 'display-resample', 'display-adrop'});
     final tracks = input['series_track_prefs_v1'];
@@ -2545,7 +2581,7 @@ class AppSettings extends ChangeNotifier {
   /// do player que afetam travamento. Sem tokens nem URLs.
   String diagnosticReport(String engineInfo) {
     final engine = switch (playerEngine) {
-      PlayerEngine.internal => 'Interno (libmpv embutido)',
+      PlayerEngine.internal => 'Interno (${internalPlayerEngineMode.label})',
       PlayerEngine.mpvSystem => 'MPV do sistema',
       PlayerEngine.vlc => 'VLC do sistema',
       PlayerEngine.device => 'Player do aparelho',

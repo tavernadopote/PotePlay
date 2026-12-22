@@ -102,3 +102,14 @@ kotlin {
 flutter {
     source = "../.."
 }
+
+dependencies {
+    // Media3/ExoPlayer: motor padrão do Android TV (SurfaceView
+    // nativa, sem frame pela textura do Flutter). Mesma versão
+    // em todos os módulos.
+    val media3Version = "1.11.2"
+    implementation("androidx.media3:media3-exoplayer:$media3Version")
+    implementation("androidx.media3:media3-exoplayer-hls:$media3Version")
+    implementation("androidx.media3:media3-exoplayer-dash:$media3Version")
+    implementation("androidx.media3:media3-ui:$media3Version")
+}

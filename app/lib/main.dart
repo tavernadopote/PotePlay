@@ -14187,6 +14187,38 @@ class _SettingsPageState extends State<SettingsPage> {
         ),
         _ExternalPlayerStatus(),
         const SizedBox(height: 16),
+        _fieldLabel('Motor interno'),
+        SegmentedButton<InternalPlayerEngineMode>(
+          segments: const [
+            ButtonSegment(
+              value: InternalPlayerEngineMode.auto,
+              icon: Icon(Icons.auto_awesome_outlined),
+              label: Text('Automático'),
+            ),
+            ButtonSegment(
+              value: InternalPlayerEngineMode.media3,
+              icon: Icon(Icons.tv_outlined),
+              label: Text('Media3'),
+            ),
+            ButtonSegment(
+              value: InternalPlayerEngineMode.libmpv,
+              icon: Icon(Icons.movie_outlined),
+              label: Text('libmpv'),
+            ),
+          ],
+          selected: {appSettings.internalPlayerEngineMode},
+          onSelectionChanged: (v) =>
+              appSettings.setInternalPlayerEngineMode(v.first),
+        ),
+        const SizedBox(height: 8),
+        const Text(
+          'Automático usa Media3/ExoPlayer na TV Android — o vídeo '
+          'vai direto pra tela, sem passar pela interface, que é o '
+          'que congestionava TV fraca — e libmpv no PC/celular. Se '
+          'o Media3 não abrir uma fonte, o libmpv tenta a mesma '
+          'fonte na mesma posição. Media3 forçado só vale no Android.',
+        ),
+        const SizedBox(height: 16),
         _fieldLabel('Decodificador de vídeo'),
         SegmentedButton<DecoderMode>(
           segments: const [

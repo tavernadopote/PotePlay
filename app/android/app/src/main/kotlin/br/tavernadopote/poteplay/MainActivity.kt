@@ -21,6 +21,12 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        // Media3/ExoPlayer em SurfaceView nativa (motor padrão da
+        // TV fraca): PlatformView com composição híbrida no Dart.
+        flutterEngine.platformViewsController.registry.registerViewFactory(
+            "poteplay/media3-player",
+            Media3PlayerViewFactory(flutterEngine.dartExecutor.binaryMessenger)
+        )
         channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "poteplay/auth")
         channel?.setMethodCallHandler { call, result ->
             if (call.method == "openUrl") {

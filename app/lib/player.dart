@@ -12,6 +12,7 @@ import 'app_version.dart';
 import 'device.dart';
 import 'extensions.dart';
 import 'languages.dart';
+import 'media3_player.dart';
 import 'settings.dart';
 import 'simkl.dart';
 import 'skip_segments.dart';
@@ -1589,6 +1590,15 @@ class PlayerPage extends StatefulWidget {
 class _PlayerPageState extends State<PlayerPage> {
   late final Player _player;
   late final VideoController _controller;
+  final Media3PlayerController _media3 = Media3PlayerController();
+
+  /// Motor interno desta abertura: Media3 na TV (padrão
+  /// automático), libmpv fora dela e como reserva quando o
+  /// Media3 falha na mesma fonte.
+  InternalPlayerEngine _engine = InternalPlayerEngine.libmpv;
+  bool _media3FallbackTried = false;
+  PlayerTrackPreference? _fallbackTrackPreference;
+  bool get _usingMedia3 => _engine == InternalPlayerEngine.media3;
   final List<StreamSubscription<dynamic>> _subs = [];
 
   bool _playing = false;
@@ -2018,6 +2028,12 @@ class _PlayerPageState extends State<PlayerPage> {
     _clockTimer = Timer.periodic(const Duration(seconds: 20), (_) {
       if (mounted && _controlsVisible) setState(() {});
     });
+    _engine = chooseInternalPlayerEngine(
+      mode: appSettings.internalPlayerEngineMode,
+      android: Platform.isAndroid,
+      tv: AppSettings.deviceIsTv,
+      hasSeparateAudio: _source.audioUrl != null,
+    );
     _player = Player();
     _controller = VideoController(
       _player,
@@ -2037,6 +2053,7 @@ class _PlayerPageState extends State<PlayerPage> {
       ),
     );
     _listen();
+    _listenMedia3();
     _applyPlayerOrientation();
     unawaited(_initPairedVolume());
     _open();
@@ -2152,7 +2169,7 @@ class _PlayerPageState extends State<PlayerPage> {
   }
 
   void _applySpeed() {
-    _guard(() => _player.setRate(_speed));
+    _guard(() => _engineSetRate(_speed));
     _setMpvProperty('speed', _speed.toStringAsFixed(2));
   }
 
@@ -2226,6 +2243,7 @@ class _PlayerPageState extends State<PlayerPage> {
         await p.setString(mediaKey, mode.name);
       }),
     );
+    _applyAspectToMedia3();
     _showFeedback(Icons.aspect_ratio, 'Formato: ${mode.label}');
     _poke();
   }
@@ -2234,6 +2252,7 @@ class _PlayerPageState extends State<PlayerPage> {
     _aspectTouched = true;
     final next = clampPlayerZoom(zoom);
     if (next != _aspectZoom) setState(() => _aspectZoom = next);
+    _applyAspectToMedia3();
     if (persist) {
       final prefix = appSettings.keyPrefix;
       final mediaKey = playerAspectKeyFor(widget.item);
@@ -2245,6 +2264,171 @@ class _PlayerPageState extends State<PlayerPage> {
       );
     }
     _poke();
+  }
+
+  Duration get _engineDuration =>
+      _usingMedia3 ? _duration : _player.state.duration;
+  Duration get _enginePosition =>
+      _usingMedia3 ? _position : _player.state.position;
+
+  Future<void> _engineSeek(Duration target) =>
+      _usingMedia3 ? _media3.seek(target) : _player.seek(target);
+  Future<void> _enginePlay() => _usingMedia3 ? _media3.play() : _player.play();
+  Future<void> _enginePlayOrPause() =>
+      _usingMedia3 ? _media3.playOrPause() : _player.playOrPause();
+  Future<void> _engineStop() => _usingMedia3 ? _media3.stop() : _player.stop();
+  Future<void> _engineSetVolume(double v) =>
+      _usingMedia3 ? _media3.setVolume(v) : _player.setVolume(v);
+  Future<void> _engineSetRate(double v) =>
+      _usingMedia3 ? _media3.setRate(v) : _player.setRate(v);
+  Future<void> _engineSetAudioTrack(AudioTrack track) => _usingMedia3
+      ? _media3.setAudioTrack(track.id)
+      : _player.setAudioTrack(track);
+  Future<void> _engineSetSubtitleTrack(SubtitleTrack track) => _usingMedia3
+      ? _media3.setSubtitleTrack(track.id)
+      : _player.setSubtitleTrack(track);
+  Future<void> _engineSetVideoTrack(VideoTrack track) => _usingMedia3
+      ? _media3.setVideoTrack(track.id)
+      : _player.setVideoTrack(track);
+
+  void _applyAspectToMedia3() {
+    if (!_usingMedia3) return;
+    unawaited(
+      _media3.setResizeMode(_aspectMode.name, _aspectZoom).catchError((_) {}),
+    );
+  }
+
+  /// Media3 falhou nesta fonte: libmpv de reserva na mesma
+  /// fonte, posição e faixas escolhidas. Uma vez por fonte —
+  /// se o libmpv também falhar, o fallback de fontes assume.
+  Future<bool> _fallbackToLibmpv(Object error, {Duration? resumeAt}) async {
+    if (!_usingMedia3 || _media3FallbackTried || !mounted) return false;
+    _media3FallbackTried = true;
+    final at = fallbackResumePosition(
+      explicit: resumeAt,
+      position: _position,
+      lastPosition: _lastPosition,
+      errorResumeAt: _errorResumeAt,
+    );
+    _fallbackTrackPreference = PlayerTrackPreference(
+      audioLanguage: _selected.audio.language,
+      audioTitle: _selected.audio.title,
+      subtitleLanguage: _selected.subtitle.language,
+      subtitleTitle: _selected.subtitle.title,
+      subtitlesOff: _selected.subtitle.id == 'no',
+    );
+    _engineLog.add(sanitizePlayerLog('[media3] $error — reserva libmpv'));
+    if (_engineLog.length > 30) _engineLog.removeAt(0);
+    try {
+      await _media3.stop();
+    } catch (_) {}
+    if (!mounted) return true;
+    setState(() {
+      _engine = InternalPlayerEngine.libmpv;
+      _error = null;
+      _buffering = true;
+      _opened = false;
+      _attemptNotice = 'Media3 não abriu esta fonte — tentando libmpv…';
+      _controlsVisible = true;
+    });
+    await _open(resumeAt: widget.item.isLive ? null : at);
+    return true;
+  }
+
+  void _listenMedia3() {
+    _subs.add(
+      _media3.states.listen((state) {
+        if (!mounted || !_usingMedia3) return;
+        final wasCompleted = state.completed;
+        setState(() {
+          _playing = state.playing;
+          _buffering = state.buffering;
+          _position = state.position;
+          if (state.duration > Duration.zero) _duration = state.duration;
+          _buffer = state.buffered;
+          if (!_pairedVolume) _volume = state.volume;
+          _videoWidth = state.videoWidth ?? _videoWidth;
+          _videoHeight = state.videoHeight ?? _videoHeight;
+          if (state.tracks.audio.isNotEmpty ||
+              state.tracks.subtitle.isNotEmpty ||
+              state.tracks.video.length > 1) {
+            _tracks = state.tracks;
+            _selected = state.selected;
+          }
+        });
+        if (state.position > _lastPosition) {
+          _lastPosition = state.position;
+          _lastAdvance = DateTime.now();
+          if (_opened) _liveRetries = 0;
+        }
+        _maybeWatched();
+        _maybePrefetchNext();
+        _maybeAutoNext();
+        if (appSettings.skipMode == SkipMode.auto) {
+          final seg = _activeSegment;
+          final key = seg == null ? null : '${seg.kind.name}:${seg.start}';
+          if (seg != null && key != null && !_autoSkipped.contains(key)) {
+            _autoSkipped.add(key);
+            _guard(() => _engineSeek(seg.end));
+          }
+        }
+        final error = state.error;
+        if (error != null && _error == null && !_handlingFailure) {
+          if (widget.item.isLive && _opened) {
+            _reconnectLive();
+            return;
+          }
+          final at = _resumePosition;
+          unawaited(() async {
+            if (await _fallbackToLibmpv(error, resumeAt: at)) return;
+            if (await _handleSourceFailure(resumeAt: at)) return;
+            if (!mounted || _error != null) return;
+            _errorResumeAt = at;
+            _saveEngineLogDiagnostic('Erro Media3: $error');
+            setState(() {
+              _error = _friendlyError(error);
+              _opened = false;
+              _buffering = false;
+              _attemptNotice = null;
+            });
+          }());
+          return;
+        }
+        if (wasCompleted && _opened) {
+          if (widget.item.isLive) {
+            _reconnectLive();
+            return;
+          }
+          if (appSettings.nextEpisodeAutoplay &&
+              _nextEpisode != null &&
+              !completedPrematurely(position: _position, duration: _duration)) {
+            if (!_autoNextFired) {
+              _autoNextFired = true;
+              _chooseEpisode(_nextEpisode!);
+            }
+            return;
+          }
+          if (!widget.ephemeral &&
+              _error == null &&
+              completedPrematurely(position: _position, duration: _duration)) {
+            final at = _resumePosition;
+            unawaited(() async {
+              if (await _handleSourceFailure(resumeAt: at)) return;
+              if (!mounted || _error != null) return;
+              setState(() {
+                _errorResumeAt = at;
+                _error =
+                    'O sinal desta fonte caiu no meio.\n'
+                    'stream terminou antes do fim';
+                _opened = false;
+                _buffering = false;
+                _attemptNotice = null;
+              });
+            }());
+          }
+        }
+      }),
+    );
   }
 
   void _listen() {
@@ -2297,7 +2481,7 @@ class _PlayerPageState extends State<PlayerPage> {
           final key = seg == null ? null : '${seg.kind.name}:${seg.start}';
           if (seg != null && key != null && !_autoSkipped.contains(key)) {
             _autoSkipped.add(key);
-            _guard(() => _player.seek(seg.end));
+            _guard(() => _engineSeek(seg.end));
           }
         }
       }),
@@ -2346,7 +2530,7 @@ class _PlayerPageState extends State<PlayerPage> {
           if (!mounted || _error != null) return;
           _errorResumeAt = at;
           if (_opened) {
-            unawaited(_player.stop().catchError((_) {}));
+            unawaited(_engineStop().catchError((_) {}));
           }
           _saveEngineLogDiagnostic('Erro de reprodução: $e');
           setState(() {
@@ -2415,7 +2599,7 @@ class _PlayerPageState extends State<PlayerPage> {
     // (401/fatal medido na VM); alang no tuning já escolhe o
     // idioma certo sem recarregar. Painel manual continua.
     if (widget.item.isLive) return;
-    final remembered = widget.trackPreference;
+    final remembered = _fallbackTrackPreference ?? widget.trackPreference;
     if (!_audioPreferredApplied && tracks.audio.isNotEmpty) {
       _audioPreferredApplied = true;
       var ai = remembered == null
@@ -2436,7 +2620,7 @@ class _PlayerPageState extends State<PlayerPage> {
         );
       }
       if (ai >= 0) {
-        _guard(() => _player.setAudioTrack(tracks.audio[ai]));
+        _guard(() => _engineSetAudioTrack(tracks.audio[ai]));
       }
     }
     // Legenda externa da fonte ainda entrando: espera ela ser
@@ -2449,7 +2633,7 @@ class _PlayerPageState extends State<PlayerPage> {
       _subtitlePreferredApplied = true;
       if (remembered?.subtitlesOff == true) {
         // Desligou de propósito da última vez: respeita.
-        _guard(() => _player.setSubtitleTrack(SubtitleTrack.no()));
+        _guard(() => _engineSetSubtitleTrack(SubtitleTrack.no()));
         return;
       }
       var si = remembered == null
@@ -2472,7 +2656,7 @@ class _PlayerPageState extends State<PlayerPage> {
         );
       }
       if (si >= 0) {
-        _guard(() => _player.setSubtitleTrack(tracks.subtitle[si]));
+        _guard(() => _engineSetSubtitleTrack(tracks.subtitle[si]));
       }
     }
   }
@@ -2638,6 +2822,12 @@ class _PlayerPageState extends State<PlayerPage> {
       if (gen != _openGeneration || !mounted) return;
       if (!_opened && _error == null) {
         _saveEngineLogDiagnostic('Timeout de abertura (${watchdogSecs}s)');
+        if (await _fallbackToLibmpv(
+          'timeout de abertura (${watchdogSecs}s)',
+          resumeAt: resumeAt,
+        )) {
+          return;
+        }
         if (await _handleSourceFailure(resumeAt: resumeAt)) return;
         if (gen != _openGeneration || !mounted || _error != null) return;
         setState(
@@ -2645,42 +2835,69 @@ class _PlayerPageState extends State<PlayerPage> {
               'A fonte demorou demais pra começar.\n'
               'timeout de abertura (${watchdogSecs}s)',
         );
-        unawaited(_player.stop().catchError((_) {}));
+        unawaited(_engineStop().catchError((_) {}));
       }
     });
     try {
-      await _applyMpvTuning();
-      if (stale()) return;
-      // Áudio separado (trailer): o libmpv junta via audio-file.
-      // Sem áudio separado, limpa pra não herdar da fonte anterior.
       final identity = playbackIdentity(
         _source.httpHeaders,
         isLive: widget.item.isLive,
       );
-      final platform = _player.platform;
-      if (platform is NativePlayer) {
-        try {
-          await platform.setProperty('audio-file', _source.audioUrl ?? '');
-        } catch (_) {}
+      if (_usingMedia3) {
+        // Media3: headers/UA/Referer vão na requisição HTTP do
+        // ExoPlayer; legendas externas entram já no MediaItem.
+        await _media3
+            .open(
+              url: url,
+              headers: {
+                ...identity.headers,
+                'User-Agent': identity.userAgent,
+                if (identity.referrer != null) 'Referer': identity.referrer!,
+              },
+              live: widget.item.isLive,
+              weakTv: AppSettings.deviceIsTv,
+              quality: appSettings.videoQuality.name,
+              speed: _speed,
+              volume: _pairedVolume ? 100 : _volume,
+              subtitles: [
+                for (final sub in _source.externalSubtitles)
+                  {
+                    'url': sub.url,
+                    'title': sub.lang.isEmpty ? 'Legenda da fonte' : sub.lang,
+                    'language': sub.lang,
+                  },
+              ],
+              audioLanguage: appSettings.audioPrimary,
+              subtitleLanguage: appSettings.subPrimary,
+            )
+            .timeout(const Duration(seconds: 20));
         if (stale()) return;
-        // UA/Referer nas propriedades próprias do mpv (ver
-        // playbackIdentity); referrer vazio limpa o da fonte
-        // anterior no mesmo player.
-        try {
-          await platform.setProperty('user-agent', identity.userAgent);
-        } catch (_) {}
+        _applyAspectToMedia3();
+        _applySubtitleStyle();
+      } else {
+        await _applyMpvTuning();
         if (stale()) return;
-        try {
-          await platform.setProperty('referrer', identity.referrer ?? '');
-        } catch (_) {}
-        if (stale()) return;
+        // Áudio separado (trailer): o libmpv junta via audio-file.
+        // Sem áudio separado, limpa pra não herdar da fonte anterior.
+        final platform = _player.platform;
+        if (platform is NativePlayer) {
+          try {
+            await platform.setProperty('audio-file', _source.audioUrl ?? '');
+          } catch (_) {}
+          if (stale()) return;
+          try {
+            await platform.setProperty('user-agent', identity.userAgent);
+          } catch (_) {}
+          if (stale()) return;
+          try {
+            await platform.setProperty('referrer', identity.referrer ?? '');
+          } catch (_) {}
+          if (stale()) return;
+        }
+        await _player
+            .open(Media(url, httpHeaders: identity.headers), play: false)
+            .timeout(const Duration(seconds: 20));
       }
-      // Legendas externas da fonte anterior caem com o loadfile
-      // do arquivo novo; as da fonte nova entram depois do open
-      // (_addExternalSubtitles) — nada atravessa a troca.
-      await _player
-          .open(Media(url, httpHeaders: identity.headers), play: false)
-          .timeout(const Duration(seconds: 20));
       if (stale()) return;
       await _addExternalSubtitles(gen);
       if (stale()) return;
@@ -2703,11 +2920,11 @@ class _PlayerPageState extends State<PlayerPage> {
         final percent = await widget.simklResumePercent!
             .timeout(const Duration(seconds: 5), onTimeout: () => null)
             .catchError((_) => null);
-        var total = _player.state.duration;
+        var total = _engineDuration;
         for (var i = 0; i < 25 && total <= Duration.zero; i++) {
           if (stale()) return;
           await Future<void>.delayed(const Duration(milliseconds: 200));
-          total = _player.state.duration;
+          total = _engineDuration;
         }
         resume = resumeFromPercent(percent, total);
       }
@@ -2718,7 +2935,7 @@ class _PlayerPageState extends State<PlayerPage> {
       // da pergunta; foco inicial no Continuar.
       if (resumeAt == null &&
           resume != null &&
-          isResumablePosition(resume, _player.state.duration) &&
+          isResumablePosition(resume, _engineDuration) &&
           appSettings.resumePlayback &&
           !widget.item.isLive &&
           !widget.ephemeral) {
@@ -2749,11 +2966,11 @@ class _PlayerPageState extends State<PlayerPage> {
         // rede descartava o seek silenciosamente e o episódio
         // reabria do zero (bug 17/12/2026).
         try {
-          await _player.seek(resume);
+          await _engineSeek(resume);
         } catch (_) {}
         if (stale()) return;
       }
-      await _player.play().timeout(const Duration(seconds: 10));
+      await _enginePlay().timeout(const Duration(seconds: 10));
       if (stale()) return;
       if (resume != null) {
         unawaited(_verifyResumeSeek(resume, gen));
@@ -2778,6 +2995,7 @@ class _PlayerPageState extends State<PlayerPage> {
       if (stale()) return;
       _watchdog?.cancel();
       _saveEngineLogDiagnostic('Erro ao abrir: $e');
+      if (await _fallbackToLibmpv(e, resumeAt: resumeAt)) return;
       if (await _handleSourceFailure(resumeAt: resumeAt)) return;
       if (stale()) return;
       if (mounted) {
@@ -2798,9 +3016,9 @@ class _PlayerPageState extends State<PlayerPage> {
     for (var attempt = 0; attempt < 12; attempt++) {
       await Future<void>.delayed(const Duration(milliseconds: 500));
       if (gen != _openGeneration || !mounted || _error != null) return;
-      if (resumeSeekLanded(_player.state.position, target)) return;
+      if (resumeSeekLanded(_enginePosition, target)) return;
       try {
-        await _player.seek(target);
+        await _engineSeek(target);
       } catch (_) {}
     }
   }
@@ -2812,6 +3030,12 @@ class _PlayerPageState extends State<PlayerPage> {
   /// pra SubtitleTrack.uri na preferida. Falha numa legenda
   /// não derruba o vídeo.
   Future<void> _addExternalSubtitles(int gen) async {
+    if (_usingMedia3) {
+      // Já entraram no MediaItem do open; só libera a preferência.
+      _externalSubsAdded = true;
+      _applyPreferredTracks(_tracks);
+      return;
+    }
     final subs = _source.externalSubtitles;
     if (subs.isEmpty) {
       _externalSubsAdded = true;
@@ -2841,7 +3065,7 @@ class _PlayerPageState extends State<PlayerPage> {
       );
       final chosen = subs[i >= 0 ? i : 0];
       try {
-        await _player.setSubtitleTrack(
+        await _engineSetSubtitleTrack(
           SubtitleTrack.uri(
             chosen.url,
             title: chosen.lang.isEmpty ? null : chosen.lang,
@@ -2992,7 +3216,7 @@ class _PlayerPageState extends State<PlayerPage> {
             'O canal caiu e não voltou depois de tentar de novo.\n'
             'live desconectou',
       );
-      unawaited(_player.stop().catchError((_) {}));
+      unawaited(_engineStop().catchError((_) {}));
       return;
     }
     _liveRetries++;
@@ -3006,7 +3230,7 @@ class _PlayerPageState extends State<PlayerPage> {
         // antiga não reabre por cima da abertura nova.
         if (!mounted || _error != null || gen != _openGeneration) return;
         try {
-          await _player.stop().timeout(const Duration(seconds: 5));
+          await _engineStop().timeout(const Duration(seconds: 5));
         } catch (_) {}
         // Sessão live invalidada não volta na mesma URL:
         // pede URL fresca (sessão nova) antes de reabrir.
@@ -3058,10 +3282,16 @@ class _PlayerPageState extends State<PlayerPage> {
     _lastAdvance = DateTime.now();
     final at = _resumePosition;
     unawaited(() async {
+      if (await _fallbackToLibmpv(
+        'VOD travado sem avançar no Media3',
+        resumeAt: at,
+      )) {
+        return;
+      }
       if (await _handleSourceFailure(resumeAt: at)) return;
       if (!mounted || _error != null) return;
       _saveEngineLogDiagnostic('VOD travado sem avançar (sinal caiu)');
-      unawaited(_player.stop().catchError((_) {}));
+      unawaited(_engineStop().catchError((_) {}));
       setState(() {
         _errorResumeAt = at;
         _error =
@@ -3090,6 +3320,9 @@ class _PlayerPageState extends State<PlayerPage> {
   /// Abertura/encerramento a partir dos capítulos do arquivo
   /// (títulos tipo OP/ED/Opening/Ending), quando existirem.
   Future<void> _detectSegments(int gen) async {
+    // Capítulos do arquivo são leitura do libmpv; no Media3 os
+    // segmentos da base externa (AniSkip/IntroDB) seguem valendo.
+    if (_usingMedia3) return;
     try {
       final native = _player.platform as dynamic;
       final chapters = await native.getProperty('chapter-list/count');
@@ -3234,6 +3467,18 @@ class _PlayerPageState extends State<PlayerPage> {
   }
 
   Future<void> _collectDiagnostic() async {
+    if (_usingMedia3) {
+      if (!_opened) return;
+      final text =
+          'motor Media3/ExoPlayer · SurfaceView nativa · '
+          'vídeo ${_videoWidth ?? '?'}x${_videoHeight ?? '?'} · '
+          'buffer ${_buffer.inSeconds}s';
+      appSettings.saveLastDiagnostic(sanitizePlayerLog(text));
+      if (mounted && appSettings.playbackDiagnostic) {
+        setState(() => _diagnostic = text);
+      }
+      return;
+    }
     final platform = _player.platform;
     if (platform is! NativePlayer || !_opened) return;
     Future<String> prop(String name) async {
@@ -3297,6 +3542,7 @@ class _PlayerPageState extends State<PlayerPage> {
     for (final s in _subs) {
       s.cancel();
     }
+    unawaited(_media3.dispose());
     // Para antes de descartar, sem deixar exceção escapar.
     unawaited(
       _player.stop().catchError((_) {}).whenComplete(() {
@@ -3338,7 +3584,7 @@ class _PlayerPageState extends State<PlayerPage> {
     if (_duration > Duration.zero && target > _duration) {
       target = _duration;
     }
-    _guard(() => _player.seek(target));
+    _guard(() => _engineSeek(target));
     _showFeedback(
       seconds < 0 ? Icons.replay_10 : Icons.forward_10,
       '${seconds > 0 ? '+' : ''}${seconds}s',
@@ -3379,14 +3625,14 @@ class _PlayerPageState extends State<PlayerPage> {
     if (widget.item.isLive) return;
     final target = clampPlayerSeekTarget(typed ?? _gotoDraft, _duration);
     _closePanel();
-    _guard(() => _player.seek(target));
+    _guard(() => _engineSeek(target));
     _showFeedback(Icons.schedule, 'Ir para ${_fmt(target)}');
     _poke();
   }
 
   void _seekToChapter(PlayerChapter chapter, {bool close = false}) {
     if (close) _closePanel();
-    _guard(() => _player.seek(chapter.start));
+    _guard(() => _engineSeek(chapter.start));
     _showFeedback(Icons.bookmarks_outlined, chapter.title);
     _poke();
   }
@@ -3418,7 +3664,7 @@ class _PlayerPageState extends State<PlayerPage> {
     final current = await DeviceBridge.systemVolume();
     if (!mounted || current == null) return;
     _pairedVolume = true;
-    _guard(() => _player.setVolume(100));
+    _guard(() => _engineSetVolume(100));
     setState(() => _volume = current.toDouble());
     _systemVolumeTimer = Timer.periodic(const Duration(milliseconds: 700), (
       _,
@@ -3437,7 +3683,7 @@ class _PlayerPageState extends State<PlayerPage> {
       setState(() => _volume = value);
       unawaited(DeviceBridge.setSystemVolume(value));
     } else {
-      _guard(() => _player.setVolume(value));
+      _guard(() => _engineSetVolume(value));
     }
   }
 
@@ -3624,7 +3870,7 @@ class _PlayerPageState extends State<PlayerPage> {
   void _togglePlayPauseWithFeedback() {
     final pausing = _playing;
     if (pausing) unawaited(_save(report: true));
-    _guard(_player.playOrPause);
+    _guard(_enginePlayOrPause);
     _showFeedback(
       pausing ? Icons.pause : Icons.play_arrow,
       pausing ? 'Pausado' : 'Tocando',
@@ -3805,7 +4051,7 @@ class _PlayerPageState extends State<PlayerPage> {
         target != null &&
         target != _dragStartPosition &&
         !widget.item.isLive) {
-      _guard(() => _player.seek(target));
+      _guard(() => _engineSeek(target));
       _poke();
     } else if (_controlsVisible) {
       _scheduleHide();
@@ -3982,7 +4228,7 @@ class _PlayerPageState extends State<PlayerPage> {
     if (shortcut == null) return KeyEventResult.ignored;
     switch (shortcut) {
       case PlayerShortcut.playPause:
-        _guard(_player.playOrPause);
+        _guard(_enginePlayOrPause);
         _poke();
       case PlayerShortcut.seekBack5:
         _seekBy(-5);
@@ -4036,12 +4282,12 @@ class _PlayerPageState extends State<PlayerPage> {
         _togglePanel(_PlayerPanel.aspect);
       case PlayerShortcut.seekStart:
         if (!widget.item.isLive) {
-          _guard(() => _player.seek(Duration.zero));
+          _guard(() => _engineSeek(Duration.zero));
         }
         _poke();
       case PlayerShortcut.seekEnd:
         if (!widget.item.isLive && _duration > Duration.zero) {
-          _guard(() => _player.seek(_duration));
+          _guard(() => _engineSeek(_duration));
         }
         _poke();
     }
@@ -4108,19 +4354,41 @@ class _PlayerPageState extends State<PlayerPage> {
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
-                    RepaintBoundary(
-                      child: ClipRect(
-                        child: Transform.scale(
-                          scale: _aspectZoom,
-                          child: Video(
-                            controller: _controller,
-                            controls: NoVideoControls,
-                            fit: _aspectMode.boxFit,
-                            aspectRatio: _aspectMode.aspectRatio,
+                    if (_usingMedia3)
+                      // SurfaceView nativa (composição híbrida):
+                      // frame fora da textura do Flutter. Formato
+                      // fixo recorta a caixa; zoom é do PlayerView.
+                      if (_aspectMode.aspectRatio != null)
+                        Center(
+                          child: AspectRatio(
+                            aspectRatio: _aspectMode.aspectRatio!,
+                            child: Media3PlayerView(
+                              controller: _media3,
+                              weakTv: AppSettings.deviceIsTv,
+                              live: widget.item.isLive,
+                            ),
+                          ),
+                        )
+                      else
+                        Media3PlayerView(
+                          controller: _media3,
+                          weakTv: AppSettings.deviceIsTv,
+                          live: widget.item.isLive,
+                        )
+                    else
+                      RepaintBoundary(
+                        child: ClipRect(
+                          child: Transform.scale(
+                            scale: _aspectZoom,
+                            child: Video(
+                              controller: _controller,
+                              controls: NoVideoControls,
+                              fit: _aspectMode.boxFit,
+                              aspectRatio: _aspectMode.aspectRatio,
+                            ),
                           ),
                         ),
                       ),
-                    ),
                     // Véu do brilho do gesto (ver
                     // playerBrightnessVeilAlpha): só sobre o
                     // vídeo, HUD e painéis ficam por cima.
@@ -4377,7 +4645,7 @@ class _PlayerPageState extends State<PlayerPage> {
             final target = _position - const Duration(seconds: 10);
             _guard(
               () =>
-                  _player.seek(target < Duration.zero ? Duration.zero : target),
+                  _engineSeek(target < Duration.zero ? Duration.zero : target),
             );
           }),
         const SizedBox(width: 28),
@@ -4394,7 +4662,7 @@ class _PlayerPageState extends State<PlayerPage> {
           tooltip: _playing ? 'Pausar' : 'Tocar',
           onPressed: () {
             if (_playing) unawaited(_save(report: true));
-            _guard(_player.playOrPause);
+            _guard(_enginePlayOrPause);
             _poke();
           },
         ),
@@ -4411,7 +4679,7 @@ class _PlayerPageState extends State<PlayerPage> {
             if (_duration > Duration.zero && target > _duration) {
               target = _duration;
             }
-            _guard(() => _player.seek(target));
+            _guard(() => _engineSeek(target));
           }),
       ],
     );
@@ -4787,7 +5055,7 @@ class _PlayerPageState extends State<PlayerPage> {
         onPressed: segment == null
             ? null
             : () {
-                _guard(() => _player.seek(segment.end));
+                _guard(() => _engineSeek(segment.end));
                 _poke();
               },
       ),
@@ -4831,14 +5099,14 @@ class _PlayerPageState extends State<PlayerPage> {
                   _playing ? 'Pausar' : 'Tocar',
                   () {
                     if (_playing) _save(report: true);
-                    _guard(_player.playOrPause);
+                    _guard(_enginePlayOrPause);
                   },
                 ),
                 if (!widget.item.isLive)
                   _smallButton(Icons.replay_10, 'Voltar 10s', () {
                     final target = _position - const Duration(seconds: 10);
                     _guard(
-                      () => _player.seek(
+                      () => _engineSeek(
                         target < Duration.zero ? Duration.zero : target,
                       ),
                     );
@@ -4847,7 +5115,7 @@ class _PlayerPageState extends State<PlayerPage> {
                   _smallButton(Icons.forward_10, 'Avançar 10s', () {
                     _guard(
                       () =>
-                          _player.seek(_position + const Duration(seconds: 10)),
+                          _engineSeek(_position + const Duration(seconds: 10)),
                     );
                   }),
                 // Tela estreita: sem ícone extra pra barra não
@@ -5122,7 +5390,7 @@ class _PlayerPageState extends State<PlayerPage> {
                 onChanged: (v) => setState(() => _seekValue = v),
                 onChangeEnd: (v) {
                   setState(() => _seeking = false);
-                  _guard(() => _player.seek(Duration(milliseconds: v.round())));
+                  _guard(() => _engineSeek(Duration(milliseconds: v.round())));
                   _poke();
                 },
               ),
@@ -5438,7 +5706,7 @@ class _PlayerPageState extends State<PlayerPage> {
                   label: const Text('Automático'),
                   selected: _selected.video.id == 'auto',
                   onSelected: (_) =>
-                      _guard(() => _player.setVideoTrack(VideoTrack.auto())),
+                      _guard(() => _engineSetVideoTrack(VideoTrack.auto())),
                 ),
                 for (final t in tracks)
                   ChoiceChip(
@@ -5448,7 +5716,7 @@ class _PlayerPageState extends State<PlayerPage> {
                           : (t.title ?? t.id),
                     ),
                     selected: _selected.video.id == t.id,
-                    onSelected: (_) => _guard(() => _player.setVideoTrack(t)),
+                    onSelected: (_) => _guard(() => _engineSetVideoTrack(t)),
                   ),
               ],
             ),
@@ -5942,6 +6210,14 @@ class _PlayerPageState extends State<PlayerPage> {
     }
     setState(() {
       _source = chosen;
+      _engine = chooseInternalPlayerEngine(
+        mode: appSettings.internalPlayerEngineMode,
+        android: Platform.isAndroid,
+        tv: AppSettings.deviceIsTv,
+        hasSeparateAudio: chosen.audioUrl != null,
+      );
+      _media3FallbackTried = false;
+      _fallbackTrackPreference = null;
       _tracks = const Tracks();
       _selected = const Track();
       _segments = const [];
@@ -5987,6 +6263,18 @@ class _PlayerPageState extends State<PlayerPage> {
   /// Estilo da legenda aplicado na hora (mesmos valores das
   /// Configurações, persistidos por perfil).
   void _applySubtitleStyle() {
+    if (_usingMedia3) {
+      unawaited(
+        _media3
+            .setSubtitleStyle(
+              size: appSettings.subSize,
+              color: appSettings.subColor,
+              background: appSettings.subBackground,
+            )
+            .catchError((_) {}),
+      );
+      return;
+    }
     _setMpvProperty('sub-font-size', '${appSettings.subSize.round()}');
     _setMpvProperty('sub-font', appSettings.subFont);
     _setMpvProperty('sub-color', appSettings.subColor);
@@ -6161,7 +6449,7 @@ class _PlayerPageState extends State<PlayerPage> {
               icon: Icons.subtitles_off_outlined,
               title: 'Desligadas',
               onTap: () {
-                _guard(() => _player.setSubtitleTrack(SubtitleTrack.no()));
+                _guard(() => _engineSetSubtitleTrack(SubtitleTrack.no()));
                 _notifyTracksChosen(subtitlesOff: true);
               },
             ),
@@ -6203,15 +6491,13 @@ class _PlayerPageState extends State<PlayerPage> {
                   subtitle: label.subtitle,
                   onTap: () {
                     if (audio) {
-                      _guard(() => _player.setAudioTrack(t as AudioTrack));
+                      _guard(() => _engineSetAudioTrack(t as AudioTrack));
                       _notifyTracksChosen(
                         audioLanguage: t.language,
                         audioTitle: t.title,
                       );
                     } else {
-                      _guard(
-                        () => _player.setSubtitleTrack(t as SubtitleTrack),
-                      );
+                      _guard(() => _engineSetSubtitleTrack(t as SubtitleTrack));
                       _notifyTracksChosen(
                         subtitleLanguage: t.language,
                         subtitleTitle: t.title,
@@ -6222,7 +6508,7 @@ class _PlayerPageState extends State<PlayerPage> {
                 );
               },
             ),
-          if (audio) ...[
+          if (audio && !_usingMedia3) ...[
             const Divider(color: Colors.white12),
             SwitchListTile(
               dense: true,
@@ -6258,13 +6544,25 @@ class _PlayerPageState extends State<PlayerPage> {
               onChanged: (v) => panelSetState(() => _setNormalize(v)),
             ),
           ],
-          const Divider(color: Colors.white12),
-          // Atraso sempre aqui, áudio ou legenda, com ou sem
-          // escolha de faixa.
-          _delayRow(audio: audio, sheetSetState: panelSetState),
+          if (_usingMedia3)
+            const Padding(
+              padding: EdgeInsets.fromLTRB(16, 12, 16, 4),
+              child: Text(
+                'Motor Media3: atraso fino, redução pra estéreo e '
+                'normalização são ajustes do libmpv e ficam fora '
+                'neste motor.',
+                style: TextStyle(color: Colors.white54, fontSize: 11),
+              ),
+            )
+          else ...[
+            const Divider(color: Colors.white12),
+            // Atraso sempre aqui, áudio ou legenda, com ou sem
+            // escolha de faixa.
+            _delayRow(audio: audio, sheetSetState: panelSetState),
+          ],
           if (!audio && widget.subtitlesSearch != null)
             _extensionSubtitlesSection(panelSetState, accent),
-          if (!audio) _subtitleSyncRow(panelSetState),
+          if (!audio && !_usingMedia3) _subtitleSyncRow(panelSetState),
           if (!audio) _subtitleQuickSettings(panelSetState, accent),
           const SizedBox(height: 8),
         ],
@@ -6360,7 +6658,14 @@ class _PlayerPageState extends State<PlayerPage> {
     ].join(' · ');
     final platform = _player.platform;
     try {
-      if (platform is NativePlayer) {
+      if (_usingMedia3) {
+        await _media3.addSubtitle(
+          url: sub.url,
+          title: title,
+          language: sub.lang,
+          select: true,
+        );
+      } else if (platform is NativePlayer) {
         await platform.command([
           'sub-add',
           sub.url,
@@ -6369,7 +6674,7 @@ class _PlayerPageState extends State<PlayerPage> {
           sub.lang.isEmpty ? 'auto' : sub.lang,
         ]);
       } else {
-        await _player.setSubtitleTrack(
+        await _engineSetSubtitleTrack(
           SubtitleTrack.uri(
             sub.url,
             title: title,
