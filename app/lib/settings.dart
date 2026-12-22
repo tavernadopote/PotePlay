@@ -52,15 +52,18 @@ enum AppTab { inicio, descobrir, lista, calendario, canais }
 /// quadradinhos (boa sem EPG) ou lista compacta em cascata.
 enum ChannelsViewMode { list, grid, compact }
 
-/// Exibição das páginas de conteúdo (0.1.4): grade confortável
-/// (título embaixo), grade compacta (título dentro da capa) ou
-/// lista detalhada (linhas com capa maior e informações).
+/// Modelo de card (0.1.4, renomeado 0.1.7): card confortável
+/// (título embaixo, padrão desde o início), card compacto
+/// (título dentro da capa, economiza espaço) ou lista
+/// detalhada (linhas com capa maior e informações). Vale pra
+/// TODAS as telas com card: Home, Descobrir, Minha Lista e
+/// páginas de conteúdo — não é mais só da grade.
 enum ContentViewMode { confortavel, compacta, lista }
 
 extension ContentViewModeLabel on ContentViewMode {
   String get label => switch (this) {
-    ContentViewMode.confortavel => 'Grade confortável',
-    ContentViewMode.compacta => 'Grade compacta',
+    ContentViewMode.confortavel => 'Card confortável',
+    ContentViewMode.compacta => 'Card compacto',
     ContentViewMode.lista => 'Lista detalhada',
   };
 }
@@ -480,8 +483,12 @@ class AppSettings extends ChangeNotifier {
   /// itens do fundo em qualquer tema. Desligável.
   bool cardShadows = true;
 
-  /// Modo de exibição das páginas de conteúdo (0.1.4).
+  /// Modelo de card de todas as telas (0.1.4/0.1.7).
   ContentViewMode contentViewMode = ContentViewMode.confortavel;
+
+  /// Card compacto: título dentro da capa, sem bloco de
+  /// título embaixo (só a linha de ano/tipo/nota).
+  bool get compactCard => contentViewMode == ContentViewMode.compacta;
 
   /// Celular: tocar episódio abre menu (assistir/fontes/
   /// marcar) em vez de reproduzir direto (0.1.4).

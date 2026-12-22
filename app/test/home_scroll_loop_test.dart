@@ -13,7 +13,8 @@ void main() {
       }),
     ));
     // Largo + cabeçalho lateral (padrão): corpo + 14.
-    expect(homeRowPlaceholderHeight(ctx), 150 * 1.5 + 72 + 14);
+    expect(homeRowPlaceholderHeight(ctx),
+        posterCardHeight(150, CardImageFormat.poster, compact: false) + 14);
     expect(
         homeRowPlaceholderHeight(ctx, kind: HomeRowKind.streaming), 132 + 14);
     expect(homeRowPlaceholderHeight(ctx, kind: HomeRowKind.sports), 168 + 14);

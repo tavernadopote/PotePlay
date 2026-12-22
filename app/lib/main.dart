@@ -2515,8 +2515,12 @@ String? releaseBadgeLabel(
 }
 
 class SourcePill extends StatelessWidget {
-  const SourcePill({super.key, required this.item});
+  const SourcePill({super.key, required this.item, this.compact = false});
   final MediaItem item;
+
+  /// Card compacto: selo menor pra não pesar na capa nem
+  /// brigar com o título dentro dela (21/12/2026).
+  final bool compact;
   @override
   Widget build(BuildContext context) {
     final sources = item.effectiveSources;
@@ -2527,27 +2531,39 @@ class SourcePill extends StatelessWidget {
         'tmdb' => (const Color(0xFF01B4E4), 'T'),
         _ => (const Color(0xFF7C4DFF), 'E'),
       };
+      final d = compact ? 18.0 : 22.0;
       return Container(
-        width: 22,
-        height: 22,
+        width: d,
+        height: d,
         decoration: BoxDecoration(
           color: bg,
           shape: BoxShape.circle,
-          border: Border.all(color: Colors.black54, width: 1),
+          // Borda suave + sombra leve: borda preta dura em
+          // selo pequeno serrilhava na capa (21/12/2026).
+          border: Border.all(color: Colors.black26, width: 1),
+          boxShadow: const [
+            BoxShadow(
+              color: Colors.black26,
+              blurRadius: 3,
+              offset: Offset(0, 1),
+            ),
+          ],
         ),
         alignment: Alignment.center,
         child: source == 'extension' && item.extensionIconUrl != null
             ? ClipOval(
+                clipBehavior: Clip.antiAlias,
                 child: Image.network(
                   item.extensionIconUrl!,
-                  width: 20,
-                  height: 20,
+                  width: compact ? 16 : 20,
+                  height: compact ? 16 : 20,
                   fit: BoxFit.cover,
+                  filterQuality: FilterQuality.medium,
                   errorBuilder: (_, _, _) => Text(
                     label,
-                    style: const TextStyle(
+                    style: TextStyle(
                       color: Colors.white,
-                      fontSize: 11,
+                      fontSize: compact ? 9 : 11,
                       fontWeight: FontWeight.w700,
                     ),
                   ),
@@ -2555,9 +2571,9 @@ class SourcePill extends StatelessWidget {
               )
             : Text(
                 label,
-                style: const TextStyle(
+                style: TextStyle(
                   color: Colors.white,
-                  fontSize: 11,
+                  fontSize: compact ? 9 : 11,
                   fontWeight: FontWeight.w700,
                 ),
               ),
@@ -2569,13 +2585,17 @@ class SourcePill extends StatelessWidget {
           'Fontes: ${sources.map((e) => e == 'extension' ? 'extensão' : e.toUpperCase()).join(', ')}',
       child: SizedBox(
         key: const ValueKey('poster-source-pill'),
-        width: 22 + (sources.length - 1) * 14.0,
-        height: 22,
+        width: (compact ? 18 : 22) +
+            (sources.length - 1) * (compact ? 11.0 : 14.0),
+        height: compact ? 18 : 22,
         child: Stack(
           children: [
             // Trás pra frente: o primeiro da lista fica por cima.
             for (var i = sources.length - 1; i >= 0; i--)
-              Positioned(left: i * 14.0, child: circle(sources[i])),
+              Positioned(
+                left: i * (compact ? 11.0 : 14.0),
+                child: circle(sources[i]),
+              ),
           ],
         ),
       ),
@@ -3348,6 +3368,30 @@ class _TvEditGateState extends State<TvEditGate> {
   }
 }
 
+
+/// Altura EXATA do PosterCard pra uma largura e formato:
+/// respiro de 6 em volta (imagem tem largura-12) + bloco de
+/// texto (compacto: só ano/tipo/nota; confortável: título
+/// de 2 linhas + ano/tipo/nota). Grade, carrossel da Home e
+/// placeholder usam a MESMA conta — antes a imagem era
+/// calculada na largura cheia e a célula somava o
+/// espaçamento de novo, sobrando fundo vazio embaixo do
+/// card compacto no Descobrir (21/12/2026).
+double posterCardHeight(
+  double width,
+  CardImageFormat format, {
+  required bool compact,
+}) {
+  final imageH = (width - 12) * switch (format) {
+    CardImageFormat.poster => 1.5,
+    CardImageFormat.square => 1.0,
+    CardImageFormat.horizontal => 9 / 16,
+  };
+  // 12 de respiro vertical + meta (~20); confortável soma
+  // 8 de respiro + 40 do título de duas linhas.
+  return imageH + (compact ? 32 : 80);
+}
+
 class PosterCard extends StatefulWidget {
   const PosterCard({
     super.key,
@@ -3592,19 +3636,25 @@ class _PosterCardState extends State<PosterCard> {
                                       key: const ValueKey(
                                         'poster-library-badge',
                                       ),
-                                      width: 26,
-                                      height: 26,
+                                      width: appSettings.compactCard
+                                          ? 22
+                                          : 26,
+                                      height: appSettings.compactCard
+                                          ? 22
+                                          : 26,
                                       decoration: BoxDecoration(
                                         color: primary,
                                         shape: BoxShape.circle,
                                         border: Border.all(
-                                          color: Colors.black54,
+                                          color: Colors.black26,
                                           width: 1,
                                         ),
                                       ),
                                       child: Icon(
                                         Icons.bookmark,
-                                        size: 15,
+                                        size: appSettings.compactCard
+                                            ? 12
+                                            : 15,
                                         color: Theme.of(context)
                                             .colorScheme
                                             .onPrimary,
@@ -3617,15 +3667,23 @@ class _PosterCardState extends State<PosterCard> {
                           Positioned(
                             top: 6,
                             left: 6,
-                            child: SourcePill(item: item),
+                            child: SourcePill(
+                              item: item,
+                              compact: appSettings.compactCard,
+                            ),
                           ),
                         // Selo de lançamento/episódio novo:
-                        // embaixo, dentro da capa.
+                        // embaixo na capa; no card compacto
+                        // sobe pra baixo do selo de fonte, pra
+                        // não cobrir o título dentro da capa.
                         if (appSettings.showReleaseBadge &&
                             (item.simklId != null || item.tmdbId != null))
                           Positioned(
                             left: 6,
-                            bottom: 8,
+                            top: appSettings.compactCard
+                                ? (appSettings.showSourceBadge ? 28 : 6)
+                                : null,
+                            bottom: appSettings.compactCard ? null : 8,
                             child: ValueListenableBuilder<Set<String>>(
                               valueListenable: SimklApi.libraryKeysNotifier,
                               builder: (context, keys, _) {
@@ -3638,9 +3696,11 @@ class _PosterCardState extends State<PosterCard> {
                                 }
                                 return Container(
                                   key: const ValueKey('poster-release-badge'),
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 8,
-                                    vertical: 3,
+                                  padding: EdgeInsets.symmetric(
+                                    horizontal:
+                                        appSettings.compactCard ? 6 : 8,
+                                    vertical:
+                                        appSettings.compactCard ? 2 : 3,
                                   ),
                                   decoration: BoxDecoration(
                                     color: primary,
@@ -3648,14 +3708,16 @@ class _PosterCardState extends State<PosterCard> {
                                       appSettings.geoRadius(999),
                                     ),
                                     border: Border.all(
-                                      color: Colors.black54,
+                                      color: Colors.black26,
                                       width: 1,
                                     ),
                                   ),
                                   child: Text(
                                     label,
                                     style: TextStyle(
-                                      fontSize: 10,
+                                      fontSize: appSettings.compactCard
+                                          ? 9
+                                          : 10,
                                       fontWeight: FontWeight.w700,
                                       color: Theme.of(context)
                                           .colorScheme
@@ -3666,17 +3728,17 @@ class _PosterCardState extends State<PosterCard> {
                               },
                             ),
                           ),
-                        // Grade compacta (0.1.4): título dentro da
-                        // capa sobre degradê; foco mostra inteiro.
-                        if (widget.gridWidth != null &&
-                            appSettings.contentViewMode ==
-                                ContentViewMode.compacta)
+                        // Card compacto (0.1.4/0.1.7): título
+                        // dentro da capa sobre degradê, em
+                        // qualquer tela (grade e carrossel da
+                        // Home); foco mostra inteiro.
+                        if (appSettings.compactCard)
                           Positioned(
                             left: 0,
                             right: 0,
                             bottom: 0,
                             child: Container(
-                              padding: const EdgeInsets.fromLTRB(8, 18, 8, 6),
+                              padding: const EdgeInsets.fromLTRB(8, 18, 8, 10),
                               decoration: const BoxDecoration(
                                 gradient: LinearGradient(
                                   begin: Alignment.topCenter,
@@ -3720,9 +3782,7 @@ class _PosterCardState extends State<PosterCard> {
                       ],
                     ),
                   ),
-                  if (!(widget.gridWidth != null &&
-                      appSettings.contentViewMode ==
-                          ContentViewMode.compacta)) ...[
+                  if (!appSettings.compactCard) ...[
                     const SizedBox(height: 8),
                     SizedBox(
                       height: 40,
@@ -3762,22 +3822,17 @@ class _PosterCardState extends State<PosterCard> {
     );
     final gridW = widget.gridWidth;
     if (gridW != null) {
-      final imageH = switch (format) {
-        CardImageFormat.poster => gridW * 1.5,
-        CardImageFormat.square => gridW,
-        CardImageFormat.horizontal => gridW * 9 / 16,
-      };
       return Align(
         alignment: Alignment.topLeft,
         widthFactor: 1,
         heightFactor: 1,
         child: SizedBox(
           width: gridW,
-          height:
-              imageH +
-              (appSettings.contentViewMode == ContentViewMode.compacta
-                  ? 30
-                  : 84),
+          height: posterCardHeight(
+            gridW,
+            format,
+            compact: appSettings.compactCard,
+          ),
           child: card,
         ),
       );
@@ -3788,18 +3843,20 @@ class _PosterCardState extends State<PosterCard> {
     // altura acompanha o formato da imagem, alinhado no topo
     // da fileira — a fileira reserva a altura do pôster, mas
     // o card em si não estica até lá.
-    final imageH = switch (format) {
-      CardImageFormat.poster => base * 1.5,
-      CardImageFormat.square => base,
-      CardImageFormat.horizontal => base * 1.7 * 9 / 16,
-    };
+    final cardWidth = format == CardImageFormat.horizontal
+        ? base * 1.7
+        : base;
     return Align(
       alignment: Alignment.topLeft,
       widthFactor: 1,
       heightFactor: 1,
       child: SizedBox(
-        width: format == CardImageFormat.horizontal ? base * 1.7 : base,
-        height: imageH + 72,
+        width: cardWidth,
+        height: posterCardHeight(
+          cardWidth,
+          format,
+          compact: appSettings.compactCard,
+        ),
         child: card,
       ),
     );
@@ -4050,14 +4107,11 @@ class _PosterGridState extends State<PosterGrid> {
               // proporção fixa estourava com card estreito (TV 7 col).
               childAspectRatio:
                   cellW /
-                  ((switch (format) {
-                        CardImageFormat.horizontal => cellW * 9 / 16,
-                        CardImageFormat.square => cellW,
-                        CardImageFormat.poster => cellW * 1.5,
-                      }) +
-                      (appSettings.contentViewMode == ContentViewMode.compacta
-                          ? 42
-                          : 96)),
+                  posterCardHeight(
+                    cellW,
+                    format,
+                    compact: appSettings.compactCard,
+                  ),
             ),
             itemCount: items.length + (widget.footer == null ? 0 : 1),
             itemBuilder: (context, i) => i < items.length
@@ -6119,7 +6173,11 @@ class _CarouselState extends State<_Carousel> {
     final list = Stack(
       children: [
         SizedBox(
-          height: cardW * 1.5 + 72,
+          height: posterCardHeight(
+            cardW,
+            CardImageFormat.poster,
+            compact: appSettings.compactCard,
+          ),
           child: ListView.builder(
             controller: _controller,
             scrollDirection: Axis.horizontal,
@@ -12997,7 +13055,7 @@ class _SettingsPageState extends State<SettingsPage> {
           value: appSettings.cardShadows,
           onChanged: appSettings.setCardShadows,
         ),
-        _fieldLabel('Exibição das páginas de conteúdo'),
+        _fieldLabel('Modelo de card'),
         TvEditGate(
           current: appSettings.contentViewMode,
           onRestore: (v) =>
@@ -13019,9 +13077,11 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
         ),
         const Text(
-          'Compacta põe o título dentro da capa e cabe mais '
-          'fileiras; lista detalhada mostra linhas com capa '
-          'maior e informações.',
+          'Card compacto põe o título dentro da capa e '
+          'economiza espaço em todas as telas; card '
+          'confortável é o padrão, com o título embaixo; '
+          'lista detalhada mostra linhas com capa maior e '
+          'informações nas páginas de conteúdo.',
           style: TextStyle(fontSize: 12),
         ),
         Text('Linhas na TV: ${appSettings.posterRowsTv}'),
@@ -23138,7 +23198,11 @@ double homeRowPlaceholderHeight(
   final sideHeader = wide && appSettings.homeSideHeader;
   final cardW = wide ? 150.0 : 118.0;
   final body = switch (kind) {
-    HomeRowKind.carousel => cardW * 1.5 + 72,
+    HomeRowKind.carousel => posterCardHeight(
+      cardW,
+      CardImageFormat.poster,
+      compact: appSettings.compactCard,
+    ),
     HomeRowKind.streaming => 132.0,
     HomeRowKind.sports => 168.0,
   };

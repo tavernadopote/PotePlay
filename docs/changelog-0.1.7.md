@@ -4,6 +4,7 @@
 - **Grupos no estilo lista conectada:** título de grupo leve fora dos cartões; cada configuração é uma linha/cartão próprio, com cantos conectados aos vizinhos do mesmo grupo (primeiro e último arredondados, meio quase reto). Ícones em quadradinho, valor atual visível e seta nas escolhas, que abrem popup com opções em rádio e botão OK. Slider tem título e valor em pílula à direita, com a barra abaixo no mesmo cartão; switch fica à direita da descrição.
 - **Sem texto de dica no campo:** saiu a pílula "OK para editar" dos campos de texto na TV. O anel de foco mostra onde você está e o OK edita, como em qualquer controle — o comportamento não mudou.
 - **Mais largura útil no celular:** a tela da pasta usa margens menores, então os controles ganham espaço em vez de serem empurrados para baixo.
+- **Modelo de card em todas as telas:** a configuração virou **Modelo de card**, com **Card compacto** (título dentro da capa, economiza espaço), **Card confortável** (o padrão de sempre, título embaixo) e **Lista detalhada** nas páginas de conteúdo. Antes o compacto só valia na grade do Descobrir e a Home ficava diferente; agora Home, Descobrir, Minha Lista e páginas de conteúdo usam o mesmo modelo, e as fileiras da Home encolhem junto no compacto.
 
 ## Qual arquivo baixar?
 

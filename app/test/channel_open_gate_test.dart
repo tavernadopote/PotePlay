@@ -159,6 +159,9 @@ void main() {
     expect(find.byType(SmartLogo), findsOneWidget);
     final size = tester.getSize(find.byType(PosterCard));
     expect(size.width, 150);
-    expect(size.height, 150 + 72);
+    expect(
+      size.height,
+      posterCardHeight(150, CardImageFormat.square, compact: false),
+    );
   });
 }
