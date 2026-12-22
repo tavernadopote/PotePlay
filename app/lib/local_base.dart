@@ -32,6 +32,12 @@ class LocalBase {
   /// id Simkl, id TMDB e nome normalizado apontam pra chave.
   final _bySimkl = <String, String>{};
   final _byTmdb = <String, String>{};
+
+  /// MAL → chave: ponte anime AniList ↔ Simkl. Sem ele, o
+  /// mesmo anime entrava duas vezes na base (entrada Simkl e
+  /// entrada AniList com título romaji diferente) e o card
+  /// da AniList nunca ganhava o ícone do Simkl.
+  final _byMal = <String, String>{};
   final _byName = <String, Set<String>>{};
 
   bool _loaded = false;
@@ -74,6 +80,9 @@ class LocalBase {
   void _indexAdd(String key, MediaItem item) {
     if (item.simklId != null) _bySimkl[_simklIndexKey(item)] = key;
     if (item.tmdbId != null) _byTmdb[_tmdbIndexKey(item)] = key;
+    if (item.endpointType == 'anime' && item.malId != null) {
+      _byMal[item.malId!] = key;
+    }
     _byName.putIfAbsent(_nameIndexKey(item), () => {}).add(key);
   }
 
@@ -83,6 +92,9 @@ class LocalBase {
     }
     if (item.tmdbId != null && _byTmdb[_tmdbIndexKey(item)] == key) {
       _byTmdb.remove(_tmdbIndexKey(item));
+    }
+    if (item.malId != null && _byMal[item.malId] == key) {
+      _byMal.remove(item.malId);
     }
     final names = _byName[_nameIndexKey(item)];
     if (names != null) {
@@ -94,6 +106,7 @@ class LocalBase {
   void _rebuildIndexes() {
     _bySimkl.clear();
     _byTmdb.clear();
+    _byMal.clear();
     _byName.clear();
     for (final e in _entries.entries) {
       _indexAdd(e.key, e.value.$2);
@@ -267,6 +280,25 @@ class LocalBase {
       if (foundKey == null && item.tmdbId != null) {
         foundKey = _byTmdb[_tmdbIndexKey(item)];
       }
+      // Anime: MAL casa AniList com a entrada Simkl mesmo com
+      // título em outro idioma — sem isto a base guardava o
+      // mesmo anime duas vezes e nenhum card tinha os dois
+      // ícones. Id Simkl/TMDB conflitante não funde.
+      if (foundKey == null &&
+          item.endpointType == 'anime' &&
+          item.malId != null) {
+        final candidate = _byMal[item.malId];
+        final old = candidate == null ? null : _entries[candidate]?.$2;
+        if (old != null &&
+            (old.simklId == null ||
+                item.simklId == null ||
+                old.simklId == item.simklId) &&
+            (old.tmdbId == null ||
+                item.tmdbId == null ||
+                old.tmdbId == item.tmdbId)) {
+          foundKey = candidate;
+        }
+      }
       if (foundKey == null) {
         for (final key in _byName[_nameIndexKey(item)] ?? const <String>{}) {
           final old = _entries[key]?.$2;
@@ -315,6 +347,15 @@ class LocalBase {
     if (item.simklId != null) key = _bySimkl[_simklIndexKey(item)];
     if (key == null && item.tmdbId != null) key = _byTmdb[_tmdbIndexKey(item)];
     return key == null ? null : _entries[key]?.$2.certification;
+  }
+
+  /// simklId conhecido pelo MAL (pareamento do card AniList
+  /// sem gastar cota do Simkl). Síncrono e barato; base não
+  /// carregada = null, o pareamento refaz depois.
+  int? simklIdForMal(String malId) {
+    if (!_loaded) return null;
+    final key = _byMal[malId];
+    return key == null ? null : _entries[key]?.$2.simklId;
   }
 
   void markPreloaded() {

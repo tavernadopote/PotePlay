@@ -40,7 +40,7 @@ void main() {
       _item('Dez', 'PG'),
       _item('Doze', '12'),
       _item('Quatorze', 'PG-13'),
-      _item('Dezesseis', 'R'),
+      _item('Dezesseis', '16'),
       _item('Dezoito', 'Rx'),
       _item('Sem', null),
     ];
@@ -55,6 +55,16 @@ void main() {
       final f = DiscoverFilters(ageRating: age);
       expect(items.where(f.ageMatches).map((i) => i.title), [title]);
     }
+    // R do MAL é 17+: arredonda pra 18 na faixa BR, nunca
+    // desce pro teto 16 de perfil infantil.
+    expect(
+      const DiscoverFilters(ageRating: 18).ageMatches(_item('R', 'R')),
+      isTrue,
+    );
+    expect(
+      const DiscoverFilters(ageRating: 16).ageMatches(_item('R', 'R')),
+      isFalse,
+    );
     expect(const DiscoverFilters().ageMatches(items.last), isTrue);
     expect(const DiscoverFilters(ageRating: 18).isAdultOptIn, isTrue);
     expect(const DiscoverFilters(ageRating: 16).isAdultOptIn, isFalse);

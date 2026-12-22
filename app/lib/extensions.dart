@@ -1859,6 +1859,43 @@ List<String> streamIdCandidates(MediaItem item, [EpisodeItem? episode]) {
   return ids;
 }
 
+/// Candidatos (tipo, id) pra pedir o meta completo (episódios)
+/// às extensões quando o Simkl devolve lista vazia. Anime é o
+/// caso que quebrava: a reserva só tentava `series` + `mal:`,
+/// mas extensão de anime costuma declarar tipo `anime` e
+/// prefixo kitsu/anilist/anidb — nunca era perguntada do jeito
+/// que ela entende (Muchuu no Tou, 22/12/2026). Quem chama
+/// filtra por `manifest.supports('meta', tipo, id)`.
+List<(String, String)> metaIdCandidates(MediaItem item) {
+  final types = <String>[];
+  void addType(String? t) {
+    if (t != null && t.isNotEmpty && !types.contains(t)) types.add(t);
+  }
+
+  addType(item.sourceType);
+  if (item.endpointType == 'anime') addType('anime');
+  addType(stremioType(item));
+  addType('series');
+
+  final ids = <String>[];
+  void addId(String? id) {
+    if (id != null && id.isNotEmpty && !ids.contains(id)) ids.add(id);
+  }
+
+  addId(item.sourceId);
+  addId(item.imdbId);
+  if (item.kitsuId != null) addId('kitsu:${item.kitsuId}');
+  if (item.malId != null) addId('mal:${item.malId}');
+  final anilistId = item.ids['anilist'];
+  if (anilistId != null) addId('anilist:$anilistId');
+  if (item.anidbId != null) addId('anidb:${item.anidbId}');
+
+  return [
+    for (final id in ids)
+      for (final type in types) (type, id),
+  ];
+}
+
 /// Como perguntar às extensões: uma por vez (padrão, respeita a
 /// hierarquia) ou todas ao mesmo tempo. Nos dois modos o resultado
 /// aparece assim que chega.

@@ -1,8 +1,10 @@
 import 'simkl.dart';
 
-/// Rastreadores que a caixa de rastreio do Detalhe conhece.
-/// Aba só aparece pra quem está conectado (Local sempre);
-/// AniList nunca em filme/série — ela é só anime.
+/// Destinos de rastreio que a caixa do Detalhe conhece.
+/// Não são abas exclusivas (Leandro, 22/12/2026): os chips
+/// só identificam onde a edição também vai ser salva, além
+/// do Local — todo destino conectado e com ponte de ID
+/// sincroniza junto. AniList nunca em filme/série.
 enum TrackerKind { local, simkl, trakt, anilist }
 
 extension TrackerKindLabel on TrackerKind {
@@ -14,11 +16,11 @@ extension TrackerKindLabel on TrackerKind {
   };
 }
 
-/// Abas dinâmicas da caixa de rastreio, na ordem de exibição.
-/// Local sempre primeiro (biblioteca do aparelho, funciona
-/// pra qualquer título, inclusive de extensão Stremio sem
-/// ID conhecido). Conectado entra; desconectado some.
-List<TrackerKind> trackingTabsFor(
+/// Chips de destino, na ordem de exibição. Local sempre
+/// primeiro (biblioteca do aparelho, funciona pra qualquer
+/// título, inclusive de extensão Stremio sem ID conhecido).
+/// Conectado entra; desconectado some.
+List<TrackerKind> trackingDestinationsFor(
   MediaItem item, {
   required bool simklConnected,
   required bool traktConnected,
@@ -30,25 +32,24 @@ List<TrackerKind> trackingTabsFor(
   if (anilistConnected && item.endpointType == 'anime') TrackerKind.anilist,
 ];
 
-/// Aba que abre selecionada: a prioridade do Leandro —
-/// anime com AniList conectada rastreia nela; senão Simkl
-/// conectado; senão Local. Trakt é escolha manual na aba.
-TrackerKind defaultTrackerFor(
+/// Destinos externos que de fato recebem a edição: conectado
+/// E com ponte de ID pra este título. Quem está conectado
+/// mas sem ponte aparece no chip sem o ✓ e com o motivo
+/// embaixo — nunca finge que salvou lá.
+List<TrackerKind> syncDestinationsFor(
   MediaItem item, {
   required bool simklConnected,
   required bool traktConnected,
   required bool anilistConnected,
-}) {
-  final tabs = trackingTabsFor(
+}) => [
+  for (final kind in trackingDestinationsFor(
     item,
     simklConnected: simklConnected,
     traktConnected: traktConnected,
     anilistConnected: anilistConnected,
-  );
-  if (tabs.contains(TrackerKind.anilist)) return TrackerKind.anilist;
-  if (tabs.contains(TrackerKind.simkl)) return TrackerKind.simkl;
-  return TrackerKind.local;
-}
+  ))
+    if (kind != TrackerKind.local && canTrackOn(kind, item)) kind,
+];
 
 /// Este título consegue rastrear neste serviço? Título de
 /// extensão Stremio pode vir sem ID que o serviço conheça:
@@ -76,20 +77,22 @@ bool canTrackOn(TrackerKind kind, MediaItem item) => switch (kind) {
     item.endpointType == 'anime' && item.ids['anilist'] != null,
 };
 
-/// Por que não dá pra rastrear aqui (texto honesto da aba).
+/// Por que este destino conectado não recebe (texto honesto
+/// embaixo dos chips).
 String? cannotTrackReason(TrackerKind kind, MediaItem item) {
   if (canTrackOn(kind, item)) return null;
   return switch (kind) {
     TrackerKind.local => null,
     TrackerKind.simkl =>
-      'Este título ainda não tem um ID que o Simkl reconheça. '
-          'Ele fica salvo no Local até parear.',
+      'Simkl: este título ainda não tem um ID que ele '
+          'reconheça — fica salvo no Local até parear.',
     TrackerKind.trakt =>
-      'Este título ainda não tem IMDb/TMDB/TVDB pra ponte '
-          'com o Trakt. Ele fica salvo no Local até parear.',
+      'Trakt: este título ainda não tem IMDb/TMDB/TVDB pra '
+          'ponte — fica salvo no Local até parear.',
     TrackerKind.anilist =>
       item.endpointType != 'anime'
           ? 'AniList é só anime.'
-          : 'Este anime ainda não pareou com a AniList.',
+          : 'AniList: este anime ainda não pareou com ela — '
+                'fica salvo no Local até parear.',
   };
 }

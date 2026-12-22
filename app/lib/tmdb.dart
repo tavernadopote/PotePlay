@@ -12,16 +12,20 @@ class CastMember {
     this.id,
     this.character,
     this.profilePath,
+    this.photoUrlOverride,
   });
   final String name;
   final int? id; // id da pessoa no TMDB (filmografia)
   final String? character;
   final String? profilePath;
+  final String? photoUrlOverride; // foto de outra fonte (AniList)
 
   /// Foto pequena (w185) por leveza na TV de 1 GB.
-  String? get photoUrl => profilePath == null
-      ? null
-      : 'https://image.tmdb.org/t/p/w185$profilePath';
+  String? get photoUrl =>
+      photoUrlOverride ??
+      (profilePath == null
+          ? null
+          : 'https://image.tmdb.org/t/p/w185$profilePath');
 
   factory CastMember.fromTmdb(Map<String, dynamic> j) => CastMember(
     name: j['name']?.toString() ?? '',
@@ -172,6 +176,16 @@ class TmdbExtras {
     this.directorRefs = const [],
     this.collectionRef,
     this.keywordRefs = const [],
+    this.posterPath,
+    this.backdropPath,
+    this.genres = const [],
+    this.originalTitle,
+    this.altTitles = const [],
+    this.voteAverage,
+    this.voteCount,
+    this.runtime,
+    this.status,
+    this.year,
   });
   final String? overview;
   final List<CastMember> cast;
@@ -194,6 +208,19 @@ class TmdbExtras {
   final List<TmdbRef> directorRefs;
   final TmdbRef? collectionRef;
   final List<TmdbRef> keywordRefs;
+
+  /// Capa/gêneros/alternativos/nota do TMDB pra página
+  /// unificada completar o que a fonte de abertura não tem.
+  final String? posterPath;
+  final String? backdropPath;
+  final List<String> genres;
+  final String? originalTitle;
+  final List<String> altTitles;
+  final double? voteAverage;
+  final int? voteCount;
+  final int? runtime;
+  final String? status;
+  final int? year;
 
   bool get hasBottomExtras =>
       providersBr.isNotEmpty ||
@@ -258,6 +285,36 @@ class TmdbApi {
     return data == null ? const {} : parseExternalIds(data);
   }
 
+  /// Ponte inversa: título aberto por outra fonte (Simkl,
+  /// AniList, extensão) sem id TMDB, mas com IMDb — acha o
+  /// id TMDB pra sinopse localizada/elenco entrarem na
+  /// página unificada. Só aceita a rota do tipo certo
+  /// (filme não vira série de mesmo IMDb por engano: o
+  /// /find separa movie_results de tv_results).
+  Future<String?> findTmdbIdByImdb(
+    String endpointType,
+    String imdbId, {
+    String? animeType,
+  }) async {
+    if (!imdbId.startsWith('tt')) return null;
+    final data = await _getJson(
+      'find/$imdbId',
+      params: {'external_source': 'imdb_id'},
+    );
+    return data == null
+        ? null
+        : parseFindByImdb(data, kindOf(endpointType, animeType: animeType));
+  }
+
+  static String? parseFindByImdb(Map<String, dynamic> j, String kind) {
+    final results = j[kind == 'movie' ? 'movie_results' : 'tv_results'];
+    if (results is! List || results.isEmpty) return null;
+    final first = results.first;
+    if (first is! Map) return null;
+    final id = first['id'];
+    return id == null ? null : '$id';
+  }
+
   static Map<String, String> parseExternalIds(Map<String, dynamic> j) => {
     if ((j['imdb_id']?.toString() ?? '').startsWith('tt'))
       'imdb': j['imdb_id'].toString(),
@@ -275,7 +332,7 @@ class TmdbApi {
     final uri = Uri.parse('https://api.themoviedb.org/3/$kind/$id').replace(
       queryParameters: {
         'language': language,
-        'append_to_response': 'credits,watch/providers,keywords',
+        'append_to_response': 'credits,watch/providers,keywords,alternative_titles',
         if (!isBearer) 'api_key': apiKey,
       },
     );
@@ -1138,6 +1195,33 @@ class TmdbApi {
           ? null
           : TmdbRef.fromTmdb(collectionMap),
       keywordRefs: refs(kw['keywords'] ?? kw['results']),
+      posterPath: j['poster_path']?.toString(),
+      backdropPath: j['backdrop_path']?.toString(),
+      genres: names(j['genres']),
+      originalTitle: (j['original_title'] ?? j['original_name'])
+          ?.toString()
+          .trim(),
+      altTitles: names(
+        ((j['alternative_titles'] as Map?)?['titles'] ??
+            (j['alternative_titles'] as Map?)?['results']),
+      ),
+      voteAverage: j['vote_average'] is num
+          ? (j['vote_average'] as num).toDouble()
+          : null,
+      voteCount: j['vote_count'] is num
+          ? (j['vote_count'] as num).toInt()
+          : null,
+      runtime: j['runtime'] is num
+          ? (j['runtime'] as num).toInt()
+          : ((j['episode_run_time'] as List?)?.firstOrNull is num
+                ? ((j['episode_run_time'] as List).first as num).toInt()
+                : null),
+      status: j['status']?.toString(),
+      year: () {
+        final d = (j['release_date'] ?? j['first_air_date'] ?? '')
+            .toString();
+        return d.length >= 4 ? int.tryParse(d.substring(0, 4)) : null;
+      }(),
     );
   }
 }

@@ -85,7 +85,9 @@ class TraktApi {
     'User-Agent': 'PotePlay/$appVersion',
   };
 
-  Future<List<dynamic>> _getList(String path) async {
+  Future<({List<dynamic> data, bool hasMore, int? total})> _getPage(
+    String path,
+  ) async {
     if (!configured) {
       throw StateError(
         'Trakt ainda sem Client ID: registre o app do PotePlay '
@@ -107,9 +109,237 @@ class TraktApi {
     if (res.statusCode != 200) {
       throw StateError('Trakt respondeu ${res.statusCode}');
     }
-    final data = jsonDecode(utf8.decode(res.bodyBytes));
+    final data = jsonDecode(utf8.decode(res.bodyBytes, allowMalformed: true));
     if (data is! List) throw const FormatException('Trakt sem lista');
-    return data;
+    final page = int.tryParse(res.headers['x-pagination-page'] ?? '');
+    final pages = int.tryParse(res.headers['x-pagination-page-count'] ?? '');
+    return (
+      data: data,
+      hasMore: page != null && pages != null
+          ? page < pages
+          : data.length >= 60,
+      total: int.tryParse(res.headers['x-pagination-item-count'] ?? ''),
+    );
+  }
+
+  Future<List<dynamic>> _getList(String path) async =>
+      (await _getPage(path)).data;
+
+  /// Detalhe completo de um título pareado (página
+  /// unificada): filme/série/anime pelo id Trakt, IMDb ou slug.
+  /// Sem Client ID ou sem ponte, null — nunca inventa.
+  Future<MediaItem?> detailOf(MediaItem item) async {
+    if (!configured) return null;
+    final id = item.ids['trakt'] ?? item.ids['imdb'] ?? item.ids['slug'];
+    if (id == null || id.isEmpty) return null;
+    final isShow =
+        item.endpointType != 'movies' && item.animeType != 'movie';
+    final res = await _client
+        .get(
+          Uri.parse(
+            'https://api.trakt.tv/${isShow ? 'shows' : 'movies'}/'
+            '${Uri.encodeComponent(id)}?extended=full',
+          ),
+          headers: _headers,
+        )
+        .timeout(const Duration(seconds: 20));
+    if (res.statusCode != 200) return null;
+    final data = jsonDecode(utf8.decode(res.bodyBytes, allowMalformed: true));
+    if (data is! Map) return null;
+    return mediaItemOfTrakt(
+      _unwrap(data.cast<String, dynamic>(), isShow),
+    );
+  }
+
+  /// Filtros unificados do app → parâmetros do Trakt
+  /// (gênero/ano/nota/país/certificação/emissora são filtros
+  /// de verdade na API dele, não corte local). Faixa etária
+  /// BR vira certificação dos EUA aproximada e o corte
+  /// exato continua local, sobre a certificação do item.
+  static Map<String, String> filterParams({
+    String genre = 'all',
+    int? year,
+    bool yearIsDecade = false,
+    double? minRating,
+    int? ageRating,
+    String country = 'all',
+    String network = 'all',
+    required bool isShow,
+  }) {
+    const genreMap = {
+      'science-fiction': 'science-fiction',
+      'tv-movie': 'tv-movie',
+      'korean-drama': 'drama',
+      'mini-series': 'drama',
+      'children': 'children',
+      'suspense': 'thriller',
+    };
+    const unsupported = {
+      'awards-show',
+      'erotica',
+      'food',
+      'game-show',
+      'home-and-garden',
+      'indie',
+      'musical',
+      'news',
+      'podcast',
+      'reality',
+      'soap',
+      'special-interest',
+      'sport',
+      'talk-show',
+      'travel',
+      'video-game-play',
+    };
+    return {
+      if (genre != 'all' && !unsupported.contains(genre))
+        'genres': genreMap[genre] ?? genre,
+      if (year != null)
+        'years': yearIsDecade ? '$year-${year + 9}' : '$year',
+      if (minRating != null)
+        'ratings': '${(minRating * 10).round()}-100',
+      if (country != 'all') 'countries': country.toLowerCase(),
+      if (isShow && network != 'all')
+        'networks': switch (network) {
+          'hbo' => 'HBO',
+          'prime-video' => 'Amazon Prime Video',
+          'apple-tv' => 'Apple TV+',
+          'netflix' => 'Netflix',
+          _ => network,
+        },
+      if (ageRating != null)
+        'certifications': isShow
+            ? switch (ageRating) {
+                0 => 'tv-g',
+                10 => 'tv-pg',
+                12 => 'tv-14',
+                14 => 'tv-14',
+                16 => 'tv-ma',
+                _ => 'tv-ma',
+              }
+            : switch (ageRating) {
+                0 => 'g',
+                10 => 'pg',
+                12 => 'pg-13',
+                14 => 'pg-13',
+                16 => 'r',
+                _ => 'nc-17',
+              },
+    };
+  }
+
+  static String _query(Map<String, String> params) => params.entries
+      .map((e) => '${e.key}=${Uri.encodeQueryComponent(e.value)}')
+      .join('&');
+
+  /// Catálogo filme/série do Trakt (Descobrir forçado ou
+  /// mesclado): popular/em alta/assistidos são listas
+  /// dinâmicas dele; nota/data ordenam localmente sobre a
+  /// página popular filtrada (organizeItems).
+  Future<({List<MediaItem> items, bool hasMore, int? total})> browsePage(
+    String kind, {
+    int page = 1,
+    String sort = 'popular-this-month',
+    String genre = 'all',
+    int? year,
+    bool yearIsDecade = false,
+    double? minRating,
+    int? ageRating,
+    String country = 'all',
+    String network = 'all',
+  }) async {
+    final isShow = kind == 'tv';
+    final base = isShow ? 'shows' : 'movies';
+    final endpoint = switch (sort) {
+      'popular-this-week' => '$base/trending',
+      'popular-this-month' => '$base/watched/monthly',
+      'watched' => '$base/watched/all',
+      _ => '$base/popular',
+    };
+    final params = {
+      'page': '$page',
+      'limit': '60',
+      'extended': 'full',
+      ...filterParams(
+        genre: genre,
+        year: year,
+        yearIsDecade: yearIsDecade,
+        minRating: minRating,
+        ageRating: ageRating,
+        country: country,
+        network: network,
+        isShow: isShow,
+      ),
+    };
+    final r = await _getPage('/$endpoint?${_query(params)}');
+    return (
+      items: [
+        for (final raw in r.data)
+          if (raw is Map) ?mediaItemOfTrakt(_unwrap(raw.cast<String, dynamic>(), isShow)),
+      ],
+      hasMore: r.hasMore,
+      total: r.total,
+    );
+  }
+
+  /// Busca de título filme/série no Trakt, com os mesmos
+  /// filtros unificados aplicados na fonte.
+  Future<({List<MediaItem> items, bool hasMore, int? total})> searchTitles(
+    String query, {
+    String type = 'all', // all | movie | tv
+    int page = 1,
+    String genre = 'all',
+    int? year,
+    bool yearIsDecade = false,
+    double? minRating,
+    int? ageRating,
+    String country = 'all',
+  }) async {
+    final kinds = switch (type) {
+      'movie' => 'movie',
+      'tv' => 'show',
+      _ => 'movie,show',
+    };
+    final params = {
+      'query': query.trim(),
+      'fields': 'title,aliases',
+      'page': '$page',
+      'limit': '60',
+      'extended': 'full',
+      ...filterParams(
+        genre: genre,
+        year: year,
+        yearIsDecade: yearIsDecade,
+        minRating: minRating,
+        ageRating: ageRating,
+        country: country,
+        isShow: type == 'tv',
+      ),
+    };
+    final r = await _getPage('/search/$kinds?${_query(params)}');
+    return (
+      items: [
+        for (final raw in r.data)
+          if (raw is Map) ?mediaItemOfTrakt(raw.cast<String, dynamic>()),
+      ],
+      hasMore: r.hasMore,
+      total: r.total,
+    );
+  }
+
+  /// Listas dinâmicas embrulham o título
+  /// ({watchers, movie:{...}}); popular vem direto.
+  static Map<String, dynamic> _unwrap(
+    Map<String, dynamic> j,
+    bool isShow,
+  ) {
+    final inner = (j[isShow ? 'show' : 'movie'] as Map?)
+        ?.cast<String, dynamic>();
+    if (inner == null) {
+      return {'type': isShow ? 'show' : 'movie', if (isShow) 'show': j else 'movie': j};
+    }
+    return {'type': isShow ? 'show' : 'movie', ...j};
   }
 
   Future<List<TraktListRef>> searchLists(String query, {int page = 1}) async {
@@ -289,7 +519,7 @@ class TraktApi {
           .get(Uri.parse('https://api.trakt.tv$path'), headers: _authHeaders)
           .timeout(const Duration(seconds: 20));
       if (res.statusCode != 200) return const [];
-      final data = jsonDecode(utf8.decode(res.bodyBytes));
+      final data = jsonDecode(utf8.decode(res.bodyBytes, allowMalformed: true));
       return data is List ? data : const [];
     }
 
@@ -328,12 +558,28 @@ class TraktApi {
           ? (media['runtime'] as num).toInt()
           : null,
       certification: text(media['certification']),
+      network: text(media['network']),
       country: text(media['country']),
+      released: DateTime.tryParse(text(media['released']) ?? ''),
+      firstAired: DateTime.tryParse(text(media['first_aired']) ?? ''),
+      usersCount: media['votes'] is num
+          ? (media['votes'] as num).toInt()
+          : null,
       originalLanguage: text(media['language']),
       ids: {
         for (final e in ids.entries)
           if (text(e.value) != null) e.key: text(e.value)!,
       },
+      ratings: rating is num
+          ? {
+              'trakt': RatingInfo(
+                rating: rating.toDouble(),
+                votes: media['votes'] is num
+                    ? (media['votes'] as num).toInt()
+                    : null,
+              ),
+            }
+          : const {},
       sources: const ['trakt'],
     );
   }

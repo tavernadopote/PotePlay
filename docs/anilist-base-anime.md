@@ -9,7 +9,7 @@ Prioridade fechada no mesmo dia (vale pra tudo):
 | | Filme/série | Anime |
 |---|---|---|
 | Catálogo (Descobrir/busca/Detalhe) | **TMDB** (chave do usuário) | **AniList, sem login** |
-| Rastreio (status/progresso/nota) | **Simkl** | **AniList se conectado; senão Simkl** |
+| Rastreio (status/progresso/nota) | **Local + Simkl/Trakt conectados** | **Local + Simkl/Trakt/AniList conectados** (chips de destino, sem exclusividade — Leandro 22/12/2026) |
 | Reserva de catálogo | Simkl | Simkl pareado |
 
 Local sempre grava primeiro (biblioteca do aparelho);

@@ -152,7 +152,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 200));
       }
       expect(find.text('Títulos alternativos'), findsOneWidget);
-      expect(find.text('Mais do TMDB'), findsOneWidget);
+      expect(find.text('Onde assistir e mais'), findsOneWidget);
       expect(find.text('Palavras-chave'), findsOneWidget);
       final altY = tester.getTopLeft(find.text('Títulos alternativos')).dy;
       final similarY = tester.getTopLeft(find.text('Similares')).dy;

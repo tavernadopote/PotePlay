@@ -298,8 +298,13 @@ class MediaItem {
 
   /// Idade mínima aproximada da classificação, quando reconhecível.
   int? get certificationAge {
-    final c = certification?.toUpperCase().trim();
-    if (c == null || c.isEmpty) return null;
+    final raw = certification?.toUpperCase().trim();
+    if (raw == null || raw.isEmpty) return null;
+    // Forma longa do MAL ("R+ - Mild Nudity", "PG-13 - Teens
+    // 13 or older") e código da API (pg_13): normaliza pro
+    // código curto antes do mapa. R+ não tem número — sem
+    // isto caía em null e escapava da trava adulta.
+    final c = raw.replaceAll('_', '-').split(' - ').first.trim();
     const map = {
       'L': 0,
       'LIVRE': 0,
@@ -311,7 +316,9 @@ class MediaItem {
       'TV-PG': 10,
       'PG-13': 13,
       'TV-14': 14,
-      'R': 16,
+      'R': 17, // MAL/US R = 17+ (faixa BR 18, bloqueia teto 16)
+      'R+': 18, // MAL: nudez leve, acima do R
+      'R17': 17,
       'TV-MA': 18,
       'NC-17': 18,
       'RX': 18,
@@ -778,7 +785,9 @@ class MediaItem {
     posterPath: other.posterPath ?? posterPath,
     rating: other.rating ?? rating,
     overview: other.overview ?? overview,
-    genres: other.genres.isNotEmpty ? other.genres : genres,
+    // União: gênero adulto conhecido não some numa fusão
+    // com versão enxuta da lista (trava de perfil).
+    genres: {...genres, ...other.genres}.toList(),
     epCount: other.epCount ?? epCount,
     status: other.status ?? status,
     isSample: isSample,
@@ -788,7 +797,13 @@ class MediaItem {
     network: other.network ?? network,
     studios: other.studios.isNotEmpty ? other.studios : studios,
     director: other.director ?? director,
-    certification: other.certification ?? certification,
+    // Classificação: a mais restritiva vence — fusão nunca
+    // afrouxa Rx/18 conhecido pra faixa menor (AniList
+    // isAdult entrando/saindo da base local).
+    certification: (other.certificationAge ?? -1) >=
+            (certificationAge ?? -1)
+        ? (other.certification ?? certification)
+        : certification,
     airDate: other.airDate ?? airDate,
     episodeLabel: other.episodeLabel ?? episodeLabel,
     externalPosterUrl: other.externalPosterUrl ?? externalPosterUrl,
@@ -1321,7 +1336,7 @@ class DiscoverFilters {
       : '$ageRating anos';
 
   /// Faixa brasileira do item a partir da classificação
-  /// conhecida (PG→10, PG-13→14, R→16, TV-MA/Rx→18...).
+  /// conhecida (PG→10, PG-13→14, R 17+→18, R+/Rx→18...).
   static int? ageBandOf(MediaItem item) {
     final age = item.certificationAge;
     if (age == null) return null;

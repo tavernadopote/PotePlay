@@ -277,6 +277,9 @@ void main() {
       expect(appSettings.discoverHideInLibrary, isTrue);
       final prefs = await SharedPreferences.getInstance();
       expect(prefs.getBool('discover_hide_in_library'), isTrue);
+      // Deixa a gravação agrupada da base local (2s) terminar,
+      // senão o timer fica pendente no fim do teste.
+      await tester.pump(const Duration(seconds: 3));
     });
   });
 }

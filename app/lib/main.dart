@@ -30,6 +30,8 @@ import 'floating.dart';
 import 'languages.dart';
 import 'local_base.dart';
 import 'local_media.dart';
+import 'mal_rating.dart';
+import 'media_merge.dart';
 import 'player.dart';
 
 // PlayLoadingPage mora no player.dart (aba Canais usa a mesma
@@ -74,9 +76,20 @@ String get effectiveTraktClientId => officialTraktClientId.isNotEmpty
     ? officialTraktClientId
     : traktClientIdNotifier.value.trim();
 
-/// Rastreio de anime (Leandro, 22/12/2026): AniList
-/// conectada manda; sem conexão, Simkl. Filme/série sempre
-/// Simkl. Local sempre grava (biblioteca do aparelho).
+/// Client ID do MyAnimeList colado pela pessoa (Contas →
+/// MyAnimeList), enquanto o oficial não é registrado. Só
+/// serve pra ler a faixa fina de anime (G/PG/PG-13/R/R+/Rx)
+/// pelo idMal; identificador público, sem segredo.
+final malClientIdNotifier = ValueNotifier<String>('');
+
+String get effectiveMalClientId => officialMalClientId.isNotEmpty
+    ? officialMalClientId
+    : malClientIdNotifier.value.trim();
+
+/// Anime pareado com a AniList conectada (leitura do estado
+/// dela ao abrir). Na escrita não há mais exclusividade:
+/// Local + Simkl + Trakt + AniList conectados sincronizam
+/// juntos (chips de destino, Leandro 22/12/2026).
 bool animeTracksOnAniList(MediaItem item) =>
     item.endpointType == 'anime' &&
     aniListAuth.isConnected &&
@@ -100,6 +113,93 @@ Future<void> syncAnimeToAniList(
     score: clearRating ? 0 : (rating == null ? null : rating * 10),
   );
 }
+
+/// Simkl recebe junto quando conectado e com ponte de ID.
+/// (Antes anime com AniList excluía o Simkl; agora os chips
+/// identificam destinos e todos sincronizam — Leandro,
+/// 22/12/2026.)
+bool simklSyncs(MediaItem item) =>
+    simklAuth.isLoggedIn && canTrackOn(TrackerKind.simkl, item);
+
+/// Sobe a mesma edição pra AniList e Trakt conectados (o
+/// Local e o Simkl quem chamou já gravou). Falha num destino
+/// não derruba os outros nem a edição local: devolve os
+/// rótulos que falharam pra tela avisar sem fingir.
+Future<List<String>> syncTrackingDestinations(
+  MediaItem item, {
+  String? status,
+  int? progress,
+  List<EpisodeItem> episodesWatched = const [],
+  List<EpisodeItem> episodesUnwatched = const [],
+  int? rating,
+  bool ratingSet = false,
+  bool remove = false,
+}) async {
+  final destinations = syncDestinationsFor(
+    item,
+    simklConnected: simklAuth.isLoggedIn,
+    traktConnected: traktAuth.isConnected,
+    anilistConnected: aniListAuth.isConnected,
+  );
+  final failed = <String>[];
+  for (final kind in destinations) {
+    try {
+      switch (kind) {
+        case TrackerKind.local:
+        case TrackerKind.simkl:
+          break; // já gravados por quem chamou
+        case TrackerKind.anilist:
+          if (remove) {
+            await AniListApi(
+              token: aniListAuth.token,
+            ).deleteEntry(int.parse(item.ids['anilist']!));
+          } else {
+            await syncAnimeToAniList(
+              item,
+              appStatus: status,
+              progress: progress,
+              rating: rating,
+              clearRating: ratingSet && rating == null,
+            );
+          }
+        case TrackerKind.trakt:
+          final trakt = TraktApi(
+            effectiveTraktClientId,
+            accessToken: traktAuth.accessToken,
+          );
+          if (remove) {
+            await trakt.removeFromLibrary(item);
+          } else {
+            if (episodesWatched.isNotEmpty) {
+              await trakt.setEpisodesWatched(item, [
+                for (final e in episodesWatched)
+                  (season: e.season ?? 1, episode: e.number),
+              ], true);
+            }
+            if (episodesUnwatched.isNotEmpty) {
+              await trakt.setEpisodesWatched(item, [
+                for (final e in episodesUnwatched)
+                  (season: e.season ?? 1, episode: e.number),
+              ], false);
+            }
+            // Trakt não tem Em pausa/Abandonado: os outros
+            // destinos recebem, ele fica como estava.
+            if (status != null && status != 'hold' && status != 'dropped') {
+              await trakt.setStatus(item, status);
+            }
+            if (ratingSet) await trakt.setRating(item, rating);
+          }
+      }
+    } catch (_) {
+      failed.add(kind.label);
+    }
+  }
+  return failed;
+}
+
+/// Aviso curto quando algum destino não acompanhou.
+String syncFailureNote(List<String> failed) =>
+    failed.isEmpty ? '' : ' Não sincronizou: ${failed.join(', ')}.';
 
 /// Compartilhar a chave TMDB por perfil (Leandro, 19/12/2026):
 /// caixa grande com caixinhas — dono compartilha ou guarda só
@@ -539,6 +639,21 @@ List<MediaItem> profileVisibleItems(
       ))
         item,
   ];
+}
+
+/// Rótulo de classificação pro Detalhe: código do MAL em
+/// anime vira faixa brasileira com o código ao lado
+/// (PG-13 → "14 anos (PG-13)", Rx → "18 anos (Rx)").
+String certificationLabel(MediaItem item) {
+  final cert = item.certification!;
+  if (item.endpointType == 'anime') {
+    final mapped = malRatingToBr(cert);
+    if (mapped != null) {
+      final band = mapped.br == 'L' ? 'Livre' : '${mapped.br} anos';
+      return '$band ($cert)';
+    }
+  }
+  return cert;
 }
 
 /// Completa a classificação com a já vista na base local:
@@ -1125,6 +1240,7 @@ Future<void> main(List<String> args) async {
   addonStore.setActiveProfile(profileStore.activeId);
   await tmdbKeySharing.reload();
   traktClientIdNotifier.value = prefs.getString('trakt_client_id') ?? '';
+  malClientIdNotifier.value = prefs.getString('mal_client_id') ?? '';
   await addonStore.load();
   await LocalPoster.loadAspectCache();
   await channelStore.load();
@@ -2526,16 +2642,21 @@ Future<void> showMediaOptionsMenu(
             .push(fadeSlideRoute(builder: (_) => DetailPage(item: item)));
       }
     } else if (choice == 'remove') {
-      await api.removeFromLibrary(item);
-      snack('Removido da sua lista.');
+      await api.removeFromLibrary(item, syncToSimkl: simklSyncs(item));
+      final failed = await syncTrackingDestinations(item, remove: true);
+      snack('Removido da sua lista.${syncFailureNote(failed)}');
     } else if (choice.startsWith('status:')) {
       final status = choice.substring(7);
       if (item.endpointType == 'movies' && status == 'completed') {
         await api.setMovieWatched(item, true);
       } else {
-        await api.setListStatus(item, status);
+        await api.setListStatus(item, status, syncToSimkl: simklSyncs(item));
       }
-      snack('Marcado como ${options.firstWhere((o) => o.$1 == status).$2}.');
+      final failed = await syncTrackingDestinations(item, status: status);
+      snack(
+        'Marcado como ${options.firstWhere((o) => o.$1 == status).$2}.'
+        '${syncFailureNote(failed)}',
+      );
     }
   } catch (e) {
     snack(e.toString());
@@ -2586,9 +2707,6 @@ class EpisodeProgressBar extends StatelessWidget {
   }
 }
 
-/// Selo de fontes na capa (Leandro, 19/12/2026): pílula com
-/// até 3 círculos sobrepostos tipo cartas na mão; o da frente
-/// (esquerda, por cima) é quem fornece o metadado exibido.
 /// Selo de lançamento/episódio novo (Leandro, 19/12/2026):
 /// só pra título salvo na biblioteca cuja estreia/episódio
 /// saiu nos últimos 30 dias — salvou antes de sair, acabou
@@ -2620,6 +2738,10 @@ String? releaseBadgeLabel(
   return recent(item.firstAired) ? 'Lançamento' : null;
 }
 
+/// Selo de fontes na capa, efeito carta de baralho
+/// (Leandro, 19 e 22/12/2026): um círculo por serviço
+/// pareado, prioridade do tipo na frente e os demais ao
+/// lado esvanecendo ([cardSourcesOf]).
 class SourcePill extends StatelessWidget {
   const SourcePill({super.key, required this.item, this.compact = false});
   final MediaItem item;
@@ -2629,80 +2751,101 @@ class SourcePill extends StatelessWidget {
   final bool compact;
   @override
   Widget build(BuildContext context) {
-    final sources = item.effectiveSources;
+    // Efeito carta de baralho (Leandro, 22/12/2026): todos
+    // os serviços pareados aparecem, o da prioridade do
+    // tipo na frente (cheio, por cima) e os demais ao lado,
+    // atrás, menores e esvanecendo. Clicando no card, a
+    // página unificada entrega a melhor informação daquelas
+    // fontes — o selo é o aviso disso na capa.
+    final sources = cardSourcesOf(item);
     if (sources.isEmpty) return const SizedBox.shrink();
-    Widget circle(String source) {
+    final base = compact ? 18.0 : 22.0;
+    final step = compact ? 10.0 : 12.0;
+    Widget circle(String source, int index) {
       final (bg, label) = switch (source) {
         'simkl' => (const Color(0xFF1DB954), 'S'),
         'tmdb' => (const Color(0xFF01B4E4), 'T'),
         'anilist' => (const Color(0xFF02A9FF), 'A'),
+        'trakt' => (const Color(0xFFED1C24), 'Tr'),
+        'mal' => (const Color(0xFF2E51A2), 'M'),
         _ => (const Color(0xFF7C4DFF), 'E'),
       };
-      final d = compact ? 18.0 : 22.0;
-      return Container(
-        width: d,
-        height: d,
-        decoration: BoxDecoration(
-          color: bg,
-          shape: BoxShape.circle,
-          // Borda suave + sombra leve: borda preta dura em
-          // selo pequeno serrilhava na capa (21/12/2026).
-          border: Border.all(color: Colors.black26, width: 1),
-          boxShadow: const [
-            BoxShadow(
-              color: Colors.black26,
-              blurRadius: 3,
-              offset: Offset(0, 1),
-            ),
-          ],
-        ),
-        alignment: Alignment.center,
-        child: source == 'extension' && item.extensionIconUrl != null
-            ? ClipOval(
-                clipBehavior: Clip.antiAlias,
-                child: Image.network(
-                  item.extensionIconUrl!,
-                  width: compact ? 16 : 20,
-                  height: compact ? 16 : 20,
-                  fit: BoxFit.cover,
-                  filterQuality: FilterQuality.medium,
-                  errorBuilder: (_, _, _) => Text(
-                    label,
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: compact ? 9 : 11,
-                      fontWeight: FontWeight.w700,
+      // Carta de trás um pouco menor, como leque na mão.
+      final d = base - index * (compact ? 1.0 : 1.5);
+      final fontSize = (compact ? 9.0 : 11.0) - index * 0.7;
+      return Opacity(
+        key: ValueKey('poster-source-icon-$source'),
+        opacity: cardSourceOpacity(index),
+        child: Container(
+          width: d,
+          height: d,
+          decoration: BoxDecoration(
+            color: bg,
+            shape: BoxShape.circle,
+            // Borda suave + sombra leve: borda preta dura em
+            // selo pequeno serrilhava na capa (21/12/2026).
+            // Só a carta da frente ganha sombra: sombra nas
+            // de trás sujava o esvanecimento.
+            border: Border.all(color: Colors.black26, width: 1),
+            boxShadow: index == 0
+                ? const [
+                    BoxShadow(
+                      color: Colors.black26,
+                      blurRadius: 3,
+                      offset: Offset(0, 1),
+                    ),
+                  ]
+                : null,
+          ),
+          alignment: Alignment.center,
+          child: source == 'extension' && item.extensionIconUrl != null
+              ? ClipOval(
+                  clipBehavior: Clip.antiAlias,
+                  child: Image.network(
+                    item.extensionIconUrl!,
+                    width: d - 2,
+                    height: d - 2,
+                    fit: BoxFit.cover,
+                    filterQuality: FilterQuality.medium,
+                    errorBuilder: (_, _, _) => Text(
+                      label,
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: fontSize,
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
                   ),
+                )
+              : Text(
+                  label,
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: label.length > 1 ? fontSize - 2 : fontSize,
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
-              )
-            : Text(
-                label,
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: compact ? 9 : 11,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
+        ),
       );
     }
 
     return Semantics(
       label:
-          'Fontes: ${sources.map((e) => e == 'extension' ? 'extensão' : e.toUpperCase()).join(', ')}',
+          'Fontes: ${sources.map(mediaSourceLabel).join(', ')}',
       child: SizedBox(
         key: const ValueKey('poster-source-pill'),
-        width:
-            (compact ? 18 : 22) +
-            (sources.length - 1) * (compact ? 11.0 : 14.0),
-        height: compact ? 18 : 22,
+        width: base + (sources.length - 1) * step,
+        height: base,
         child: Stack(
           children: [
-            // Trás pra frente: o primeiro da lista fica por cima.
+            // Trás pra frente: a prioridade (primeira da
+            // lista) fica por cima, cheia; as outras seguem
+            // ao lado esvanecendo.
             for (var i = sources.length - 1; i >= 0; i--)
               Positioned(
-                left: i * (compact ? 11.0 : 14.0),
-                child: circle(sources[i]),
+                left: i * step,
+                top: i * (compact ? 0.5 : 0.75),
+                child: circle(sources[i], i),
               ),
           ],
         ),
@@ -6792,7 +6935,24 @@ class _AniListUserListsPageState extends State<AniListUserListsPage> {
 
   @override
   Widget build(BuildContext context) {
-    final lists = _lists;
+    // Trava do perfil também nas listas da AniList: contagem
+    // do chip e grade só com o que o perfil pode ver; lista
+    // que esvazia pelo corte (ex.: só adulto no infantil)
+    // nem aparece.
+    final restricted =
+        profileStore.active.kid || profileStore.active.hideAdult;
+    final lists = _lists == null
+        ? null
+        : [
+            for (final l in _lists!)
+              if (!restricted || profileVisibleItems(l.items).isNotEmpty)
+                AniListUserList(
+                  name: l.name,
+                  isCustom: l.isCustom,
+                  items: profileVisibleItems(l.items),
+                ),
+          ];
+    if (lists != null && _selected >= lists.length) _selected = 0;
     return Scaffold(
       appBar: AppBar(title: Text(widget.user.name)),
       body: _error != null
@@ -7899,6 +8059,14 @@ List<MediaItem> organizeItems(List<MediaItem> items, String sort) {
       indexed.sort(
         (a, b) => stable(byDate(a.value, b.value, newest: false), a, b),
       );
+    case 'voted':
+      indexed.sort(
+        (a, b) => stable(
+          (b.value.usersCount ?? 0).compareTo(a.value.usersCount ?? 0),
+          a,
+          b,
+        ),
+      );
     case 'rank':
       indexed.sort(
         (a, b) =>
@@ -8018,7 +8186,8 @@ class _DiscoverPageState extends State<DiscoverPage> {
   DiscoverFilters? _draft;
   bool _draftSearchAll = false;
   String _draftMode = 'titles';
-  String _draftSource = 'auto'; // auto=Mesclado | simkl | tmdb | ext:<nome>
+  String _draftSource =
+      discoverSourceNotifier.value; // auto | simkl | tmdb | anilist | trakt | ext:<nome>
 
   /// Filtros próprios da extensão escolhida (extra com opções
   /// do catálogo, ex.: genre) — só aparecem no painel quando
@@ -8054,6 +8223,11 @@ class _DiscoverPageState extends State<DiscoverPage> {
   String _activeQuery = '';
   List<String> _history = const [];
   bool _historyOpen = false;
+
+  /// Largura real da barra de busca (medida no layout): o
+  /// histórico flutuante acompanha essa largura, dinâmica
+  /// com a janela, sem empurrar a grade.
+  double _searchBarWidth = 560;
 
   String get _historyKey => '${appSettings.keyPrefix}search_history';
 
@@ -8331,10 +8505,18 @@ class _DiscoverPageState extends State<DiscoverPage> {
   /// auto = configuração (chave + toggle), tmdb = força com
   /// chave, simkl = nunca.
   bool get _tmdbSearch => switch (discoverSourceNotifier.value) {
-    'simkl' => false,
+    'simkl' || 'anilist' || 'trakt' => false,
     'tmdb' => tmdbAvailable,
     _ => tmdbAvailable && tmdbFeaturesNotifier.value.search,
   };
+
+  /// Fonte forçada no painel (Mesclado = 'auto'): forçar uma
+  /// fonte é só ela, sem reserva silenciosa de outra — quem
+  /// escolheu Simkl não recebe AniList disfarçado, e vice-
+  /// versa. No Mesclado vale a prioridade: filme/série TMDB
+  /// (Trakt sem chave TMDB), anime AniList, Simkl de reserva.
+  String get _forcedSource => discoverSourceNotifier.value;
+  bool get _sourceIsAuto => _forcedSource == 'auto';
   // Tipos só-busca aparecem sempre (com traço separador);
   // sem TMDB eles mostram o convite/chave, não somem.
   String get _effectiveMode => _mode;
@@ -8558,7 +8740,14 @@ class _DiscoverPageState extends State<DiscoverPage> {
   /// filtro local de busca mudou). É o botão que o Leandro
   /// pediu pra grade não ficar correndo atrás de cada toque.
   void _confirmFilters() {
-    final draft = _panelFilters;
+    var draft = _panelFilters;
+    // Gênero sem equivalente no Trakt volta pra Todos em
+    // vez de ser ignorado em silêncio na consulta.
+    if (_draftSource == 'trakt' &&
+        !_genreOptionsFor(draft, searchAll: _draftSearchAll)
+            .any((g) => g.$1 == draft.genre)) {
+      draft = draft.copyWith(genre: 'all', clearTag: true);
+    }
     final draftAll = _draftSearchAll;
     final draftMode = _panelMode;
     final changed = _draftDirty;
@@ -8633,6 +8822,13 @@ class _DiscoverPageState extends State<DiscoverPage> {
   void _draftSelectType(String t) {
     setState(() {
       _draftMode = 'titles';
+      // Fonte específica do tipo: AniList é anime, Trakt é
+      // filme/série. Trocar pra tipo que ela não serve volta
+      // pro Mesclado em vez de grade vazia sem explicação.
+      if ((_draftSource == 'anilist' && t != 'anime' && t != 'all') ||
+          (_draftSource == 'trakt' && t == 'anime')) {
+        _draftSource = 'auto';
+      }
       if (t == 'all') {
         _draftSearchAll = true;
       } else {
@@ -8767,6 +8963,16 @@ class _DiscoverPageState extends State<DiscoverPage> {
     if (_f.ageRatingLabel != null) parts.add(_f.ageRatingLabel!);
     if (_f.hideInLibrary) parts.add('Ocultando minha biblioteca');
     if (_f.localizedOnly) parts.add('Localizado');
+    switch (discoverSourceNotifier.value) {
+      case 'simkl':
+        parts.add('Simkl');
+      case 'tmdb':
+        parts.add('TMDB');
+      case 'anilist':
+        parts.add('AniList');
+      case 'trakt':
+        parts.add('Trakt');
+    }
     if (discoverSourceNotifier.value.startsWith('ext:')) {
       parts.add(discoverSourceNotifier.value.substring(4));
       if (_appliedExtCategory.isNotEmpty) {
@@ -8947,6 +9153,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
     if (filters.ageRating == 18 &&
         !all &&
         filters.type == 'anime' &&
+        (_sourceIsAuto || _forcedSource == 'anilist') &&
         !profileStore.active.kid) {
       final r = await AniListApi().adultPage(page: page, sort: filters.sort);
       return (
@@ -8956,7 +9163,11 @@ class _DiscoverPageState extends State<DiscoverPage> {
         warning: null,
       );
     }
-    final types = all ? const ['movie', 'tv', 'anime'] : [filters.type];
+    final types = switch (_forcedSource) {
+      'anilist' => const ['anime'],
+      'trakt' => all ? const ['movie', 'tv'] : [filters.type],
+      _ => all ? const ['movie', 'tv', 'anime'] : [filters.type],
+    };
     final perType = <String, List<MediaItem>>{};
     var hasMore = false;
     int? total = 0;
@@ -8969,14 +9180,24 @@ class _DiscoverPageState extends State<DiscoverPage> {
         // Catálogo de anime é AniList, sem login (base
         // principal); Simkl só de reserva se ela falhar.
         // Filme/série é TMDB (abaixo), rastreio Simkl.
-        if (type == 'anime' && aniListAnimeBaseEnabled) {
+        if (type == 'anime' &&
+            aniListAnimeBaseEnabled &&
+            (_sourceIsAuto || _forcedSource == 'anilist') &&
+            // Emissora de anime é vocabulário do Simkl; a
+            // AniList não filtra por ela, então no Mesclado
+            // esse filtro cai pro Simkl (forçado AniList, o
+            // painel nem oferece emissora).
+            !(_sourceIsAuto && filters.network != 'all')) {
           try {
             final r = await AniListApi().browsePage(
               page: page,
               sort: filters.sort,
               genre: filters.genre,
               format: filters.animeType,
-              year: filters.yearIsDecade ? null : filters.year,
+              year: filters.year,
+              yearIsDecade: filters.yearIsDecade,
+              minRating: filters.minRating,
+              country: filters.country,
               adultOptIn:
                   !profileStore.active.kid &&
                   (filters.ageRating == 18 || filters.genre == 'hentai'),
@@ -8989,10 +9210,14 @@ class _DiscoverPageState extends State<DiscoverPage> {
                   : null;
             }
           } catch (_) {
-            items = null; // cai pro Simkl abaixo
+            if (_forcedSource == 'anilist') rethrow;
+            items = null; // Mesclado: cai pro Simkl abaixo
           }
         }
-        if (items == null && type != 'anime' && _tmdbSearch) {
+        if (items == null &&
+            type != 'anime' &&
+            _tmdbSearch &&
+            (_sourceIsAuto || _forcedSource == 'tmdb')) {
           final r = await TmdbApi(tmdbKeyNotifier.value.trim())
               .discoverFiltered(
                 type,
@@ -9024,13 +9249,50 @@ class _DiscoverPageState extends State<DiscoverPage> {
                 : null;
           }
         }
+        // Trakt: forçado, ou no Mesclado quando não há TMDB
+        // (filme/série sem chave ganham catálogo com filtro
+        // de verdade; Simkl segue rastreio/reserva).
+        if (items == null &&
+            type != 'anime' &&
+            (_forcedSource == 'trakt' ||
+                (_sourceIsAuto &&
+                    !_tmdbSearch &&
+                    TraktApi(effectiveTraktClientId).configured))) {
+          final r = await TraktApi(effectiveTraktClientId).browsePage(
+            type,
+            page: page,
+            sort: filters.sort,
+            genre: filters.genre,
+            year: filters.year,
+            yearIsDecade: filters.yearIsDecade,
+            minRating: filters.minRating,
+            ageRating: filters.ageRating,
+            country: filters.country,
+            network: all ? 'all' : filters.network,
+          );
+          items = r.items;
+          hasMore = hasMore || r.hasMore;
+          total = (total != null && r.total != null)
+              ? total + r.total!
+              : null;
+        }
         if (items == null) {
-          if (!simklAuth.isLoggedIn) {
-            throw SimklException(
-              'Entre com sua conta do Simkl para descobrir.',
-            );
-          }
-          final f = filters.copyWith(
+          if (_forcedSource == 'anilist' ||
+              _forcedSource == 'trakt' ||
+              _forcedSource == 'tmdb') {
+            // Fonte forçada sem resultado/equivalente não
+            // finge outra fonte: grade vazia honesta.
+            items = const <MediaItem>[];
+            warning ??=
+                'Nada nessa fonte com esses filtros. '
+                'Tente afrouxar ou voltar pro Mesclado.';
+          } else {
+            if (!simklAuth.isLoggedIn) {
+              throw SimklException(
+                'Entre com sua conta do Simkl para descobrir.',
+              );
+            }
+            final f = filters.copyWith(
             type: type,
             genre: type == 'anime'
                 ? switch (filters.genre) {
@@ -9047,7 +9309,8 @@ class _DiscoverPageState extends State<DiscoverPage> {
           total = (total != null && r.totalItems != null)
               ? total + r.totalItems!
               : null;
-          warning ??= r.warning;
+            warning ??= r.warning;
+          }
         }
         // O endpoint de anime do Simkl não tem segmento de
         // país: sem este corte, Todos + Coreia do Sul vinha
@@ -9093,7 +9356,18 @@ class _DiscoverPageState extends State<DiscoverPage> {
     final snapshot = _items;
     unawaited(() async {
       try {
-        var enriched = await enrichLocalizedTitles(snapshot);
+        // Pareamento Simkl × AniList em lote antes do título
+        // localizado: card de anime ganha os ícones das duas
+        // fontes (e duplicado das duas pernas funde) sem uma
+        // chamada por título — cache/base local primeiro,
+        // AniList `idMal_in` numa consulta só (22/12/2026).
+        await localBase.ensureLoaded();
+        var enriched = await pairAnimeGridItems(
+          snapshot,
+          fetchAniListIdsByMal: AniListApi().anilistIdsByMalIds,
+          simklIdForMal: localBase.simklIdForMal,
+        );
+        enriched = await enrichLocalizedTitles(enriched);
         if (_f.localizedOnly) {
           final signaled = await enrichLocalizedTitles(
             enriched,
@@ -9108,6 +9382,9 @@ class _DiscoverPageState extends State<DiscoverPage> {
         }
         if (!mounted || generation != _discoverEnrichGeneration) return;
         setState(() => _items = enriched);
+        // Base local aprende o pareamento: próxima grade já
+        // nasce com os dois ícones, sem rede.
+        unawaited(localBase.remember(enriched));
       } catch (_) {}
     }());
   }
@@ -9120,6 +9397,8 @@ class _DiscoverPageState extends State<DiscoverPage> {
         addonStore.enabled.isEmpty &&
         !_f.hasTag &&
         _f.type != 'anime' &&
+        _forcedSource != 'anilist' &&
+        _forcedSource != 'trakt' &&
         !discoverSourceNotifier.value.startsWith('ext:')) {
       return;
     }
@@ -9319,6 +9598,12 @@ class _DiscoverPageState extends State<DiscoverPage> {
   static bool _manifestsRefreshedForSearch = false;
 
   Future<void> _searchExtensions(String q) async {
+    // Fonte forçada (Simkl/TMDB/AniList/Trakt) é só ela:
+    // extensão não entra nem em paralelo.
+    if (!_sourceIsAuto &&
+        !discoverSourceNotifier.value.startsWith('ext:')) {
+      return;
+    }
     setState(() => _extSearching = true);
     try {
       // Extensões instaladas antes do campo `extra` existir no
@@ -9389,6 +9674,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
     if (_effectiveMode == 'titles' &&
         !simklAuth.isLoggedIn &&
         !_tmdbSearch &&
+        _forcedSource != 'trakt' &&
         _searchType != 'anime' &&
         _searchType != 'all') {
       // Sem login e sem TMDB: tenta a base local antes do convite.
@@ -9423,9 +9709,15 @@ class _DiscoverPageState extends State<DiscoverPage> {
         List<MediaItem>? results;
         var hasMore = false;
         String? warning;
-        if (_searchType == 'anime' || _searchType == 'all') {
+        if ((_searchType == 'anime' || _searchType == 'all') &&
+            (_sourceIsAuto || _forcedSource == 'anilist')) {
           try {
-            final r = await AniListApi().searchAnime(q, page: page);
+            final r = await AniListApi().searchAnime(
+              q,
+              page: page,
+              adultOptIn:
+                  !profileStore.active.kid && _f.isAdultOptIn,
+            );
             if (r.items.isNotEmpty) {
               if (_searchType == 'anime') {
                 results = r.items;
@@ -9437,6 +9729,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
               }
             }
           } catch (_) {
+            if (_forcedSource == 'anilist') rethrow;
             if (_searchType == 'anime') results = null;
           }
         }
@@ -9476,6 +9769,40 @@ class _DiscoverPageState extends State<DiscoverPage> {
             results = null; // cai pro Simkl abaixo
           }
         }
+        // Trakt forçado, ou Mesclado filme/série sem TMDB:
+        // busca com filtro unificado na fonte dele. Em
+        // Todos, soma com o anime da AniList acima.
+        if ((_forcedSource == 'trakt' ||
+                (_sourceIsAuto &&
+                    !_tmdbSearch &&
+                    _searchType != 'anime' &&
+                    TraktApi(effectiveTraktClientId).configured)) &&
+            _searchType != 'anime') {
+          final r = await TraktApi(effectiveTraktClientId).searchTitles(
+            q,
+            type: _searchType,
+            page: page,
+            genre: _f.genre,
+            year: _f.year,
+            yearIsDecade: _f.yearIsDecade,
+            minRating: _f.minRating,
+            ageRating: _f.ageRating,
+            country: _f.country,
+          );
+          results = results == null
+              ? r.items
+              : [...r.items, ...results];
+          hasMore = hasMore || r.hasMore;
+        }
+        if (results == null &&
+            (_forcedSource == 'anilist' ||
+                _forcedSource == 'trakt' ||
+                _forcedSource == 'tmdb')) {
+          results = const <MediaItem>[];
+          warning =
+              'Nada nessa fonte com esses filtros. '
+              'Tente afrouxar ou voltar pro Mesclado.';
+        }
         if (results == null) {
           try {
             results = await api.search(_searchType, q, page: page);
@@ -9497,6 +9824,14 @@ class _DiscoverPageState extends State<DiscoverPage> {
         // que veio do Simkl/base local ganha o título
         // localizado do TMDB; o nome buscado fica como
         // alternativo na base local.
+        // Mesmo pareamento em lote da grade do Descobrir:
+        // busca de anime mostra Simkl + AniList no card.
+        await localBase.ensureLoaded();
+        results = await pairAnimeGridItems(
+          results,
+          fetchAniListIdsByMal: AniListApi().anilistIdsByMalIds,
+          simklIdForMal: localBase.simklIdForMal,
+        );
         results = await enrichLocalizedTitles(results);
         unawaited(localBase.remember(results));
         if (!mounted) return;
@@ -9814,7 +10149,10 @@ class _DiscoverPageState extends State<DiscoverPage> {
     final base = (forcedExt != null || source == 'extension')
         ? const <MediaItem>[]
         : _searchItems.where(_passesSearchFilters).toList();
-    if (source == 'simkl' || source == 'tmdb') {
+    if (source == 'simkl' ||
+        source == 'tmdb' ||
+        source == 'anilist' ||
+        source == 'trakt') {
       return organizeItems(base, _f.sort);
     }
     final ext = _extSearch;
@@ -9883,6 +10221,33 @@ class _DiscoverPageState extends State<DiscoverPage> {
     final all = (!searchAll && f.type == 'anime' && !profileStore.active.kid)
         ? [...base, ('tag:Hentai', 'Hentai')]
         : base;
+    // Trakt não tem esses gêneros: oferecer e ignorar em
+    // silêncio seria filtro decorativo.
+    if (_draftSource == 'trakt' || _forcedSource == 'trakt') {
+      const traktUnsupported = {
+        'awards-show',
+        'erotica',
+        'food',
+        'game-show',
+        'home-and-garden',
+        'indie',
+        'musical',
+        'news',
+        'podcast',
+        'reality',
+        'soap',
+        'special-interest',
+        'sport',
+        'talk-show',
+        'travel',
+        'video-game-play',
+        'tv-movie',
+      };
+      return [
+        for (final g in all)
+          if (!traktUnsupported.contains(g.$1)) g,
+      ];
+    }
     if (!_searching || f.type != 'tv') return all;
     const simklOnly = {
       'adventure',
@@ -10344,6 +10709,22 @@ class _DiscoverPageState extends State<DiscoverPage> {
                               _draftSource == 'tmdb',
                               () => setState(() => _draftSource = 'tmdb'),
                             ),
+                            // Fonte específica do tipo: AniList
+                            // só anime (em Todos, só a perna de
+                            // anime), Trakt só filme/série.
+                            if (searchAll || f.type == 'anime')
+                              _choice(
+                                'AniList',
+                                _draftSource == 'anilist',
+                                () =>
+                                    setState(() => _draftSource = 'anilist'),
+                              ),
+                            if (searchAll || f.type != 'anime')
+                              _choice(
+                                'Trakt',
+                                _draftSource == 'trakt',
+                                () => setState(() => _draftSource = 'trakt'),
+                              ),
                             for (final addon in addonStore.enabled)
                               if (addon.manifest.catalogs.isNotEmpty)
                                 _choice(
@@ -10390,8 +10771,15 @@ class _DiscoverPageState extends State<DiscoverPage> {
                                 onChanged: (v) =>
                                     _updateDraft(f.copyWith(hideInLibrary: v)),
                               ),
-                              _panelSwitch(
-                                key: const ValueKey('localized-only-toggle'),
+                              // Localizado é sinal TMDB/Simkl/
+                              // base local; AniList/Trakt não
+                              // entregam título pt-BR.
+                              if (_draftSource != 'anilist' &&
+                                  _draftSource != 'trakt')
+                                _panelSwitch(
+                                  key: const ValueKey(
+                                    'localized-only-toggle',
+                                  ),
                                 label: 'Localizado (${localizationTarget.tag})',
                                 value: f.localizedOnly,
                                 onChanged: (v) =>
@@ -10432,7 +10820,10 @@ class _DiscoverPageState extends State<DiscoverPage> {
                                       ),
                               ),
                             ),
-                            if (searchAll || f.type != 'anime')
+                            if (searchAll ||
+                                f.type != 'anime' ||
+                                _draftSource == 'anilist' ||
+                                _draftSource == 'auto')
                               _dropdown<String>(
                                 value: f.country,
                                 options: _countries,
@@ -10441,7 +10832,10 @@ class _DiscoverPageState extends State<DiscoverPage> {
                               ),
                             if (!searchAll &&
                                 !_searching &&
-                                _networks.containsKey(f.type))
+                                _networks.containsKey(f.type) &&
+                                (f.type == 'tv'
+                                    ? _draftSource != 'anilist'
+                                    : _draftSource == 'simkl'))
                               _dropdown<String>(
                                 value: f.network,
                                 options: _networks[f.type]!,
@@ -10493,7 +10887,10 @@ class _DiscoverPageState extends State<DiscoverPage> {
                           ]),
                           if (!searchAll &&
                               (!_searching || f.type == 'anime') &&
-                              (f.type == 'anime' || f.type == 'tv')) ...[
+                              (f.type == 'anime'
+                                  ? _draftSource != 'trakt' &&
+                                        _draftSource != 'tmdb'
+                                  : _draftSource == 'simkl')) ...[
                             const Divider(height: 28),
                             _panelLabel(context, 'Formato'),
                             wrap([
@@ -10670,37 +11067,57 @@ class _DiscoverPageState extends State<DiscoverPage> {
                         ),
                       Expanded(
                         flex: 3,
-                        child: TvTextField(
-                          controller: _controller,
-                          focusNode: _focusNode,
-                          textInputAction: TextInputAction.search,
-                          onSubmitted: (_) => _submitSearch(),
-                          onChanged: (_) => setState(() {}),
-                          decoration: InputDecoration(
-                            hintText: _hint,
-                            prefixIcon: const Icon(Icons.search),
-                            suffixIcon: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                if (_controller.text.isNotEmpty)
-                                  IconButton(
-                                    icon: const Icon(Icons.close),
-                                    tooltip: 'Limpar busca',
-                                    onPressed: _clearSearch,
-                                  ),
-                                // No estreito o Enter do teclado
-                                // busca; a seta roubava largura
-                                // do seletor de fonte.
-                                if (!narrow)
-                                  IconButton(
-                                    icon: const Icon(Icons.arrow_forward),
-                                    tooltip: 'Buscar',
-                                    onPressed: _submitSearch,
-                                  ),
-                              ],
-                            ),
-                            isDense: true,
-                          ),
+                        child: LayoutBuilder(
+                          builder: (context, constraints) {
+                            // Mede a barra pra o histórico
+                            // flutuante ter a mesma largura,
+                            // dinâmica com a janela.
+                            if ((constraints.maxWidth -
+                                        _searchBarWidth)
+                                    .abs() >
+                                0.5) {
+                              _searchBarWidth =
+                                  constraints.maxWidth;
+                              if (_historyOpen) {
+                                WidgetsBinding.instance
+                                    .addPostFrameCallback((_) {
+                                  if (mounted) setState(() {});
+                                });
+                              }
+                            }
+                            return TvTextField(
+                            controller: _controller,
+                            focusNode: _focusNode,
+                            textInputAction: TextInputAction.search,
+                            onSubmitted: (_) => _submitSearch(),
+                            onChanged: (_) => setState(() {}),
+                            decoration: InputDecoration(
+                              hintText: _hint,
+                              prefixIcon: const Icon(Icons.search),
+                              suffixIcon: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (_controller.text.isNotEmpty)
+                                    IconButton(
+                                      icon: const Icon(Icons.close),
+                                      tooltip: 'Limpar busca',
+                                      onPressed: _clearSearch,
+                                    ),
+                                  // No estreito o Enter do teclado
+                                  // busca; a seta roubava largura
+                                  // do seletor de fonte.
+                                  if (!narrow)
+                                    IconButton(
+                                      icon: const Icon(Icons.arrow_forward),
+                                      tooltip: 'Buscar',
+                                      onPressed: _submitSearch,
+                                    ),
+                                ],
+                              ),
+                                isDense: true,
+                              ),
+                            );
+                          },
                         ),
                       ),
                       const SizedBox(width: 8),
@@ -10764,59 +11181,6 @@ class _DiscoverPageState extends State<DiscoverPage> {
                     ],
                   ),
                 ),
-                if (_historyOpen && _history.isNotEmpty)
-                  Padding(
-                    // Dentro da janela, sem encostar na borda.
-                    padding: EdgeInsets.fromLTRB(pad, 0, pad, 10),
-                    child: Align(
-                      alignment: Alignment.centerLeft,
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(
-                          maxWidth: 560,
-                          maxHeight: 288,
-                        ),
-                        child: Material(
-                          elevation: 4,
-                          borderRadius: BorderRadius.circular(
-                            appSettings.geoRadius(12),
-                          ),
-                          clipBehavior: Clip.antiAlias,
-                          child: ListView(
-                            shrinkWrap: true,
-                            children: [
-                              for (final h in _history)
-                                ListTile(
-                                  dense: true,
-                                  leading: const Icon(Icons.history, size: 18),
-                                  title: Text(
-                                    h,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                  trailing: IconButton(
-                                    icon: const Icon(Icons.close, size: 16),
-                                    tooltip: 'Apagar do histórico',
-                                    onPressed: () {
-                                      setState(
-                                        () => _history = [
-                                          for (final e in _history)
-                                            if (e != h) e,
-                                        ],
-                                      );
-                                      unawaited(_saveHistory());
-                                    },
-                                  ),
-                                  onTap: () {
-                                    _controller.text = h;
-                                    _submitSearch();
-                                  },
-                                ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
                 if (narrow)
                   Padding(
                     padding: EdgeInsets.fromLTRB(pad, 0, pad, 10),
@@ -10841,6 +11205,10 @@ class _DiscoverPageState extends State<DiscoverPage> {
                 Expanded(
                   child: LayoutBuilder(
                     builder: (context, stackConstraints) => Stack(
+                      // Histórico flutuante pode subir até
+                      // encostar na barra (estreito tem a
+                      // linha de resumo no meio).
+                      clipBehavior: Clip.none,
                       children: [
                         Positioned.fill(child: _results(context, mode, pad)),
                         if (_loading)
@@ -10849,6 +11217,68 @@ class _DiscoverPageState extends State<DiscoverPage> {
                             left: 0,
                             right: 0,
                             child: LinearProgressIndicator(minHeight: 2),
+                          ),
+                        // Histórico flutuante sobre a grade,
+                        // na largura exata da barra de busca
+                        // (dinâmica com a janela), sem
+                        // empurrar o conteúdo.
+                        if (_historyOpen && _history.isNotEmpty)
+                          Positioned(
+                            top: narrow ? -26 : 0,
+                            left: pad + (widget.embedded ? 0 : 48),
+                            width: _searchBarWidth,
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(
+                                maxHeight: 288,
+                              ),
+                              child: Material(
+                                elevation: 4,
+                                borderRadius: BorderRadius.circular(
+                                  appSettings.geoRadius(12),
+                                ),
+                                clipBehavior: Clip.antiAlias,
+                                child: ListView(
+                                  shrinkWrap: true,
+                                  children: [
+                                    for (final h in _history)
+                                      ListTile(
+                                        dense: true,
+                                        leading: const Icon(
+                                          Icons.history,
+                                          size: 18,
+                                        ),
+                                        title: Text(
+                                          h,
+                                          maxLines: 1,
+                                          overflow:
+                                              TextOverflow.ellipsis,
+                                        ),
+                                        trailing: IconButton(
+                                          icon: const Icon(
+                                            Icons.close,
+                                            size: 16,
+                                          ),
+                                          tooltip:
+                                              'Apagar do histórico',
+                                          onPressed: () {
+                                            setState(
+                                              () => _history = [
+                                                for (final e in _history)
+                                                  if (e != h) e,
+                                              ],
+                                            );
+                                            unawaited(_saveHistory());
+                                          },
+                                        ),
+                                        onTap: () {
+                                          _controller.text = h;
+                                          _submitSearch();
+                                        },
+                                      ),
+                                  ],
+                                ),
+                              ),
+                            ),
                           ),
                         if (_filtersOpen) ...[
                           Positioned.fill(
@@ -12266,6 +12696,7 @@ class _SettingsPageState extends State<SettingsPage> {
   final TextEditingController _traktController = TextEditingController();
   final TextEditingController _traktSecretController = TextEditingController();
   final TextEditingController _anilistTokenController = TextEditingController();
+  final TextEditingController _malController = TextEditingController();
   final TextEditingController _anilistClientController =
       TextEditingController();
   final TextEditingController _debridKeyController = TextEditingController();
@@ -12347,6 +12778,7 @@ class _SettingsPageState extends State<SettingsPage> {
   void dispose() {
     _tmdbController.dispose();
     _traktController.dispose();
+    _malController.dispose();
     _debridKeyController.dispose();
     _torrentServerController.dispose();
     _searchController.dispose();
@@ -13570,6 +14002,104 @@ class _SettingsPageState extends State<SettingsPage> {
               'rastreio de anime passa a ser nela.',
         ),
         _anilistSection(context),
+        const SizedBox(height: 24),
+        _sectionHeader(
+          Icons.verified_user_outlined,
+          'MyAnimeList',
+          subtitle:
+              'Faixa etária fina de anime (G, PG, PG-13, R, '
+              'R+, Rx) pelo idMal da AniList.',
+        ),
+        _malSection(context),
+      ],
+    );
+  }
+
+  Widget _malSection(BuildContext context) {
+    final hasOwn = malClientIdNotifier.value.trim().isNotEmpty;
+    if (officialMalClientId.isNotEmpty) {
+      return const Text(
+        'Faixa fina de anime ativa com o registro oficial do '
+        'PotePlay no MyAnimeList.',
+        style: TextStyle(fontSize: 12),
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text(
+          'A AniList só marca anime adulto ou não; quem separa '
+          'G, PG, PG-13, R, R+ e Rx é o MyAnimeList. A leitura '
+          'é pública, sem login, mas exige o Client ID de um '
+          'app registrado. O registro oficial do PotePlay está '
+          'pendente; enquanto isso, quem quiser pode registrar '
+          'um app próprio e colar o Client ID aqui. Nunca cole '
+          'o Client Secret.',
+          style: TextStyle(fontSize: 12),
+        ),
+        const SizedBox(height: 8),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton.icon(
+            onPressed: () =>
+                openExternalUrl('https://myanimelist.net/apiconfig'),
+            icon: const Icon(Icons.open_in_new, size: 16),
+            label: const Text('Registrar um app no MyAnimeList'),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Flexible(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 280),
+                child: TvTextField(
+                  controller: _malController,
+                  decoration: InputDecoration(
+                    labelText: hasOwn
+                        ? 'Client ID salvo (cole outro pra trocar)'
+                        : 'Client ID do MyAnimeList',
+                    isDense: true,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            FilledButton(
+              onPressed: () async {
+                final value = _malController.text.trim();
+                if (value.isEmpty) return;
+                final prefs = await SharedPreferences.getInstance();
+                await prefs.setString('mal_client_id', value);
+                malClientIdNotifier.value = value;
+                _malController.clear();
+                if (context.mounted) {
+                  setState(() {});
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text(
+                        'Client ID do MyAnimeList salvo neste aparelho.',
+                      ),
+                    ),
+                  );
+                }
+              },
+              child: const Text('Salvar'),
+            ),
+            if (hasOwn)
+              IconButton(
+                tooltip: 'Apagar Client ID',
+                icon: const Icon(Icons.delete_outline),
+                onPressed: () async {
+                  final prefs = await SharedPreferences.getInstance();
+                  await prefs.remove('mal_client_id');
+                  malClientIdNotifier.value = '';
+                  if (context.mounted) setState(() {});
+                },
+              ),
+          ],
+        ),
       ],
     );
   }
@@ -13905,8 +14435,8 @@ class _SettingsPageState extends State<SettingsPage> {
                 children: [
                   Text(
                     'Conectado como ${traktAuth.userName ?? 'usuário Trakt'}. '
-                    'A aba Trakt aparece na caixa de rastreio do '
-                    'Detalhe (watchlist, histórico e nota; o Trakt '
+                    'O chip Trakt aparece na caixa de rastreio do '
+                    'Detalhe e sincroniza junto (watchlist, histórico e nota; o Trakt '
                     'não tem Em pausa/Abandonado).',
                     style: const TextStyle(fontSize: 12),
                   ),
@@ -17417,6 +17947,40 @@ class _DetailPageState extends State<DetailPage> {
   final Set<String> _busyEps = {};
   bool _busyList = false;
   late TmdbExtras? _extras = widget.initialExtras;
+
+  /// Página unificada: versões do título por fonte e a
+  /// fonte de abertura (prioridade dela, depois o melhor
+  /// serviço de cada dado — media_merge.dart).
+  final Map<String, MediaItem> _sourceItems = {};
+  late final String? _originSource = originSourceOf(widget.item);
+  List<CastMember> _extensionCast = const [];
+  List<CastMember> _anilistCast = const [];
+
+  /// Absorve a versão de uma fonte e remescla a página.
+  /// Identidade/rastreio e título localizado atuais nunca
+  /// se perdem na remescla.
+  void _absorbSource(String source, MediaItem item) {
+    _sourceItems[source] = item;
+    final merged = mergeMediaSources(
+      _sourceItems,
+      origin: _originSource,
+      localizedOverview:
+          tmdbFeaturesNotifier.value.overview ? _extras?.overview : null,
+    );
+    _item = merged.mergedWith(
+      MediaItem(
+        title: merged.title,
+        simklId: _item.simklId,
+        ids: _item.ids,
+        localizedTitle: _item.localizedTitle,
+        localizedTitleLanguage: _item.localizedTitleLanguage,
+        userRating: _item.userRating,
+        status: _item.status,
+        sourceType: _item.sourceType,
+        sourceId: _item.sourceId,
+      ),
+    );
+  }
   String? _season; // temporada selecionada no carrossel de episódios
   final TextEditingController _countController = TextEditingController();
   bool _busyCount = false;
@@ -17573,6 +18137,7 @@ class _DetailPageState extends State<DetailPage> {
   void initState() {
     super.initState();
     _userRating = _item.userRating;
+    if (_originSource != null) _sourceItems[_originSource] = widget.item;
     _load();
   }
 
@@ -17589,7 +18154,7 @@ class _DetailPageState extends State<DetailPage> {
       );
       if (!mounted) return;
       if (resolved != null) {
-        setState(() => _item = _item.mergedWith(resolved));
+        setState(() => _absorbSource('simkl', resolved));
       }
     }
     // Anime: AniList é a base de metadado, Simkl o rastreio.
@@ -17631,9 +18196,35 @@ class _DetailPageState extends State<DetailPage> {
       }
       if (!mounted) return;
       if (resolved != null) {
-        setState(() => _item = _item.mergedWith(resolved!));
+        setState(() => _absorbSource('simkl', resolved!));
         await animePairingCache.recordFromItem(_item);
       }
+    }
+    // Sem ponte de ID pro Simkl (aberto por AniList/TMDB/
+    // extensão sem pareamento): busca pelo título exato +
+    // ano, se logado (busca do Simkl exige login). Parear
+    // errado é pior que não parear: só título exato.
+    if (_item.simklId == null && _loggedIn) {
+      try {
+        final found = await a.search(_item.endpointType, _item.title);
+        if (!mounted) return;
+        for (final candidate in found) {
+          if (candidate.simklId != null &&
+              candidate.endpointType == _item.endpointType &&
+              sameTitleCandidate(
+                _item,
+                candidateTitles: [
+                  candidate.title,
+                  candidate.enTitle,
+                  ...candidate.altTitles.map((t) => t.name),
+                ],
+                candidateYear: candidate.year,
+              )) {
+            setState(() => _absorbSource('simkl', candidate));
+            break;
+          }
+        }
+      } catch (_) {}
     }
     if (!mounted) return;
     if (_item.simklId != null) await _loadDetail();
@@ -17641,18 +18232,79 @@ class _DetailPageState extends State<DetailPage> {
     // Metadado de anime preferido da AniList por cima do
     // detalhe Simkl (identidade/rastreio intactos). Falha
     // ou sem pareamento: fica o Simkl puro.
-    if (aniListAnimeBaseEnabled &&
-        _item.endpointType == 'anime' &&
-        (_item.ids['anilist'] != null || _item.malId != null)) {
+    if (aniListAnimeBaseEnabled && _item.endpointType == 'anime') {
       try {
+        // Sem id AniList/MAL (Simkl fino, extensão): a
+        // AniList é pública sem login, então procura pelo
+        // título exato + ano antes de desistir dela.
+        if (_item.ids['anilist'] == null && _item.malId == null) {
+          final adult =
+              (_item.certification ?? '').toLowerCase().contains('rx') ||
+              _item.genres.any((g) => g.toLowerCase() == 'hentai');
+          final found = await AniListApi().searchAnime(
+            _item.title,
+            adultOptIn: adult,
+          );
+          if (!mounted) return;
+          for (final candidate in found.items) {
+            if (sameTitleCandidate(
+              _item,
+              candidateTitles: [
+                candidate.title,
+                candidate.enTitle,
+                ...candidate.altTitles.map((t) => t.name),
+              ],
+              candidateYear: candidate.year,
+            )) {
+              setState(() => _absorbSource('anilist', candidate));
+              break;
+            }
+          }
+        }
+        if (!mounted) return;
         final detail = await AniListApi().mediaDetail(
           anilistId: _item.ids['anilist'],
           malId: _item.malId,
         );
         if (!mounted) return;
         if (detail != null) {
-          setState(() => _item = preferAniListMetadata(_item, detail));
+          setState(() => _absorbSource('anilist', detail));
           await animePairingCache.recordFromItem(_item);
+        }
+        // Elenco da AniList (personagens/dubladores/equipe):
+        // OVA esparso sem TMDB não fica sem elenco.
+        if (!mounted) return;
+        final cast = await AniListApi().castOf(
+          anilistId: _item.ids['anilist'],
+          malId: _item.malId,
+        );
+        if (mounted && cast.isNotEmpty) {
+          setState(() => _anilistCast = cast);
+        }
+      } catch (_) {}
+    }
+    if (!mounted) return;
+    // Faixa fina do MAL pelo idMal (AniList só diz adulto ou
+    // não): G/PG/PG-13/R/R+/Rx viram faixa BR na trava do
+    // perfil. Só com Client ID (oficial ou próprio); a
+    // fusão mantém a classificação mais restritiva e a base
+    // local guarda pra grade/busca reusarem sem nova chamada.
+    if (_item.endpointType == 'anime' &&
+        _item.malId != null &&
+        effectiveMalClientId.isNotEmpty) {
+      try {
+        final rating = await MalRatingApi(
+          clientId: effectiveMalClientId,
+        ).ratingOf(_item.malId!);
+        final cert = MalRatingApi.certificationOf(rating);
+        if (!mounted) return;
+        if (cert != null) {
+          setState(
+            () => _item = _item.mergedWith(
+              MediaItem(title: _item.title, certification: cert),
+            ),
+          );
+          unawaited(localBase.remember([_item]));
         }
       } catch (_) {}
     }
@@ -17686,12 +18338,100 @@ class _DetailPageState extends State<DetailPage> {
       }
     } catch (_) {}
     if (!mounted) return;
+    // Trakt pareado (filme/série): detalhe dele completa a
+    // página unificada quando configurado — sem Client ID
+    // ou sem ponte, simplesmente não participa.
+    if (effectiveTraktClientId.isNotEmpty) {
+      try {
+        final trakt = TraktApi(effectiveTraktClientId);
+        var traktDetail = await trakt.detailOf(_item);
+        if (!mounted) return;
+        // Sem ponte de ID: leitura pública (sem login do
+        // usuário) procura pelo título exato + ano.
+        if (traktDetail == null) {
+          final found = await trakt.searchTitles(
+            _item.title,
+            type: _item.endpointType == 'movies' ||
+                    _item.animeType == 'movie'
+                ? 'movie'
+                : 'tv',
+          );
+          if (!mounted) return;
+          for (final candidate in found.items) {
+            if (sameTitleCandidate(
+              _item,
+              candidateTitles: [
+                candidate.title,
+                candidate.enTitle,
+                ...candidate.altTitles.map((t) => t.name),
+              ],
+              candidateYear: candidate.year,
+            )) {
+              traktDetail = candidate;
+              break;
+            }
+          }
+        }
+        if (traktDetail != null) {
+          setState(() => _absorbSource('trakt', traktDetail!));
+        }
+      } catch (_) {}
+    }
+    if (!mounted) return;
     // Sinopse localizada + elenco via TMDB (chave do usuário; sem
     // chave ou sem id tmdb, fica a sinopse em inglês do Simkl).
     final tmdbKey = tmdbKeyNotifier.value.trim();
     final tf = tmdbFeaturesNotifier.value;
     final wantTmdb =
         tf.overview || tf.cast || tf.extras || tf.localizedTitles || tf.search;
+    // Página unificada: aberto por outra fonte sem id TMDB,
+    // o IMDb faz a ponte — sinopse pt-BR/elenco do TMDB não
+    // ficam reféns da fonte de abertura.
+    if (tmdbKey.isNotEmpty &&
+        _item.tmdbId == null &&
+        _item.ids['imdb'] != null &&
+        wantTmdb) {
+      try {
+        final found = await TmdbApi(tmdbKey).findTmdbIdByImdb(
+          _item.endpointType,
+          _item.ids['imdb']!,
+          animeType: _item.animeType,
+        );
+        if (!mounted) return;
+        if (found != null) {
+          setState(() => _item = _item.withIds({'tmdb': found}));
+        }
+      } catch (_) {}
+    }
+    // Sem IMDb (anime costuma não ter): procura no TMDB
+    // pelo título exato + ano, na rota do tipo certo.
+    if (tmdbKey.isNotEmpty && _item.tmdbId == null && wantTmdb) {
+      try {
+        final kind = TmdbApi.kindOf(
+          _item.endpointType,
+          animeType: _item.animeType,
+        );
+        final found = await TmdbApi(tmdbKey).searchTitles(
+          kind,
+          _item.title,
+          language: titleTmdbLanguage,
+        );
+        if (!mounted) return;
+        for (final candidate in found.titles) {
+          if (candidate.mediaType == kind &&
+              sameTitleCandidate(
+                _item,
+                candidateTitles: [candidate.title, candidate.originalTitle],
+                candidateYear: candidate.year,
+              )) {
+            setState(
+              () => _item = _item.withIds({'tmdb': '${candidate.tmdbId}'}),
+            );
+            break;
+          }
+        }
+      } catch (_) {}
+    }
     if (tmdbKey.isNotEmpty && _item.tmdbId != null && wantTmdb) {
       try {
         final extras = await TmdbApi(tmdbKey).extras(
@@ -17700,7 +18440,53 @@ class _DetailPageState extends State<DetailPage> {
           language: tmdbLanguage,
           animeType: _item.animeType,
         );
-        if (mounted && extras != null) setState(() => _extras = extras);
+        if (mounted && extras != null) {
+          setState(() {
+            _extras = extras;
+            // TMDB entra como fonte pareada da página
+            // unificada: capa/gêneros/alternativos/nota dele
+            // completam o que a origem não tem; sinopse
+            // localizada vence a da origem na mescla.
+            _absorbSource(
+              'tmdb',
+              MediaItem(
+                title: extras.localizedTitle ?? _item.title,
+                endpointType: _item.endpointType,
+                animeType: _item.animeType,
+                year: extras.year,
+                overview: extras.overview,
+                genres: extras.genres,
+                rating: extras.voteAverage,
+                ratings: extras.voteAverage == null
+                    ? const {}
+                    : {
+                        'tmdb': RatingInfo(
+                          rating: extras.voteAverage!,
+                          votes: extras.voteCount,
+                        ),
+                      },
+                runtime: extras.runtime,
+                status: extras.status,
+                network: extras.networks.firstOrNull,
+                externalPosterUrl: extras.posterPath == null
+                    ? null
+                    : 'https://image.tmdb.org/t/p/w500${extras.posterPath}',
+                externalFanartUrl: extras.backdropPath == null
+                    ? null
+                    : 'https://image.tmdb.org/t/p/w780${extras.backdropPath}',
+                localizedTitle: extras.localizedTitle,
+                altTitles: [
+                  if (extras.originalTitle != null &&
+                      extras.originalTitle!.isNotEmpty)
+                    AltTitle(name: extras.originalTitle!, type: 'original'),
+                  for (final t in extras.altTitles) AltTitle(name: t),
+                ],
+                ids: {'tmdb': _item.tmdbId!},
+                sources: const ['tmdb'],
+              ),
+            );
+          });
+        }
       } catch (_) {}
       // Recomendados/similares do TMDB p/ mesclar com os do
       // Simkl sem duplicar (mesclagem híbrida aprofundada).
@@ -17742,17 +18528,52 @@ class _DetailPageState extends State<DetailPage> {
       if (mounted) setState(() => _loadingEps = false);
       await _enrichEpisodes();
     }
+    // Contagem conhecida completa a lista na hora, sem rede:
+    // cabeçalho dizia "2 episódios" e a lista abria vazia
+    // porque nenhuma fonte listava um a um (Mesu wo Karu
+    // Mura, 22/12/2026). As fontes abaixo ainda completam
+    // título/sinopse/foto dos gerados.
+    if (_isSeries && mounted) {
+      final completed = completeEpisodesFromCount(_episodes, _item);
+      if (completed.length != _episodes.length) {
+        setState(() => _episodes = completed);
+      }
+    }
     // Sem episódios do Simkl (origem TMDB/extensão sem ponte,
     // JoJo/Dr. House 19/12/2026): puxa da extensão e/ou do
     // TMDB. Rastreio continua pela ponte Simkl quando ela
     // resolve; sem ela, episódio aparece e marca local.
-    if (_isSeries && _episodes.isEmpty && widget.initialEpisodes.isEmpty) {
+    final epsIncomplete =
+        _episodes.isEmpty ||
+        // Lista menor que a contagem conhecida: falta episódio
+        // que alguma fonte pode listar de verdade.
+        (_item.endpointType == 'anime' &&
+            _item.epCount != null &&
+            _episodes.where((e) => !e.isSpecial).length < _item.epCount!) ||
+        _episodes.any(
+          (e) =>
+              (e.title == null || e.title!.trim().isEmpty) ||
+              (e.description == null || e.description!.trim().isEmpty) ||
+              (e.imgPath == null || e.imgPath!.isEmpty),
+        );
+    final wantExtensionMeta =
+        _originSource == 'extension' &&
+        !_sourceItems.containsKey('extension');
+    if (_isSeries &&
+        (epsIncomplete || wantExtensionMeta) &&
+        widget.initialEpisodes.isEmpty) {
       setState(() => _loadingEps = true);
       try {
         final eps = await _fallbackEpisodes();
         if (mounted && eps.isNotEmpty) {
           setState(() {
-            _episodes = eps;
+            // União: origem manda na numeração, outra fonte
+            // completa episódio/campo que falta; contagem
+            // conhecida fecha o que nenhuma fonte listou.
+            _episodes = completeEpisodesFromCount(
+              mergeEpisodeLists([_episodes, eps]),
+              _item,
+            );
             _epsError = null;
           });
         }
@@ -17792,21 +18613,27 @@ class _DetailPageState extends State<DetailPage> {
     final fromExtension =
         _item.effectiveSources.contains('extension') || _item.sourceId != null;
     Future<List<EpisodeItem>> fromExt() async {
-      final type = _item.sourceType ?? 'series';
-      final ids = <String>[
-        ?_item.sourceId,
-        ?_item.imdbId,
-        if (_item.kitsuId != null) 'kitsu:${_item.kitsuId}',
-        if (_item.malId != null) 'mal:${_item.malId}',
-      ];
+      // Tipo/id do jeito que cada extensão declara atender:
+      // anime tenta anime+series × kitsu/mal/anilist/anidb,
+      // não só series+mal (extensão de anime nem era
+      // perguntada — Muchuu no Tou, 22/12/2026).
+      final candidates = metaIdCandidates(_item);
       for (final addon in addonStore.enabled) {
-        if (!addon.manifest.resources.any((r) => r.name == 'meta')) {
-          continue;
-        }
-        for (final id in ids) {
+        for (final (type, id) in candidates) {
+          if (!addon.manifest.supports('meta', type, id)) continue;
           try {
             final meta = await StremioClient().meta(addon, type, id);
             if (meta == null) continue;
+            final cast = castFromExtensionMeta(meta);
+            if (mounted) {
+              setState(() {
+                if (cast.isNotEmpty) _extensionCast = cast;
+                // Meta da extensão também alimenta a página
+                // unificada (capa/sinopse/gêneros dela
+                // completam o que falta), não só episódios.
+                _absorbSource('extension', mediaItemFromMeta(meta));
+              });
+            }
             final eps = episodesFromMeta(meta);
             if (eps.isNotEmpty) return eps;
           } catch (_) {}
@@ -17822,14 +18649,38 @@ class _DetailPageState extends State<DetailPage> {
       return [for (final e in eps) episodeItemOfTmdb(e)];
     }
 
-    final order = fromExtension ? [fromExt, fromTmdb] : [fromTmdb, fromExt];
+    // Anime sem episódios no Simkl: a AniList (base do
+    // metadado) lista streaming/contagem; OVA em lançamento
+    // sem contagem ganha ao menos o episódio 1 pra fonte
+    // ser pedida com número (mal:<id>:1).
+    Future<List<EpisodeItem>> fromAniList() async {
+      if (_item.endpointType != 'anime') return const [];
+      try {
+        final eps = await AniListApi().episodesOf(
+          anilistId: _item.ids['anilist'],
+          malId: _item.malId,
+        );
+        if (eps.isNotEmpty) return eps;
+      } catch (_) {}
+      return AniListApi.fallbackEpisodesOf(_item);
+    }
+
+    final order = fromExtension
+        ? [fromExt, fromAniList, fromTmdb]
+        : _item.endpointType == 'anime'
+        ? [fromExt, fromAniList, fromTmdb]
+        : [fromTmdb, fromExt];
+    // Todas as fontes conhecidas participam: a primeira da
+    // ordem manda, as outras completam episódio/campo que
+    // falta (não para na primeira lista não-vazia).
+    final lists = <List<EpisodeItem>>[];
     for (final load in order) {
       try {
         final eps = await load();
-        if (eps.isNotEmpty) return eps;
+        if (eps.isNotEmpty) lists.add(eps);
       } catch (_) {}
     }
-    return const [];
+    return completeEpisodesFromCount(mergeEpisodeLists(lists), _item);
   }
 
   /// Foto/sinopse do episódio via TMDB sobre a lista Simkl.
@@ -17871,22 +18722,19 @@ class _DetailPageState extends State<DetailPage> {
   Future<void> _setUserRating(int? rating) async {
     setState(() => _busyRating = true);
     try {
-      await api.setUserRating(_item, rating, syncToSimkl: _tabSyncsSimkl);
-      if (_tab == TrackerKind.anilist) {
-        await syncAnimeToAniList(
-          _item,
-          rating: rating,
-          clearRating: rating == null,
-        );
-      } else if (_tab == TrackerKind.trakt) {
-        await _traktApi.setRating(_item, rating);
-      }
+      await api.setUserRating(_item, rating, syncToSimkl: simklSyncs(_item));
+      final failed = await syncTrackingDestinations(
+        _item,
+        rating: rating,
+        ratingSet: true,
+      );
       if (mounted) {
         setState(() => _userRating = rating);
         _snack(
-          rating == null
-              ? 'Nota removida.'
-              : 'Sua nota: $rating/10 (salva no ${_tab.label}).',
+          (rating == null
+                  ? 'Nota removida.'
+                  : 'Sua nota: $rating/10 (salva em todos os destinos).') +
+              syncFailureNote(failed),
         );
       }
     } catch (e) {
@@ -17929,8 +18777,8 @@ class _DetailPageState extends State<DetailPage> {
               ),
               const SizedBox(height: 8),
               const Text(
-                'Salva no Simkl; sem login ou com o Simkl fora, '
-                'fica guardada aqui e sincroniza depois.',
+                'Salva no Local e sincroniza com os serviços '
+                'conectados dos chips.',
                 textAlign: TextAlign.center,
                 style: TextStyle(fontSize: 12),
               ),
@@ -18048,7 +18896,7 @@ class _DetailPageState extends State<DetailPage> {
       if (full != null) unawaited(localBase.remember([full]));
       if (mounted) {
         setState(() {
-          if (full != null) _item = _item.mergedWith(full);
+          if (full != null) _absorbSource('simkl', full);
           _detailFailed = full == null;
         });
       }
@@ -18064,73 +18912,16 @@ class _DetailPageState extends State<DetailPage> {
     }
   }
 
-  bool get _onAniList => animeTracksOnAniList(_item);
-
-  /// Aba escolhida na caixa de rastreio (null = padrão da
-  /// prioridade). Edição na caixa vai pra aba; marcar
-  /// episódio na lista/player segue a prioridade.
-  TrackerKind? _trackerTab;
-
-  List<TrackerKind> get _trackerTabs => trackingTabsFor(
+  /// Chips de destino da caixa de rastreio: Local sempre,
+  /// conectados entram, AniList só anime. Não são abas: a
+  /// edição salva no Local e sincroniza com todos os
+  /// destinos com ponte de ID (Leandro, 22/12/2026).
+  List<TrackerKind> get _trackerDestinations => trackingDestinationsFor(
     _item,
     simklConnected: simklAuth.isLoggedIn,
     traktConnected: traktAuth.isConnected,
     anilistConnected: aniListAuth.isConnected,
   );
-
-  TrackerKind get _tab {
-    final tabs = _trackerTabs;
-    if (_trackerTab != null && tabs.contains(_trackerTab)) {
-      return _trackerTab!;
-    }
-    return defaultTrackerFor(
-      _item,
-      simklConnected: simklAuth.isLoggedIn,
-      traktConnected: traktAuth.isConnected,
-      anilistConnected: aniListAuth.isConnected,
-    );
-  }
-
-  TraktApi get _traktApi =>
-      TraktApi(effectiveTraktClientId, accessToken: traktAuth.accessToken);
-
-  /// Anime com AniList conectada: progresso/status sobem pra
-  /// ela (Simkl não recebe); sem conexão, Simkl como antes.
-  Future<void> _syncAniList({int? progress, String? status}) async {
-    if (!_onAniList) return;
-    await syncAnimeToAniList(_item, progress: progress, appStatus: status);
-  }
-
-  /// Edição na caixa vai pra aba escolhida: Local só aparelho,
-  /// Simkl/AniList/Trakt cada um o seu. Sem ponte de ID, a
-  /// aba avisa em vez de fingir que salvou lá.
-  Future<void> _syncTab({
-    int? progress,
-    String? status,
-    List<EpisodeItem> episodes = const [],
-    bool episodesWatched = true,
-  }) async {
-    final tab = _tab;
-    final reason = cannotTrackReason(tab, _item);
-    if (reason != null) throw StateError(reason);
-    switch (tab) {
-      case TrackerKind.local:
-      case TrackerKind.simkl:
-        break; // local/Simkl já gravados por quem chamou
-      case TrackerKind.anilist:
-        await syncAnimeToAniList(_item, progress: progress, appStatus: status);
-      case TrackerKind.trakt:
-        if (episodes.isNotEmpty) {
-          await _traktApi.setEpisodesWatched(_item, [
-            for (final e in episodes)
-              (season: e.season ?? 1, episode: e.number),
-          ], episodesWatched);
-        }
-        if (status != null) await _traktApi.setStatus(_item, status);
-    }
-  }
-
-  bool get _tabSyncsSimkl => _tab == TrackerKind.simkl;
 
   Future<void> _toggleEpisode(EpisodeItem ep) async {
     // Sem login marca na biblioteca local; pareia ao conectar.
@@ -18141,12 +18932,18 @@ class _DetailPageState extends State<DetailPage> {
         _item,
         ep,
         target,
-        syncToSimkl: !_onAniList,
+        syncToSimkl: simklSyncs(_item),
       );
-      await _syncAniList(
+      final failed = await syncTrackingDestinations(
+        _item,
         progress: target ? ep.number : ep.number - 1,
         status: target ? 'watching' : null,
+        episodesWatched: target ? [ep] : const [],
+        episodesUnwatched: target ? const [] : [ep],
       );
+      if (failed.isNotEmpty) {
+        _snack('Salvo no Local.${syncFailureNote(failed)}');
+      }
       if (target) appSettings.recordWatchedType(watchedTypeOfItem(_item));
       if (mounted) {
         setState(() {
@@ -18251,9 +19048,14 @@ class _DetailPageState extends State<DetailPage> {
         _item,
         toAdd,
         true,
-        syncToSimkl: !_onAniList,
+        syncToSimkl: simklSyncs(_item),
       );
-      await _syncAniList(progress: ep.number, status: 'watching');
+      final failed = await syncTrackingDestinations(
+        _item,
+        progress: ep.number,
+        status: 'watching',
+        episodesWatched: toAdd,
+      );
       if (mounted) {
         setState(() {
           _watched = {..._watched, ...target.map((e) => e.key)};
@@ -18262,7 +19064,7 @@ class _DetailPageState extends State<DetailPage> {
         });
       }
       await _refreshEpisodeFractions();
-      _snack('Marcados até o episódio ${ep.number}.');
+      _snack('Marcados até o episódio ${ep.number}.${syncFailureNote(failed)}');
     } catch (e) {
       _snack(e.toString());
     } finally {
@@ -18274,13 +19076,10 @@ class _DetailPageState extends State<DetailPage> {
     // Sem login vai pra biblioteca local; pareia ao conectar.
     setState(() => _busyList = true);
     try {
+      var failed = <String>[];
       if (!_isSeries && status == 'completed') {
-        if (_tab == TrackerKind.simkl || _tab == TrackerKind.local) {
-          await api.setMovieWatched(_item, true);
-        } else {
-          await api.setListStatus(_item, status, syncToSimkl: false);
-          await _syncTab(status: status);
-        }
+        await api.setMovieWatched(_item, true);
+        failed = await syncTrackingDestinations(_item, status: status);
       } else if (_isSeries && status == 'completed') {
         // Assistido = todos os episódios exibidos marcados
         // (Leandro, 19/12/2026), local primeiro.
@@ -18289,10 +19088,15 @@ class _DetailPageState extends State<DetailPage> {
           _item,
           all.where((e) => !_watched.contains(e.key)).toList(),
           true,
-          syncToSimkl: _tabSyncsSimkl,
+          syncToSimkl: simklSyncs(_item),
         );
-        await api.setListStatus(_item, status, syncToSimkl: _tabSyncsSimkl);
-        await _syncTab(progress: all.length, status: status, episodes: all);
+        await api.setListStatus(_item, status, syncToSimkl: simklSyncs(_item));
+        failed = await syncTrackingDestinations(
+          _item,
+          progress: all.length,
+          status: status,
+          episodesWatched: all,
+        );
         if (mounted) {
           setState(() {
             _watched = {..._watched, ...all.map((e) => e.key)};
@@ -18300,14 +19104,15 @@ class _DetailPageState extends State<DetailPage> {
           });
         }
       } else {
-        await api.setListStatus(_item, status, syncToSimkl: _tabSyncsSimkl);
-        await _syncTab(status: status);
+        await api.setListStatus(_item, status, syncToSimkl: simklSyncs(_item));
+        failed = await syncTrackingDestinations(_item, status: status);
       }
       if (mounted) setState(() => _listStatus = status);
       _snack(
-        _loggedIn
-            ? 'Marcado como $label.'
-            : 'Marcado como $label na biblioteca local.',
+        (_loggedIn
+                ? 'Marcado como $label.'
+                : 'Marcado como $label na biblioteca local.') +
+            syncFailureNote(failed),
       );
     } catch (e) {
       _snack(e.toString());
@@ -18342,13 +19147,13 @@ class _DetailPageState extends State<DetailPage> {
         _item,
         toAdd,
         true,
-        syncToSimkl: _tabSyncsSimkl,
+        syncToSimkl: simklSyncs(_item),
       );
       await api.setEpisodesWatched(
         _item,
         toRemove,
         false,
-        syncToSimkl: _tabSyncsSimkl,
+        syncToSimkl: simklSyncs(_item),
       );
       if (mounted) {
         setState(() {
@@ -18373,12 +19178,21 @@ class _DetailPageState extends State<DetailPage> {
         setState(() => _listStatus = 'watching');
       }
       if (status != null && status != _listStatus) {
-        await api.setListStatus(_item, status, syncToSimkl: _tabSyncsSimkl);
+        await api.setListStatus(_item, status, syncToSimkl: simklSyncs(_item));
         if (mounted) setState(() => _listStatus = status);
       }
-      await _syncTab(progress: n, status: status, episodes: toAdd);
+      final failed = await syncTrackingDestinations(
+        _item,
+        progress: n,
+        status: status,
+        episodesWatched: toAdd,
+        episodesUnwatched: toRemove,
+      );
       await _refreshEpisodeFractions();
-      _snack('Progresso salvo: $n de ${regular.length} episódios.');
+      _snack(
+        'Progresso salvo: $n de ${regular.length} episódios.'
+        '${syncFailureNote(failed)}',
+      );
       return true;
     } catch (e) {
       _snack(e.toString());
@@ -18809,6 +19623,31 @@ class _DetailPageState extends State<DetailPage> {
   }
 
   Widget _buildDetail(BuildContext context) {
+    // Perfil infantil nunca abre título fora do teto/sem
+    // classificação conhecida — nem por relação, lista ou
+    // caminho direto. Adulto com ocultar-adulto pode: abrir
+    // o Detalhe é o opt-in explícito dele.
+    if (profileStore.active.kid &&
+        !profileStore.active.allowsItem(withKnownCertification(_item))) {
+      return Scaffold(
+        appBar: AppBar(
+          leading: IconButton(
+            icon: const Icon(Icons.arrow_back, size: 20),
+            tooltip: 'Voltar',
+            onPressed: () => Navigator.of(context).maybePop(),
+          ),
+        ),
+        body: const Center(
+          child: Padding(
+            padding: EdgeInsets.all(24),
+            child: Text(
+              'Este título não está disponível neste perfil.',
+              textAlign: TextAlign.center,
+            ),
+          ),
+        ),
+      );
+    }
     final wide = switch (appSettings.effectiveLayout) {
       LayoutMode.pc || LayoutMode.tv => true,
       LayoutMode.phone => false,
@@ -18897,6 +19736,12 @@ class _DetailPageState extends State<DetailPage> {
                       episodes: _episodes,
                       loading: _loadingEps,
                       error: _epsError,
+                      emptyMessage:
+                          (_item.status ?? '').toLowerCase() ==
+                              'not_yet_released'
+                          ? 'Ainda não lançado: nenhuma fonte pareada '
+                                'lista episódio por enquanto.'
+                          : null,
                       watched: _watched,
                       busy: _busyEps,
                       loggedIn: _loggedIn,
@@ -18993,7 +19838,7 @@ class _DetailPageState extends State<DetailPage> {
               _isSeries
                   ? '${_item.runtime} min/ep'
                   : _fmtRuntime(_item.runtime!),
-            if (_item.certification != null) _item.certification!,
+            if (_item.certification != null) certificationLabel(_item),
             if (_statusLabel.isNotEmpty) _statusLabel,
             if (_listStatus != null)
               'Na sua lista: ${_listLabel(_listStatus!)}',
@@ -19327,7 +20172,7 @@ class _DetailPageState extends State<DetailPage> {
     final total = regular.isNotEmpty ? regular.length : (_item.epCount ?? 0);
     final watched = _isSeries ? _watchedRegularCount() : 0;
     return [
-      _trackerTabsRow(context),
+      _trackerDestinationsRow(context),
       _listSplitButton(context),
       _ratingStar(context),
       if (_isSeries) _tvEpisodeStepper(context, watched, total),
@@ -19405,9 +20250,7 @@ class _DetailPageState extends State<DetailPage> {
               ),
           ],
           if (tv) ..._detailChips(context),
-          if (tmdbFeaturesNotifier.value.cast &&
-              _extras != null &&
-              _extras!.cast.isNotEmpty) ...[
+          if (_mergedCast.isNotEmpty) ...[
             const SizedBox(height: 24),
             _castSection(context),
           ],
@@ -19443,8 +20286,9 @@ class _DetailPageState extends State<DetailPage> {
       builder: (context) => AlertDialog(
         title: const Text('Remover da lista?'),
         content: const Text(
-          'O título sai da sua lista e do histórico no Simkl '
-          '(episódios marcados e nota também são limpos).',
+          'O título sai da sua lista e do histórico no Local e '
+          'nos serviços conectados (episódios marcados e nota '
+          'também são limpos).',
         ),
         actions: [
           TextButton(
@@ -19461,11 +20305,8 @@ class _DetailPageState extends State<DetailPage> {
     if (confirm != true || !mounted) return;
     setState(() => _busyList = true);
     try {
-      await api.removeFromLibrary(_item, syncToSimkl: !_onAniList);
-      if (_onAniList) {
-        await AniListApi(token: aniListAuth.token)
-            .deleteEntry(int.parse(_item.ids['anilist']!));
-      }
+      await api.removeFromLibrary(_item, syncToSimkl: simklSyncs(_item));
+      final failed = await syncTrackingDestinations(_item, remove: true);
       if (mounted) {
         setState(() {
           _listStatus = null;
@@ -19473,7 +20314,7 @@ class _DetailPageState extends State<DetailPage> {
           _countController.text = '0';
         });
       }
-      _snack('Removido da lista e do histórico.');
+      _snack('Removido da lista e do histórico.${syncFailureNote(failed)}');
     } catch (e) {
       _snack(e.toString());
     } finally {
@@ -19709,36 +20550,81 @@ class _DetailPageState extends State<DetailPage> {
   /// lista mora na linha das ações, sem caixa (ver
   /// `_tvTrackingControls`).
 
-  /// Abas dinâmicas da caixa de rastreio: Local sempre,
-  /// conectados entram, AniList só anime. Aba sem ponte de
-  /// ID mostra o motivo embaixo (título de extensão Stremio
-  /// sem ID conhecido fica no Local até parear).
-  Widget _trackerTabsRow(BuildContext context) {
-    final tabs = _trackerTabs;
-    if (tabs.length < 2) return const SizedBox.shrink();
-    final reason = cannotTrackReason(_tab, _item);
+  /// Chips de destino da caixa de rastreio (não são abas):
+  /// ✓ = a edição também salva ali, além do Local. Conectado
+  /// sem ponte de ID fica sem ✓ e o motivo aparece embaixo.
+  /// Sem nenhum serviço conectado, nem a fileira aparece.
+  Widget _trackerDestinationsRow(BuildContext context) {
+    final destinations = _trackerDestinations;
+    final theme = Theme.of(context);
+    // Disponível em: fontes pareadas que alimentam esta
+    // página (unificado com o rastreio, Leandro 22/12/2026)
+    // — abre a página e já sabe onde o título existe e de
+    // onde a informação está vindo.
+    final available = availableSourcesOf(
+      _item,
+      present: _sourceItems.keys,
+    );
+    final reasons = [
+      for (final kind in destinations)
+        if (cannotTrackReason(kind, _item) != null)
+          cannotTrackReason(kind, _item)!,
+    ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        if (available.isNotEmpty) ...[
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(
+                'Disponível em:',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+              for (final source in available)
+                Chip(
+                  key: ValueKey('available-source-$source'),
+                  avatar: const Icon(Icons.link, size: 16),
+                  label: Text(mediaSourceLabel(source)),
+                  visualDensity: VisualDensity.compact,
+                ),
+            ],
+          ),
+          const SizedBox(height: 6),
+        ],
+        if (destinations.length >= 2)
         Wrap(
           spacing: 6,
           runSpacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            for (final tab in tabs)
-              ChoiceChip(
-                key: ValueKey('tracker-tab-${tab.name}'),
-                label: Text(tab.label),
-                selected: _tab == tab,
-                onSelected: (_) => setState(() => _trackerTab = tab),
+            Text(
+              'Salva em:',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+            for (final kind in destinations)
+              Chip(
+                key: ValueKey('tracker-destination-${kind.name}'),
+                avatar: canTrackOn(kind, _item)
+                    ? const Icon(Icons.check, size: 16)
+                    : const Icon(Icons.link_off, size: 16),
+                label: Text(kind.label),
+                visualDensity: VisualDensity.compact,
               ),
           ],
         ),
-        if (reason != null) ...[
+        for (final reason in reasons) ...[
           const SizedBox(height: 6),
           Text(
             reason,
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
             ),
           ),
         ],
@@ -19822,7 +20708,7 @@ class _DetailPageState extends State<DetailPage> {
               ? CrossAxisAlignment.stretch
               : CrossAxisAlignment.start,
           children: [
-            _trackerTabsRow(context),
+            _trackerDestinationsRow(context),
             if (!fullWidth)
               LayoutBuilder(
                 builder: (context, c) {
@@ -20008,7 +20894,7 @@ class _DetailPageState extends State<DetailPage> {
           _fmtRuntime(item.runtime!),
         ),
       if (item.certification != null)
-        ('Classificação etária', item.certification!),
+        ('Classificação etária', certificationLabel(item)),
       if (item.country != null) ('País', _countryName(item.country)),
       if (item.originalLanguage != null)
         ('Idioma original', _languageName(item.originalLanguage)),
@@ -20228,7 +21114,14 @@ class _DetailPageState extends State<DetailPage> {
             item.usersStats.isNotEmpty ||
             item.rank != null)) {
       final notas = <Widget>[_sectionTitle(context, 'Notas e comunidade')];
-      const labels = {'simkl': 'Simkl', 'imdb': 'IMDb', 'mal': 'MyAnimeList'};
+      const labels = {
+        'simkl': 'Simkl',
+        'imdb': 'IMDb',
+        'mal': 'MyAnimeList',
+        'anilist': 'AniList',
+        'tmdb': 'TMDB',
+        'trakt': 'Trakt',
+      };
       notas.add(
         Wrap(
           spacing: 12,
@@ -20448,23 +21341,37 @@ class _DetailPageState extends State<DetailPage> {
       }
     }
 
-    // Relacionados / recomendados / similares.
-    if (!infoOnly && item.relations.isNotEmpty) {
+    // Relacionados / recomendados / similares — com o corte
+    // do perfil (relação AniList adulta/Rx não vaza no
+    // infantil nem no ocultar-adulto; era o furo: este
+    // carrossel não passava pelo profileVisibleItems).
+    final visibleRelations = profileVisibleItems(
+      item.relations.where(isWatchableMedia).toList(),
+    );
+    if (!infoOnly && visibleRelations.isNotEmpty) {
       out.add(_sectionTitle(context, 'Relacionados'));
       out.add(
-        _relatedCarousel(context, item.relations, section: 'relacionados'),
+        _relatedCarousel(context, visibleRelations, section: 'relacionados'),
       );
     }
-    final mergedRecs = mergeRelatedTitles(
-      item.recommendations,
-      _tmdbRecommendations,
-      item,
+    final mergedRecs = profileVisibleItems(
+      mergeRelatedTitles(
+        item.recommendations.where(isWatchableMedia).toList(),
+        _tmdbRecommendations.where(isWatchableMedia).toList(),
+        item,
+      ),
     );
     if (!infoOnly && mergedRecs.isNotEmpty) {
       out.add(_sectionTitle(context, 'Recomendados pela comunidade'));
       out.add(_relatedCarousel(context, mergedRecs, section: 'recomendados'));
     }
-    final mergedSimilar = mergeRelatedTitles(item.similar, _tmdbSimilar, item);
+    final mergedSimilar = profileVisibleItems(
+      mergeRelatedTitles(
+        item.similar.where(isWatchableMedia).toList(),
+        _tmdbSimilar.where(isWatchableMedia).toList(),
+        item,
+      ),
+    );
     if (!infoOnly && mergedSimilar.isNotEmpty) {
       out.add(_sectionTitle(context, 'Similares'));
       out.add(_relatedCarousel(context, mergedSimilar, section: 'similares'));
@@ -20662,7 +21569,7 @@ class _DetailPageState extends State<DetailPage> {
     }
     final theme = Theme.of(context);
     final out = <Widget>[];
-    final infoOnly = <Widget>[_sectionTitle(context, 'Mais do TMDB')];
+    final infoOnly = <Widget>[_sectionTitle(context, 'Onde assistir e mais')];
     if (ex?.tagline != null) {
       infoOnly.add(
         Text(
@@ -20869,7 +21776,20 @@ class _DetailPageState extends State<DetailPage> {
   }
 
   /// Elenco, sobre o fundo do tema.
+  /// Elenco unificado: TMDB (foto/personagem) primeiro,
+  /// nomes que só a extensão conhece completam.
+  List<CastMember> get _mergedCast => mergeCast(
+    mergeCast(
+      tmdbFeaturesNotifier.value.cast
+          ? (_extras?.cast ?? const [])
+          : const [],
+      _anilistCast,
+    ),
+    _extensionCast,
+  );
+
   Widget _castSection(BuildContext context) {
+    final cast = _mergedCast;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -20883,13 +21803,13 @@ class _DetailPageState extends State<DetailPage> {
           child: (controller) => ListView.separated(
             controller: controller,
             scrollDirection: Axis.horizontal,
-            itemCount: _extras!.cast.length,
+            itemCount: cast.length,
             separatorBuilder: (_, _) => const SizedBox(width: 12),
             itemBuilder: (context, i) {
-              final c = _extras!.cast[i];
+              final c = cast[i];
               return CarouselEndStop(
                 isFirst: i == 0,
-                isLast: i == _extras!.cast.length - 1,
+                isLast: i == cast.length - 1,
                 child: TvFocusFrame(
                   radius: 12,
                   child: InkWell(
@@ -21756,6 +22676,7 @@ class DetailEpisodeColumn extends StatefulWidget {
     this.fractions = const {},
     this.loading = false,
     this.error,
+    this.emptyMessage,
   });
 
   final List<EpisodeItem> episodes;
@@ -21764,6 +22685,7 @@ class DetailEpisodeColumn extends StatefulWidget {
   final bool loggedIn;
   final bool loading;
   final String? error;
+  final String? emptyMessage;
   final void Function(EpisodeItem, [Offset? point, Rect? anchor]) onTapEpisode;
   final void Function(EpisodeItem) onToggleEpisode;
   final void Function(EpisodeItem, Offset? point)? onLongPressEpisode;
@@ -21917,9 +22839,11 @@ class _DetailEpisodeColumnState extends State<DetailEpisodeColumn> {
       );
     }
     if (eps.isEmpty) {
-      return const Padding(
-        padding: EdgeInsets.all(16),
-        child: Text('Sem episódios por aqui ainda.'),
+      return Padding(
+        padding: const EdgeInsets.all(16),
+        child: Text(
+          widget.emptyMessage ?? 'Sem episódios por aqui ainda.',
+        ),
       );
     }
     final primary = Theme.of(context).colorScheme.primary;
@@ -24089,15 +25013,17 @@ Future<EpisodeItem?> _openPlayerInner(
             item,
             episode,
             true,
-            syncToSimkl: !animeTracksOnAniList(item),
+            syncToSimkl: simklSyncs(item),
           );
-          await syncAnimeToAniList(
+          await syncTrackingDestinations(
             item,
             progress: episode.number,
-            appStatus: 'watching',
+            status: 'watching',
+            episodesWatched: [episode],
           );
         } else {
           await api.setMovieWatched(item, true);
+          await syncTrackingDestinations(item, status: 'completed');
         }
       } catch (_) {}
     }
@@ -24219,15 +25145,17 @@ Future<EpisodeItem?> _openPlayerInner(
               item,
               episode,
               true,
-              syncToSimkl: !animeTracksOnAniList(item),
+              syncToSimkl: simklSyncs(item),
             );
-            await syncAnimeToAniList(
+            await syncTrackingDestinations(
               item,
               progress: episode.number,
-              appStatus: 'watching',
+              status: 'watching',
+              episodesWatched: [episode],
             );
           } else {
             await api.setMovieWatched(item, true);
+            await syncTrackingDestinations(item, status: 'completed');
           }
         } catch (_) {
           // Marcar assistido é best-effort; não interrompe o filme.
@@ -25825,6 +26753,9 @@ class _SportsCarousel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // Mesmo corte do perfil das outras fileiras da Home.
+    final items = profileVisibleItems(this.items);
+    if (items.isEmpty) return const SizedBox.shrink();
     final wide = switch (appSettings.effectiveLayout) {
       LayoutMode.pc || LayoutMode.tv => true,
       LayoutMode.phone => false,

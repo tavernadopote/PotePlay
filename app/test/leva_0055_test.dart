@@ -99,6 +99,42 @@ void main() {
       );
       expect(find.byKey(const ValueKey('poster-source-pill')), findsOneWidget);
     });
+
+    testWidgets('selo carta de baralho: prioridade na frente, resto '
+        'esvanecendo ao lado', (tester) async {
+      // Anime do Simkl pareado com AniList e TMDB: três
+      // ícones, AniList cheio na frente, TMDB e Simkl atrás
+      // cada vez mais transparentes (Leandro, 22/12/2026).
+      const item = MediaItem(
+        title: 'Anime',
+        year: 2026,
+        simklId: 3,
+        endpointType: 'anime',
+        ids: {'anilist': '5', 'tmdb': '9'},
+        sources: ['simkl'],
+      );
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(body: SourcePill(item: item)),
+        ),
+      );
+      double opacityOf(String source) => tester
+          .widget<Opacity>(
+            find.byKey(ValueKey('poster-source-icon-$source')),
+          )
+          .opacity;
+      expect(opacityOf('anilist'), 1.0);
+      expect(opacityOf('tmdb'), lessThan(1.0));
+      expect(opacityOf('simkl'), lessThan(opacityOf('tmdb')));
+      // Frente é a da esquerda; as outras seguem ao lado.
+      final front = tester.getTopLeft(
+        find.byKey(const ValueKey('poster-source-icon-anilist')),
+      );
+      final back = tester.getTopLeft(
+        find.byKey(const ValueKey('poster-source-icon-simkl')),
+      );
+      expect(back.dx, greaterThan(front.dx));
+    });
   });
 
   group('páginas de conteúdo padronizadas', () {

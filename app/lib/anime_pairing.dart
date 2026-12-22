@@ -186,6 +186,34 @@ class AnimePairingCache {
     await _save();
   }
 
+  /// Grava vários pares de uma vez (grade inteira) com uma
+  /// escrita só no disco — gravar um por um numa página de
+  /// 50 títulos era 50 escritas do cache inteiro.
+  Future<void> recordAll(Iterable<AnimePair> pairs) async {
+    final list = pairs.where((p) => !p.isEmpty).toList();
+    if (list.isEmpty) return;
+    await _load();
+    for (final pair in list) {
+      final before = await lookup(
+        anilistId: pair.anilistId,
+        malId: pair.malId,
+        simklId: pair.simklId,
+      );
+      _index(
+        AnimePair(
+          anilistId: pair.anilistId ?? before?.anilistId,
+          malId: pair.malId ?? before?.malId,
+          simklId: pair.simklId ?? before?.simklId,
+          resolvedAt: pair.resolvedAt,
+          // Negativo não apaga pareamento positivo conhecido;
+          // positivo novo sempre vence negativo antigo.
+          negative: pair.negative && (before?.negative ?? true),
+        ),
+      );
+    }
+    await _save();
+  }
+
   Future<void> recordNegative({String? anilistId, String? malId}) async {
     if (anilistId == null && malId == null) return;
     await record(
@@ -202,6 +230,203 @@ class AnimePairingCache {
 /// Instância do aparelho (pareamento é fato do título, não
 /// do perfil — vale pra família inteira).
 final animePairingCache = AnimePairingCache();
+
+/// Aplica IDs/fontes pareados num item sem tocar no resto
+/// (status pessoal e nota do usuário sobrevivem ao roundtrip
+/// do cache — `status`/`userRating` vão no JSON).
+MediaItem _withPairing(
+  MediaItem item, {
+  String? anilistId,
+  String? malId,
+  int? simklId,
+}) {
+  final ids = {
+    ...item.ids,
+    'anilist': ?anilistId,
+    'mal': ?malId,
+  };
+  final sources = <String>{
+    if (ids['anilist'] != null) 'anilist',
+    if ((simklId ?? item.simklId) != null) 'simkl',
+    ...item.sources,
+  }.toList();
+  final sameIds =
+      ids.length == item.ids.length &&
+      ids.entries.every((e) => item.ids[e.key] == e.value);
+  if (sameIds &&
+      (simklId == null || simklId == item.simklId) &&
+      sources.length == item.sources.length &&
+      sources.every(item.sources.contains)) {
+    return item;
+  }
+  return MediaItem.fromCacheJson({
+    ...item.toCacheJson(full: true),
+    'ids': ids,
+    'simklId': simklId ?? item.simklId,
+    'sources': sources,
+  });
+}
+
+/// Pareamento em lote da grade (Leandro, 22/12/2026): card
+/// de anime conhecido no Simkl E na AniList mostrava só um
+/// ícone porque cada perna da lista trazia só os IDs dela —
+/// Simkl fino sem id AniList, AniList sem simklId, e o mesmo
+/// título nas duas pernas nem fundia (chave de dedupe Simkl
+/// × MAL). Aqui, por página e sem chamada por título:
+///
+/// 1. Mesmo MAL nas duas pernas funde num card só
+///    (metadado AniList, rastreio Simkl).
+/// 2. Cache de pares completa quem já foi pareado antes.
+/// 3. Base local completa simklId de item AniList pelo MAL
+///    ([simklIdForMal], sem rede e sem cota do Simkl).
+/// 4. Item Simkl com MAL e sem AniList entra numa consulta
+///    AniList em lote ([fetchAniListIdsByMal], `idMal_in`);
+///    quem não volta ganha negativo de 7 dias no cache pra
+///    grade não reconsultar a cada abertura.
+///
+/// Falha da consulta em lote não derruba a grade: devolve o
+/// que cache/base local já parearam. Nada é inventado —
+/// ícone só entra com ID provado.
+Future<List<MediaItem>> pairAnimeGridItems(
+  List<MediaItem> items, {
+  AnimePairingCache? cache,
+  Future<Map<int, int>> Function(List<int> malIds)? fetchAniListIdsByMal,
+  int? Function(String malId)? simklIdForMal,
+}) async {
+  if (!aniListAnimeBaseEnabled ||
+      !items.any((i) => i.endpointType == 'anime')) {
+    return items;
+  }
+  final pairs = cache ?? animePairingCache;
+
+  // 1) Funde duplicado Simkl × AniList do mesmo MAL.
+  final out = <MediaItem>[];
+  final indexByMal = <String, int>{};
+  for (final item in items) {
+    final mal = item.endpointType == 'anime' ? item.malId : null;
+    final at = mal == null ? null : indexByMal[mal];
+    if (at == null) {
+      if (mal != null) indexByMal[mal] = out.length;
+      out.add(item);
+      continue;
+    }
+    final current = out[at];
+    // Conflito de simklId = obras diferentes com MAL igual
+    // (dado errado de alguma fonte): não funde.
+    if (current.simklId != null &&
+        item.simklId != null &&
+        current.simklId != item.simklId) {
+      out.add(item);
+      continue;
+    }
+    final simklSide = current.simklId != null ? current : item;
+    final anilistSide = current.ids['anilist'] != null ? current : item;
+    out[at] =
+        simklSide.simklId != null && anilistSide.ids['anilist'] != null
+        ? preferAniListMetadata(simklSide, anilistSide)
+        : current.mergedWith(item);
+  }
+
+  // 2) Cache de pares + base local (sem rede).
+  final negativeMal = <String>{};
+  for (var i = 0; i < out.length; i++) {
+    var item = out[i];
+    if (item.endpointType != 'anime') continue;
+    final known = await pairs.lookup(
+      anilistId: item.ids['anilist'],
+      malId: item.malId,
+      simklId: item.simklId,
+    );
+    if (known != null) {
+      if (known.negative) {
+        if (item.malId != null) negativeMal.add(item.malId!);
+      } else {
+        item = _withPairing(
+          item,
+          anilistId: known.anilistId,
+          malId: known.malId,
+          simklId: known.simklId,
+        );
+      }
+    }
+    if (item.simklId == null && item.malId != null && simklIdForMal != null) {
+      final simklId = simklIdForMal(item.malId!);
+      if (simklId != null) item = _withPairing(item, simklId: simklId);
+    }
+    out[i] = item;
+  }
+
+  // 3) AniList em lote pros Simkl com MAL sem pareamento.
+  final wanted = <int>{
+    for (final item in out)
+      if (item.endpointType == 'anime' &&
+          item.ids['anilist'] == null &&
+          item.malId != null &&
+          !negativeMal.contains(item.malId) &&
+          int.tryParse(item.malId!) != null)
+        int.parse(item.malId!),
+  };
+  final learned = <AnimePair>[];
+  final notFoundMal = <String>{};
+  if (wanted.isNotEmpty && fetchAniListIdsByMal != null) {
+    try {
+      final found = await fetchAniListIdsByMal(wanted.toList());
+      for (var i = 0; i < out.length; i++) {
+        final item = out[i];
+        final mal = int.tryParse(item.malId ?? '');
+        final anilistId = mal == null ? null : found[mal];
+        if (anilistId != null && item.ids['anilist'] == null) {
+          out[i] = _withPairing(item, anilistId: '$anilistId');
+        }
+      }
+      final now = DateTime.now();
+      for (final mal in wanted) {
+        if (!found.containsKey(mal)) notFoundMal.add('$mal');
+        learned.add(
+          AnimePair(
+            anilistId: found[mal]?.toString(),
+            malId: '$mal',
+            resolvedAt: now,
+            negative: !found.containsKey(mal),
+          ),
+        );
+      }
+    } catch (_) {
+      // Sem rede/limite AniList: grade segue com o pareado
+      // local; nada de negativo gravado por falha de rede.
+    }
+  }
+
+  // 4) Ensina o cache com tudo que a página provou.
+  final now = DateTime.now();
+  for (final item in out) {
+    if (item.endpointType != 'anime') continue;
+    // Sem AniList confirmado: o par Simkl x MAL positivo
+    // apagaria o negativo e a grade reconsultaria sempre.
+    if (item.ids['anilist'] == null &&
+        (notFoundMal.contains(item.malId) ||
+            negativeMal.contains(item.malId))) {
+      continue;
+    }
+    final known = [
+      item.ids['anilist'],
+      item.malId,
+      if (item.simklId != null) '${item.simklId}',
+    ].whereType<String>().length;
+    if (known >= 2) {
+      learned.add(
+        AnimePair(
+          anilistId: item.ids['anilist'],
+          malId: item.malId,
+          simklId: item.simklId,
+          resolvedAt: now,
+        ),
+      );
+    }
+  }
+  await pairs.recordAll(learned);
+  return out;
+}
 
 /// Fusão com preferência AniList no metadado de anime:
 /// título/sinopse/gêneros/tags/capa/estúdios/nota vêm da

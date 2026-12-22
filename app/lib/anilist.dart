@@ -4,6 +4,7 @@ import 'package:http/http.dart' as http;
 
 import 'app_version.dart';
 import 'simkl.dart';
+import 'tmdb.dart' show CastMember;
 
 /// Usuário público da AniList (busca por nome, sem login).
 class AniListUserRef {
@@ -152,6 +153,7 @@ query ($page: Int, $perPage: Int, $sort: [MediaSort], $genres: [String], $tags: 
       averageScore
       popularity
       genres
+      countryOfOrigin
       isAdult
       description(asHtml: false)
       coverImage { large medium }
@@ -271,6 +273,41 @@ query ($page: Int, $perPage: Int, $sort: [MediaSort], $genres: [String], $tags: 
     );
   }
 
+  /// Pareamento em lote MAL → AniList (selo de fontes do
+  /// card, Leandro 22/12/2026): uma consulta por página da
+  /// grade com `idMal_in`, em vez de uma por título. Só id
+  /// e idMal na resposta — leve pra TV fraca e pro limite
+  /// da AniList. Devolve malId → anilistId dos que existem;
+  /// quem não volta não tem entrada AniList (ou sem MAL).
+  Future<Map<int, int>> anilistIdsByMalIds(List<int> malIds) async {
+    final wanted = malIds.where((id) => id > 0).toSet().toList();
+    final out = <int, int>{};
+    for (var i = 0; i < wanted.length; i += 50) {
+      final chunk = wanted.sublist(
+        i,
+        i + 50 > wanted.length ? wanted.length : i + 50,
+      );
+      final data = await _post(
+        r'''
+query ($ids: [Int]) {
+  Page(page: 1, perPage: 50) {
+    media(idMal_in: $ids, type: ANIME) { id idMal }
+  }
+}
+''',
+        {'ids': chunk},
+      );
+      final media = (((data['Page'] as Map?)?['media']) as List?) ?? const [];
+      for (final raw in media) {
+        if (raw is! Map) continue;
+        final id = (raw['id'] as num?)?.toInt();
+        final idMal = (raw['idMal'] as num?)?.toInt();
+        if (id != null && idMal != null) out[idMal] = id;
+      }
+    }
+    return out;
+  }
+
   Future<Map<String, dynamic>> _post(
     String query,
     Map<String, dynamic> variables,
@@ -314,6 +351,7 @@ query ($page: Int, $perPage: Int, $sort: [MediaSort], $genres: [String], $tags: 
   static const _mediaFields = '''
       id
       idMal
+      type
       title { romaji english native }
       synonyms
       format
@@ -325,11 +363,35 @@ query ($page: Int, $perPage: Int, $sort: [MediaSort], $genres: [String], $tags: 
       averageScore
       popularity
       genres
+      countryOfOrigin
       isAdult
       description(asHtml: false)
       coverImage { large medium }
       bannerImage
       tags { name isAdult }
+''';
+
+  /// Campos enxutos das relações: card + identidade pra
+  /// abrir o Detalhe depois. Sem sinopse/banner/sinônimos/
+  /// tags de cada relacionado — numa TV de ~1 GB, relação
+  /// é pôster e nome, o resto busca ao abrir. E `type`/
+  /// `format` vêm sempre: relação da AniList mistura
+  /// mangá e light novel (ADAPTATION aponta pra obra de
+  /// leitura) e o PotePlay é só mídia de assistir.
+  static const _relationFields = '''
+      id
+      idMal
+      type
+      title { romaji english native }
+      format
+      status
+      episodes
+      seasonYear
+      startDate { year }
+      averageScore
+      genres
+      isAdult
+      coverImage { large medium }
 ''';
 
   /// Busca usuários públicos pelo nome (sem login/chave).
@@ -431,6 +493,9 @@ $_mediaFields
       'release-date' => 'START_DATE_DESC',
       'release-date-asc' => 'START_DATE',
       'title' => 'TITLE_ROMAJI',
+      // Semana é o que está em alta agora; mês/sempre é o
+      // acumulado de usuários (popularity) da AniList.
+      'popular-this-week' => 'TRENDING_DESC',
       _ => 'POPULARITY_DESC',
     },
   ];
@@ -444,6 +509,9 @@ $_mediaFields
     String? genre,
     String? format,
     int? year,
+    bool yearIsDecade = false,
+    double? minRating,
+    String? country,
     bool adultOptIn = false,
   }) async {
     final label = genre == null || genre == 'all'
@@ -452,10 +520,10 @@ $_mediaFields
     final isGenre = label != null && _genres.contains(label.toLowerCase());
     final data = await _post(
       '''
-query (\$page: Int, \$perPage: Int, \$sort: [MediaSort], \$genres: [String], \$tags: [String], \$format: MediaFormat, \$year: Int, \$isAdult: Boolean) {
+query (\$page: Int, \$perPage: Int, \$sort: [MediaSort], \$genres: [String], \$tags: [String], \$format: MediaFormat, \$year: Int, \$from: FuzzyDateInt, \$to: FuzzyDateInt, \$minScore: Int, \$country: CountryCode, \$isAdult: Boolean) {
   Page(page: \$page, perPage: \$perPage) {
     pageInfo { total hasNextPage }
-    media(type: ANIME, sort: \$sort, genre_in: \$genres, tag_in: \$tags, format: \$format, seasonYear: \$year, isAdult: \$isAdult) {
+    media(type: ANIME, sort: \$sort, genre_in: \$genres, tag_in: \$tags, format: \$format, seasonYear: \$year, startDate_greater: \$from, startDate_lesser: \$to, averageScore_greater: \$minScore, countryOfOrigin: \$country, isAdult: \$isAdult) {
 $_mediaFields
     }
   }
@@ -477,7 +545,24 @@ $_mediaFields
             'music' => 'MUSIC',
             _ => null,
           },
-        'year': ?year,
+        // Ano exato vai em seasonYear; década vira intervalo
+        // de startDate (FuzzyDateInt AAAAMMDD, exclusivo).
+        if (year != null && !yearIsDecade) 'year': year,
+        if (year != null && yearIsDecade) ...{
+          'from': (year - 1) * 10000 + 1231,
+          'to': (year + 10) * 10000 + 101,
+        },
+        // Nota do app é 0–10; averageScore da AniList é
+        // 0–100 e o corte é "maior que", então -1 inclui o
+        // valor exato (Nota 7+ aceita 70).
+        if (minRating != null) 'minScore': (minRating * 10).round() - 1,
+        // País de origem é filtro próprio da AniList
+        // (JP/KR/CN/TW são os que têm anime em volume);
+        // código fora disso a AniList recusa, então só
+        // manda o que ela conhece.
+        if (country != null &&
+            const {'jp', 'kr', 'cn', 'tw'}.contains(country.toLowerCase()))
+          'country': country.toUpperCase(),
         // Sem opt-in, adulto fica fora do catálogo comum;
         // gênero Hentai com opt-in pede adulto explicitamente.
         'isAdult': !adultOptIn
@@ -492,19 +577,28 @@ $_mediaFields
   Future<({List<MediaItem> items, bool hasMore, int? total})> searchAnime(
     String query, {
     int page = 1,
+    bool adultOptIn = false,
   }) async {
     final data = await _post(
       '''
-query (\$page: Int, \$perPage: Int, \$search: String) {
+query (\$page: Int, \$perPage: Int, \$search: String, \$isAdult: Boolean) {
   Page(page: \$page, perPage: \$perPage) {
     pageInfo { total hasNextPage }
-    media(type: ANIME, search: \$search, sort: [SEARCH_MATCH], isAdult: false) {
+    media(type: ANIME, search: \$search, sort: [SEARCH_MATCH], isAdult: \$isAdult) {
 $_mediaFields
     }
   }
 }
 ''',
-      {'page': page, 'perPage': 50, 'search': query.trim()},
+      {
+        'page': page,
+        'perPage': 50,
+        'search': query.trim(),
+        // Busca comum nunca traz adulto; com opt-in da
+        // página (faixa 18/tag adulta) não força isAdult,
+        // só deixa de excluir.
+        if (!adultOptIn) 'isAdult': false,
+      },
     );
     return _pageOf(data);
   }
@@ -624,7 +718,7 @@ $_mediaFields
       edges {
         relationType
         node {
-$_mediaFields
+$_relationFields
         }
       }
     }
@@ -638,13 +732,272 @@ $_mediaFields
     return mediaItemOfAniList(media, tag: '');
   }
 
+  /// Elenco pela AniList (personagens + dubladores e equipe):
+  /// mídia esparsa (OVA adulto sem TMDB, ex.: Anemone
+  /// 22/12/2026) ficava sem elenco porque só TMDB/extensão
+  /// alimentavam a seção. Sem login; falha = lista vazia.
+  Future<List<CastMember>> castOf({String? anilistId, String? malId}) async {
+    final id = int.tryParse(anilistId ?? '');
+    final idMal = int.tryParse(malId ?? '');
+    if (id == null && idMal == null) return const [];
+    final data = await _post(
+      r'''
+query ($id: Int, $idMal: Int) {
+  Media(id: $id, idMal: $idMal, type: ANIME) {
+    characters(sort: [ROLE, RELEVANCE], perPage: 25) {
+      edges {
+        role
+        node { name { full } image { medium } }
+        voiceActors(language: JAPANESE, sort: [RELEVANCE]) {
+          name { full }
+          image { medium }
+        }
+      }
+    }
+    staff(sort: [RELEVANCE], perPage: 15) {
+      edges {
+        role
+        node { name { full } image { medium } }
+      }
+    }
+  }
+}
+''',
+      {'id': ?id, 'idMal': ?idMal},
+    );
+    final media = (data['Media'] as Map?)?.cast<String, dynamic>();
+    if (media == null) return const [];
+    return castFromAniListMedia(media);
+  }
+
+  /// Parse puro de [castOf]: dublador vira o nome do card e
+  /// personagem o papel; sem dublador, personagem entra;
+  /// equipe completa com a função dela. Sem duplicar nome.
+  static List<CastMember> castFromAniListMedia(Map<String, dynamic> j) {
+    String? text(dynamic v) {
+      final t = v?.toString().trim() ?? '';
+      return t.isEmpty ? null : t;
+    }
+
+    String? nameOf(dynamic node) =>
+        node is Map ? text((node['name'] as Map?)?['full']) : null;
+    String? imageOf(dynamic node) =>
+        node is Map ? text((node['image'] as Map?)?['medium']) : null;
+    final seen = <String>{};
+    final out = <CastMember>[];
+    void add(String? name, String? character, String? photo) {
+      if (name == null || !seen.add(name.toLowerCase())) return;
+      out.add(
+        CastMember(
+          name: name,
+          character: character,
+          photoUrlOverride: photo,
+        ),
+      );
+    }
+
+    for (final e
+        in (((j['characters'] as Map?)?['edges']) as List?) ?? const []) {
+      if (e is! Map) continue;
+      final character = nameOf(e['node']);
+      final vas = (e['voiceActors'] as List?) ?? const [];
+      final va = vas.isEmpty ? null : vas.first;
+      if (va != null) {
+        add(nameOf(va), character, imageOf(va) ?? imageOf(e['node']));
+      } else {
+        add(character, null, imageOf(e['node']));
+      }
+    }
+    for (final e in (((j['staff'] as Map?)?['edges']) as List?) ?? const []) {
+      if (e is! Map) continue;
+      add(nameOf(e['node']), text(e['role']), imageOf(e['node']));
+    }
+    return out;
+  }
+
+  /// Episódios de um anime pela AniList, pra quando o Simkl
+  /// pareado devolve lista vazia (OVA em lançamento com
+  /// contagem desconhecida, ex.: Muchuu no Tou 22/12/2026 —
+  /// MAL/AniList sem total, Simkl sem episódios, e a tela
+  /// ficava "Sem episódios" mesmo com episódio já lançado).
+  /// Usa streamingEpisodes (título/foto quando a AniList
+  /// conhece), a contagem total e o próximo a sair; sem
+  /// nenhum dos três, OVA/ONA/especial já lançado ganha o
+  /// episódio 1 pra fonte poder ser pedida (`mal:<id>:1`).
+  Future<List<EpisodeItem>> episodesOf({
+    String? anilistId,
+    String? malId,
+  }) async {
+    final id = int.tryParse(anilistId ?? '');
+    final idMal = int.tryParse(malId ?? '');
+    if (id == null && idMal == null) return const [];
+    final data = await _post(
+      r'''
+query ($id: Int, $idMal: Int) {
+  Media(id: $id, idMal: $idMal, type: ANIME) {
+    format
+    status
+    episodes
+    startDate { year month day }
+    nextAiringEpisode { episode airingAt }
+    streamingEpisodes { title thumbnail }
+  }
+}
+''',
+      {'id': ?id, 'idMal': ?idMal},
+    );
+    final media = (data['Media'] as Map?)?.cast<String, dynamic>();
+    if (media == null) return const [];
+    return episodesFromAniListMedia(media);
+  }
+
+  /// Parse puro de [episodesOf] (testável sem rede).
+  static List<EpisodeItem> episodesFromAniListMedia(
+    Map<String, dynamic> j, {
+    DateTime? now,
+  }) {
+    int? intOf(dynamic v) => v is num ? v.toInt() : int.tryParse('${v ?? ''}');
+    final today = now ?? DateTime.now();
+    final status = j['status']?.toString().toUpperCase();
+    // Ainda não lançado: contagem conhecida não vira episódio
+    // exibido (a tela avisa "ainda não lançado" em vez disso).
+    if (status == 'NOT_YET_RELEASED') return const [];
+    final next = (j['nextAiringEpisode'] as Map?)?.cast<String, dynamic>();
+    final nextEpisode = intOf(next?['episode']);
+    final byNumber = <int, EpisodeItem>{};
+
+    bool airedOf(int n) =>
+        status == 'FINISHED' || nextEpisode == null || n < nextEpisode;
+
+    // streamingEpisodes: título costuma vir "Episode 3 - ..."
+    // (ou "Ep 3"); sem número no título, a ordem da lista é o
+    // número. Foto só quando é URL de verdade.
+    final streaming = (j['streamingEpisodes'] as List?) ?? const [];
+    var order = 0;
+    for (final raw in streaming) {
+      if (raw is! Map) continue;
+      order++;
+      final title = raw['title']?.toString().trim();
+      final match = RegExp(
+        r'(?:episode|ep\.?|#)\s*(\d+)',
+        caseSensitive: false,
+      ).firstMatch(title ?? '');
+      final n = int.tryParse(match?.group(1) ?? '') ?? order;
+      if (n <= 0 || byNumber.containsKey(n)) continue;
+      final thumb = raw['thumbnail']?.toString().trim();
+      byNumber[n] = EpisodeItem(
+        number: n,
+        season: 1,
+        title: (title == null || title.isEmpty) ? null : title,
+        imgPath: (thumb != null && thumb.startsWith('http')) ? thumb : null,
+        aired: airedOf(n),
+      );
+    }
+
+    // Contagem total conhecida completa os números que a
+    // lista de streaming não trouxe (teto alto só pra não
+    // gerar lista infinita de dado quebrado).
+    var count = intOf(j['episodes']);
+    if ((count == null || count <= 0) && nextEpisode != null) {
+      count = nextEpisode - 1;
+    }
+    if (count != null && count > 0) {
+      final capped = count > 3000 ? 3000 : count;
+      for (var n = 1; n <= capped; n++) {
+        byNumber.putIfAbsent(
+          n,
+          () => EpisodeItem(number: n, season: 1, aired: airedOf(n)),
+        );
+      }
+    }
+
+    if (byNumber.isEmpty) {
+      // Contagem desconhecida: OVA/ONA/especial/filme de
+      // anime já lançado tem pelo menos o episódio 1 — sem
+      // ele, Assistir/Fontes pedem a fonte sem número e a
+      // extensão de anime não encontra nada.
+      final format = j['format']?.toString().toUpperCase();
+      final start = (j['startDate'] as Map?)?.cast<String, dynamic>();
+      final startYear = intOf(start?['year']);
+      final startMonth = intOf(start?['month']) ?? 1;
+      final startDay = intOf(start?['day']) ?? 1;
+      final started =
+          startYear != null &&
+          !DateTime(startYear, startMonth, startDay).isAfter(today);
+      if (const {'OVA', 'ONA', 'SPECIAL', 'MOVIE'}.contains(format) &&
+          (status == 'RELEASING' || status == 'FINISHED') &&
+          started) {
+        byNumber[1] = const EpisodeItem(number: 1, season: 1);
+      }
+    }
+
+    final out = byNumber.values.toList()
+      ..sort((a, b) => a.number.compareTo(b.number));
+    return out;
+  }
+
+  /// Reserva sem rede: contagem que o item já carrega vira
+  /// episódios numerados; OVA/ONA/especial em lançamento ou
+  /// concluído sem contagem ganha o episódio 1. Série de TV
+  /// sem contagem não inventa episódio.
+  static List<EpisodeItem> fallbackEpisodesOf(
+    MediaItem item, {
+    DateTime? now,
+  }) {
+    if (item.endpointType != 'anime') return const [];
+    final status = (item.status ?? '').toLowerCase().replaceAll(' ', '_');
+    final today = now ?? DateTime.now();
+    // Ainda não lançado (ou ano futuro): contagem não vira
+    // episódio, igual à trava de completeEpisodesFromCount.
+    if (const {'not_yet_released', 'upcoming', 'unreleased'}.contains(
+          status,
+        ) ||
+        (item.year != null && item.year! > today.year)) {
+      return const [];
+    }
+    final count = item.epCount;
+    // Em lançamento a contagem é total planejado: gerar tudo
+    // inventaria episódio futuro como exibido. Só concluído
+    // ou ano passado fecha pela contagem; o resto cai na
+    // regra do episódio 1 de OVA/ONA/especial abaixo.
+    final finished =
+        const {'finished', 'ended', 'completed'}.contains(status) ||
+        (item.year != null && item.year! < today.year);
+    if (count != null && count > 0 && finished) {
+      final capped = count > 3000 ? 3000 : count;
+      return [
+        for (var n = 1; n <= capped; n++)
+          EpisodeItem(number: n, season: 1),
+      ];
+    }
+    final format = (item.animeType ?? '').toLowerCase();
+    if (const {'ovas', 'onas', 'specials', 'movies'}.contains(format) &&
+        (status == 'releasing' || status == 'finished') &&
+        item.year != null &&
+        item.year! <= today.year) {
+      return const [EpisodeItem(number: 1, season: 1)];
+    }
+    return const [];
+  }
+
   /// AniList → MediaItem do app. Adulto ganha classificação
   /// Rx pra trava de perfil enxergar mesmo sem o gênero.
+  /// Só mídia de assistir (Leandro, 22/12/2026): mangá,
+  /// light novel e one-shot nem viram item — relação
+  /// ADAPTATION da AniList aponta pra obra de leitura e
+  /// aparecia nos relacionados como se fosse anime.
+  /// Vale TV/TV_SHORT/filme/OVA/ONA/especial/música.
   static MediaItem? mediaItemOfAniList(
     Map<String, dynamic> j, {
     required String tag,
     String? relationType,
   }) {
+    final mediaType = j['type']?.toString().toUpperCase();
+    final format = j['format']?.toString().toUpperCase();
+    if ((mediaType != null && mediaType != 'ANIME') ||
+        const {'MANGA', 'NOVEL', 'ONE_SHOT'}.contains(format)) {
+      return null;
+    }
     int? intOf(dynamic v) => v is num ? v.toInt() : int.tryParse('${v ?? ''}');
     final title = (j['title'] as Map?)?.cast<String, dynamic>() ?? const {};
     String? text(dynamic v) {
@@ -686,7 +1039,16 @@ $_mediaFields
       );
       if (rel != null) relations.add(rel);
     }
-    final adult = j['isAdult'] == true;
+    // Restrição adulta (Leandro, 22/12/2026): vale o isAdult
+    // da mídia, tag adulta da AniList ou gênero Hentai — os
+    // três viram Rx pra trava de perfil enxergar em qualquer
+    // tela, mesmo quando um dos sinais falta na fonte.
+    final adult =
+        j['isAdult'] == true ||
+        genres.any((g) => g.toLowerCase() == 'hentai') ||
+        ((j['tags'] as List?) ?? const []).any(
+          (t) => t is Map && t['isAdult'] == true,
+        );
     final score = intOf(j['averageScore']);
     return MediaItem(
       title: name,
@@ -711,6 +1073,7 @@ $_mediaFields
       status: text(j['status'])?.toLowerCase(),
       runtime: intOf(j['duration']),
       certification: adult ? 'Rx' : null,
+      country: text(j['countryOfOrigin'])?.toLowerCase(),
       externalPosterUrl: text(cover?['large']) ?? text(cover?['medium']),
       externalFanartUrl: text(j['bannerImage']),
       ids: {
