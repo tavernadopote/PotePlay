@@ -34,6 +34,8 @@ Esta versão junta a leva 0.1.11 (filtros, AniList/Trakt, rastreio e contenção
 
 - Mídia esparsa completa melhor: elenco de anime vem também da AniList (personagens, dubladores e equipe), e título ainda não lançado avisa isso em vez de só dizer que não tem episódio.
 
+- **Privacidade e conteúdo adulto:** nova pasta em Configurações agrupando a segurança do perfil adulto. O **modo privado** (só da sessão; fechar o app ou trocar de perfil desliga) faz nada ser registrado automaticamente enquanto estiver ligado: sem histórico de pesquisa, sem continuar de onde parou, sem marcar assistido sozinho e sem guardar o título na base local — o que você marcar de propósito continua valendo, e dá pra apagar o histórico de pesquisa na hora. No mesmo lugar: **mostrar conteúdo adulto** (desligado, ele some de recomendações, busca e Descobrir), **borrar capas de conteúdo adulto** nos cards e no banner (título legível, página abre normal) e **nunca registrar conteúdo adulto automaticamente** (ligado de fábrica: assistir não salva progresso nem marca sozinho). E o **perfil infantil não configura** o que mexe no app inteiro ou em conteúdo adulto: Perfis, Contas, Privacidade e conteúdo adulto, Torrent/P2P, Extensões, Canais, Armazenamento e Sobre (atualização e instalação do aparelho) ficam bloqueados nele, com explicação na tela e sem mostrar o resumo da pasta; aparência, tela inicial, player e localização continuam dele. E a trava é por padrão: pasta nova de configurações não nasce aberta pro perfil infantil por esquecimento — cada uma precisa ser liberada de propósito.
+
 ## Qual arquivo baixar?
 
 - Celular Android: APK arm64-v8a.

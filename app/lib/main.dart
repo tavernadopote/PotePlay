@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:ui' as ui show instantiateImageCodec;
-import 'dart:ui' show PlatformDispatcher;
+import 'dart:ui' show ImageFilter, PlatformDispatcher;
 import 'dart:io' show Directory, Platform, Process;
 
 import 'package:flutter/gestures.dart' show PointerDeviceKind, kBackMouseButton;
@@ -33,6 +33,7 @@ import 'local_media.dart';
 import 'mal_rating.dart';
 import 'media_merge.dart';
 import 'player.dart';
+import 'privacy.dart';
 
 // PlayLoadingPage mora no player.dart (aba Canais usa a mesma
 // tela); reexportada aqui pra quem já importava do main.
@@ -3764,6 +3765,65 @@ class _PosterCardState extends State<PosterCard> {
     final format = useFanart
         ? CardImageFormat.horizontal
         : classifyCardImage(_aspect, isLive: item.isLive);
+    final posterImage = Container(
+    width: double.infinity,
+    color: Theme.of(context)
+        .colorScheme
+        .surfaceContainerHighest,
+    child: url == null
+        ? Center(
+            child: Text(
+              shownTitle
+                  .replaceFirst('Exemplo: ', '')
+                  .characters
+                  .first,
+              style: TextStyle(
+                fontSize: 40,
+                color: Theme.of(context)
+                    .colorScheme
+                    .primary,
+              ),
+            ),
+          )
+        : format == CardImageFormat.poster
+        ? LocalPoster(
+            url: url,
+            width: double.infinity,
+            height: double.infinity,
+            cacheWidth: 342,
+            expand: true,
+            onAspect: _onAspect,
+          )
+        // Logo/quadrado e capa
+        // horizontal: inteiro, sem
+        // corte, placa de contraste
+        // quando é logo transparente.
+        : SmartLogo(
+            url: url,
+            width: double.infinity,
+            height: double.infinity,
+            radius: appSettings.geoRadius(10),
+            padding:
+                format == CardImageFormat.square
+                ? 14
+                : 0,
+            fit: BoxFit.contain,
+            // Falha rápida com inicial,
+            // nunca placeholder cinza
+            // eterno (extensão humilde).
+            fallback: Center(
+              child: Text(
+                shownTitle
+                    .replaceFirst('Exemplo: ', '')
+                    .characters
+                    .first,
+                style: TextStyle(
+                  fontSize: 40,
+                  color: primary,
+                ),
+              ),
+            ),
+          );
     final card = Semantics(
       button: true,
       label:
@@ -3875,66 +3935,18 @@ class _PosterCardState extends State<PosterCard> {
                               borderRadius: BorderRadius.circular(
                                 appSettings.geoRadius(10),
                               ),
-                              child: Container(
-                                width: double.infinity,
-                                color: Theme.of(context)
-                                    .colorScheme
-                                    .surfaceContainerHighest,
-                                child: url == null
-                                    ? Center(
-                                        child: Text(
-                                          shownTitle
-                                              .replaceFirst('Exemplo: ', '')
-                                              .characters
-                                              .first,
-                                          style: TextStyle(
-                                            fontSize: 40,
-                                            color: Theme.of(context)
-                                                .colorScheme
-                                                .primary,
-                                          ),
-                                        ),
-                                      )
-                                    : format == CardImageFormat.poster
-                                    ? LocalPoster(
-                                        url: url,
-                                        width: double.infinity,
-                                        height: double.infinity,
-                                        cacheWidth: 342,
-                                        expand: true,
-                                        onAspect: _onAspect,
-                                      )
-                                    // Logo/quadrado e capa
-                                    // horizontal: inteiro, sem
-                                    // corte, placa de contraste
-                                    // quando é logo transparente.
-                                    : SmartLogo(
-                                        url: url,
-                                        width: double.infinity,
-                                        height: double.infinity,
-                                        radius: appSettings.geoRadius(10),
-                                        padding:
-                                            format == CardImageFormat.square
-                                            ? 14
-                                            : 0,
-                                        fit: BoxFit.contain,
-                                        // Falha rápida com inicial,
-                                        // nunca placeholder cinza
-                                        // eterno (extensão humilde).
-                                        fallback: Center(
-                                          child: Text(
-                                            shownTitle
-                                                .replaceFirst('Exemplo: ', '')
-                                                .characters
-                                                .first,
-                                            style: TextStyle(
-                                              fontSize: 40,
-                                              color: primary,
-                                            ),
-                                          ),
-                                        ),
+                              // Borrar capa adulta (Privacidade):
+                              // título legível, imagem borrada.
+                              child: appSettings.blurAdultCovers &&
+                                      item.looksAdult
+                                  ? ImageFiltered(
+                                      imageFilter: ImageFilter.blur(
+                                        sigmaX: 14,
+                                        sigmaY: 14,
                                       ),
-                              ),
+                                      child: posterImage,
+                                    )
+                                  : posterImage,
                             ),
                           ),
                           // Selo redondo: já está na biblioteca
@@ -6077,7 +6089,25 @@ class HomeBanner extends StatelessWidget {
         child: Stack(
           fit: StackFit.expand,
           children: [
-            if (imageProvider != null)
+            if (appSettings.blurAdultCovers && item.looksAdult)
+              ImageFiltered(
+                imageFilter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+                child: imageProvider != null
+                    ? Image(image: imageProvider!, fit: BoxFit.cover)
+                    : Image.network(
+                        item.fanartUrl!,
+                        fit: BoxFit.cover,
+                        cacheWidth: appSettings.isTvLayout
+                            ? 960
+                            : (wide ? 1280 : 960),
+                        errorBuilder: (_, _, _) => ColoredBox(
+                          color: Theme.of(
+                            context,
+                          ).colorScheme.surfaceContainerHighest,
+                        ),
+                      ),
+              )
+            else if (imageProvider != null)
               Image(image: imageProvider!, fit: BoxFit.cover)
             else
               Image.network(
@@ -9553,7 +9583,10 @@ class _DiscoverPageState extends State<DiscoverPage> {
       return;
     }
     setState(() {
-      _history = addSearchHistory(_history, q);
+      // Modo privado: a busca não entra no histórico.
+      if (PrivacyGuard.canRecordSearch) {
+        _history = addSearchHistory(_history, q);
+      }
       _historyOpen = false;
       _activeQuery = q;
       if (!_genreOptions.any((g) => g.$1 == _f.genre)) {
@@ -12578,6 +12611,7 @@ class _SettingsCategory {
     required this.keywords,
     required this.summary,
     required this.builder,
+    required this.kidAllowed,
   });
 
   /// Agrupamento da lista (Conta e perfis, Aparência, Reprodução,
@@ -12593,6 +12627,23 @@ class _SettingsCategory {
   final String keywords;
   final String Function() summary;
   final Widget Function(BuildContext context) builder;
+
+  /// O perfil infantil pode configurar esta pasta?
+  /// Obrigatório e sem padrão de propósito (Leandro,
+  /// 22/12/2026): pasta nova não nasce aberta por
+  /// esquecimento — quem cria classifica na hora, e na
+  /// dúvida é `false`. Só é `true` o que é do próprio
+  /// perfil e não quebra conta/app de ninguém: aparência,
+  /// tela inicial, player e localização. Conta, perfis,
+  /// privacidade/adulto, extensões, canais, torrent,
+  /// armazenamento e sobre (atualização do aparelho) são
+  /// `false`: mexem no app inteiro, em segredo ou em
+  /// conteúdo adulto. Configuração sensível nova dentro
+  /// de pasta aberta não entra nela: ou muda pra pasta
+  /// trancada, ou a pasta inteira vira `false`.
+  final bool kidAllowed;
+
+  bool get kidLocked => !kidAllowed;
 }
 
 /// Configurações em categorias: lista com ícone, título e resumo;
@@ -12809,6 +12860,7 @@ class _SettingsPageState extends State<SettingsPage> {
           '${profileStore.active.emoji} ${profileStore.active.name} · '
           '${profileStore.active.ageLabel}',
       builder: _profilesContent,
+      kidAllowed: false,
     ),
     _SettingsCategory(
       group: 'Conta e perfis',
@@ -12823,6 +12875,7 @@ class _SettingsPageState extends State<SettingsPage> {
           'Simkl ${simklAuth.isLoggedIn ? 'conectado' : 'não conectado'}'
           '${tmdbKeyNotifier.value.isEmpty ? '' : ' · TMDB ligado'}',
       builder: _accountContent,
+      kidAllowed: false,
     ),
     _SettingsCategory(
       group: 'Aparência',
@@ -12841,6 +12894,7 @@ class _SettingsPageState extends State<SettingsPage> {
           ' · ${appSettings.geometry.label}'
           '${appSettings.navPlacement == NavPlacement.top ? ' · cabeçalho' : ''}',
       builder: _appearanceContent,
+      kidAllowed: true,
     ),
     _SettingsCategory(
       group: 'Aparência',
@@ -12857,6 +12911,7 @@ class _SettingsPageState extends State<SettingsPage> {
           '${effectiveHomeRows().length} carrosséis ativos · '
           '${appSettings.homeRowPins.length} fixados',
       builder: _homeContent,
+      kidAllowed: true,
     ),
     _SettingsCategory(
       group: 'Reprodução',
@@ -12879,6 +12934,7 @@ class _SettingsPageState extends State<SettingsPage> {
           '${appSettings.sourceMode == SourceSearchMode.sequential ? 'Uma por vez' : 'Simultânea'}'
           ' · ${appSettings.sourceHierarchy.map((c) => c.label).join(' > ')}',
       builder: _playerContent,
+      kidAllowed: true,
     ),
     _SettingsCategory(
       group: 'Reprodução',
@@ -12906,6 +12962,7 @@ class _SettingsPageState extends State<SettingsPage> {
               : 'Neste aparelho',
       },
       builder: _torrentContent,
+      kidAllowed: false,
     ),
     _SettingsCategory(
       group: 'Reprodução',
@@ -12923,6 +12980,7 @@ class _SettingsPageState extends State<SettingsPage> {
           'anime ${appSettings.titleLangAnime == 'device' ? 'do aparelho' : appSettings.titleLangAnime} · '
           'local ${localizationTarget.tag}',
       builder: _localizationContent,
+      kidAllowed: true,
     ),
     _SettingsCategory(
       group: 'Reprodução',
@@ -12937,6 +12995,7 @@ class _SettingsPageState extends State<SettingsPage> {
           : '${addonStore.addons.length} instalada(s), '
                 '${addonStore.enabled.length} ligada(s)',
       builder: _extensionsContent,
+      kidAllowed: false,
     ),
     _SettingsCategory(
       group: 'Canais',
@@ -12955,6 +13014,27 @@ class _SettingsPageState extends State<SettingsPage> {
           : '${channelStore.playlists.length} lista(s) · '
                 '${channelStore.allChannels.length} canais',
       builder: _channelsContent,
+      kidAllowed: false,
+    ),
+    _SettingsCategory(
+      group: 'Conta e perfis',
+      icon: Icons.lock_outline,
+      title: 'Privacidade e conteúdo adulto',
+      description:
+          'Modo privado, mostrar ou esconder conteúdo adulto, '
+          'borrar capas e nunca registrar adulto sozinho.',
+      keywords:
+          'privacidade privado histórico registrar adulto nsfw '
+          'hentai esconder mostrar borrar blur capa segurança '
+          'infantil criança',
+      summary: () => appSettings.privateMode
+          ? 'Modo privado ligado nesta sessão'
+          : profileStore.active.hideAdult
+          ? 'Conteúdo adulto escondido'
+          : 'Conteúdo adulto visível'
+                '${appSettings.blurAdultCovers ? ' · capas borradas' : ''}',
+      builder: _privacyContent,
+      kidAllowed: false,
     ),
     _SettingsCategory(
       group: 'Sistema',
@@ -12969,6 +13049,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 'do livre, até ${diskCacheConfigNotifier.value.capMb} MB'
           : 'Cache em disco desligado',
       builder: _storageContent,
+      kidAllowed: false,
     ),
     _SettingsCategory(
       group: 'Sistema',
@@ -12980,6 +13061,7 @@ class _SettingsPageState extends State<SettingsPage> {
           'diagnóstico cota copiar',
       summary: () => 'PotePlay $appVersion (beta)',
       builder: _aboutContent,
+      kidAllowed: false,
     ),
   ];
 
@@ -12995,6 +13077,12 @@ class _SettingsPageState extends State<SettingsPage> {
         tvIdleProfileMinutesNotifier.value != 60,
       ]),
       'Contas' => n([simklAuth.isLoggedIn, tmdbKeyNotifier.value.isNotEmpty]),
+      'Privacidade e conteúdo adulto' => n([
+        a.privateMode,
+        !profileStore.active.hideAdult,
+        a.blurAdultCovers,
+        !a.neverRegisterAdult,
+      ]),
       'Aparência' => n([
         a.themeMode != ThemeMode.dark,
         a.paletteId != 'verde',
@@ -13292,7 +13380,9 @@ class _SettingsPageState extends State<SettingsPage> {
                   const SizedBox(height: 4),
                   Expanded(
                     child: Text(
-                      c.summary(),
+                      (c.kidLocked && profileStore.active.kid)
+                          ? 'Bloqueado no perfil infantil'
+                          : c.summary(),
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.labelSmall?.copyWith(
@@ -13448,7 +13538,9 @@ class _SettingsPageState extends State<SettingsPage> {
                             const SizedBox(width: 8),
                             Flexible(
                               child: Text(
-                                c.summary(),
+                                (c.kidLocked && profileStore.active.kid)
+                                    ? 'Bloqueado no perfil infantil'
+                                    : c.summary(),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: theme.textTheme.labelMedium,
@@ -13469,7 +13561,11 @@ class _SettingsPageState extends State<SettingsPage> {
             // espremendo o celular (Leandro, 21/12/2026).
             Material(
               type: MaterialType.transparency,
-              child: _configCards(c.builder(context)),
+              child: _configCards(
+                c.kidLocked && profileStore.active.kid
+                    ? _kidLockedContent(context)
+                    : c.builder(context),
+              ),
             ),
           ],
         ),
@@ -13728,6 +13824,146 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   // --- Conteúdo de cada categoria -------------------------------------
+
+  /// Pasta trancada pro perfil infantil: explica sem
+  /// mostrar controle nenhum que ele possa mexer.
+  Widget _kidLockedContent(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _sectionHeader(
+          Icons.lock_outline,
+          'Bloqueado no perfil infantil',
+          subtitle:
+              'Esta parte mexe no app inteiro ou em conteúdo '
+              'adulto, então só um perfil adulto configura. '
+              'Troque de perfil pra ajustar.',
+        ),
+      ],
+    );
+  }
+
+  /// Privacidade e conteúdo adulto (Leandro, 22/12/2026):
+  /// agrupamento único de segurança do perfil adulto.
+  /// Termo na tela é "conteúdo adulto", claro pra família.
+  Widget _privacyContent(BuildContext context) {
+    final profile = profileStore.active;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _sectionHeader(
+          Icons.visibility_off_outlined,
+          'Modo privado',
+          subtitle:
+              'Enquanto estiver ligado, nada entra: sem '
+              'histórico de pesquisa, sem continuar de onde '
+              'parou, sem marcar assistido sozinho e sem '
+              'guardar o título na base local. É só desta '
+              'sessão: fechar o app ou trocar de perfil desliga. '
+              'O que você marcar de propósito na caixa de '
+              'rastreio continua valendo.',
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          dense: true,
+          title: const Text('Modo privado nesta sessão'),
+          subtitle: const Text(
+            'Não registrar nada automaticamente enquanto '
+            'estiver ligado.',
+            style: TextStyle(fontSize: 12),
+          ),
+          value: appSettings.privateMode,
+          onChanged: (v) {
+            appSettings.setPrivateMode(v);
+            setState(() {});
+          },
+        ),
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          dense: true,
+          title: const Text('Apagar histórico de pesquisa'),
+          subtitle: const Text(
+            'Apaga agora os termos guardados neste perfil.',
+            style: TextStyle(fontSize: 12),
+          ),
+          trailing: FilledButton.tonal(
+            onPressed: () async {
+              final prefs = await SharedPreferences.getInstance();
+              await prefs.remove(
+                '${appSettings.keyPrefix}search_history',
+              );
+              if (context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text('Histórico de pesquisa apagado.'),
+                  ),
+                );
+              }
+            },
+            child: const Text('Apagar'),
+          ),
+        ),
+        _sectionHeader(
+          Icons.shield_outlined,
+          'Conteúdo adulto',
+          subtitle:
+              'Vale só pra este perfil. Perfil infantil nunca '
+              'vê conteúdo adulto, independente daqui.',
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          dense: true,
+          title: const Text('Mostrar conteúdo adulto'),
+          subtitle: const Text(
+            'Desligado, conteúdo adulto some das '
+            'recomendações, da busca e do Descobrir. Ligado, '
+            'ele aparece e o filtro de faixa 18 anos libera.',
+            style: TextStyle(fontSize: 12),
+          ),
+          value: !profile.hideAdult,
+          onChanged: (v) async {
+            await profileStore.update(
+              profileStore.active.copyWith(hideAdult: !v),
+            );
+            if (mounted) setState(() {});
+          },
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          dense: true,
+          title: const Text('Borrar capas de conteúdo adulto'),
+          subtitle: const Text(
+            'A capa fica borrada nos cards e o título '
+            'continua legível. Abrir a página mostra normal.',
+            style: TextStyle(fontSize: 12),
+          ),
+          value: appSettings.blurAdultCovers,
+          onChanged: (v) {
+            appSettings.setBlurAdultCovers(v);
+            setState(() {});
+          },
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          dense: true,
+          title: const Text(
+            'Nunca registrar conteúdo adulto automaticamente',
+          ),
+          subtitle: const Text(
+            'Assistir não salva progresso, não marca '
+            'assistido sozinho e não guarda o título na base '
+            'local. Marcar de propósito continua valendo.',
+            style: TextStyle(fontSize: 12),
+          ),
+          value: appSettings.neverRegisterAdult,
+          onChanged: (v) {
+            appSettings.setNeverRegisterAdult(v);
+            setState(() {});
+          },
+        ),
+      ],
+    );
+  }
 
   Widget _profilesContent(BuildContext context) {
     return Column(
@@ -18944,7 +19180,12 @@ class _DetailPageState extends State<DetailPage> {
       if (failed.isNotEmpty) {
         _snack('Salvo no Local.${syncFailureNote(failed)}');
       }
-      if (target) appSettings.recordWatchedType(watchedTypeOfItem(_item));
+      if (target) {
+        appSettings.recordWatchedType(
+          watchedTypeOfItem(_item),
+          looksAdult: _item.looksAdult,
+        );
+      }
       if (mounted) {
         setState(() {
           target ? _watched.add(ep.key) : _watched.remove(ep.key);
@@ -24861,7 +25102,10 @@ Future<EpisodeItem?> openPlayer(
   if (!gateAlreadyHeld && !PlayerGate.tryEnter()) return null;
   // Treina a relevância dinâmica pelo que assiste (fundo;
   // Home reorganiza só ao sair e voltar).
-  appSettings.recordWatchedType(watchedTypeOfItem(item));
+  appSettings.recordWatchedType(
+    watchedTypeOfItem(item),
+    looksAdult: item.looksAdult,
+  );
   try {
     return await _openPlayerInner(
       context,
@@ -24975,6 +25219,11 @@ Future<EpisodeItem?> _openPlayerInner(
       return null;
     }
     if (item.isLive || session.elapsed < const Duration(seconds: 30)) {
+      return null;
+    }
+    // Modo privado / nunca registrar adulto: nem pergunta,
+    // nada entra.
+    if (!PrivacyGuard.canAutoRegister(looksAdult: item.looksAdult)) {
       return null;
     }
     final estimated = (start ?? Duration.zero) + session.elapsed;
@@ -25133,12 +25382,20 @@ Future<EpisodeItem?> _openPlayerInner(
       ),
       onPlaybackPosition: (position, duration) async {
         if (!appSettings.resumePlayback) return;
+        if (!PrivacyGuard.canAutoRegister(looksAdult: item.looksAdult)) {
+          return;
+        }
         await api.savePlaybackPosition(item, episode, position, duration);
       },
       simklResumePercent: item.isLive || !appSettings.resumePlayback
           ? null
           : api.playbackPercent(item, episode),
       onWatched: () async {
+        // Modo privado / nunca registrar adulto: assistir
+        // não marca nada sozinho.
+        if (!PrivacyGuard.canAutoRegister(looksAdult: item.looksAdult)) {
+          return;
+        }
         try {
           if (episode != null) {
             await api.setEpisodeWatched(

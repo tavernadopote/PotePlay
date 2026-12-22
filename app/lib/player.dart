@@ -15,6 +15,7 @@ import 'error_report.dart';
 import 'extensions.dart';
 import 'languages.dart';
 import 'media3_player.dart';
+import 'privacy.dart';
 import 'settings.dart';
 import 'simkl.dart';
 import 'skip_segments.dart';
@@ -95,6 +96,9 @@ class PlaybackProgress {
     Duration position,
     Duration duration,
   ) async {
+    // Modo privado / nunca registrar adulto: progresso não
+    // salva (nem limpa o que já existia de antes).
+    if (!PrivacyGuard.canAutoRegister(looksAdult: item.looksAdult)) return;
     // Posição curta demais não salva NEM limpa: abertura lenta/
     // que falhou deixava a posição em ~0 e o save periódico (ou
     // o do dispose) apagava o progresso bom de antes.

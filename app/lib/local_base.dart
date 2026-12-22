@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'disk_cache.dart';
+import 'privacy.dart';
 import 'simkl.dart';
 
 /// Base local de texto do catálogo: tudo que o app já viu (Home,
@@ -266,6 +267,11 @@ class LocalBase {
     await ensureLoaded();
     var changed = false;
     for (final raw in items) {
+      // Modo privado / nunca registrar adulto: título visto
+      // não entra na base local (Privacidade, 22/12/2026).
+      if (!PrivacyGuard.canAutoRegister(looksAdult: raw.looksAdult)) {
+        continue;
+      }
       if (raw.isSample || raw.title == 'Sem título') continue;
       if (looksPoisoned(raw)) continue;
       // Status pessoal nunca entra na base compartilhada.

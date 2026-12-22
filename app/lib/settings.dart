@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'app_version.dart';
 import 'extensions.dart';
 import 'languages.dart';
+import 'privacy.dart';
 import 'system_colors.dart';
 
 /// Layout forçado ou automático pela largura da janela.
@@ -851,6 +852,21 @@ class AppSettings extends ChangeNotifier {
   /// conta. Consentimento não viaja na exportação de configuração.
   bool errorReportsEnabled = false;
 
+  /// Modo privado (sessão, nunca persiste): ligado, nada é
+  /// registrado automaticamente — histórico de pesquisa,
+  /// progresso/continuar, marcação de assistido, relevância
+  /// e base local. Trocar de perfil desliga.
+  bool privateMode = false;
+
+  /// Borrar a capa de conteúdo adulto nos cards (o título
+  /// continua legível; abrir a página mostra normal).
+  bool blurAdultCovers = false;
+
+  /// Nunca registrar conteúdo adulto automaticamente
+  /// (progresso, marcação, base local). Ligado de fábrica;
+  /// marcação manual continua valendo.
+  bool neverRegisterAdult = true;
+
   /// Último diagnóstico coletado no player interno (Sobre mostra).
   String? lastPlaybackDiagnostic;
 
@@ -968,6 +984,11 @@ class AppSettings extends ChangeNotifier {
     internalPlayerEngineMode = InternalPlayerEngineMode.auto;
     playbackDiagnostic = false;
     errorReportsEnabled = false;
+    privateMode = false;
+    blurAdultCovers = false;
+    neverRegisterAdult = true;
+    PrivacyGuard.privateMode = false;
+    PrivacyGuard.neverRegisterAdult = true;
     lastPlaybackDiagnostic = null;
     videoSync = 'audio';
     await load();
@@ -1240,6 +1261,11 @@ class AppSettings extends ChangeNotifier {
     playbackDiagnostic = p.getBool('${keyPrefix}playback_diagnostic') ?? false;
     errorReportsEnabled =
         p.getBool('${keyPrefix}error_reports_enabled') ?? false;
+    blurAdultCovers = p.getBool('${keyPrefix}blur_adult_covers') ?? false;
+    neverRegisterAdult =
+        p.getBool('${keyPrefix}never_register_adult') ?? true;
+    PrivacyGuard.privateMode = privateMode;
+    PrivacyGuard.neverRegisterAdult = neverRegisterAdult;
     lastPlaybackDiagnostic = p.getString('${keyPrefix}last_diagnostic');
     videoSync = p.getString('${keyPrefix}video_sync') ?? 'audio';
     layout = switch (p.getString('${keyPrefix}layout_mode')) {
@@ -1509,6 +1535,7 @@ class AppSettings extends ChangeNotifier {
 
   /// Registra abertura de item/categoria da fileira (perfil).
   void recordHomeRowUse(String row, {int points = relevanceClickPoints}) {
+    if (PrivacyGuard.privateMode) return;
     homeRowUsage[row] = (homeRowUsage[row] ?? 0) + points;
     final prefix = keyPrefix;
     final saved = jsonEncode(homeRowUsage);
@@ -1533,8 +1560,14 @@ class AppSettings extends ChangeNotifier {
 
   /// Registra mídia assistida por tipo (anime/movies/tv/
   /// sports/live) neste perfil.
-  void recordWatchedType(String type, {int points = relevanceWatchedPoints}) {
-    if (type.isEmpty) return;
+  void recordWatchedType(
+    String type, {
+    int points = relevanceWatchedPoints,
+    bool looksAdult = false,
+  }) {
+    if (type.isEmpty || !PrivacyGuard.canAutoRegister(looksAdult: looksAdult)) {
+      return;
+    }
     watchedTypeUsage[type] = (watchedTypeUsage[type] ?? 0) + points;
     final prefix = keyPrefix;
     final saved = jsonEncode(watchedTypeUsage);
@@ -1967,6 +2000,26 @@ class AppSettings extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Modo privado é de sessão: não salva, só liga a guarda.
+  void setPrivateMode(bool v) {
+    privateMode = v;
+    PrivacyGuard.privateMode = v;
+    notifyListeners();
+  }
+
+  void setBlurAdultCovers(bool v) {
+    blurAdultCovers = v;
+    _save('blur_adult_covers', v);
+    notifyListeners();
+  }
+
+  void setNeverRegisterAdult(bool v) {
+    neverRegisterAdult = v;
+    PrivacyGuard.neverRegisterAdult = v;
+    _save('never_register_adult', v);
+    notifyListeners();
+  }
+
   void setPlaybackDiagnostic(bool v) {
     playbackDiagnostic = v;
     _save('playback_diagnostic', v);
@@ -2168,6 +2221,8 @@ class AppSettings extends ChangeNotifier {
     'source_mode',
     'auto_play_episode',
     'card_shadows',
+    'blur_adult_covers',
+    'never_register_adult',
     'content_view_mode',
     'episode_tap_menu',
     'volume_normalization',
@@ -2247,6 +2302,8 @@ class AppSettings extends ChangeNotifier {
     'source_mode': sourceMode.name,
     'auto_play_episode': autoPlayEpisode,
     'card_shadows': cardShadows,
+    'blur_adult_covers': blurAdultCovers,
+    'never_register_adult': neverRegisterAdult,
     'content_view_mode': contentViewMode.name,
     'episode_tap_menu': episodeTapOpensMenu,
     'volume_normalization': volumeNormalization,
@@ -2379,6 +2436,8 @@ class AppSettings extends ChangeNotifier {
     enumKey('source_mode', {'sequential', 'simultaneous'});
     boolKey('auto_play_episode');
     boolKey('card_shadows');
+    boolKey('blur_adult_covers');
+    boolKey('never_register_adult');
     enumKey('content_view_mode', {
       for (final m in ContentViewMode.values) m.name,
     });
