@@ -10,6 +10,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:poteplay/anilist.dart';
 import 'package:poteplay/local_base.dart';
+import 'package:poteplay/privacy.dart';
 import 'package:poteplay/main.dart';
 import 'package:poteplay/profiles.dart';
 import 'package:poteplay/simkl.dart';
@@ -21,6 +22,8 @@ void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
     LocalBase.clearForTest();
+    // Estes testes lembram título adulto de propósito.
+    PrivacyGuard.neverRegisterAdult = false;
     profileStore.profiles = const [
       Profile(id: 'adulto', name: 'Adulto', hideAdult: true),
     ];
