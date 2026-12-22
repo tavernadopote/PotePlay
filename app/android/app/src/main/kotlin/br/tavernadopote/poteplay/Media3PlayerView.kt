@@ -610,7 +610,7 @@ private class Media3PlayerPlatformView(
                     else emptyList(),
                 "decoderName" to decoderName,
                 "audioDecoderName" to audioDecoderName,
-                "bufferBytes" to allocator.totalAllocatedBytes,
+                "bufferBytes" to allocator.totalBytesAllocated,
                 "availableMemoryMb" to
                     if (mem.availMem > 0) mem.availMem / (1024 * 1024) else null,
                 "lowMemory" to mem.lowMemory,
