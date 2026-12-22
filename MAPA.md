@@ -40,6 +40,14 @@ cache enxuto.
   custo, lista detalhada), redundante/descartar (ciclar faixa,
   equalizador, grade em %, hero, paleta pela capa) e estacionados
   com gatilho. Nada implementado sem sim do Leandro.
+- `docs/player-arvio-stremio-nuvio-media3.md` — estudo 22/12/2026
+  do player na TV fraca: Arvio (Media3/SurfaceView), NuvioTV
+  (Media3 + libmpv nativo de reserva) e Stremio (libmpv nativo +
+  VLC/Media3) contra o PotePlay (libmpv via textura do Flutter:
+  `mediacodec-copy` congestiona a TCL, zero-copy crashou). Proposta
+  registrada: Media3/ExoPlayer padrão no Android TV via
+  PlatformView/SurfaceView, libmpv de reserva, buffer com teto em
+  bytes por RAM. Não implementado sem prova na TCL.
 - `docs/changelog.md` — processo obrigatório de changelog de
   release: toda release ganha `docs/changelog-<versao>.md` em
   Markdown, pt-BR e sem figurinhas, pronto para colar nas Release
