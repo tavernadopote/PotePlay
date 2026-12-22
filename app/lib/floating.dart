@@ -114,9 +114,10 @@ class AnchoredOption<T> {
 /// era praticamente invisível e segurar OK num episódio abria
 /// um menu sem saber onde a navegação estava (Leandro,
 /// 21/12/2026). Aqui cada opção é focável de verdade, nasce
-/// com foco na primeira habilitada, anel grosso + fundo forte
-/// no foco, setas andam, OK/Enter escolhe e voltar/Esc fecha
-/// sem escolher.
+/// com foco na primeira habilitada, sobreposição clareada do
+/// tamanho exato da opção no foco, setas andam, OK/Enter
+/// escolhe e voltar/Esc fecha sem escolher. Sem âncora, abre
+/// no centro da tela — nunca no canto.
 Future<T?> showAnchoredOptions<T>(
   BuildContext context, {
   Rect? anchor,
@@ -216,7 +217,7 @@ class _AnchoredOptionTileState<T> extends State<_AnchoredOptionTile<T>> {
       padding: const EdgeInsets.symmetric(vertical: 2),
       child: Material(
         color: _focused && enabled
-            ? scheme.primary.withValues(alpha: 0.28)
+            ? scheme.primary.withValues(alpha: 0.34)
             : Colors.transparent,
         borderRadius: radius,
         child: InkWell(
@@ -233,15 +234,7 @@ class _AnchoredOptionTileState<T> extends State<_AnchoredOptionTile<T>> {
           child: Container(
             constraints: const BoxConstraints(minHeight: 48),
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            decoration: BoxDecoration(
-              borderRadius: radius,
-              border: Border.all(
-                color: _focused && enabled
-                    ? scheme.primary
-                    : Colors.transparent,
-                width: 3,
-              ),
-            ),
+            decoration: BoxDecoration(borderRadius: radius),
             child: Row(
               children: [
                 if (widget.option.icon != null) ...[

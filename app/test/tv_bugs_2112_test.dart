@@ -1,5 +1,5 @@
 // Bugs TV parte 1 (Leandro, 21/12/2026): barra horizontal
-// padrão, anel de foco visível (busca/filtros/navegação),
+// padrão, sobreposição de foco visível (busca/filtros/navegação),
 // dica OK sem sobrepor a seta, banner inteiro focável,
 // calendário por dia com popup, Configurações sem pular
 // pras pastas com ↑ no topo e Detalhe com capa inteira ao
@@ -14,14 +14,11 @@ import 'package:poteplay/tmdb.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 bool _borderLit(WidgetTester tester, Finder scope) {
-  // Anel pintado colado nas bordas (TvFocusRingPainter).
-  final paints = find.descendant(
-    of: scope,
-    matching: find.byType(CustomPaint),
-  );
+  // Sobreposição pintado colado nas bordas (TvFocusOverlayPainter).
+  final paints = find.descendant(of: scope, matching: find.byType(CustomPaint));
   for (final e in paints.evaluate()) {
     final w = e.widget as CustomPaint;
-    if (w.foregroundPainter is TvFocusRingPainter) return true;
+    if (w.foregroundPainter is TvFocusOverlayPainter) return true;
   }
   return false;
 }
@@ -47,7 +44,7 @@ void main() {
     expect(parseNavPlacement('side'), NavPlacement.side);
   });
 
-  testWidgets('busca TV: anel acende sem texto de dica sobre a seta', (
+  testWidgets('busca TV: sobreposição acende sem texto de dica sobre a seta', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(1280, 720);
@@ -73,7 +70,7 @@ void main() {
       ),
     );
     await tester.pump();
-    // Sem pílula "OK para editar" (Leandro, 21/12/2026): o anel
+    // Sem pílula "OK para editar" (Leandro, 21/12/2026): o sobreposição
     // de foco basta e nada cobre a seta do sufixo.
     expect(find.text('OK para editar'), findsNothing);
     expect(_borderLit(tester, find.byType(TvTextField)), isTrue);
@@ -104,10 +101,10 @@ void main() {
     expect(_borderLit(tester, find.byType(TvFocusFrame)), isTrue);
   });
 
-  testWidgets('celular: moldura focada não acende anel lilás', (
+  testWidgets('celular: moldura focada não acende sobreposição lilás', (
     tester,
   ) async {
-    // Anel é só do controle/TV; no celular o card se separa
+    // Sobreposição é só do controle/TV; no celular o card se separa
     // pelo preenchimento leve (Leandro, 21/12/2026).
     appSettings.layout = LayoutMode.phone;
     final node = FocusNode();
@@ -174,7 +171,7 @@ void main() {
       ),
     );
     await tester.pump();
-    // Grade de botões de pasta, sem lista de cards e sem anel.
+    // Grade de botões de pasta, sem lista de cards e sem sobreposição.
     expect(find.byType(SliverGrid), findsWidgets);
     expect(find.text('Perfis'), findsOneWidget);
     expect(find.text('Contas'), findsOneWidget);
@@ -282,18 +279,15 @@ void main() {
     // Sem botões dentro do banner na TV: a seleção basta.
     expect(find.text('Assistir'), findsNothing);
     expect(find.text('Detalhes'), findsNothing);
-    // Anel colado no banner: mesmo retângulo, sem desalinhar.
+    // Sobreposição colado no banner: mesmo retângulo, sem desalinhar.
     final ring = find.descendant(
       of: find.byType(HomeBannerCarousel),
       matching: find.byWidgetPredicate(
-        (w) => w is CustomPaint && w.foregroundPainter is TvFocusRingPainter,
+        (w) => w is CustomPaint && w.foregroundPainter is TvFocusOverlayPainter,
       ),
     );
     expect(ring, findsOneWidget);
-    expect(
-      tester.getRect(ring),
-      tester.getRect(find.byType(HomeBanner).first),
-    );
+    expect(tester.getRect(ring), tester.getRect(find.byType(HomeBanner).first));
     // Direita troca o banner; no limite sai pra navegação.
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
     await tester.pump();
@@ -533,7 +527,10 @@ void main() {
     // E na linha do título, acima da lista de pastas.
     final titleCenter = tester.getCenter(find.text('Configurações').first);
     expect((searchCenter.dy - titleCenter.dy).abs(), lessThan(6));
-    expect(searchCenter.dy, lessThan(tester.getCenter(find.text('Perfis').first).dy));
+    expect(
+      searchCenter.dy,
+      lessThan(tester.getCenter(find.text('Perfis').first).dy),
+    );
     expect(find.text('Só modificadas'), findsNothing);
     await tester.tap(find.byTooltip('Só modificadas'));
     await tester.pump();
@@ -541,18 +538,16 @@ void main() {
     expect(find.text('Armazenamento'), findsNothing);
   });
 
-  test('anel de foco: raio limitado a metade do menor lado', () {
-    const painter = TvFocusRingPainter(color: Colors.red, radius: 999);
+  test('sobreposição de foco: raio limitado a metade do menor lado', () {
+    const painter = TvFocusOverlayPainter(color: Colors.red, radius: 999);
     // Chip pílula 120x32: encaixe exato nas bordas.
-    expect(painter.effectiveRadius(const Size(120, 32)), 14.5);
+    expect(painter.effectiveRadius(const Size(120, 32)), 16);
     // Capa 132x252 com raio 12: mantém o raio do cartão.
-    const card = TvFocusRingPainter(color: Colors.red, radius: 12);
+    const card = TvFocusOverlayPainter(color: Colors.red, radius: 12);
     expect(card.effectiveRadius(const Size(132, 252)), 12);
   });
 
-  testWidgets('Detalhe TV: ↓ linha por linha, sem pular linha', (
-    tester,
-  ) async {
+  testWidgets('Detalhe TV: ↓ linha por linha, sem pular linha', (tester) async {
     tester.view.physicalSize = const Size(1280, 720);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -570,7 +565,12 @@ void main() {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(children: [item('similar-a', autofocus: true), item('similar-b')]),
+                Row(
+                  children: [
+                    item('similar-a', autofocus: true),
+                    item('similar-b'),
+                  ],
+                ),
                 // Linha dos títulos alternativos: um item só, à
                 // esquerda — a travessia geométrica pulava pra
                 // linha da emissora alinhada na coluna.
@@ -593,15 +593,19 @@ void main() {
     await tester.pump();
     expect(find.text('titulos-alternativos'), findsOneWidget);
     // ↓ de similar-b cai nos títulos alternativos, não na emissora.
-    final altBox = tester.getRect(find.byKey(const ValueKey('titulos-alternativos')));
-    final focusBox = FocusManager.instance.primaryFocus!.context!
-        .findRenderObject()! as RenderBox;
+    final altBox = tester.getRect(
+      find.byKey(const ValueKey('titulos-alternativos')),
+    );
+    final focusBox =
+        FocusManager.instance.primaryFocus!.context!.findRenderObject()!
+            as RenderBox;
     final focusRect = focusBox.localToGlobal(Offset.zero) & focusBox.size;
     expect(focusRect.center.dy, altBox.center.dy);
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
     await tester.pump();
-    final focusBox2 = FocusManager.instance.primaryFocus!.context!
-        .findRenderObject()! as RenderBox;
+    final focusBox2 =
+        FocusManager.instance.primaryFocus!.context!.findRenderObject()!
+            as RenderBox;
     final focusRect2 = focusBox2.localToGlobal(Offset.zero) & focusBox2.size;
     expect(
       focusRect2.center.dy,
@@ -609,8 +613,9 @@ void main() {
     );
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
     await tester.pump();
-    final focusBox3 = FocusManager.instance.primaryFocus!.context!
-        .findRenderObject()! as RenderBox;
+    final focusBox3 =
+        FocusManager.instance.primaryFocus!.context!.findRenderObject()!
+            as RenderBox;
     expect(
       (focusBox3.localToGlobal(Offset.zero) & focusBox3.size).center.dy,
       altBox.center.dy,

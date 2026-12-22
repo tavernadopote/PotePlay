@@ -12,8 +12,11 @@ StreamSource source(String name) => StreamSource(
 
 void main() {
   group('player TV fraca (0.1.6)', () {
-    test('Android não usa auto-copy; Linux preserva o caminho provado', () {
-      expect(playerHwdecValue(DecoderMode.gpuSafe, android: true), 'auto-safe');
+    test('Android zero-copy mediacodec; Linux preserva o caminho provado', () {
+      expect(
+        playerHwdecValue(DecoderMode.gpuSafe, android: true),
+        'mediacodec,mediacodec-copy',
+      );
       expect(
         playerHwdecValue(DecoderMode.gpuSafe, android: false),
         'auto-copy',
@@ -29,13 +32,13 @@ void main() {
         alta: false,
         cacheSecs: 120,
       );
-      expect(tuning['cache-secs'], '30');
-      expect(tuning['demuxer-max-bytes'], '32MiB');
-      expect(tuning['demuxer-max-back-bytes'], '4MiB');
+      expect(tuning['cache-secs'], '20');
+      expect(tuning['demuxer-max-bytes'], '16MiB');
+      expect(tuning['demuxer-max-back-bytes'], '2MiB');
       expect(tuning['hls-bitrate'], '4000000');
     });
 
-    test('textura da TV não passa de 720p', () {
+    test('textura da TV não passa de 540p no automático', () {
       final cap = playerTextureCap(
         videoWidth: 3840,
         videoHeight: 2160,
@@ -44,8 +47,8 @@ void main() {
         weakTv: true,
         leve: false,
       );
-      expect(cap.width, 1280);
-      expect(cap.height, 720);
+      expect(cap.width, 960);
+      expect(cap.height, 540);
     });
 
     test('automático prefere até 1080p, sem esconder se só houver 4K', () {

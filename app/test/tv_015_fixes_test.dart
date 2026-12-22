@@ -1,5 +1,5 @@
 // Correções TV 0.1.5 (teste do Leandro na TCL, 21/12/2026):
-// calendário ↑ pra Semana/Mês, Minha Lista numa linha, anel
+// calendário ↑ pra Semana/Mês, Minha Lista numa linha, sobreposição
 // global em controle sem moldura, perfil leve na TV.
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -52,10 +52,13 @@ void main() {
       of: find.byKey(const ValueKey('calendar-week')),
       matching: find.byType(Focus),
     );
-    expect((tester.widget(chipFocus.first) as Focus).focusNode!.hasFocus, isTrue);
+    expect(
+      (tester.widget(chipFocus.first) as Focus).focusNode!.hasFocus,
+      isTrue,
+    );
   });
 
-  testWidgets('anel global acende em switch sem moldura própria', (
+  testWidgets('sobreposição global acende em switch sem moldura própria', (
     tester,
   ) async {
     final node = FocusNode();
@@ -68,8 +71,8 @@ void main() {
             body: SizedBox(
               width: 500,
               child: SwitchListTile(
-              focusNode: node,
-              title: const Text('Preto AMOLED'),
+                focusNode: node,
+                title: const Text('Preto AMOLED'),
                 value: false,
                 onChanged: (_) {},
               ),
@@ -81,9 +84,14 @@ void main() {
     node.requestFocus();
     await tester.pump();
     await tester.pump();
-    final paints = find.byType(CustomPaint).evaluate().where(
-      (e) => (e.widget as CustomPaint).foregroundPainter is TvFocusRingPainter,
-    );
+    final paints = find
+        .byType(CustomPaint)
+        .evaluate()
+        .where(
+          (e) =>
+              (e.widget as CustomPaint).foregroundPainter
+                  is TvFocusOverlayPainter,
+        );
     expect(paints, isNotEmpty);
   });
 

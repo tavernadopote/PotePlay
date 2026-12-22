@@ -90,10 +90,10 @@ void main() {
   test('tema: foco forte em switch/lista/pílula', () {
     final theme = appSettings.theme(Brightness.dark);
     expect(theme.focusColor, isNotNull);
-    expect(theme.focusColor.a, greaterThan(0.3));
+    expect(theme.focusColor.a, greaterThan(0.25));
     final width = theme.switchTheme.trackOutlineWidth!
         .resolve({WidgetState.focused});
-    expect(width, 3.0);
+    expect(width, 1.0); // sem anel: foco é sobreposição clareada
     final bg = theme.segmentedButtonTheme.style!.backgroundColor!
         .resolve({WidgetState.focused});
     expect(bg, isNotNull);

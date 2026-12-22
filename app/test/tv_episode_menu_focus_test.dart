@@ -4,7 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:poteplay/floating.dart';
 
 void main() {
-  testWidgets('menu ancorado: anel visível, setas, OK e voltar', (
+  testWidgets('menu ancorado: sobreposição visível, setas, OK e voltar', (
     tester,
   ) async {
     String? chosen;
@@ -38,19 +38,18 @@ void main() {
     await tester.pumpAndSettle();
 
     bool hasRing(String label) {
-      final containers = find.ancestor(
+      final materials = find.ancestor(
         of: find.text(label),
-        matching: find.byType(Container),
+        matching: find.byType(Material),
       );
-      return tester.widgetList<Container>(containers).any((container) {
-        final decoration = container.decoration;
-        return decoration is BoxDecoration &&
-            decoration.border is Border &&
-            (decoration.border! as Border).top.width == 3 &&
-            (decoration.border! as Border).top.color != Colors.transparent;
-      });
+      return tester.widgetList<Material>(materials).any(
+        (m) => m.color != null && m.color!.a > 0.2 && m.color!.a < 0.5,
+      );
     }
 
+    final menuRect = tester.getRect(find.text('Assistir'));
+    expect(menuRect.left, greaterThan(100));
+    expect(menuRect.top, greaterThan(50));
     expect(hasRing('Assistir'), isTrue);
     expect(hasRing('Fontes'), isFalse);
 

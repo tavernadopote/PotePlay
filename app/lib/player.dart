@@ -472,23 +472,52 @@ String playerNormalizeAf({
 }
 
 /// Hwdec por plataforma. O `auto-copy` nasceu pro Linux/APU,
-/// onde o zero-copy picotava na textura do Flutter; no Android
-/// ele força mediacodec-copy: cada frame decodificado é copiado
-/// pra RAM e enviado de novo pra textura — numa TCL de 1 GB isso
-/// derruba o vídeo em segundos. Android usa o caminho seguro do
-/// media_kit (`auto-safe`, superfície do MediaCodec), salvo CPU
-/// explícita. Fora do Android, preserva o comportamento provado.
+/// onde o zero-copy picotava na textura do Flutter. No Android
+/// o `auto-safe` NÃO é zero-copy: ele resolve pra
+/// `mediacodec-copy` — o MediaCodec decodifica e cada frame é
+/// lido de volta pra RAM da CPU e reenviado como textura. Em
+/// TV fraca (TCL ~1 GB, armeabi-v7a) essa cópia satura um
+/// núcleo e congestiona o aparelho inteiro mesmo em
+/// 1080p/~300 MB (relato do Leandro na 0.1.6; mesmo padrão
+/// medido em Chromecast Google TV: CodecLooper a 91% de um
+/// núcleo, reprodução a 0,78x). O caminho sem cópia é pedir
+/// `mediacodec` explicitamente (frame fica na GPU/
+/// SurfaceTexture; media_kit já usa gpu-context=android),
+/// com `mediacodec-copy` de reserva se o interop falhar no
+/// aparelho — nunca o contrário. Fora do Android, preserva o
+/// comportamento provado.
 String playerHwdecValue(DecoderMode decoder, {required bool android}) =>
     switch (decoder) {
-      DecoderMode.gpuSafe => android ? 'auto-safe' : 'auto-copy',
+      DecoderMode.gpuSafe =>
+        android ? 'mediacodec,mediacodec-copy' : 'auto-copy',
       DecoderMode.gpuAuto => 'auto',
       DecoderMode.cpu => 'no',
     };
 
+/// O HUD precisa redesenhar com o evento de posição? Com a
+/// interface escondida e sem painel/cartão/botão de pular na
+/// tela, redesenhar a árvore inteira 4x/s só rouba frame do
+/// vídeo numa TV fraca — o campo de posição continua atual
+/// por baixo e o próximo redesenho mostra o tempo certo.
+bool playerHudNeedsRebuild({
+  required bool controlsVisible,
+  required bool panelOpen,
+  required bool nextCardVisible,
+  required bool skipButtonVisible,
+  required bool feedbackVisible,
+}) =>
+    controlsVisible ||
+    panelOpen ||
+    nextCardVisible ||
+    skipButtonVisible ||
+    feedbackVisible;
+
 /// Teto da textura do vídeo. TV fraca renderiza no máximo
-/// 1280×720 mesmo se a fonte/painel forem maiores: compor e
-/// copiar 1080p/4K a cada frame custa mais que o ganho visual
-/// numa TCL fraca. Alta continua respeitando o teto na TV.
+/// 960×540 no Automático/Leve e 1280×720 no Alta, mesmo se a
+/// fonte/painel forem maiores: compor 1080p/4K a cada frame
+/// custa mais que o ganho visual numa TCL fraca, e a 0.1.6
+/// (teto 720p) ainda congelava em 1080p leve. O Flutter
+/// amplia pro painel; a diferença some na distância do sofá.
 ({int width, int height}) playerTextureCap({
   required int videoWidth,
   required int videoHeight,
@@ -496,18 +525,21 @@ String playerHwdecValue(DecoderMode decoder, {required bool android}) =>
   required double physicalHeight,
   required bool weakTv,
   required bool leve,
+  bool alta = false,
 }) {
   var factor = physicalWidth / videoWidth;
   final byHeight = physicalHeight / videoHeight;
   if (byHeight < factor) factor = byHeight;
   if (weakTv) {
-    final tvFactor = 1280 / videoWidth;
-    final tvByHeight = 720 / videoHeight;
+    final capW = alta ? 1280 : 960;
+    final capH = alta ? 720 : 540;
+    final tvFactor = capW / videoWidth;
+    final tvByHeight = capH / videoHeight;
     final tvCap = tvFactor < tvByHeight ? tvFactor : tvByHeight;
     if (tvCap < factor) factor = tvCap;
   }
   if (factor > 1) factor = 1;
-  if (leve) factor *= 0.75;
+  if (leve && !weakTv) factor *= 0.75;
   var w = (videoWidth * factor).round().clamp(2, videoWidth);
   var h = (videoHeight * factor).round().clamp(2, videoHeight);
   w -= w % 2;
@@ -531,12 +563,12 @@ Map<String, String> playerNetworkTuning({
   if (weakTv) {
     return {
       'cache': 'yes',
-      'cache-secs': live ? '12' : '30',
-      'demuxer-max-bytes': live ? '16MiB' : '32MiB',
-      'demuxer-max-back-bytes': '4MiB',
-      'demuxer-readahead-secs': live ? '6' : '12',
+      'cache-secs': live ? '12' : '20',
+      'demuxer-max-bytes': '16MiB',
+      'demuxer-max-back-bytes': '2MiB',
+      'demuxer-readahead-secs': live ? '6' : '8',
       'demuxer-seekable-cache': 'no',
-      'stream-buffer-size': '512KiB',
+      'stream-buffer-size': '256KiB',
       'network-timeout': '15',
       'cache-pause': 'yes',
       'cache-pause-initial': 'no',
@@ -1799,6 +1831,10 @@ class _PlayerPageState extends State<PlayerPage> {
   /// (tocar/pausar ao soltar).
   Timer? _okHoldTimer;
   bool _okHoldFired = false;
+
+  /// Primeiro botão da barra de baixo (play/pause): é pra ele
+  /// que o foco vai quando uma seta acorda a interface na TV.
+  final _bottomFirstFocusNode = FocusNode(debugLabel: 'player-bottom-first');
   final GlobalKey _currentEpisodeKey = GlobalKey();
 
   /// Textura do vídeo no máximo no tamanho físico da janela:
@@ -1821,6 +1857,7 @@ class _PlayerPageState extends State<PlayerPage> {
       physicalHeight: physical.height,
       weakTv: weakTv,
       leve: appSettings.videoQuality == VideoQuality.leve,
+      alta: appSettings.videoQuality == VideoQuality.alta,
     );
     final w = cap.width;
     final h = cap.height;
@@ -1860,6 +1897,14 @@ class _PlayerPageState extends State<PlayerPage> {
     // 18/12/2026). Handler global só pras setas, fora do
     // modo TV (controle navega) e sem painel/pergunta abertos.
     HardwareKeyboard.instance.addHandler(_arrowKeyHandler);
+    // TV fraca: capas decodificadas da Home/Detalhe disputam
+    // RAM com o vídeo (~1 GB no total). Solta antes de abrir;
+    // elas recarregam do cache em disco ao voltar.
+    if (AppSettings.deviceIsTv) {
+      PaintingBinding.instance.imageCache
+        ..clear()
+        ..clearLiveImages();
+    }
     _source = widget.source;
     _attemptQueue.addAll(
       widget.fallbackSources.where(
@@ -2139,7 +2184,16 @@ class _PlayerPageState extends State<PlayerPage> {
         // reconstruir o HUD inteiro a cada evento rouba frame
         // do vídeo embutido. O campo fica sempre atual.
         final now = DateTime.now();
-        if (now.difference(_lastHudUpdate).inMilliseconds >= 250) {
+        if (now.difference(_lastHudUpdate).inMilliseconds >= 250 &&
+            playerHudNeedsRebuild(
+              controlsVisible: _controlsVisible,
+              panelOpen: _panel != _PlayerPanel.none,
+              nextCardVisible: _showNextCard,
+              skipButtonVisible:
+                  appSettings.skipMode == SkipMode.button &&
+                  _activeSegment != null,
+              feedbackVisible: _feedback != null,
+            )) {
           _lastHudUpdate = now;
           setState(() {});
         }
@@ -3051,8 +3105,33 @@ class _PlayerPageState extends State<PlayerPage> {
     _hideTimer = Timer(const Duration(seconds: 4), () {
       // Painel aberto segura os controles na tela.
       if (mounted && _playing && _panel == _PlayerPanel.none) {
-        setState(() => _controlsVisible = false);
-        _syncSystemUi();
+        _hideControls();
+      }
+    });
+  }
+
+  /// Esconde a interface sem pausar/sair (voltar 1 na TV e o
+  /// esconder automático): o foco volta pro nó do player, pra
+  /// OK ser tocar/pausar e seta acordar a barra de baixo —
+  /// nunca fica foco invisível num botão escondido.
+  void _hideControls() {
+    if (_controlsVisible) setState(() => _controlsVisible = false);
+    _hideTimer?.cancel();
+    if (appSettings.effectiveLayout == LayoutMode.tv) {
+      _playerFocusNode.requestFocus();
+    }
+    _syncSystemUi();
+  }
+
+  /// Seta com a interface escondida (ou sem botão focado) na
+  /// TV: mostra os controles já focando o primeiro botão da
+  /// barra de baixo. Sem isso as setas não chegavam em botão
+  /// nenhum e a barra era decorativa no controle.
+  void _showControlsAndFocusBottom() {
+    _poke();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _panel == _PlayerPanel.none) {
+        _bottomFirstFocusNode.requestFocus();
       }
     });
   }
@@ -3110,6 +3189,7 @@ class _PlayerPageState extends State<PlayerPage> {
     _okHoldTimer?.cancel();
     _feedbackTimer?.cancel();
     _playerFocusNode.dispose();
+    _bottomFirstFocusNode.dispose();
     _gotoController.dispose();
     _diagTimer?.cancel();
     if (!widget.item.isLive) _save(report: true);
@@ -3736,28 +3816,49 @@ class _PlayerPageState extends State<PlayerPage> {
     // sem botão focado toca/pausa ao soltar. Com botão focado
     // o OK ativa o botão antes de chegar aqui, e o D-pad nem
     // passa por este handler — navegação básica intacta.
-    if (tvLayout &&
-        appSettings.remoteShortcutsEnabled &&
-        _panel == _PlayerPanel.none &&
-        _resumePromptAt == null) {
-      if (isPlayerRemoteOptionsKey(event.logicalKey)) {
-        if (event is KeyDownEvent) _openRemoteOptions();
+    if (tvLayout && _panel == _PlayerPanel.none && _resumePromptAt == null) {
+      // Setas: interface escondida ou nenhum botão focado →
+      // acorda focando a barra de baixo. Com botão focado, a
+      // travessia direcional padrão anda entre os controles.
+      final isArrow =
+          event.logicalKey == LogicalKeyboardKey.arrowLeft ||
+          event.logicalKey == LogicalKeyboardKey.arrowRight ||
+          event.logicalKey == LogicalKeyboardKey.arrowUp ||
+          event.logicalKey == LogicalKeyboardKey.arrowDown;
+      if (isArrow &&
+          event is KeyDownEvent &&
+          (!_controlsVisible || _playerFocusNode.hasPrimaryFocus)) {
+        _showControlsAndFocusBottom();
         return KeyEventResult.handled;
       }
-      if (isPlayerRemoteOkKey(event.logicalKey)) {
-        if (event is KeyDownEvent) {
-          _okHoldFired = false;
-          _okHoldTimer?.cancel();
-          _okHoldTimer = Timer(const Duration(milliseconds: 600), () {
-            _okHoldFired = true;
-            if (mounted) _openRemoteOptions();
-          });
-        } else if (event is KeyUpEvent) {
-          _okHoldTimer?.cancel();
-          if (!_okHoldFired) _togglePlayPauseWithFeedback();
-          _okHoldFired = false;
+      if (appSettings.remoteShortcutsEnabled) {
+        if (isPlayerRemoteOptionsKey(event.logicalKey)) {
+          if (event is KeyDownEvent) _openRemoteOptions();
+          return KeyEventResult.handled;
         }
-        return KeyEventResult.handled;
+        if (isPlayerRemoteOkKey(event.logicalKey) &&
+            _playerFocusNode.hasPrimaryFocus) {
+          if (event is KeyDownEvent) {
+            _okHoldFired = false;
+            _okHoldTimer?.cancel();
+            // Segurar OK só MARCA o toque longo; o comando sai
+            // ao SOLTAR. Disparar com o botão ainda apertado
+            // fazia o soltar cair como OK na tela/menu que
+            // abriu (Leandro, 21/12/2026).
+            _okHoldTimer = Timer(const Duration(milliseconds: 600), () {
+              _okHoldFired = true;
+            });
+          } else if (event is KeyUpEvent) {
+            _okHoldTimer?.cancel();
+            if (_okHoldFired) {
+              _openRemoteOptions();
+            } else {
+              _togglePlayPauseWithFeedback();
+            }
+            _okHoldFired = false;
+          }
+          return KeyEventResult.handled;
+        }
       }
     }
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
@@ -3866,11 +3967,20 @@ class _PlayerPageState extends State<PlayerPage> {
       // Fundo escuro fixo: não segue o tema claro/escuro.
       backgroundColor: Colors.black,
       body: PopScope(
-        // Voltar com painel aberto fecha o painel primeiro
-        // (TV/celular), sem sair do vídeo.
-        canPop: _panel == _PlayerPanel.none,
+        // Voltar em camadas: painel aberto fecha o painel;
+        // na TV com a interface visível, o primeiro voltar só
+        // esconde a interface (vídeo continua) e o segundo
+        // sai. Fora da TV, voltar sai como sempre.
+        canPop:
+            _panel == _PlayerPanel.none &&
+            !(appSettings.effectiveLayout == LayoutMode.tv && _controlsVisible),
         onPopInvokedWithResult: (didPop, _) {
-          if (!didPop) _closePanel();
+          if (didPop) return;
+          if (_panel != _PlayerPanel.none) {
+            _closePanel();
+          } else {
+            _hideControls();
+          }
         },
         child: Focus(
           focusNode: _playerFocusNode,
@@ -3978,7 +4088,9 @@ class _PlayerPageState extends State<PlayerPage> {
                       opacity: _controlsVisible && _resumePromptAt == null
                           ? 1
                           : 0,
-                      duration: const Duration(milliseconds: 250),
+                      duration: appSettings.effectiveLayout == LayoutMode.tv
+                          ? Duration.zero
+                          : const Duration(milliseconds: 250),
                       child: IgnorePointer(
                         ignoring: !_controlsVisible || _resumePromptAt != null,
                         child: Column(
@@ -3998,7 +4110,11 @@ class _PlayerPageState extends State<PlayerPage> {
                     // Botões grandes no centro (compacto, HUD
                     // visível): anterior/play/próximo com
                     // episódios, senão -10/play/+10; live só play.
+                    // Na TV não: play/pause central é desnecessário
+                    // no controle (OK e barra de baixo resolvem) e
+                    // só roubava foco/quadros (Leandro, 21/12/2026).
                     if (compact &&
+                        appSettings.effectiveLayout != LayoutMode.tv &&
                         _panel == _PlayerPanel.none &&
                         _error == null)
                       AnimatedOpacity(
@@ -4615,6 +4731,7 @@ class _PlayerPageState extends State<PlayerPage> {
                   if (_playing) _save(report: true);
                   _guard(_player.playOrPause);
                 },
+                focusNode: _bottomFirstFocusNode,
               ),
               if (!widget.item.isLive)
                 _smallButton(Icons.replay_10, 'Voltar 10s', () {
@@ -4731,7 +4848,10 @@ class _PlayerPageState extends State<PlayerPage> {
                 _volume == 0 ? 'Som' : 'Mudo',
                 _toggleMute,
               ),
-              if (MediaQuery.sizeOf(context).width >= 600)
+              // Na TV sem slider de volume: ele prendia ←/→ da
+              // navegação e o volume já é o do aparelho/controle.
+              if (MediaQuery.sizeOf(context).width >= 600 &&
+                  appSettings.effectiveLayout != LayoutMode.tv)
                 Listener(
                   onPointerSignal: _onScrollVolume,
                   child: SizedBox(
@@ -4807,16 +4927,31 @@ class _PlayerPageState extends State<PlayerPage> {
     String tooltip,
     VoidCallback onPressed, {
     bool active = false,
+    FocusNode? focusNode,
   }) {
+    final primary = Theme.of(context).colorScheme.primary;
     return IconButton(
-      icon: Icon(
-        icon,
-        color: active ? Theme.of(context).colorScheme.primary : Colors.white,
-        size: 20,
-      ),
-      style: active
-          ? IconButton.styleFrom(backgroundColor: Colors.white12)
-          : null,
+      focusNode: focusNode,
+      icon: Icon(icon, color: active ? primary : Colors.white, size: 20),
+      // Foco = sobreposição clareada do tamanho/formato exato
+      // do botão (sem anel): na TV de longe é o que se enxerga
+      // na barra de baixo, e o ícone segue legível por cima.
+      style:
+          IconButton.styleFrom(
+            backgroundColor: active ? Colors.white12 : null,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(appSettings.geoRadius(10)),
+            ),
+          ).copyWith(
+            overlayColor: WidgetStateProperty.resolveWith(
+              (states) => states.contains(WidgetState.focused)
+                  ? Colors.white.withValues(alpha: 0.38)
+                  : states.contains(WidgetState.hovered)
+                  ? Colors.white.withValues(alpha: 0.16)
+                  : null,
+            ),
+            side: const WidgetStatePropertyAll(null),
+          ),
       tooltip: tooltip,
       visualDensity: VisualDensity.compact,
       onPressed: () {

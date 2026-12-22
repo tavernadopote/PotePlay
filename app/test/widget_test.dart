@@ -1218,18 +1218,21 @@ void _regressaoVo() {
   // Regressão FPS picotando embutido (0.0.17): zero-copy
   // (auto-safe/auto) não presta com a textura do media_kit no
   // Linux; o padrão tem que ser copy-back.
-  test('decodificador: Android auto-safe, Linux auto-copy (0.1.6)', () {
+  test('decodificador: Android mediacodec zero-copy, Linux auto-copy', () {
     final src = File('lib/settings.dart').readAsStringSync();
     expect(src.contains("DecoderMode.gpuSafe => 'auto-copy'"), isTrue);
     final playerSrc = File('lib/player.dart').readAsStringSync();
     expect(
       playerSrc.contains(
-        "DecoderMode.gpuSafe => android ? 'auto-safe' : 'auto-copy'",
+        "android ? 'mediacodec,mediacodec-copy' : 'auto-copy'",
       ),
       isTrue,
     );
     final player = File('lib/player.dart').readAsStringSync();
-    expect(player.contains("'vd-lavc-threads': AppSettings.deviceIsTv ? '2' : '0'"), isTrue);
+    expect(
+      player.contains("'vd-lavc-threads': AppSettings.deviceIsTv ? '2' : '0'"),
+      isTrue,
+    );
     expect(player.contains("'framedrop': leve ? 'decoder+vo' : 'vo'"), isTrue);
   });
 }

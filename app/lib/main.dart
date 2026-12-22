@@ -1968,25 +1968,23 @@ class _SideNavButtonState extends State<_SideNavButton> {
             focusNode: widget.focusNode,
             borderRadius: BorderRadius.circular(appSettings.geoRadius(24)),
             hoverColor: scheme.primary.withValues(alpha: 0.12),
-            focusColor: scheme.primary.withValues(alpha: 0.32),
+            focusColor: Colors.transparent,
             onFocusChange: (f) => setState(() => _focused = f),
             onTap: widget.onTap,
             child: AnimatedContainer(
-              duration: const Duration(milliseconds: 150),
+              duration: appSettings.isTvLayout
+                  ? Duration.zero
+                  : const Duration(milliseconds: 150),
               width: 48,
               height: 48,
               alignment: Alignment.center,
               decoration: BoxDecoration(
                 color: _focused
-                    ? scheme.primary.withValues(alpha: 0.28)
+                    ? scheme.primary.withValues(alpha: 0.34)
                     : widget.selected
                     ? scheme.primary.withValues(alpha: 0.16)
                     : Colors.transparent,
                 borderRadius: BorderRadius.circular(appSettings.geoRadius(24)),
-                border: Border.all(
-                  color: _focused ? scheme.primary : Colors.transparent,
-                  width: 4,
-                ),
               ),
               child: IconTheme(
                 data: IconThemeData(
@@ -2154,7 +2152,7 @@ class _HeaderNavButtonState extends State<_HeaderNavButton> {
             focusNode: widget.focusNode,
             borderRadius: BorderRadius.circular(appSettings.geoRadius(24)),
             hoverColor: scheme.primary.withValues(alpha: 0.10),
-            focusColor: scheme.primary.withValues(alpha: 0.16),
+            focusColor: Colors.transparent,
             onFocusChange: (f) => setState(() => _focused = f),
             onTap: widget.onTap,
             child: AnimatedContainer(
@@ -2170,7 +2168,7 @@ class _HeaderNavButtonState extends State<_HeaderNavButton> {
               ),
               decoration: BoxDecoration(
                 color: _focused
-                    ? scheme.primary.withValues(alpha: 0.28)
+                    ? scheme.primary.withValues(alpha: 0.34)
                     : widget.selected
                     ? scheme.primary.withValues(alpha: 0.16)
                     : Colors.transparent,
@@ -2180,10 +2178,6 @@ class _HeaderNavButtonState extends State<_HeaderNavButton> {
                 borderRadius: widget.label == null
                     ? null
                     : BorderRadius.circular(appSettings.geoRadius(24)),
-                border: Border.all(
-                  color: _focused ? scheme.primary : Colors.transparent,
-                  width: 4,
-                ),
               ),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
@@ -2650,10 +2644,11 @@ class SourcePill extends StatelessWidget {
   }
 }
 
-/// InkWell com o destaque de foco padrão do app (método do
-/// banner: borda forte 3px + fundo na cor de destaque).
-/// Categoria, capa, título de fileira e navegação usam o
-/// mesmo — foco nunca invisível no controle (20/12/2026).
+/// InkWell com o destaque de foco padrão do app:
+/// sobreposição clareada do tamanho/formato exato do botão,
+/// sem anel (Leandro, 21/12/2026). Categoria, capa, título
+/// de fileira e navegação usam o mesmo — foco nunca
+/// invisível no controle e o texto segue legível.
 class FocusBorderInkWell extends StatefulWidget {
   const FocusBorderInkWell({
     super.key,
@@ -2693,22 +2688,21 @@ class _FocusBorderInkWellState extends State<FocusBorderInkWell> {
         autofocus: widget.autofocus,
         borderRadius: radius,
         hoverColor: scheme.primary.withValues(alpha: 0.12),
-        focusColor: scheme.primary.withValues(alpha: 0.32),
+        focusColor: Colors.transparent,
         onFocusChange: (f) => setState(() => _focused = f),
         onTap: widget.onTap,
         onLongPress: widget.onLongPress,
         onSecondaryTapDown: widget.onSecondaryTapDown,
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 150),
-          // Borda de foco (3) tem respiro próprio: sem isso
-          // ela pintava por cima do conteúdo/canto do filho.
-          padding: widget.padding + const EdgeInsets.all(3),
+          duration: appSettings.isTvLayout
+              ? Duration.zero
+              : const Duration(milliseconds: 150),
+          padding: widget.padding,
           decoration: BoxDecoration(
             borderRadius: radius,
-            border: Border.all(
-              color: _focused ? scheme.primary : Colors.transparent,
-              width: 3,
-            ),
+            color: _focused && appSettings.isTvLayout
+                ? scheme.primary.withValues(alpha: 0.34)
+                : Colors.transparent,
           ),
           child: widget.child,
         ),
@@ -2839,21 +2833,16 @@ class _TvFocusFrameState extends State<TvFocusFrame> {
       duration: appSettings.isTvLayout
           ? Duration.zero
           : const Duration(milliseconds: 120),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(radius),
-        color: lit
-            ? scheme.primary.withValues(alpha: 0.14)
-            : Colors.transparent,
-      ),
-      // Anel pintado por cima, colado nas bordas do filho e
-      // com o raio limitado a metade do menor lado. SEM
-      // ClipRRect: recortar o filho no raio da moldura cortava
-      // a borda de qualquer controle cujo raio diferisse dela
-      // (chip pílula em moldura 20, círculo em moldura suave).
-      // Quem recorta é a forma do próprio controle.
+      decoration: const BoxDecoration(),
+      // Sobreposição clareada pintada por cima, exatamente no
+      // retângulo/raio do filho (sem anel): alfa moderado pra
+      // texto/ícone seguir legível. SEM ClipRRect: recortar o
+      // filho no raio da moldura cortava a borda de qualquer
+      // controle cujo raio diferisse dela (chip pílula em
+      // moldura 20, círculo em moldura suave).
       child: CustomPaint(
         foregroundPainter: lit
-            ? TvFocusRingPainter(color: scheme.primary, radius: radius)
+            ? TvFocusOverlayPainter(color: scheme.primary, radius: radius)
             : null,
         // Material próprio: ListTile/InkWell dentro da
         // moldura pintam fundo/ink nele, sem assert nem
@@ -2864,43 +2853,47 @@ class _TvFocusFrameState extends State<TvFocusFrame> {
   }
 }
 
-/// Anel de foco colado nas bordas do controle: raio nunca
-/// passa de metade do menor lado, então chip pílula, botão
-/// e capa ganham o mesmo encaixe independente do tamanho.
-class TvFocusRingPainter extends CustomPainter {
-  const TvFocusRingPainter({required this.color, required this.radius});
+/// Sobreposição de foco: preenche exatamente o retângulo do
+/// controle com a cor de destaque clareada (alfa 0.34), no
+/// raio dele (nunca passa de metade do menor lado, então
+/// chip pílula, botão e capa ganham o mesmo encaixe).
+/// Substitui o anel em todo o app (Leandro, 21/12/2026):
+/// de longe na TV o botão inteiro aceso se enxerga melhor
+/// que um contorno, e o alfa moderado mantém o texto legível.
+class TvFocusOverlayPainter extends CustomPainter {
+  const TvFocusOverlayPainter({required this.color, required this.radius});
   final Color color;
   final double radius;
 
   /// Raio efetivo pra um tamanho: limitado ao encaixe.
   double effectiveRadius(Size size) {
-    final maxR = (size.shortestSide / 2 - 1.5).clamp(0.0, double.infinity);
+    final maxR = (size.shortestSide / 2).clamp(0.0, double.infinity);
     return radius.clamp(0.0, maxR);
   }
 
   @override
   void paint(Canvas canvas, Size size) {
-    final rect = (Offset.zero & size).deflate(1.5);
     canvas.drawRRect(
-      RRect.fromRectAndRadius(rect, Radius.circular(effectiveRadius(size))),
-      Paint()
-        ..color = color
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 3,
+      RRect.fromRectAndRadius(
+        Offset.zero & size,
+        Radius.circular(effectiveRadius(size)),
+      ),
+      Paint()..color = color.withValues(alpha: 0.34),
     );
   }
 
   @override
-  bool shouldRepaint(TvFocusRingPainter old) =>
+  bool shouldRepaint(TvFocusOverlayPainter old) =>
       old.color != color || old.radius != radius;
 }
 
-/// Anel global de foco da TV: desenha o contorno colado no
+/// Sobreposição global de foco da TV: clareia exatamente o
 /// retângulo do foco primário pra QUALQUER controle que não
 /// tem moldura própria (switch, segmented, dropdown, ícone
-/// de perfil, ListTile...) — tipo de configuração sem borda
-/// era o foco invisível relatado em 21/12/2026. Quem já tem
-/// TvFocusFrame/FocusBorderInkWell não ganha anel duplo.
+/// de perfil, ListTile...) — tipo de configuração sem
+/// destaque era o foco invisível relatado em 21/12/2026.
+/// Quem já tem TvFocusFrame/FocusBorderInkWell não ganha
+/// sobreposição dupla.
 class TvGlobalFocusRing extends StatefulWidget {
   const TvGlobalFocusRing({super.key, required this.child});
   final Widget child;
@@ -3013,7 +3006,7 @@ class _TvGlobalFocusRingState extends State<TvGlobalFocusRing> {
               rect: rect,
               child: IgnorePointer(
                 child: CustomPaint(
-                  foregroundPainter: TvFocusRingPainter(
+                  foregroundPainter: TvFocusOverlayPainter(
                     color: Theme.of(context).colorScheme.primary,
                     radius: _radius,
                   ),
@@ -20182,18 +20175,23 @@ class _TvEpisodeFocusState extends State<_TvEpisodeFocus> {
     if (event is KeyDownEvent) {
       _menuFired = false;
       _longTimer?.cancel();
-      // Segurar OK: menu dispara ainda com o botão apertado;
-      // soltar antes disso é o OK rápido.
+      // Segurar OK só marca o toque longo; o menu abre ao
+      // SOLTAR. Abrir com o botão apertado fazia o soltar
+      // cair como OK na primeira opção do menu, e o próximo
+      // comando nunca esperava a soltura (Leandro, 21/12/2026).
       _longTimer = Timer(_longPress, () {
         _menuFired = true;
-        widget.onMenu();
       });
       return KeyEventResult.handled;
     }
     if (event is KeyRepeatEvent) return KeyEventResult.handled;
     if (event is KeyUpEvent) {
       _longTimer?.cancel();
-      if (!_menuFired) widget.onTap?.call();
+      if (_menuFired) {
+        widget.onMenu();
+      } else {
+        widget.onTap?.call();
+      }
       _menuFired = false;
       return KeyEventResult.handled;
     }
@@ -20213,16 +20211,12 @@ class _TvEpisodeFocusState extends State<_TvEpisodeFocus> {
       child: Listener(
         onPointerDown: (_) => _node.requestFocus(),
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 120),
+          duration: Duration.zero,
           padding: const EdgeInsets.all(4),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(appSettings.geoRadius(14)),
-            border: Border.all(
-              color: _focused ? primary : Colors.transparent,
-              width: 3,
-            ),
             color: _focused
-                ? primary.withValues(alpha: 0.12)
+                ? primary.withValues(alpha: 0.34)
                 : Colors.transparent,
           ),
           child: widget.child,

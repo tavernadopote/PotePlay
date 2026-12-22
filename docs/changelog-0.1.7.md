@@ -17,6 +17,11 @@
 - **Filtro de faixa etária:** Descobrir e busca ganharam **Qualquer faixa / Livre / 10 / 12 / 14 / 16 / 18 anos**, pela classificação conhecida do título (sem classificação, fica fora da faixa escolhida). Perfil infantil só oferece faixas até o teto dele; escolher 18 anos é opt-in do perfil adulto, mesmo com ocultar adulto ligado.
 - **Cantos e bordas sem corte:** painel de filtros ganhou respiro interno que acompanha o raio (Tipo, estado e Aplicar não encostam mais na curva). Auditoria de arredondamento em todas as geometrias: anel de foco da TV usa o raio exato do controle (chip, campo, botão, card, switch), a moldura não recorta mais a borda de filho com raio maior, raio de painel tem teto pra não engolir o padding e botões/chips ganharam respiro interno.
 
+- **Player da TV sem copiar frame pela CPU:** o decodificador no Android era `auto-safe`, que na prática vira `mediacodec-copy` — cada frame decodificado voltava pra RAM e era reenviado como textura, saturando um núcleo e congelando até vídeo 1080p leve na TCL. Agora pede `mediacodec` (zero-copy, frame fica na GPU) com o caminho de cópia só de reserva. Junto: textura da TV em 540p no Automático (720p só no Alta), cache de rede mais enxuto, capas decodificadas soltas ao abrir o player e interface escondida sem redesenhar a tela a cada segundo.
+- **Controles de baixo navegáveis no controle:** seta com a interface escondida acorda os controles já focando o primeiro botão da barra de baixo, e as setas andam entre os botões. Saiu o play/pause central na TV (desnecessário no controle). Voltar em camadas: primeiro voltar só esconde a interface com o vídeo tocando, segundo voltar sai; painel aberto continua fechando antes.
+- **Segurar OK espera soltar:** no episódio e no player, segurar OK só marca o toque longo e o menu/comando sai ao soltar — antes o menu abria com o botão apertado e o soltar caía como OK na primeira opção. Menu do episódio abre ancorado no episódio ou no centro, nunca no canto.
+- **Foco clareado no app todo:** saiu o anel de foco; agora o botão focado inteiro clareia por sobreposição do tamanho/formato exato dele (navegação, chips, capas, configurações, menu e barra do player), com o texto legível por cima.
+
 ## Qual arquivo baixar?
 
 - Celular Android: APK arm64-v8a.

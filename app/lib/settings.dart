@@ -2609,24 +2609,20 @@ class AppSettings extends ChangeNotifier {
         : (palette.lightBg ?? scheme.surface);
     TextStyle s(double size, [FontWeight? w]) =>
         TextStyle(fontSize: size * fontScale, fontWeight: w);
-    // Realce de hover/foco/pressionado forte em todo botão;
-    // a forma (geometria) recorta o realce no raio certo.
-    // Borda de foco padrão único (método do banner, Leandro
-    // 20/12/2026): todo botão focado ganha contorno forte na
-    // cor de destaque — categoria/capa/nav nunca somem.
+    // Foco = sobreposição clareada do tamanho/formato exato
+    // do botão, sem anel (Leandro, 21/12/2026): o realce
+    // preenche o botão inteiro no raio da geometria e o
+    // texto/ícone segue legível por cima (alfa moderado).
+    // Nenhuma borda de foco no tema.
     WidgetStateProperty<BorderSide?> focusSide() =>
-        WidgetStateProperty.resolveWith(
-          (states) => states.contains(WidgetState.focused)
-              ? BorderSide(color: scheme.primary, width: 3)
-              : null,
-        );
+        const WidgetStatePropertyAll(null);
     WidgetStateProperty<Color?> strongOverlay() =>
         WidgetStateProperty.resolveWith((states) {
           if (states.contains(WidgetState.pressed)) {
             return scheme.primary.withValues(alpha: 0.36);
           }
           if (states.contains(WidgetState.focused)) {
-            return scheme.primary.withValues(alpha: isTvLayout ? 0.45 : 0.32);
+            return scheme.primary.withValues(alpha: isTvLayout ? 0.34 : 0.28);
           }
           if (states.contains(WidgetState.hovered)) {
             return scheme.primary.withValues(alpha: 0.20);
@@ -2641,7 +2637,7 @@ class AppSettings extends ChangeNotifier {
       // Destaque forte (Leandro, 18/12/2026): o realce era
       // sutil demais — quem tem problema de visão ou navega
       // na TV de longe precisa ver onde o foco/mouse está.
-      focusColor: scheme.primary.withValues(alpha: isTvLayout ? 0.45 : 0.32),
+      focusColor: scheme.primary.withValues(alpha: isTvLayout ? 0.34 : 0.28),
       hoverColor: scheme.primary.withValues(alpha: isTvLayout ? 0.28 : 0.18),
       appBarTheme: AppBarTheme(
         backgroundColor: bg,
@@ -2712,9 +2708,7 @@ class AppSettings extends ChangeNotifier {
               ? scheme.primary
               : scheme.outline,
         ),
-        trackOutlineWidth: WidgetStateProperty.resolveWith(
-          (states) => states.contains(WidgetState.focused) ? 3.0 : 1.0,
-        ),
+        trackOutlineWidth: const WidgetStatePropertyAll(1.0),
         thumbColor: WidgetStateProperty.resolveWith(
           (states) =>
               states.contains(WidgetState.focused) ? scheme.primary : null,
