@@ -1,5 +1,6 @@
 package br.tavernadopote.poteplay
 
+import android.app.ActivityManager
 import android.content.Context
 import android.graphics.Color
 import android.net.Uri
@@ -20,12 +21,15 @@ import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.upstream.DefaultAllocator
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.dash.DashMediaSource
 import androidx.media3.exoplayer.dash.DefaultDashChunkSource
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -81,6 +85,11 @@ private class Media3PlayerPlatformView(
     private val externalSubtitles = mutableListOf<Map<String, String>>()
 
     private val trackSelector = DefaultTrackSelector(context)
+    private val loadControl: DefaultLoadControl
+    private val allocator = DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE)
+    private var decoderName: String? = null
+    private var audioDecoderName: String? = null
+    private var tracksDirty = true
     private val player: ExoPlayer
     private val playerView: PlayerView
 
@@ -88,27 +97,33 @@ private class Media3PlayerPlatformView(
         override fun run() {
             if (disposed) return
             sendState()
-            handler.postDelayed(this, 250)
+            // TV fraca: 1 estado/s basta pro HUD; 4/s disputava
+            // a thread de plataforma com a composição híbrida.
+            handler.postDelayed(this, if (weakTv) 1_000 else 250)
         }
     }
 
     init {
-        val loadControl = if (weakTv) {
-            // Teto em bytes manda (prioritizeTime=false): fonte de
-            // bitrate alto não estoura a RAM de ~1 GB da TCL.
+        loadControl = if (weakTv) {
+            // Contenção 22/12/2026: a TCL (~1 GB) reiniciou
+            // reproduzindo na 0.1.10. Teto em bytes bem menor,
+            // janela curta e ZERO back buffer retido — cada MiB
+            // conta ao lado de Flutter+decoder+SurfaceView.
             DefaultLoadControl.Builder()
+                .setAllocator(allocator)
                 .setBufferDurationsMs(
+                    if (live) 8_000 else 10_000,
                     if (live) 12_000 else 15_000,
-                    if (live) 20_000 else 30_000,
                     1_500,
                     3_000
                 )
-                .setTargetBufferBytes(if (live) 24 * 1024 * 1024 else 32 * 1024 * 1024)
+                .setTargetBufferBytes(if (live) 8 * 1024 * 1024 else 12 * 1024 * 1024)
                 .setPrioritizeTimeOverSizeThresholds(false)
-                .setBackBuffer(5_000, true)
+                .setBackBuffer(0, false)
                 .build()
         } else {
             DefaultLoadControl.Builder()
+                .setAllocator(allocator)
                 .setBufferDurationsMs(15_000, 50_000, 2_500, 5_000)
                 .setTargetBufferBytes(64 * 1024 * 1024)
                 .setPrioritizeTimeOverSizeThresholds(false)
@@ -124,6 +139,23 @@ private class Media3PlayerPlatformView(
                         DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF
                     )
                     .setEnableDecoderFallback(true)
+                    // Áudio por software primeiro na TV: o decoder
+                    // AAC de hardware da TCL falhou ao iniciar
+                    // (ERROR_CODE_DECODER_INIT_FAILED, mp4a.40.2
+                    // 48 kHz, foto 22/12/2026) e derrubou a
+                    // reprodução inteira pra reserva. AAC/MP3 em
+                    // software é barato; AC3/DTS sem decoder de
+                    // software seguem na lista de hardware depois.
+                    // Vídeo continua hardware (DEFAULT).
+                    .setMediaCodecSelector { mimeType, secure, tunneling ->
+                        if (weakTv && mimeType.startsWith("audio/")) {
+                            MediaCodecSelector.PREFER_SOFTWARE
+                                .getDecoderInfos(mimeType, secure, tunneling)
+                        } else {
+                            MediaCodecSelector.DEFAULT
+                                .getDecoderInfos(mimeType, secure, tunneling)
+                        }
+                    }
             )
             .setAudioAttributes(
                 AudioAttributes.Builder()
@@ -148,6 +180,23 @@ private class Media3PlayerPlatformView(
             this.player = this@Media3PlayerPlatformView.player
         }
         player.addListener(this)
+        player.addAnalyticsListener(object : AnalyticsListener {
+            override fun onVideoDecoderInitialized(
+                eventTime: AnalyticsListener.EventTime,
+                decoderName: String,
+                initializationDurationMs: Long
+            ) {
+                this@Media3PlayerPlatformView.decoderName = decoderName
+            }
+
+            override fun onAudioDecoderInitialized(
+                eventTime: AnalyticsListener.EventTime,
+                decoderName: String,
+                initializationDurationMs: Long
+            ) {
+                this@Media3PlayerPlatformView.audioDecoderName = decoderName
+            }
+        })
         MethodChannel(messenger, "poteplay/media3/$viewId")
             .setMethodCallHandler(this)
         EventChannel(messenger, "poteplay/media3/$viewId/events")
@@ -169,6 +218,7 @@ private class Media3PlayerPlatformView(
 
     override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
         eventSink = events
+        tracksDirty = true
         sendState()
     }
 
@@ -250,16 +300,43 @@ private class Media3PlayerPlatformView(
         val quality = args["quality"] as? String ?: "auto"
         val maxWidth: Int
         val maxHeight: Int
+        val maxBitrate: Int
+        val maxFrameRate: Int
         when {
-            quality == "alta" -> { maxWidth = Int.MAX_VALUE; maxHeight = Int.MAX_VALUE }
-            quality == "leve" -> { maxWidth = 1280; maxHeight = 720 }
-            weakTv -> { maxWidth = 1920; maxHeight = 1080 }
-            else -> { maxWidth = Int.MAX_VALUE; maxHeight = Int.MAX_VALUE }
+            // TV fraca: nem "alta" libera 4K/60fps — decoder da
+            // TCL não aguenta e o aparelho reinicia. Alta nela
+            // é 1080p com bitrate maior, nunca ilimitado.
+            weakTv && quality == "leve" -> {
+                maxWidth = 1280; maxHeight = 720
+                maxBitrate = 4_000_000; maxFrameRate = 30
+            }
+            weakTv && quality == "alta" -> {
+                maxWidth = 1920; maxHeight = 1080
+                maxBitrate = 12_000_000; maxFrameRate = 30
+            }
+            weakTv -> {
+                maxWidth = 1920; maxHeight = 1080
+                maxBitrate = 8_000_000; maxFrameRate = 30
+            }
+            quality == "alta" -> {
+                maxWidth = Int.MAX_VALUE; maxHeight = Int.MAX_VALUE
+                maxBitrate = Int.MAX_VALUE; maxFrameRate = Int.MAX_VALUE
+            }
+            quality == "leve" -> {
+                maxWidth = 1280; maxHeight = 720
+                maxBitrate = 4_000_000; maxFrameRate = 30
+            }
+            else -> {
+                maxWidth = Int.MAX_VALUE; maxHeight = Int.MAX_VALUE
+                maxBitrate = Int.MAX_VALUE; maxFrameRate = Int.MAX_VALUE
+            }
         }
         trackSelector.parameters = trackSelector.parameters.buildUpon()
             .clearOverrides()
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
             .setMaxVideoSize(maxWidth, maxHeight)
+            .setMaxVideoBitrate(maxBitrate)
+            .setMaxVideoFrameRate(maxFrameRate)
             .setPreferredAudioLanguage(args["audioLanguage"] as? String)
             .setPreferredTextLanguage(args["subtitleLanguage"] as? String)
             .build()
@@ -446,7 +523,10 @@ private class Media3PlayerPlatformView(
 
     override fun onPlaybackStateChanged(playbackState: Int) = sendState()
     override fun onIsPlayingChanged(isPlaying: Boolean) = sendState()
-    override fun onTracksChanged(tracks: Tracks) = sendState()
+    override fun onTracksChanged(tracks: Tracks) {
+        tracksDirty = true
+        sendState()
+    }
     override fun onVideoSizeChanged(videoSize: VideoSize) = sendState()
     override fun onPlayerError(error: PlaybackException) {
         lastError = error
@@ -498,6 +578,15 @@ private class Media3PlayerPlatformView(
         if (disposed) return
         val duration = player.duration
         val videoSize = player.videoSize
+        // Faixas só quando mudam: montar 3 listas de mapas a
+        // cada tick alocava à toa na TV fraca.
+        val includeTracks = tracksDirty
+        tracksDirty = false
+        val am = playerView.context
+            .getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val mem = ActivityManager.MemoryInfo()
+        am?.getMemoryInfo(mem)
+        val runtime = Runtime.getRuntime()
         sink.success(
             mapOf(
                 "playing" to player.isPlaying,
@@ -509,9 +598,26 @@ private class Media3PlayerPlatformView(
                 "volume" to (player.volume * 100f).toDouble(),
                 "videoWidth" to videoSize.width.takeIf { it > 0 },
                 "videoHeight" to videoSize.height.takeIf { it > 0 },
-                "videoTracks" to trackMaps(C.TRACK_TYPE_VIDEO),
-                "audioTracks" to trackMaps(C.TRACK_TYPE_AUDIO),
-                "subtitleTracks" to trackMaps(C.TRACK_TYPE_TEXT),
+                "tracksIncluded" to includeTracks,
+                "videoTracks" to
+                    if (includeTracks) trackMaps(C.TRACK_TYPE_VIDEO)
+                    else emptyList(),
+                "audioTracks" to
+                    if (includeTracks) trackMaps(C.TRACK_TYPE_AUDIO)
+                    else emptyList(),
+                "subtitleTracks" to
+                    if (includeTracks) trackMaps(C.TRACK_TYPE_TEXT)
+                    else emptyList(),
+                "decoderName" to decoderName,
+                "audioDecoderName" to audioDecoderName,
+                "bufferBytes" to allocator.totalAllocatedBytes,
+                "availableMemoryMb" to
+                    if (mem.availMem > 0) mem.availMem / (1024 * 1024) else null,
+                "lowMemory" to mem.lowMemory,
+                "heapUsedMb" to
+                    (runtime.totalMemory() - runtime.freeMemory()) / (1024 * 1024),
+                "droppedFrames" to
+                    player.videoDecoderCounters?.droppedBufferCount,
                 "selectedVideoId" to selectedId(C.TRACK_TYPE_VIDEO),
                 "selectedAudioId" to selectedId(C.TRACK_TYPE_AUDIO),
                 "selectedSubtitleId" to selectedId(C.TRACK_TYPE_TEXT),

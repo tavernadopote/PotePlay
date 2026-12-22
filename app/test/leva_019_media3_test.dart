@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:poteplay/app_version.dart';
 import 'package:poteplay/media3_player.dart';
+import 'package:poteplay/player.dart';
 import 'package:poteplay/settings.dart';
 
 void main() {
@@ -120,6 +121,55 @@ void main() {
     });
     expect(state.selected.subtitle.id, 'no');
     expect(state.error?.code, 'ERROR_CODE_DECODER_INIT_FAILED');
+  });
+
+  test('estado leve reaproveita faixas e traz diagnóstico nativo', () {
+    final full = Media3PlayerState.fromMap({
+      'tracksIncluded': true,
+      'videoTracks': [
+        {'id': '0:0', 'width': 1920, 'height': 1080},
+      ],
+      'audioTracks': [
+        {'id': '1:0', 'language': 'pt'},
+      ],
+      'subtitleTracks': <Map<String, Object>>[],
+      'selectedVideoId': '0:0',
+      'selectedAudioId': '1:0',
+    });
+    final light = Media3PlayerState.fromMap({
+      'tracksIncluded': false,
+      'playing': true,
+      'positionMs': 5000,
+      'selectedVideoId': '0:0',
+      'selectedAudioId': '1:0',
+      'decoderName': 'OMX.google.h264.decoder',
+      'bufferBytes': 12582912,
+      'availableMemoryMb': 180,
+      'lowMemory': true,
+      'heapUsedMb': 96,
+      'droppedFrames': 42,
+    }, previous: full);
+    expect(light.tracks.video.map((t) => t.id), ['auto', '0:0']);
+    expect(light.selected.audio.id, '1:0');
+    expect(light.decoderName, 'OMX.google.h264.decoder');
+    expect(light.bufferBytes, 12582912);
+    expect(light.lowMemory, isTrue);
+    expect(light.droppedFrames, 42);
+  });
+
+  test('decoder morto não repete o loop entre motores', () {
+    expect(
+      media3DecoderInitFailed(
+        'ERROR_CODE_DECODER_INIT_FAILED MediaCodecAudioRenderer',
+      ),
+      isTrue,
+    );
+    expect(media3DecoderInitFailed('ERROR_CODE_IO_NETWORK'), isFalse);
+    expect(
+      libmpvSurfaceFailed('ffmpeg h264_mediacodec surface native_window NULL'),
+      isTrue,
+    );
+    expect(libmpvSurfaceFailed('osc script loaded'), isFalse);
   });
 
   test('versão atual com versionCode crescente', () {

@@ -60,6 +60,13 @@ class Media3PlayerState {
     this.selected = const Track(),
     this.completed = false,
     this.error,
+    this.decoderName,
+    this.audioDecoderName,
+    this.bufferBytes,
+    this.availableMemoryMb,
+    this.lowMemory = false,
+    this.heapUsedMb,
+    this.droppedFrames,
   });
 
   final bool playing;
@@ -75,15 +82,35 @@ class Media3PlayerState {
   final bool completed;
   final Media3PlaybackException? error;
 
+  /// Diagnóstico nativo (0.1.11, TV reiniciando): decoder real,
+  /// bytes alocados no buffer, RAM livre/lowMemory do sistema,
+  /// heap Java usado e frames descartados pelo decoder.
+  final String? decoderName;
+  final String? audioDecoderName;
+  final int? bufferBytes;
+  final int? availableMemoryMb;
+  final bool lowMemory;
+  final int? heapUsedMb;
+  final int? droppedFrames;
+
   static Duration _dur(Object? v) =>
       Duration(milliseconds: (v as num?)?.toInt() ?? 0);
 
-  static Media3PlayerState fromMap(Map<dynamic, dynamic> map) {
-    final tracks = media3TracksFromMaps(
-      video: _maps(map['videoTracks']),
-      audio: _maps(map['audioTracks']),
-      subtitle: _maps(map['subtitleTracks']),
-    );
+  static Media3PlayerState fromMap(
+    Map<dynamic, dynamic> map, {
+    Media3PlayerState? previous,
+  }) {
+    // Estado leve do ticker não traz faixas (montar a lista a
+    // cada 250 ms alocava à toa na TV fraca): reaproveita as
+    // anteriores e resolve a seleção nelas.
+    final tracksIncluded = map['tracksIncluded'] != false;
+    final tracks = tracksIncluded
+        ? media3TracksFromMaps(
+            video: _maps(map['videoTracks']),
+            audio: _maps(map['audioTracks']),
+            subtitle: _maps(map['subtitleTracks']),
+          )
+        : (previous?.tracks ?? const Tracks());
     VideoTrack selectedVideo = VideoTrack.auto();
     AudioTrack selectedAudio = AudioTrack.auto();
     SubtitleTrack selectedSubtitle = SubtitleTrack.auto();
@@ -117,6 +144,13 @@ class Media3PlayerState {
         subtitle: selectedSubtitle,
       ),
       completed: map['completed'] == true,
+      decoderName: map['decoderName'] as String?,
+      audioDecoderName: map['audioDecoderName'] as String?,
+      bufferBytes: (map['bufferBytes'] as num?)?.toInt(),
+      availableMemoryMb: (map['availableMemoryMb'] as num?)?.toInt(),
+      lowMemory: map['lowMemory'] == true,
+      heapUsedMb: (map['heapUsedMb'] as num?)?.toInt(),
+      droppedFrames: (map['droppedFrames'] as num?)?.toInt(),
       error: errorCode == null
           ? null
           : Media3PlaybackException(
@@ -211,7 +245,7 @@ class Media3PlayerController {
         .receiveBroadcastStream()
         .listen((event) {
           if (event is Map) {
-            _state = Media3PlayerState.fromMap(event);
+            _state = Media3PlayerState.fromMap(event, previous: _state);
             if (!_states.isClosed) _states.add(_state);
           }
         }, onError: (_) {});

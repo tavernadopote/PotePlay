@@ -473,6 +473,19 @@ String playerNormalizeAf({
       : 'lavfi=[loudnorm=I=-16:TP=-1.5:LRA=11]';
 }
 
+/// Media3 morreu iniciando decoder (foto 22/12/2026: áudio
+/// AAC mp4a.40.2 48 kHz na TCL). Repetir Media3 fonte após
+/// fonte só repete o mesmo erro: na sessão do player, vai
+/// direto pra reserva depois da primeira vez.
+bool media3DecoderInitFailed(Object error) =>
+    '$error'.contains('DECODER_INIT_FAILED');
+
+/// libmpv/ffmpeg mediacodec sem surface (native_window NULL):
+/// hwdec de hardware não presta neste aparelho/sessão; retry
+/// uma vez em CPU e não insistir nas próximas fontes.
+bool libmpvSurfaceFailed(String log) =>
+    log.contains('native_window') || log.contains('h264_mediacodec');
+
 /// Hwdec por plataforma. O `auto-copy` nasceu pro Linux/APU,
 /// onde o zero-copy picotava na textura do Flutter. No Android
 /// o `auto-safe` NÃO é zero-copy: ele resolve pra
@@ -1589,8 +1602,14 @@ class PlayerPage extends StatefulWidget {
 }
 
 class _PlayerPageState extends State<PlayerPage> {
-  late final Player _player;
-  late final VideoController _controller;
+  // libmpv preguiçoso: no Media3 (TV) ele nem nasce — criar
+  // Player+VideoController sempre disputava RAM/EGL com o
+  // ExoPlayer na TCL de ~1 GB (TV reiniciou reproduzindo,
+  // 22/12/2026). Só nasce se o motor for libmpv ou no fallback.
+  Player? _playerOrNull;
+  VideoController? _controllerOrNull;
+  Player get _player => _playerOrNull!;
+  VideoController get _controller => _controllerOrNull!;
   final Media3PlayerController _media3 = Media3PlayerController();
 
   /// Motor interno desta abertura: Media3 na TV (padrão
@@ -1598,6 +1617,10 @@ class _PlayerPageState extends State<PlayerPage> {
   /// Media3 falha na mesma fonte.
   InternalPlayerEngine _engine = InternalPlayerEngine.libmpv;
   bool _media3FallbackTried = false;
+  bool _media3DecoderDead = false;
+  bool _libmpvHwdecDead = false;
+  bool _cpuRetryTried = false;
+  Media3PlayerState? _media3Diag;
   PlayerTrackPreference? _fallbackTrackPreference;
   bool get _usingMedia3 => _engine == InternalPlayerEngine.media3;
   final List<StreamSubscription<dynamic>> _subs = [];
@@ -1987,6 +2010,30 @@ class _PlayerPageState extends State<PlayerPage> {
     return '$base · $label';
   }
 
+  /// Cria o libmpv só quando ele é o motor (ou a reserva).
+  void _ensureLibmpv() {
+    if (_playerOrNull != null) return;
+    _playerOrNull = Player();
+    _controllerOrNull = VideoController(
+      _player,
+      configuration: VideoControllerConfiguration(
+        // APU (Ryzen 4600G) decodifica na GPU: sem isso o decode
+        // cai na CPU e o FPS despenca.
+        hwdec: playerHwdecValue(
+          appSettings.decoder,
+          android: Platform.isAndroid,
+          weakTv: AppSettings.deviceIsTv,
+        ),
+        enableHardwareAcceleration: true,
+        // Escala da textura é só pelo teto de tamanho
+        // (_capTextureSize); escalar aqui também reduzia duas
+        // vezes no Leve e o Flutter ampliava de volta.
+        scale: 1.0,
+      ),
+    );
+    _listen();
+  }
+
   @override
   void initState() {
     super.initState();
@@ -2035,25 +2082,7 @@ class _PlayerPageState extends State<PlayerPage> {
       tv: AppSettings.deviceIsTv,
       hasSeparateAudio: _source.audioUrl != null,
     );
-    _player = Player();
-    _controller = VideoController(
-      _player,
-      configuration: VideoControllerConfiguration(
-        // APU (Ryzen 4600G) decodifica na GPU: sem isso o decode
-        // cai na CPU e o FPS despenca.
-        hwdec: playerHwdecValue(
-          appSettings.decoder,
-          android: Platform.isAndroid,
-          weakTv: AppSettings.deviceIsTv,
-        ),
-        enableHardwareAcceleration: true,
-        // Escala da textura é só pelo teto de tamanho
-        // (_capTextureSize); escalar aqui também reduzia duas
-        // vezes no Leve e o Flutter ampliava de volta.
-        scale: 1.0,
-      ),
-    );
-    _listen();
+    if (!_usingMedia3) _ensureLibmpv();
     _listenMedia3();
     _applyPlayerOrientation();
     unawaited(_initPairedVolume());
@@ -2305,6 +2334,7 @@ class _PlayerPageState extends State<PlayerPage> {
   Future<bool> _fallbackToLibmpv(Object error, {Duration? resumeAt}) async {
     if (!_usingMedia3 || _media3FallbackTried || !mounted) return false;
     _media3FallbackTried = true;
+    if (media3DecoderInitFailed(error)) _media3DecoderDead = true;
     final at = fallbackResumePosition(
       explicit: resumeAt,
       position: _position,
@@ -2324,6 +2354,7 @@ class _PlayerPageState extends State<PlayerPage> {
       await _media3.stop();
     } catch (_) {}
     if (!mounted) return true;
+    _ensureLibmpv();
     setState(() {
       _engine = InternalPlayerEngine.libmpv;
       _error = null;
@@ -2341,7 +2372,25 @@ class _PlayerPageState extends State<PlayerPage> {
       _media3.states.listen((state) {
         if (!mounted || !_usingMedia3) return;
         final wasCompleted = state.completed;
-        setState(() {
+        _media3Diag = state;
+        // Sem rebuild com HUD escondido: o ticker nativo chega
+        // 2-4x/s e reconstruir a árvore inteira do player com
+        // composição híbrida (raster+platform na mesma thread)
+        // congestionava a TCL. Campos sempre atuais; setState
+        // só quando algo visível muda ou há painel/card aberto.
+        final visibleChange =
+            state.playing != _playing ||
+            state.buffering != _buffering ||
+            state.completed ||
+            state.error != null ||
+            (state.duration > Duration.zero && state.duration != _duration) ||
+            state.tracks.audio.length != _tracks.audio.length ||
+            state.tracks.subtitle.length != _tracks.subtitle.length ||
+            state.tracks.video.length != _tracks.video.length ||
+            state.selected.audio.id != _selected.audio.id ||
+            state.selected.subtitle.id != _selected.subtitle.id ||
+            state.selected.video.id != _selected.video.id;
+        void apply() {
           _playing = state.playing;
           _buffering = state.buffering;
           _position = state.position;
@@ -2356,7 +2405,18 @@ class _PlayerPageState extends State<PlayerPage> {
             _tracks = state.tracks;
             _selected = state.selected;
           }
-        });
+        }
+
+        if (visibleChange ||
+            _controlsVisible ||
+            _panel != _PlayerPanel.none ||
+            _showNextCard ||
+            (appSettings.skipMode == SkipMode.button &&
+                _activeSegment != null)) {
+          setState(apply);
+        } else {
+          apply();
+        }
         if (state.position > _lastPosition) {
           _lastPosition = state.position;
           _lastAdvance = DateTime.now();
@@ -2512,6 +2572,7 @@ class _PlayerPageState extends State<PlayerPage> {
       _player.stream.log.listen((log) {
         final text = log.text.trim();
         if (text.isEmpty) return;
+        if (libmpvSurfaceFailed(text)) _libmpvHwdecDead = true;
         _engineLog.add(sanitizePlayerLog('[${log.prefix}] $text'));
         if (_engineLog.length > 30) _engineLog.removeAt(0);
       }, onError: (_) {}),
@@ -2526,6 +2587,18 @@ class _PlayerPageState extends State<PlayerPage> {
           return;
         }
         final at = _resumePosition;
+        // hwdec sem surface: mesma fonte uma vez em CPU antes
+        // de desistir dela (trocar de fonte repetia o erro).
+        if (_libmpvHwdecDead && !_cpuRetryTried && !widget.item.isLive) {
+          _cpuRetryTried = true;
+          setState(() {
+            _attemptNotice = 'Decoder de hardware falhou — tentando CPU…';
+            _buffering = true;
+            _controlsVisible = true;
+          });
+          unawaited(_open(resumeAt: at));
+          return;
+        }
         unawaited(() async {
           if (await _handleSourceFailure(resumeAt: at)) return;
           if (!mounted || _error != null) return;
@@ -3104,11 +3177,18 @@ class _PlayerPageState extends State<PlayerPage> {
       // libmpv abrir uma JANELA PRÓPRIA ('package:media_kit') ao
       // lado do app — bug visto na 0.0.16. O hwdec continua:
       // decodifica na GPU e entrega o frame pra textura.
-      'hwdec': playerHwdecValue(
-        appSettings.decoder,
-        android: Platform.isAndroid,
-        weakTv: AppSettings.deviceIsTv,
-      ),
+      'hwdec': _libmpvHwdecDead
+          ? 'no'
+          : playerHwdecValue(
+              appSettings.decoder,
+              android: Platform.isAndroid,
+              weakTv: AppSettings.deviceIsTv,
+            ),
+      // Sem direct rendering na TV: mediacodec-copy com DR
+      // pedia surface (native_window NULL no ffmpeg).
+      if (AppSettings.deviceIsTv) 'vd-lavc-dr': 'no',
+      // HUD é nosso; o osc do mpv só carrega script à toa.
+      'osc': 'no',
       // Todos os codecs no hwdec (o padrão 'safe' deixa HEVC
       // 10-bit e afins caírem na CPU sem avisar).
       // Live: só codecs seguros no hwdec — troca de anúncio/
@@ -3499,10 +3579,21 @@ class _PlayerPageState extends State<PlayerPage> {
   Future<void> _collectDiagnostic() async {
     if (_usingMedia3) {
       if (!_opened) return;
+      final d = _media3Diag;
+      final video = _selected.video;
       final text =
           'motor Media3/ExoPlayer · SurfaceView nativa · '
-          'vídeo ${_videoWidth ?? '?'}x${_videoHeight ?? '?'} · '
-          'buffer ${_buffer.inSeconds}s · fonte ${_sourceReport()}';
+          'vídeo ${_videoWidth ?? '?'}x${_videoHeight ?? '?'} '
+          '${video.codec ?? ''} '
+          '${video.bitrate == null ? '' : '${(video.bitrate! / 1000000).toStringAsFixed(1)}Mbps '}'
+          'decoder ${d?.decoderName ?? '?'} áudio ${d?.audioDecoderName ?? '?'} · '
+          'buffer ${_buffer.inSeconds}s/'
+          '${d?.bufferBytes == null ? '?' : '${(d!.bufferBytes! / 1048576).toStringAsFixed(0)}MiB'} · '
+          'RAM livre ${d?.availableMemoryMb ?? '?'}MB'
+          '${d?.lowMemory == true ? ' (lowMemory)' : ''} · '
+          'heap ${d?.heapUsedMb ?? '?'}MB · '
+          'descartados ${d?.droppedFrames ?? '?'} · '
+          'fonte ${_sourceReport()}';
       appSettings.saveLastDiagnostic(sanitizePlayerLog(text));
       if (mounted && appSettings.playbackDiagnostic) {
         setState(() => _diagnostic = text);
@@ -3575,13 +3666,17 @@ class _PlayerPageState extends State<PlayerPage> {
     }
     unawaited(_media3.dispose());
     // Para antes de descartar, sem deixar exceção escapar.
-    unawaited(
-      _player.stop().catchError((_) {}).whenComplete(() {
-        try {
-          _player.dispose();
-        } catch (_) {}
-      }),
-    );
+    // No Media3 o libmpv nem nasceu: nada a descartar.
+    final libmpv = _playerOrNull;
+    if (libmpv != null) {
+      unawaited(
+        libmpv.stop().catchError((_) {}).whenComplete(() {
+          try {
+            libmpv.dispose();
+          } catch (_) {}
+        }),
+      );
+    }
     super.dispose();
   }
 
@@ -6247,12 +6342,15 @@ class _PlayerPageState extends State<PlayerPage> {
     }
     setState(() {
       _source = chosen;
-      _engine = chooseInternalPlayerEngine(
-        mode: appSettings.internalPlayerEngineMode,
-        android: Platform.isAndroid,
-        tv: AppSettings.deviceIsTv,
-        hasSeparateAudio: chosen.audioUrl != null,
-      );
+      _engine = _media3DecoderDead
+          ? InternalPlayerEngine.libmpv
+          : chooseInternalPlayerEngine(
+              mode: appSettings.internalPlayerEngineMode,
+              android: Platform.isAndroid,
+              tv: AppSettings.deviceIsTv,
+              hasSeparateAudio: chosen.audioUrl != null,
+            );
+      if (_engine == InternalPlayerEngine.libmpv) _ensureLibmpv();
       _media3FallbackTried = false;
       _fallbackTrackPreference = null;
       _tracks = const Tracks();

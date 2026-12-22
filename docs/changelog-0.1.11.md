@@ -19,6 +19,10 @@
 - **Caixa de rastreio com abas dinâmicas:** no Detalhe, a caixa Minha lista ganha abas conforme o que está conectado — Local (sempre), Simkl, Trakt e AniList (só anime, nunca filme/série). Editar status, episódios ou nota vai pra aba escolhida; a aba que abre é a da prioridade (anime conectado na AniList, senão Simkl, senão Local). Título vindo de extensão Stremio sem ID conhecido rastreia no Local e a aba sem ponte explica o motivo, sem fingir que salvou lá.
 - **Trakt também rastreia:** em Contas → Trakt dá pra conectar a conta pelo código de aparelho (aprova em trakt.tv/activate, serve pra TV). Conectado, a aba Trakt grava watchlist, histórico e nota — o Trakt não tem Em pausa/Abandonado, e a tela avisa. Precisa do Client ID e Secret de um app próprio enquanto o registro oficial não sai; ficam só no aparelho.
 
+- **Player da TV mais leve (contenção):** reproduzindo na TCL a TV chegou a reiniciar. O libmpv não nasce mais quando o motor é o Media3, a tela do player não reconstrói com os controles escondidos, o buffer do Media3 na TV fraca caiu pra no máximo 12 MiB sem guardar trecho pra trás, e nem a qualidade Alta libera 4K/60 fps nela (teto 1080p/30 fps). O diagnóstico do player agora mostra decoder, buffer em MiB, RAM livre e frames descartados pra próxima investigação ser com número, não chute.
+
+- **Áudio da TV não derruba mais o vídeo:** o decoder AAC de hardware da TCL falhava ao iniciar e jogava a reprodução pra reserva, que também falhava. Agora o áudio na TV decodifica por software primeiro (barato pra AAC/MP3), decoder que morre não fica repetindo o erro a cada fonte, e a reserva tenta uma vez em CPU antes de desistir da fonte.
+
 ## Qual arquivo baixar?
 
 - Celular Android: APK arm64-v8a.
