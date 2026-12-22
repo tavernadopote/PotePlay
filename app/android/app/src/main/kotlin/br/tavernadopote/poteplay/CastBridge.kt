@@ -403,7 +403,7 @@ class CastBridge(private val context: Context, messenger: BinaryMessenger) {
                 "available" to (castContext != null),
                 "connected" to (session?.isConnected == true),
                 "connecting" to (pendingLoad != null ||
-                    (session != null && !session.isConnected && !session.isEnded)),
+                    (session != null && session.isConnecting)),
                 "deviceName" to session?.castDevice?.friendlyName,
                 "playerState" to playerState,
                 "positionMs" to (remote?.approximateStreamPosition ?: 0L),
