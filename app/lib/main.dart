@@ -11185,6 +11185,20 @@ class _ThemeCirclePainter extends CustomPainter {
   bool shouldRepaint(_ThemeCirclePainter old) => old.colors != colors;
 }
 
+class _SettingsSectionHeader extends StatelessWidget {
+  const _SettingsSectionHeader({required this.child});
+  final Widget child;
+  @override
+  Widget build(BuildContext context) => child;
+}
+
+class _SettingsFieldLabel extends StatelessWidget {
+  const _SettingsFieldLabel({required this.child});
+  final Widget child;
+  @override
+  Widget build(BuildContext context) => child;
+}
+
 class _SettingsCategory {
   const _SettingsCategory({
     required this.group,
@@ -11951,9 +11965,9 @@ class _SettingsPageState extends State<SettingsPage> {
           controller: _contentScrollController,
           // Celular: tela da pasta espaçosa, respiro maior.
           padding: EdgeInsets.fromLTRB(
-            wide ? 24 : 20,
+            wide ? 24 : 12,
             wide ? 16 : 20,
-            wide ? 24 : 20,
+            wide ? 24 : 12,
             wide ? 32 : 48,
           ),
           children: [
@@ -12028,35 +12042,144 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
               ],
             ),
-            const SizedBox(height: 8),
-            // Agrupamento visual (0.1.4): conteúdo da pasta num
-            // cartão leve, nada flutuando solto no fundo.
-            Container(
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: scheme.surfaceContainerLow.withValues(alpha: 0.65),
-                borderRadius: BorderRadius.circular(appSettings.geoRadius(16)),
-                border: Border.all(
-                  color: scheme.outlineVariant.withValues(alpha: 0.45),
-                ),
-                boxShadow: appSettings.cardShadows && !appSettings.isTvLayout
-                    ? [
-                        BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.16),
-                          blurRadius: 8,
-                          offset: const Offset(0, 3),
-                        ),
-                      ]
-                    : null,
-              ),
-              child: Material(
-                type: MaterialType.transparency,
-                child: c.builder(context),
-              ),
+            const SizedBox(height: 12),
+            // Cada configuração mora no seu próprio cartão
+            // ilhado (âncora visual e de navegação), sem um
+            // cartão gigante agrupando a pasta inteira e
+            // espremendo o celular (Leandro, 21/12/2026).
+            Material(
+              type: MaterialType.transparency,
+              child: _configCards(c.builder(context)),
             ),
           ],
         ),
       ),
+    );
+  }
+
+  Widget _configCards(Widget content) {
+    if (content is! Column) return _configCard(content, 0);
+    final children = <Widget>[];
+    final items = content.children;
+    bool isBoundary(int index, int step) {
+      for (var j = index + step; j >= 0 && j < items.length; j += step) {
+        if (items[j] is SizedBox) continue;
+        return items[j] is _SettingsSectionHeader;
+      }
+      return true;
+    }
+
+    for (var i = 0; i < items.length; i++) {
+      final item = items[i];
+      if (item is SizedBox) continue;
+      if (item is _SettingsSectionHeader) {
+        children.add(item);
+        continue;
+      }
+      final first = isBoundary(i, -1);
+      Widget child = item;
+      bool isSliderLabel(Widget w) =>
+          w is Text && (w.data?.contains(': ') ?? false);
+      if (item is _SettingsFieldLabel &&
+          i + 2 < items.length &&
+          isSliderLabel(items[i + 1]) &&
+          items[i + 2] is TvSafeSlider) {
+        final label = items[i + 1] as Text;
+        final slider = items[i + 2];
+        i += 2;
+        child = Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [item, _sliderRow(label, slider)],
+        );
+      } else if (isSliderLabel(item) &&
+          i + 1 < items.length &&
+          items[i + 1] is TvSafeSlider) {
+        child = _sliderRow(item as Text, items[++i]);
+      } else if (item is _SettingsFieldLabel && i + 1 < items.length) {
+        child = Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [item, items[++i]],
+        );
+      }
+      final last = isBoundary(i, 1);
+      children.add(
+        item is Card
+            ? Padding(
+                padding: EdgeInsets.only(bottom: last ? 14 : 2),
+                child: item,
+              )
+            : _configCard(child, i, first: first, last: last),
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: children,
+    );
+  }
+
+  Widget _sliderRow(Text label, Widget slider) {
+    final parts = label.data!.split(': ');
+    final scheme = Theme.of(context).colorScheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(child: Text(parts.first)),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              decoration: BoxDecoration(
+                color: scheme.secondaryContainer,
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: Text(
+                parts.sublist(1).join(': '),
+                style: TextStyle(
+                  color: scheme.onSecondaryContainer,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ],
+        ),
+        slider,
+      ],
+    );
+  }
+
+  Widget _configCard(
+    Widget child,
+    int index, {
+    bool first = true,
+    bool last = true,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    final radius = appSettings.geoRadius(16);
+    return Container(
+      key: ValueKey('settings-config-card-$index'),
+      width: double.infinity,
+      margin: EdgeInsets.only(bottom: last ? 14 : 2),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerLow.withValues(alpha: 0.65),
+        borderRadius: BorderRadius.vertical(
+          top: Radius.circular(first ? radius : 4),
+          bottom: Radius.circular(last ? radius : 4),
+        ),
+        border: Border.all(
+          color: scheme.outlineVariant.withValues(alpha: 0.45),
+        ),
+        boxShadow: appSettings.cardShadows && !appSettings.isTvLayout && last
+            ? [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.16),
+                  blurRadius: 8,
+                  offset: const Offset(0, 3),
+                ),
+              ]
+            : null,
+      ),
+      child: Material(type: MaterialType.transparency, child: child),
     );
   }
 
@@ -12327,54 +12450,58 @@ class _SettingsPageState extends State<SettingsPage> {
   Widget _sectionHeader(IconData icon, String title, {String? subtitle}) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    return Padding(
-      padding: const EdgeInsets.only(top: 8, bottom: 12),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Container(
-            width: 36,
-            height: 36,
-            decoration: BoxDecoration(
-              color: scheme.secondaryContainer,
-              borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
+    return _SettingsSectionHeader(
+      child: Padding(
+        padding: const EdgeInsets.only(top: 8, bottom: 12),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              width: 36,
+              height: 36,
+              decoration: BoxDecoration(
+                color: scheme.secondaryContainer,
+                borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
+              ),
+              child: Icon(icon, size: 20, color: scheme.onSecondaryContainer),
             ),
-            child: Icon(icon, size: 20, color: scheme.onSecondaryContainer),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  title,
-                  style: theme.textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                if (subtitle != null)
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
                   Text(
-                    subtitle,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: scheme.onSurfaceVariant,
+                    title,
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
                     ),
                   ),
-              ],
+                  if (subtitle != null)
+                    Text(
+                      subtitle,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                ],
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
 
   /// Rótulo de um campo dentro da seção (menor que o cabeçalho,
   /// pra hierarquia ficar óbvia de relance e no foco da TV).
-  Widget _fieldLabel(String title) => Padding(
-    padding: const EdgeInsets.only(bottom: 8),
-    child: Text(
-      title,
-      style: Theme.of(context).textTheme.titleSmall
-          ?.copyWith(fontWeight: FontWeight.w600),
+  Widget _fieldLabel(String title) => _SettingsFieldLabel(
+    child: Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Text(
+        title,
+        style: Theme.of(context).textTheme.titleSmall
+            ?.copyWith(fontWeight: FontWeight.w600),
+      ),
     ),
   );
 
@@ -12559,7 +12686,7 @@ class _SettingsPageState extends State<SettingsPage> {
           borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
           child: Container(
             width: 132,
-            height: 96,
+            constraints: const BoxConstraints(minHeight: 96),
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
               color: selected
@@ -12667,7 +12794,7 @@ class _SettingsPageState extends State<SettingsPage> {
           borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
           child: Container(
             width: 176,
-            height: 120,
+            constraints: const BoxConstraints(minHeight: 120),
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
               color: selected
@@ -13686,29 +13813,62 @@ class _SettingsPageState extends State<SettingsPage> {
     required String shown,
     required List<(String, String)> options,
     required ValueChanged<String> onChanged,
+    IconData icon = Icons.tune_outlined,
   }) {
+    final scheme = Theme.of(context).colorScheme;
     return ListTile(
       contentPadding: EdgeInsets.zero,
+      leading: Container(
+        width: 38,
+        height: 38,
+        decoration: BoxDecoration(
+          color: scheme.secondaryContainer,
+          borderRadius: BorderRadius.circular(6),
+        ),
+        child: Icon(icon, size: 20, color: scheme.onSecondaryContainer),
+      ),
       title: Text(label),
       subtitle: Text(shown),
-      trailing: const Icon(Icons.arrow_drop_down),
+      trailing: const Icon(Icons.chevron_right),
       onTap: () async {
+        var selected = value;
         final chosen = await showDialog<String>(
           context: context,
-          builder: (context) => SimpleDialog(
-            title: Text(label),
-            children: [
-              for (final (v, name) in options)
-                SimpleDialogOption(
-                  onPressed: () => Navigator.pop(context, v),
-                  child: Row(
+          builder: (context) => StatefulBuilder(
+            builder: (context, setDialogState) => AlertDialog(
+              title: Text(label),
+              content: SingleChildScrollView(
+                child: RadioGroup<String>(
+                  groupValue: selected,
+                  onChanged: (next) {
+                    if (next != null) {
+                      setDialogState(() => selected = next);
+                    }
+                  },
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
                     children: [
-                      Expanded(child: Text(name)),
-                      if (v == value) const Icon(Icons.check, size: 18),
+                      for (final (v, name) in options)
+                        RadioListTile<String>(
+                          value: v,
+                          autofocus: v == value,
+                          title: Text(name),
+                        ),
                     ],
                   ),
                 ),
-            ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: const Text('Cancelar'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(context, selected),
+                  child: const Text('OK'),
+                ),
+              ],
+            ),
           ),
         );
         if (chosen != null) onChanged(chosen);
