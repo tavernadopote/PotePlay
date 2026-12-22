@@ -212,7 +212,10 @@ primeiro, bug antes de adição):
   atualiza o menor). Foco atual continua Simkl.
 - **Pareamento LAN / servidor / teia de aparelhos**:
   completo + servidor + cliente, mapa dinâmico dos
-  aparelhos, sincronização sem nuvem.
+  aparelhos, sincronização sem nuvem. Desenho registrado
+  22/12/2026 em `docs/servidor-cliente-fino.md` (Seanime
+  modelo, Jellyfin referência; fases: prova isolada →
+  assistir direct → proxy/transcode → teia → servidor puro).
 - **Chromecast**: celular vira controle de reprodução.
 - **Player Android/TV**: Media3/ExoPlayer padrão no APK,
   libmpv de reserva, cache menor pra TV de ~1 GB.

@@ -1,0 +1,227 @@
+# Servidor local + cliente fino (estudo Seanime × Jellyfin, 22/12/2026)
+
+Pedido do Leandro (22/12/2026): "vamos ter que criar quase um app novo onde
+ele ao invés de abrir a tela por ele mesmo cria a página online no servidor
+local [...] os primeiros que aparecem na minha mente é o Seanime, o melhor
+exemplo [...] também o Jellyfin não fica de lado, embora eu ache melhor o
+Seanime pois ele é exatamente o que quero, mas ele é apenas anime enquanto
+aqui é outro nível".
+
+Contexto: a TCL dele (Android 11, armeabi-v7a, 917 MB de RAM) reiniciou
+reproduzindo na 0.1.10 e o player local segue sendo o ponto frágil. As
+páginas locais por QR (adicionar extensão, relatório de erro) provaram que
+a rede local resolve sem pesar no aparelho. Este documento é o desenho —
+**nada implementado ainda**; a seção 6 do `docs/roadmap.md` (modo servidor
+como alternativa secundária, 14/12/2026) continua valendo e ganha corpo
+aqui. Jellyfin/Plex/Emby como **fonte** seguem recusados (14/12/2026);
+Jellyfin aqui é só referência de arquitetura.
+
+## O que Seanime e Jellyfin fazem (e o que copiar de cada um)
+
+### Seanime — o modelo que o Leandro quer
+
+- **Um processo servidor (Go) + interface web (React) embutida no mesmo
+  binário.** O app de desktop (Denshi, Electron) é só uma casca que sobe o
+  servidor como processo filho e abre a mesma página web, com player libmpv
+  nativo por cima. Modo servidor puro = mesmo binário, qualquer navegador
+  abre. Três formatos de entrega, **um backend e uma API só**.
+- Comunicação: REST `/api/v1/...` + WebSocket de eventos (estado muda no
+  servidor, todas as telas atualizam). Tipos da API gerados pros dois lados.
+- Persistência: SQLite local (configurações, progresso, estado).
+- Playback no navegador: **direct play** (arquivo servido com Range) quando
+  o cliente decodifica; **transcodificação HLS com FFmpeg** quando não.
+  No desktop, player nativo libmpv (ASS, shaders) — o pesado nunca roda na
+  página.
+- Extensões rodam **no servidor** (motor JS embutido), não no cliente.
+- Sem conta própria: a identidade é o AniList; servidor pensado pra rede
+  local/VPN, exposição externa é por conta da pessoa (proxy/VPN).
+- Licença GPL-3.0, igual à do PotePlay — método pode ser estudado e
+  reaproveitado com atribuição, sem copiar código à toa.
+
+### Jellyfin — a referência de escala e de playback
+
+- Servidor (.NET) expõe **API HTTP como contrato**; cliente web é um repo
+  separado servido como arquivo estático pelo próprio servidor, e cada
+  plataforma (Android TV, Roku, Kodi...) é um cliente próprio falando a
+  mesma API. Versões independentes, API é o que amarra.
+- **Negociação de playback por cliente**: o cliente declara capacidades
+  (codecs, resolução, bitrate) e o servidor decide entre direct play
+  (arquivo intacto), remux (só troca o contêiner), direct stream
+  (transcodifica só o áudio) e transcode (reencoda o vídeo) — do mais leve
+  pro mais pesado, sempre nessa ordem de preferência.
+- **Quick Connect**: cliente novo mostra código curto, cliente já logado
+  autoriza — pareamento sem digitar senha com controle. É o mesmo gesto do
+  QR que o PotePlay já usa.
+- Usuários/perfis moram no servidor e aparecem em qualquer cliente.
+
+### A diferença que importa pro PotePlay
+
+Seanime/Jellyfin servem **arquivo local da pessoa**. O PotePlay serve
+**catálogo + fontes de extensão** (Stremio): o "arquivo" é uma URL remota
+com headers, HLS, torrent/debrid. Isso muda o playback:
+
+- Na maioria dos casos o servidor **não precisa tocar no vídeo**: ele
+  resolve a fonte (extensão, filtro, prioridade) e entrega a URL pro
+  cliente tocar direto — direct play de verdade, custo zero de CPU.
+- Quando a TV não decodifica (HEVC pesado, áudio exótico, legenda ASS que
+  o navegador não renderiza), o servidor vira **proxy/remux/transcode**
+  com FFmpeg: baixa a fonte, entrega HLS leve pra TV. É também o caminho
+  do torrent: motor P2P roda no PC forte, TV recebe HTTP leve (o modo
+  "servidor na rede" do Torrent/P2P já prevê isso).
+- Headers/User-Agent/Referer da fonte ficam no servidor — resolve fonte
+  que bloqueia por origem e tira segredo de configuração da TV.
+
+## Desenho proposto: três papéis, um núcleo
+
+Mesma ideia do Seanime, com os nomes que o Leandro já usa (completo +
+servidor + cliente fino, teia de aparelhos):
+
+```
+┌──────────────────────────── PC / celular forte ───────────────────────────┐
+│  PotePlay completo (Flutter, como hoje)                                    │
+│    └─ interruptor "Servidor da casa" liga o núcleo em modo servidor:      │
+│         API local (REST + WebSocket)  ·  página web embutida              │
+│         perfis/config/extensões/tokens moram AQUI                         │
+│         resolve fonte, cache, base local, torrent, transcode se precisar  │
+└──────────────┬──────────────────────────────────┬─────────────────────────┘
+               │ rede local (pareado por QR)       │
+     ┌─────────▼─────────┐                ┌────────▼──────────────────────┐
+     │ TV fraca          │                │ Celular / outro PC            │
+     │ cliente fino:     │                │ navegador ou app completo    │
+     │ página leve OU    │                │ (controle, configurar,        │
+     │ APK casca mínima  │                │  assistir)                    │
+     │ só exibe + player │                └───────────────────────────────┘
+     │ nativo (Media3)   │
+     └───────────────────┘
+```
+
+Decisões do desenho:
+
+1. **Não é um app novo do zero — é o mesmo núcleo com outra entrega.**
+   O que hoje é tela Flutter vira, no servidor, resposta de API; a página
+   web e o cliente fino consomem. O app completo continua existindo e
+   funcionando sozinho (modo local nunca morre — PC desligado não pode
+   deixar a TV sem nada; ela volta pro app local ou avisa).
+2. **Servidor mora dentro do app completo** (interruptor em
+   Configurações), não um programa separado pra instalar/configurar.
+   Opcional depois: binário servidor puro (sem janela) pro PC que fica
+   ligado — mesmo código, outra casca, como o Seanime faz.
+3. **Cliente fino da TV: página web leve primeiro, APK casca depois.**
+   - Página web servida pelo servidor, navegável por controle (foco
+     visível, gramática seta/OK/voltar igual à do app), sem framework
+     pesado. Abre no navegador da TV ou num WebView mínimo.
+   - **Vídeo nunca toca dentro da página na TV fraca**: a página pede
+     "assistir", o servidor resolve a fonte e devolve a URL; quem toca é
+     player nativo (Media3 via APK casca, ou player do sistema por
+     intent). Navegador de TV com MSE/hls.js em 917 MB é o caminho do
+     sofrimento — Jellyfin web em TV fraca é a prova.
+   - APK casca (quando vier): WebView pra interface + Media3 pra vídeo,
+     quase nada de lógica. Atualização da interface vem do servidor —
+     TV nunca precisa atualizar pra ganhar tela nova.
+4. **Pareamento por QR** (gesto já conhecido): TV mostra QR/código, PC ou
+   celular aprova, TV recebe token de aparelho revogável. Sem senha
+   digitada com controle, sem token de Simkl/AniList/Trakt na TV — eles
+   ficam no servidor, cliente só recebe resultado.
+5. **Só rede local por padrão.** Nada de porta aberta pra internet;
+   acesso de fora, se um dia, é VPN da pessoa (Tailscale) ou nuvem de
+   configuração já desenhada — nunca exposição direta sem autenticação.
+6. **Perfis e trava infantil valem no servidor**: cliente fino escolhe
+   perfil, servidor filtra (adulto, faixa) antes de responder. Criança na
+   TV não recebe nem o dado.
+
+## O que reaproveita do código atual (conferido em 22/12/2026)
+
+O núcleo já está quase pronto pra isso, porque nasceu separado da tela:
+
+| Peça | Estado | Reaproveitamento |
+|---|---|---|
+| `simkl.dart`, `tmdb.dart`, `anilist.dart`, `trakt.dart` | clientes de API; só `foundation` (ChangeNotifier) | direto no servidor |
+| `extensions.dart` | protocolo Stremio, filtro/prioridade de fonte | direto — extensão resolve no servidor |
+| `channels.dart` | M3U/Xtream/Stalker/EPG | direto (EPG pesado sai da TV) |
+| `local_base.dart`, `disk_cache.dart` | base local + cache em disco | direto — cache grande mora no PC |
+| `anime_pairing.dart`, `tracking.dart` | pareamento e prioridade de rastreio | direto |
+| `torrent.dart` | debrid/servidor/local com Range+token | direto — é o embrião do proxy de vídeo |
+| `tv_add_extension.dart`, `error_report.dart` | servidor HTTP local com token 128 bits, página pro celular | **prova de conceito viva** do padrão servidor→página |
+| `qr_text.dart` | QR próprio sem dependência | pareamento |
+| `settings.dart`, `profiles.dart`, `auth.dart` | por perfil, tokens | direto, trocando o armazenamento |
+| `main.dart` (~26 mil linhas), `player.dart` | tela e player Flutter | **não** vão pro servidor; viram API + página |
+
+O acoplamento real é pequeno: os clientes importam só
+`package:flutter/foundation.dart` (ChangeNotifier/ValueNotifier) e
+`shared_preferences` como armazenamento. Pra rodar fora do Flutter
+(servidor puro em Dart AOT, executável único via `dart compile exe`),
+basta trocar essas duas bordas por equivalentes Dart puros — trabalho
+mecânico, não redesenho. Dentro do app completo, nem isso: o servidor
+roda no mesmo processo Flutter, com `dart:io` HttpServer, como as páginas
+de QR já fazem hoje.
+
+**Flutter web pra interface do cliente fino: não.** CanvasKit/skwasm é
+1,5–2,5 MB de motor + canvas pra tudo — pesado pra navegador de TV fraca
+e sem DOM de verdade pra foco de controle. A página do cliente fino é
+HTML/CSS/JS leve servido pelo servidor (o Seanime usa React; aqui, pelo
+orçamento da TCL, o certo é o mínimo que navega bem por D-pad). Flutter
+continua onde é forte: app completo e APK casca.
+
+## API local (esboço, versão 1)
+
+REST JSON + WebSocket de eventos, tudo atrás do token de aparelho:
+
+- `GET /api/v1/profiles` · `POST /api/v1/pair` (QR/código) 
+- `GET /api/v1/home?profile=` · `GET /api/v1/discover?...` ·
+  `GET /api/v1/search?q=` · `GET /api/v1/title/{id}` (detalhe completo)
+- `GET /api/v1/title/{id}/sources` (fontes já filtradas/priorizadas)
+- `POST /api/v1/play` → `{ url, headers?, mode: direct|proxy|transcode,
+  subtitles[], startAt }` — o servidor decide o modo pelas capacidades
+  que o cliente declarou no pareamento (codecs, resolução, bitrate),
+  igual à negociação do Jellyfin.
+- `POST /api/v1/progress` · `POST /api/v1/track` (status/nota/episódio —
+  servidor distribui pra Simkl/AniList/Trakt/Local pela prioridade)
+- `GET /api/v1/channels` · `GET /api/v1/calendar` · `GET /api/v1/library`
+- `WS /api/v1/events` — progresso, episódio novo, "tocar isto na TV"
+  (celular manda, TV obedece: é o Chromecast caseiro sem Google).
+- `GET /` — a página do cliente fino (arquivos estáticos embutidos).
+
+Proxy de vídeo quando precisar: `GET /stream/{token}` com Range,
+repassando headers da fonte; transcode HLS em `/hls/{token}/...` com
+FFmpeg do PC (Ryzen 4600G: 1080p leve/moderado, sem milagre — direct play
+continua sendo o caminho padrão e o transcode é exceção avisada).
+
+## Fases sugeridas (sem atropelar o app local)
+
+1. **Prova isolada**: interruptor "Servidor da casa" no app completo
+   servindo API de leitura (perfis, home, detalhe, fontes) + página web
+   mínima navegável por controle. TV abre a página e navega o catálogo
+   sem o app local. Critério: navegar na TCL sem travar nem reiniciar.
+2. **Assistir**: `POST /play` direct + player nativo na TV (intent/APK
+   casca mínima), progresso voltando pro servidor. Critério: mesmo
+   episódio 1080p que reiniciou a TV toca inteiro.
+3. **Proxy/transcode sob demanda** + torrent no servidor pra TV.
+4. **Teia**: celular como controle ("tocar na TV"), sincronização de
+   perfis/config entre aparelhos pareados, mapa de aparelhos.
+5. **Servidor puro** (binário sem janela) e, só se fizer sentido,
+   nuvem de configuração por cima — nunca no lugar do local.
+
+## Riscos e honestidade
+
+- PC desligado = cliente fino sem servidor. Modo local do app na TV
+  continua existindo como reserva; cliente fino é opção, não prisão.
+- Transcode queima CPU do PC e pode não acompanhar fonte pesada;
+  direct play primeiro, sempre, com aviso quando transcodificar.
+- Página em navegador de TV varia muito (WebView velho, foco estranho);
+  por isso o APK casca com Media3 é o destino, página é a prova rápida.
+- Segurança: token por aparelho, revogável, só rede local, segredo
+  (Simkl/AniList/Trakt/TMDB/debrid) nunca sai do servidor.
+- AniList: termos proíbem uso em serviço concorrente de tracker — o
+  risco já registrado vale igual aqui; servidor é da pessoa, na casa
+  dela, mas divulgar como recurso pede a mesma confirmação.
+
+## Fontes
+
+- Seanime: README e docs oficiais (servidor Go + web React, Denshi
+  Electron com libmpv, direct play/transcode FFmpeg) —
+  https://github.com/5rahim/seanime/blob/main/README.md ·
+  https://seanime.app/docs/transcode
+- Jellyfin: docs oficiais de transcodificação (direct play/remux/direct
+  stream/transcode, perfil de capacidades do cliente) e Quick Connect —
+  https://jellyfin.org/docs/general/post-install/transcoding/ ·
+  https://jellyfin.org/docs/general/server/quick-connect/

@@ -40,6 +40,19 @@ cache enxuto.
   custo, lista detalhada), redundante/descartar (ciclar faixa,
   equalizador, grade em %, hero, paleta pela capa) e estacionados
   com gatilho. Nada implementado sem sim do Leandro.
+- `docs/servidor-cliente-fino.md` — estudo/desenho 22/12/2026
+  (pedido do Leandro, Seanime como modelo e Jellyfin de
+  referência): servidor local dentro do app completo
+  (interruptor "Servidor da casa") com API REST+WebSocket e
+  página web leve embutida; TV fraca vira cliente fino
+  (página navegável por controle, vídeo em player nativo
+  Media3, nunca MSE no navegador); pareamento por QR, token
+  por aparelho, segredos só no servidor, só rede local;
+  direct play primeiro, proxy/transcode/torrent no PC como
+  exceção. Núcleo atual reaproveita quase tudo (clientes só
+  importam `foundation`); Flutter web descartado pro cliente
+  fino (pesado pra TCL). Nada implementado ainda — desenho
+  e fases registrados, app local continua existindo.
 - `docs/player-arvio-stremio-nuvio-media3.md` — estudo 22/12/2026
   do player na TV fraca: Arvio (Media3/SurfaceView), NuvioTV
   (Media3 + libmpv nativo de reserva) e Stremio (libmpv nativo +
