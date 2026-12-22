@@ -20,6 +20,7 @@ import 'app_version.dart';
 import 'auth.dart';
 import 'channels.dart';
 import 'config_transfer.dart';
+import 'credits.dart';
 import 'device.dart';
 import 'disk_cache.dart';
 import 'episode_alerts.dart';
@@ -151,9 +152,8 @@ Future<List<String>> syncTrackingDestinations(
           break; // já gravados por quem chamou
         case TrackerKind.anilist:
           if (remove) {
-            await AniListApi(
-              token: aniListAuth.token,
-            ).deleteEntry(int.parse(item.ids['anilist']!));
+            await AniListApi(token: aniListAuth.token)
+                .deleteEntry(int.parse(item.ids['anilist']!));
           } else {
             await syncAnimeToAniList(
               item,
@@ -2831,8 +2831,7 @@ class SourcePill extends StatelessWidget {
     }
 
     return Semantics(
-      label:
-          'Fontes: ${sources.map(mediaSourceLabel).join(', ')}',
+      label: 'Fontes: ${sources.map(mediaSourceLabel).join(', ')}',
       child: SizedBox(
         key: const ValueKey('poster-source-pill'),
         width: base + (sources.length - 1) * step,
@@ -3766,69 +3765,54 @@ class _PosterCardState extends State<PosterCard> {
         ? CardImageFormat.horizontal
         : classifyCardImage(_aspect, isLive: item.isLive);
     final posterImage = Container(
-    width: double.infinity,
-    color: Theme.of(context)
-        .colorScheme
-        .surfaceContainerHighest,
-    child: url == null
-        ? Center(
-            child: Text(
-              shownTitle
-                  .replaceFirst('Exemplo: ', '')
-                  .characters
-                  .first,
-              style: TextStyle(
-                fontSize: 40,
-                color: Theme.of(context)
-                    .colorScheme
-                    .primary,
-              ),
-            ),
-          )
-        : format == CardImageFormat.poster
-        ? LocalPoster(
-            url: url,
-            width: double.infinity,
-            height: double.infinity,
-            cacheWidth: 342,
-            expand: true,
-            onAspect: _onAspect,
-          )
-        // Logo/quadrado e capa
-        // horizontal: inteiro, sem
-        // corte, placa de contraste
-        // quando é logo transparente.
-        : SmartLogo(
-            url: url,
-            width: double.infinity,
-            height: double.infinity,
-            radius: appSettings.geoRadius(10),
-            padding:
-                format == CardImageFormat.square
-                ? 14
-                : 0,
-            fit: BoxFit.contain,
-            // Falha rápida com inicial,
-            // nunca placeholder cinza
-            // eterno (extensão humilde).
-            fallback: Center(
+      width: double.infinity,
+      color: Theme.of(context).colorScheme.surfaceContainerHighest,
+      child: url == null
+          ? Center(
               child: Text(
-                shownTitle
-                    .replaceFirst('Exemplo: ', '')
-                    .characters
-                    .first,
+                shownTitle.replaceFirst('Exemplo: ', '').characters.first,
                 style: TextStyle(
                   fontSize: 40,
-                  color: primary,
+                  color: Theme.of(context).colorScheme.primary,
+                ),
+              ),
+            )
+          : format == CardImageFormat.poster
+          ? LocalPoster(
+              url: url,
+              width: double.infinity,
+              height: double.infinity,
+              cacheWidth: 342,
+              expand: true,
+              onAspect: _onAspect,
+            )
+          // Logo/quadrado e capa
+          // horizontal: inteiro, sem
+          // corte, placa de contraste
+          // quando é logo transparente.
+          : SmartLogo(
+              url: url,
+              width: double.infinity,
+              height: double.infinity,
+              radius: appSettings.geoRadius(10),
+              padding: format == CardImageFormat.square ? 14 : 0,
+              fit: BoxFit.contain,
+              // Falha rápida com inicial,
+              // nunca placeholder cinza
+              // eterno (extensão humilde).
+              fallback: Center(
+                child: Text(
+                  shownTitle.replaceFirst('Exemplo: ', '').characters.first,
+                  style: TextStyle(fontSize: 40, color: primary),
                 ),
               ),
             ),
-          );
+    );
     final card = Semantics(
       button: true,
       label:
           '$shownTitle, ${item.typeLabel}'
-          '${item.year != null ? ', ${item.year}' : ''}',
+          '${item.year != null ? ", ${item.year}" : ""}',
       // Material próprio com recorte: sem ele o hover/foco do
       // InkWell pinta no Material ancestral e vaza pra fora
       // do card (sobre os filtros do Descobrir, por exemplo).
@@ -3937,8 +3921,8 @@ class _PosterCardState extends State<PosterCard> {
                               ),
                               // Borrar capa adulta (Privacidade):
                               // título legível, imagem borrada.
-                              child: appSettings.blurAdultCovers &&
-                                      item.looksAdult
+                              child:
+                                  appSettings.blurAdultCovers && item.looksAdult
                                   ? ImageFiltered(
                                       imageFilter: ImageFilter.blur(
                                         sigmaX: 14,
@@ -6101,9 +6085,9 @@ class HomeBanner extends StatelessWidget {
                             ? 960
                             : (wide ? 1280 : 960),
                         errorBuilder: (_, _, _) => ColoredBox(
-                          color: Theme.of(
-                            context,
-                          ).colorScheme.surfaceContainerHighest,
+                          color: Theme.of(context)
+                              .colorScheme
+                              .surfaceContainerHighest,
                         ),
                       ),
               )
@@ -6969,8 +6953,7 @@ class _AniListUserListsPageState extends State<AniListUserListsPage> {
     // do chip e grade só com o que o perfil pode ver; lista
     // que esvazia pelo corte (ex.: só adulto no infantil)
     // nem aparece.
-    final restricted =
-        profileStore.active.kid || profileStore.active.hideAdult;
+    final restricted = profileStore.active.kid || profileStore.active.hideAdult;
     final lists = _lists == null
         ? null
         : [
@@ -8216,8 +8199,8 @@ class _DiscoverPageState extends State<DiscoverPage> {
   DiscoverFilters? _draft;
   bool _draftSearchAll = false;
   String _draftMode = 'titles';
-  String _draftSource =
-      discoverSourceNotifier.value; // auto | simkl | tmdb | anilist | trakt | ext:<nome>
+  String _draftSource = discoverSourceNotifier
+      .value; // auto | simkl | tmdb | anilist | trakt | ext:<nome>
 
   /// Filtros próprios da extensão escolhida (extra com opções
   /// do catálogo, ex.: genre) — só aparecem no painel quando
@@ -8774,8 +8757,10 @@ class _DiscoverPageState extends State<DiscoverPage> {
     // Gênero sem equivalente no Trakt volta pra Todos em
     // vez de ser ignorado em silêncio na consulta.
     if (_draftSource == 'trakt' &&
-        !_genreOptionsFor(draft, searchAll: _draftSearchAll)
-            .any((g) => g.$1 == draft.genre)) {
+        !_genreOptionsFor(
+          draft,
+          searchAll: _draftSearchAll,
+        ).any((g) => g.$1 == draft.genre)) {
       draft = draft.copyWith(genre: 'all', clearTag: true);
     }
     final draftAll = _draftSearchAll;
@@ -9302,9 +9287,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
           );
           items = r.items;
           hasMore = hasMore || r.hasMore;
-          total = (total != null && r.total != null)
-              ? total + r.total!
-              : null;
+          total = (total != null && r.total != null) ? total + r.total! : null;
         }
         if (items == null) {
           if (_forcedSource == 'anilist' ||
@@ -9323,22 +9306,22 @@ class _DiscoverPageState extends State<DiscoverPage> {
               );
             }
             final f = filters.copyWith(
-            type: type,
-            genre: type == 'anime'
-                ? switch (filters.genre) {
-                    'science-fiction' => 'sci-fi',
-                    'animation' || 'family' || 'history' => 'all',
-                    final g => g,
-                  }
-                : filters.genre,
-            network: all ? 'all' : filters.network,
-          );
-          final r = await api.discover(f, page: page);
-          items = r.items;
-          hasMore = hasMore || r.hasMore;
-          total = (total != null && r.totalItems != null)
-              ? total + r.totalItems!
-              : null;
+              type: type,
+              genre: type == 'anime'
+                  ? switch (filters.genre) {
+                      'science-fiction' => 'sci-fi',
+                      'animation' || 'family' || 'history' => 'all',
+                      final g => g,
+                    }
+                  : filters.genre,
+              network: all ? 'all' : filters.network,
+            );
+            final r = await api.discover(f, page: page);
+            items = r.items;
+            hasMore = hasMore || r.hasMore;
+            total = (total != null && r.totalItems != null)
+                ? total + r.totalItems!
+                : null;
             warning ??= r.warning;
           }
         }
@@ -9633,8 +9616,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
   Future<void> _searchExtensions(String q) async {
     // Fonte forçada (Simkl/TMDB/AniList/Trakt) é só ela:
     // extensão não entra nem em paralelo.
-    if (!_sourceIsAuto &&
-        !discoverSourceNotifier.value.startsWith('ext:')) {
+    if (!_sourceIsAuto && !discoverSourceNotifier.value.startsWith('ext:')) {
       return;
     }
     setState(() => _extSearching = true);
@@ -9748,8 +9730,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
             final r = await AniListApi().searchAnime(
               q,
               page: page,
-              adultOptIn:
-                  !profileStore.active.kid && _f.isAdultOptIn,
+              adultOptIn: !profileStore.active.kid && _f.isAdultOptIn,
             );
             if (r.items.isNotEmpty) {
               if (_searchType == 'anime') {
@@ -9822,9 +9803,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
             ageRating: _f.ageRating,
             country: _f.country,
           );
-          results = results == null
-              ? r.items
-              : [...r.items, ...results];
+          results = results == null ? r.items : [...r.items, ...results];
           hasMore = hasMore || r.hasMore;
         }
         if (results == null &&
@@ -10749,8 +10728,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
                               _choice(
                                 'AniList',
                                 _draftSource == 'anilist',
-                                () =>
-                                    setState(() => _draftSource = 'anilist'),
+                                () => setState(() => _draftSource = 'anilist'),
                               ),
                             if (searchAll || f.type != 'anime')
                               _choice(
@@ -10810,14 +10788,14 @@ class _DiscoverPageState extends State<DiscoverPage> {
                               if (_draftSource != 'anilist' &&
                                   _draftSource != 'trakt')
                                 _panelSwitch(
-                                  key: const ValueKey(
-                                    'localized-only-toggle',
+                                  key: const ValueKey('localized-only-toggle'),
+                                  label:
+                                      'Localizado (${localizationTarget.tag})',
+                                  value: f.localizedOnly,
+                                  onChanged: (v) => _updateDraft(
+                                    f.copyWith(localizedOnly: v),
                                   ),
-                                label: 'Localizado (${localizationTarget.tag})',
-                                value: f.localizedOnly,
-                                onChanged: (v) =>
-                                    _updateDraft(f.copyWith(localizedOnly: v)),
-                              ),
+                                ),
                             ],
                           ),
                           const SizedBox(height: 8),
@@ -11105,48 +11083,46 @@ class _DiscoverPageState extends State<DiscoverPage> {
                             // Mede a barra pra o histórico
                             // flutuante ter a mesma largura,
                             // dinâmica com a janela.
-                            if ((constraints.maxWidth -
-                                        _searchBarWidth)
-                                    .abs() >
+                            if ((constraints.maxWidth - _searchBarWidth).abs() >
                                 0.5) {
-                              _searchBarWidth =
-                                  constraints.maxWidth;
+                              _searchBarWidth = constraints.maxWidth;
                               if (_historyOpen) {
-                                WidgetsBinding.instance
-                                    .addPostFrameCallback((_) {
+                                WidgetsBinding.instance.addPostFrameCallback((
+                                  _,
+                                ) {
                                   if (mounted) setState(() {});
                                 });
                               }
                             }
                             return TvTextField(
-                            controller: _controller,
-                            focusNode: _focusNode,
-                            textInputAction: TextInputAction.search,
-                            onSubmitted: (_) => _submitSearch(),
-                            onChanged: (_) => setState(() {}),
-                            decoration: InputDecoration(
-                              hintText: _hint,
-                              prefixIcon: const Icon(Icons.search),
-                              suffixIcon: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  if (_controller.text.isNotEmpty)
-                                    IconButton(
-                                      icon: const Icon(Icons.close),
-                                      tooltip: 'Limpar busca',
-                                      onPressed: _clearSearch,
-                                    ),
-                                  // No estreito o Enter do teclado
-                                  // busca; a seta roubava largura
-                                  // do seletor de fonte.
-                                  if (!narrow)
-                                    IconButton(
-                                      icon: const Icon(Icons.arrow_forward),
-                                      tooltip: 'Buscar',
-                                      onPressed: _submitSearch,
-                                    ),
-                                ],
-                              ),
+                              controller: _controller,
+                              focusNode: _focusNode,
+                              textInputAction: TextInputAction.search,
+                              onSubmitted: (_) => _submitSearch(),
+                              onChanged: (_) => setState(() {}),
+                              decoration: InputDecoration(
+                                hintText: _hint,
+                                prefixIcon: const Icon(Icons.search),
+                                suffixIcon: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    if (_controller.text.isNotEmpty)
+                                      IconButton(
+                                        icon: const Icon(Icons.close),
+                                        tooltip: 'Limpar busca',
+                                        onPressed: _clearSearch,
+                                      ),
+                                    // No estreito o Enter do teclado
+                                    // busca; a seta roubava largura
+                                    // do seletor de fonte.
+                                    if (!narrow)
+                                      IconButton(
+                                        icon: const Icon(Icons.arrow_forward),
+                                        tooltip: 'Buscar',
+                                        onPressed: _submitSearch,
+                                      ),
+                                  ],
+                                ),
                                 isDense: true,
                               ),
                             );
@@ -11261,9 +11237,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
                             left: pad + (widget.embedded ? 0 : 48),
                             width: _searchBarWidth,
                             child: ConstrainedBox(
-                              constraints: const BoxConstraints(
-                                maxHeight: 288,
-                              ),
+                              constraints: const BoxConstraints(maxHeight: 288),
                               child: Material(
                                 elevation: 4,
                                 borderRadius: BorderRadius.circular(
@@ -11283,16 +11257,14 @@ class _DiscoverPageState extends State<DiscoverPage> {
                                         title: Text(
                                           h,
                                           maxLines: 1,
-                                          overflow:
-                                              TextOverflow.ellipsis,
+                                          overflow: TextOverflow.ellipsis,
                                         ),
                                         trailing: IconButton(
                                           icon: const Icon(
                                             Icons.close,
                                             size: 16,
                                           ),
-                                          tooltip:
-                                              'Apagar do histórico',
+                                          tooltip: 'Apagar do histórico',
                                           onPressed: () {
                                             setState(
                                               () => _history = [
@@ -13058,7 +13030,9 @@ class _SettingsPageState extends State<SettingsPage> {
       description: 'Versão, diagnóstico, licença e código-fonte.',
       keywords:
           'sobre versão licença gpl github codec libmpv '
-          'diagnóstico cota copiar',
+          'diagnóstico cota copiar créditos fontes inspirações '
+          'simkl tmdb anilist trakt myanimelist seanime '
+          'jellyfin stremio',
       summary: () => 'PotePlay $appVersion (beta)',
       builder: _aboutContent,
       kidAllowed: false,
@@ -13889,9 +13863,7 @@ class _SettingsPageState extends State<SettingsPage> {
           trailing: FilledButton.tonal(
             onPressed: () async {
               final prefs = await SharedPreferences.getInstance();
-              await prefs.remove(
-                '${appSettings.keyPrefix}search_history',
-              );
+              await prefs.remove('${appSettings.keyPrefix}search_history');
               if (context.mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(
                   const SnackBar(
@@ -13946,9 +13918,7 @@ class _SettingsPageState extends State<SettingsPage> {
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           dense: true,
-          title: const Text(
-            'Nunca registrar conteúdo adulto automaticamente',
-          ),
+          title: const Text('Nunca registrar conteúdo adulto automaticamente'),
           subtitle: const Text(
             'Assistir não salva progresso, não marca '
             'assistido sozinho e não guarda o título na base '
@@ -14474,9 +14444,7 @@ class _SettingsPageState extends State<SettingsPage> {
                     FilledButton.icon(
                       onPressed: loginByPhone,
                       icon: const Icon(Icons.qr_code_2, size: 16),
-                      label: const Text(
-                        'Entrar com AniList pelo celular (QR)',
-                      ),
+                      label: const Text('Entrar com AniList pelo celular (QR)'),
                     )
                   else ...[
                     FilledButton.icon(
@@ -17394,6 +17362,50 @@ class _SettingsPageState extends State<SettingsPage> {
         const Text('Licença: GNU GPL v3 (código aberto).'),
         const SizedBox(height: 4),
         const SelectableText('github.com/tavernadopote/PotePlay'),
+        const SizedBox(height: 16),
+        _sectionHeader(
+          Icons.favorite_outline,
+          'Créditos',
+          subtitle:
+              'Fontes de dados, serviços e projetos que o '
+              'PotePlay usa ou se inspira. Nenhum deles endossa '
+              'o PotePlay.',
+        ),
+        for (final group in creditGroups) ...[
+          Text(
+            group.title,
+            style: const TextStyle(fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: 4),
+          for (final credit in group.entries)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (credit.url != null)
+                    InkWell(
+                      onTap: () => openExternalUrl(credit.url!),
+                      child: Text(
+                        credit.name,
+                        style: TextStyle(
+                          fontWeight: FontWeight.w600,
+                          color: Theme.of(context).colorScheme.primary,
+                          decoration: TextDecoration.underline,
+                        ),
+                      ),
+                    )
+                  else
+                    Text(
+                      credit.name,
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                  Text(credit.role, style: const TextStyle(fontSize: 13)),
+                ],
+              ),
+            ),
+          const SizedBox(height: 8),
+        ],
       ],
     );
   }
@@ -18200,8 +18212,9 @@ class _DetailPageState extends State<DetailPage> {
     final merged = mergeMediaSources(
       _sourceItems,
       origin: _originSource,
-      localizedOverview:
-          tmdbFeaturesNotifier.value.overview ? _extras?.overview : null,
+      localizedOverview: tmdbFeaturesNotifier.value.overview
+          ? _extras?.overview
+          : null,
     );
     _item = merged.mergedWith(
       MediaItem(
@@ -18217,6 +18230,7 @@ class _DetailPageState extends State<DetailPage> {
       ),
     );
   }
+
   String? _season; // temporada selecionada no carrossel de episódios
   final TextEditingController _countController = TextEditingController();
   bool _busyCount = false;
@@ -18529,9 +18543,8 @@ class _DetailPageState extends State<DetailPage> {
         _item.malId != null &&
         effectiveMalClientId.isNotEmpty) {
       try {
-        final rating = await MalRatingApi(
-          clientId: effectiveMalClientId,
-        ).ratingOf(_item.malId!);
+        final rating = await MalRatingApi(clientId: effectiveMalClientId)
+            .ratingOf(_item.malId!);
         final cert = MalRatingApi.certificationOf(rating);
         if (!mounted) return;
         if (cert != null) {
@@ -18587,8 +18600,7 @@ class _DetailPageState extends State<DetailPage> {
         if (traktDetail == null) {
           final found = await trakt.searchTitles(
             _item.title,
-            type: _item.endpointType == 'movies' ||
-                    _item.animeType == 'movie'
+            type: _item.endpointType == 'movies' || _item.animeType == 'movie'
                 ? 'movie'
                 : 'tv',
           );
@@ -18647,11 +18659,8 @@ class _DetailPageState extends State<DetailPage> {
           _item.endpointType,
           animeType: _item.animeType,
         );
-        final found = await TmdbApi(tmdbKey).searchTitles(
-          kind,
-          _item.title,
-          language: titleTmdbLanguage,
-        );
+        final found = await TmdbApi(tmdbKey)
+            .searchTitles(kind, _item.title, language: titleTmdbLanguage);
         if (!mounted) return;
         for (final candidate in found.titles) {
           if (candidate.mediaType == kind &&
@@ -18793,8 +18802,7 @@ class _DetailPageState extends State<DetailPage> {
               (e.imgPath == null || e.imgPath!.isEmpty),
         );
     final wantExtensionMeta =
-        _originSource == 'extension' &&
-        !_sourceItems.containsKey('extension');
+        _originSource == 'extension' && !_sourceItems.containsKey('extension');
     if (_isSeries &&
         (epsIncomplete || wantExtensionMeta) &&
         widget.initialEpisodes.isEmpty) {
@@ -20802,10 +20810,7 @@ class _DetailPageState extends State<DetailPage> {
     // página (unificado com o rastreio, Leandro 22/12/2026)
     // — abre a página e já sabe onde o título existe e de
     // onde a informação está vindo.
-    final available = availableSourcesOf(
-      _item,
-      present: _sourceItems.keys,
-    );
+    final available = availableSourcesOf(_item, present: _sourceItems.keys);
     final reasons = [
       for (final kind in destinations)
         if (cannotTrackReason(kind, _item) != null)
@@ -20838,28 +20843,28 @@ class _DetailPageState extends State<DetailPage> {
           const SizedBox(height: 6),
         ],
         if (destinations.length >= 2)
-        Wrap(
-          spacing: 6,
-          runSpacing: 6,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            Text(
-              'Salva em:',
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(
+                'Salva em:',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
               ),
-            ),
-            for (final kind in destinations)
-              Chip(
-                key: ValueKey('tracker-destination-${kind.name}'),
-                avatar: canTrackOn(kind, _item)
-                    ? const Icon(Icons.check, size: 16)
-                    : const Icon(Icons.link_off, size: 16),
-                label: Text(kind.label),
-                visualDensity: VisualDensity.compact,
-              ),
-          ],
-        ),
+              for (final kind in destinations)
+                Chip(
+                  key: ValueKey('tracker-destination-${kind.name}'),
+                  avatar: canTrackOn(kind, _item)
+                      ? const Icon(Icons.check, size: 16)
+                      : const Icon(Icons.link_off, size: 16),
+                  label: Text(kind.label),
+                  visualDensity: VisualDensity.compact,
+                ),
+            ],
+          ),
         for (final reason in reasons) ...[
           const SizedBox(height: 6),
           Text(
@@ -22021,9 +22026,7 @@ class _DetailPageState extends State<DetailPage> {
   /// nomes que só a extensão conhece completam.
   List<CastMember> get _mergedCast => mergeCast(
     mergeCast(
-      tmdbFeaturesNotifier.value.cast
-          ? (_extras?.cast ?? const [])
-          : const [],
+      tmdbFeaturesNotifier.value.cast ? (_extras?.cast ?? const []) : const [],
       _anilistCast,
     ),
     _extensionCast,
@@ -23082,9 +23085,7 @@ class _DetailEpisodeColumnState extends State<DetailEpisodeColumn> {
     if (eps.isEmpty) {
       return Padding(
         padding: const EdgeInsets.all(16),
-        child: Text(
-          widget.emptyMessage ?? 'Sem episódios por aqui ainda.',
-        ),
+        child: Text(widget.emptyMessage ?? 'Sem episódios por aqui ainda.'),
       );
     }
     final primary = Theme.of(context).colorScheme.primary;
