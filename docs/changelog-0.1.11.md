@@ -13,6 +13,8 @@
 
 - **Listas ganha Trakt e AniList:** buscar em Listas agora procura lista pública pelo nome no Trakt e usuário público na AniList (abrindo as listas dele, personalizadas e de status, sem login). O Trakt exige o Client ID de um app registrado: o oficial do PotePlay ainda está pendente de registro, então por enquanto dá pra colar um Client ID próprio em Configurações → Contas → Trakt. Link/ID de lista do Simkl continua abrindo pra conta PRO/VIP.
 
+- **AniList vira a base principal de anime:** no Detalhe de anime, título, sinopse, gêneros, tags, capa, estúdios e nota vêm da AniList, que tem a biblioteca de anime mais completa; o Simkl continua cuidando do rastreio (status, episódios marcados, nota e biblioteca), pareado pelos IDs. O pareamento entre AniList, MyAnimeList e Simkl fica guardado no aparelho, então cada título pareia uma vez só. Sem AniList ou sem pareamento, o Detalhe volta a ser só Simkl, sem quebrar nada.
+
 ## Qual arquivo baixar?
 
 - Celular Android: APK arm64-v8a.

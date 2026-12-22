@@ -2577,13 +2577,15 @@ class SimklApi {
     return null;
   }
 
-  /// Resolve pelo ID externo exato (`mal`, `anidb`, `kitsu`)
-  /// via /search/id. Ponte do item AniList (tag adulta) de
-  /// volta pro Simkl: episódios/rastreio continuam no centro.
-  /// Só aceita candidato anime com o mesmo ID ecoado ou sem
-  /// eco contraditório; falha devolve null, sem inventar obra.
+  /// Resolve pelo ID externo exato (`mal`, `anilist`,
+  /// `anidb`, `kitsu`) via /search/id. Ponte do item AniList
+  /// (base de anime) pro Simkl do rastreio: episódios e
+  /// marcação continuam nele. Só aceita candidato anime com
+  /// o mesmo ID ecoado ou sem eco contraditório; falha
+  /// devolve null, sem inventar obra.
   Future<MediaItem?> byExternalId(String kind, String id) async {
-    if (!const {'mal', 'anidb', 'kitsu'}.contains(kind) || id.isEmpty) {
+    if (!const {'mal', 'anilist', 'anidb', 'kitsu'}.contains(kind) ||
+        id.isEmpty) {
       return null;
     }
     try {

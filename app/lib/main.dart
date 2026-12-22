@@ -13,6 +13,7 @@ import 'package:dynamic_system_colors/dynamic_system_colors.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'anilist.dart';
+import 'anime_pairing.dart';
 import 'app_version.dart';
 import 'auth.dart';
 import 'channels.dart';
@@ -17151,17 +17152,70 @@ class _DetailPageState extends State<DetailPage> {
         setState(() => _item = _item.mergedWith(resolved));
       }
     }
-    // Item AniList (tag adulta): ponte MAL→Simkl pra
-    // episódios/rastreio voltarem pro centro do app.
-    if (_item.simklId == null && _item.malId != null) {
-      final resolved = await a.byExternalId('mal', _item.malId!);
+    // Anime: AniList é a base de metadado, Simkl o rastreio.
+    // Pareamento por cache local primeiro, depois ID exato
+    // (mal, depois anilist direto); resolvido grava o par
+    // pra nunca parear o mesmo título duas vezes.
+    if (_item.endpointType == 'anime' && _item.simklId == null) {
+      final anilistId = _item.ids['anilist'];
+      final cached = await animePairingCache.lookup(
+        anilistId: anilistId,
+        malId: _item.malId,
+      );
+      if (!mounted) return;
+      MediaItem? resolved;
+      if (cached != null && !cached.negative && cached.simklId != null) {
+        resolved = MediaItem(
+          title: _item.title,
+          simklId: cached.simklId,
+          endpointType: 'anime',
+          ids: {
+            if (cached.anilistId != null) 'anilist': cached.anilistId!,
+            if (cached.malId != null) 'mal': cached.malId!,
+          },
+        );
+      } else if (cached == null) {
+        if (_item.malId != null) {
+          resolved = await a.byExternalId('mal', _item.malId!);
+        }
+        if (resolved == null && anilistId != null) {
+          resolved = await a.byExternalId('anilist', anilistId);
+        }
+        if (!mounted) return;
+        if (resolved == null) {
+          await animePairingCache.recordNegative(
+            anilistId: anilistId,
+            malId: _item.malId,
+          );
+        }
+      }
       if (!mounted) return;
       if (resolved != null) {
-        setState(() => _item = _item.mergedWith(resolved));
+        setState(() => _item = _item.mergedWith(resolved!));
+        await animePairingCache.recordFromItem(_item);
       }
     }
     if (!mounted) return;
     if (_item.simklId != null) await _loadDetail();
+    if (!mounted) return;
+    // Metadado de anime preferido da AniList por cima do
+    // detalhe Simkl (identidade/rastreio intactos). Falha
+    // ou sem pareamento: fica o Simkl puro.
+    if (aniListAnimeBaseEnabled &&
+        _item.endpointType == 'anime' &&
+        (_item.ids['anilist'] != null || _item.malId != null)) {
+      try {
+        final detail = await AniListApi().mediaDetail(
+          anilistId: _item.ids['anilist'],
+          malId: _item.malId,
+        );
+        if (!mounted) return;
+        if (detail != null) {
+          setState(() => _item = preferAniListMetadata(_item, detail));
+          await animePairingCache.recordFromItem(_item);
+        }
+      } catch (_) {}
+    }
     if (!mounted) return;
     try {
       final known = await api.userRatingOf(_item);

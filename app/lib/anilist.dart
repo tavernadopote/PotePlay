@@ -28,13 +28,11 @@ class AniListUserList {
   final List<MediaItem> items;
 }
 
-/// Catálogo AniList só para tag/tema de anime que o endpoint
-/// de gêneros do Simkl não aceita (ex.: Hentai — slug fora do
-/// vocabulário volta `null` e o Descobrir ficava vazio,
-/// 21/12/2026). Não é tracker nem substitui o Simkl: entra
-/// apenas depois do clique explícito numa tag do Detalhe (ou
-/// na escolha Hentai dos filtros) em perfil adulto, traz
-/// MAL/AniList IDs e o Detalhe resolve de volta pro Simkl.
+/// AniList é a base principal de metadado de anime (tag que
+/// o Simkl não serve, detalhe, relações/temporadas, listas
+/// públicas); o rastreio continua no Simkl, pareado pelos
+/// IDs (desenho em docs/anilist-base-anime.md, decisão do
+/// Leandro 22/12/2026). Sem conta/chave; falha cai no Simkl.
 class AniListApi {
   AniListApi({http.Client? client}) : _client = client ?? http.Client();
 
@@ -392,11 +390,44 @@ $_mediaFields
     return out;
   }
 
+  /// Detalhe de um anime por id AniList ou idMal: metadado
+  /// completo + relações (temporadas) + estúdios, numa
+  /// chamada. É a base principal do Detalhe de anime; o
+  /// Simkl entra pareado pra episódios/rastreio.
+  Future<MediaItem?> mediaDetail({String? anilistId, String? malId}) async {
+    final id = int.tryParse(anilistId ?? '');
+    final idMal = int.tryParse(malId ?? '');
+    if (id == null && idMal == null) return null;
+    final data = await _post(
+      '''
+query (\$id: Int, \$idMal: Int) {
+  Media(id: \$id, idMal: \$idMal, type: ANIME) {
+$_mediaFields
+    studios(isMain: true) { nodes { name } }
+    relations {
+      edges {
+        relationType
+        node {
+$_mediaFields
+        }
+      }
+    }
+  }
+}
+''',
+      {'id': ?id, 'idMal': ?idMal},
+    );
+    final media = (data['Media'] as Map?)?.cast<String, dynamic>();
+    if (media == null) return null;
+    return mediaItemOfAniList(media, tag: '');
+  }
+
   /// AniList → MediaItem do app. Adulto ganha classificação
   /// Rx pra trava de perfil enxergar mesmo sem o gênero.
   static MediaItem? mediaItemOfAniList(
     Map<String, dynamic> j, {
     required String tag,
+    String? relationType,
   }) {
     int? intOf(dynamic v) => v is num ? v.toInt() : int.tryParse('${v ?? ''}');
     final title = (j['title'] as Map?)?.cast<String, dynamic>() ?? const {};
@@ -416,10 +447,29 @@ $_mediaFields
         if (text(g) != null) text(g)!,
     ];
     final tags = <String>{
-      tag,
+      if (tag.trim().isNotEmpty) tag,
       for (final t in (j['tags'] as List?) ?? const [])
         if (t is Map && text(t['name']) != null) text(t['name'])!,
     }.toList();
+    final studios = [
+      for (final n in (((j['studios'] as Map?)?['nodes']) as List?) ?? const [])
+        if (n is Map && text(n['name']) != null) text(n['name'])!,
+    ];
+    // Relações viram itens com relationType (SEQUEL/PREQUEL
+    // são a cadeia de temporadas; resto é relacionado).
+    final relations = <MediaItem>[];
+    for (final e
+        in (((j['relations'] as Map?)?['edges']) as List?) ?? const []) {
+      if (e is! Map) continue;
+      final node = (e['node'] as Map?)?.cast<String, dynamic>();
+      if (node == null) continue;
+      final rel = mediaItemOfAniList(
+        node,
+        tag: '',
+        relationType: text(e['relationType'])?.toUpperCase(),
+      );
+      if (rel != null) relations.add(rel);
+    }
     final adult = j['isAdult'] == true;
     final score = intOf(j['averageScore']);
     return MediaItem(
@@ -459,6 +509,9 @@ $_mediaFields
         for (final s in (j['synonyms'] as List?) ?? const [])
           if (text(s) != null && text(s) != name) AltTitle(name: text(s)!),
       ],
+      studios: studios,
+      relations: relations,
+      relationType: relationType,
       sources: const ['anilist'],
     );
   }
