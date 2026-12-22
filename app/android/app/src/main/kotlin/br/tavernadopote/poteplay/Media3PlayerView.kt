@@ -47,7 +47,7 @@ import io.flutter.plugin.common.StandardMessageCodec
  * derrubou o app. Aqui o MediaCodec entrega o frame direto pra
  * Surface; o Flutter só desenha os controles por cima.
  */
-@UnstableApi
+@OptIn(UnstableApi::class)
 class Media3PlayerViewFactory(
     private val messenger: BinaryMessenger
 ) : PlatformViewFactory(StandardMessageCodec.INSTANCE) {
@@ -63,7 +63,7 @@ class Media3PlayerViewFactory(
     }
 }
 
-@UnstableApi
+@OptIn(UnstableApi::class)
 private class Media3PlayerPlatformView(
     context: Context,
     messenger: BinaryMessenger,
@@ -138,7 +138,8 @@ private class Media3PlayerPlatformView(
             useController = false
             setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
             // SurfaceView de verdade: frame fora da composição da UI.
-            setSurfaceType(PlayerView.SURFACE_TYPE_SURFACE_VIEW)
+            // É o padrão do PlayerView (surface_type só muda via XML;
+            // não existe setSurfaceType programático no Media3).
             resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
             setBackgroundColor(Color.BLACK)
             keepScreenOn = true
