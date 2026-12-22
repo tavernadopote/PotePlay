@@ -7,14 +7,17 @@
 // Sem token no app = ninguém posta em nome de ninguém e um
 // APK vazado não vira chave de spam no repositório.
 
+import 'dart:async';
 import 'dart:convert';
-import 'dart:io' show Platform, Process;
+import 'dart:io';
+import 'dart:math';
 
 import 'package:flutter/services.dart'
     show Clipboard, ClipboardData, MethodChannel;
 import 'package:material_ui/material_ui.dart';
 
 import 'qr_text.dart';
+import 'tv_add_extension.dart' show pickLanIpv4;
 
 /// Repositório público do projeto (mesmo do Sobre/atualizações).
 const String potePlayRepo = 'tavernadopote/PotePlay';
@@ -204,6 +207,117 @@ String githubIssueQrUrl({
   return url;
 }
 
+String _escapeHtml(String text) => text
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;');
+
+/// Página que o celular abre pelo QR da TV: relatório COMPLETO
+/// (não o resumo enxuto que cabia no QR), com copiar e abrir a
+/// issue pré-preenchida. Servida só na rede local, com token,
+/// enquanto o diálogo da TV estiver aberto.
+String errorReportPhonePage({required String body, required String issueUrl}) =>
+    '''
+<!doctype html>
+<html lang="pt-BR"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>PotePlay — relatório de erro</title>
+<style>body{font-family:system-ui,sans-serif;margin:20px;background:#111;color:#eee}
+textarea{width:100%;min-height:46vh;font:13px ui-monospace,monospace;padding:12px;
+border-radius:12px;box-sizing:border-box;background:#1c1c22;color:#eee;border:1px solid #444}
+a,button{display:block;width:100%;font-size:17px;padding:14px;border-radius:12px;
+box-sizing:border-box;text-align:center;margin-top:12px}
+button{background:#2a2a33;color:#eee;border:1px solid #555;font-weight:600}
+a{background:#7c5cff;color:#fff;text-decoration:none;font-weight:700}
+p{color:#bbb;line-height:1.45}#ok{color:#8ee6a0;min-height:1.4em}</style></head>
+<body><h2>Relatório de erro do PotePlay</h2>
+<p>Este é o texto completo que a TV montou. Copie ou abra a
+issue já preenchida no GitHub, revise e envie com a sua conta.
+Nada foi enviado ainda.</p>
+<textarea id="relatorio" readonly>${_escapeHtml(body)}</textarea>
+<button id="copiar" type="button">Copiar relatório</button>
+<p id="ok" role="status"></p>
+<a href="${_escapeHtml(issueUrl)}" rel="noreferrer">Abrir no GitHub</a>
+<p>Esta página só existe enquanto o diálogo estiver aberto na
+TV, na mesma rede. Feche o diálogo para encerrar.</p>
+<script>
+document.getElementById('copiar').addEventListener('click', async () => {
+  const t = document.getElementById('relatorio');
+  const ok = document.getElementById('ok');
+  try { await navigator.clipboard.writeText(t.value); }
+  catch (e) { t.focus(); t.select(); document.execCommand('copy'); }
+  ok.textContent = 'Relatório copiado.';
+});
+</script></body></html>''';
+
+/// Servidor local temporário do relatório (mesmo padrão do
+/// adicionar extensão pelo celular): token de 128 bits no
+/// caminho, sem ele 404, só GET da página, expira e fecha
+/// com o diálogo. Nada sai da rede local por aqui.
+class ErrorReportPhoneServer {
+  ErrorReportPhoneServer({
+    required this.body,
+    required this.issueUrl,
+    this.timeout = const Duration(minutes: 10),
+  });
+
+  final String body;
+  final String issueUrl;
+  final Duration timeout;
+  HttpServer? _server;
+  Timer? _timer;
+  String _token = '';
+  String? url;
+
+  Future<bool> start({String? hostOverride}) async {
+    var ip = hostOverride;
+    if (ip == null) {
+      final interfaces = await NetworkInterface.list(
+        type: InternetAddressType.IPv4,
+        includeLoopback: false,
+      );
+      ip = pickLanIpv4([
+        for (final i in interfaces)
+          for (final a in i.addresses) a.address,
+      ]);
+    }
+    if (ip == null) return false;
+    final rnd = Random.secure();
+    _token = List.generate(
+      16,
+      (_) => rnd.nextInt(256).toRadixString(16).padLeft(2, '0'),
+    ).join();
+    _server = await HttpServer.bind(InternetAddress.anyIPv4, 0);
+    url = 'http://$ip:${_server!.port}/$_token/';
+    _timer = Timer(timeout, close);
+    _server!.listen(_handle, onError: (_) => close());
+    return true;
+  }
+
+  Future<void> _handle(HttpRequest req) async {
+    final res = req.response;
+    res.headers.set('Cache-Control', 'no-store');
+    res.headers.set('Referrer-Policy', 'no-referrer');
+    res.headers.set('X-Content-Type-Options', 'nosniff');
+    if (req.method != 'GET' || req.uri.path != '/$_token/') {
+      res.statusCode = HttpStatus.notFound;
+      await res.close();
+      return;
+    }
+    res.headers.contentType = ContentType.html;
+    res.write(errorReportPhonePage(body: body, issueUrl: issueUrl));
+    await res.close();
+  }
+
+  void close() {
+    _timer?.cancel();
+    _server?.close(force: true);
+    _server = null;
+  }
+}
+
 /// Abre [url] no navegador do sistema (mesmo caminho do
 /// /configure de extensão e da página de release).
 Future<void> openReportUrl(String url) async {
@@ -265,12 +379,13 @@ Future<void> showErrorReportDialog(
               ),
               if (preferQr) ...[
                 const SizedBox(height: 16),
-                const Text(
-                  'Na TV, aponta a câmera do celular pra abrir a '
-                  'issue já preenchida com o resumo:',
+                Center(
+                  child: _ErrorReportPhoneQr(
+                    body: body,
+                    issueUrl: url,
+                    fallbackUrl: qrUrl,
+                  ),
                 ),
-                const SizedBox(height: 8),
-                Center(child: QrTextView(text: qrUrl, size: 220)),
               ],
             ],
           ),
@@ -295,7 +410,12 @@ Future<void> showErrorReportDialog(
               context: context,
               builder: (context) => AlertDialog(
                 title: const Text('Abrir no celular'),
-                content: QrTextView(text: qrUrl, size: 240),
+                content: _ErrorReportPhoneQr(
+                  body: body,
+                  issueUrl: url,
+                  fallbackUrl: qrUrl,
+                  size: 240,
+                ),
                 actions: [
                   TextButton(
                     onPressed: () => Navigator.pop(context),
@@ -322,4 +442,82 @@ Future<void> showErrorReportDialog(
       ],
     ),
   );
+}
+
+/// QR da TV: aponta pra página local do relatório completo no
+/// celular (copiar/Abrir no GitHub). Sem rede local, cai pro QR
+/// enxuto direto da issue.
+class _ErrorReportPhoneQr extends StatefulWidget {
+  const _ErrorReportPhoneQr({
+    required this.body,
+    required this.issueUrl,
+    required this.fallbackUrl,
+    this.size = 220,
+  });
+
+  final String body;
+  final String issueUrl;
+  final String fallbackUrl;
+  final double size;
+
+  @override
+  State<_ErrorReportPhoneQr> createState() => _ErrorReportPhoneQrState();
+}
+
+class _ErrorReportPhoneQrState extends State<_ErrorReportPhoneQr> {
+  late final ErrorReportPhoneServer _server = ErrorReportPhoneServer(
+    body: widget.body,
+    issueUrl: widget.issueUrl,
+  );
+  bool? _started;
+
+  @override
+  void initState() {
+    super.initState();
+    _server.start().then((ok) {
+      if (mounted) setState(() => _started = ok);
+    });
+  }
+
+  @override
+  void dispose() {
+    _server.close();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_started == null) {
+      return SizedBox(
+        width: widget.size,
+        height: widget.size,
+        child: const Center(child: CircularProgressIndicator()),
+      );
+    }
+    final local = _started! ? _server.url : null;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        QrTextView(text: local ?? widget.fallbackUrl, size: widget.size),
+        const SizedBox(height: 8),
+        Text(
+          local != null
+              ? 'Aponte a câmera do celular (mesma rede): abre uma '
+                    'página com o relatório completo pra copiar ou '
+                    'abrir no GitHub.'
+              : 'Sem rede local: o QR abre a issue com o resumo. '
+                    'O texto completo está acima pra copiar.',
+          textAlign: TextAlign.center,
+        ),
+        if (local != null) ...[
+          const SizedBox(height: 6),
+          SelectableText(
+            local,
+            textAlign: TextAlign.center,
+            style: const TextStyle(fontSize: 12),
+          ),
+        ],
+      ],
+    );
+  }
 }

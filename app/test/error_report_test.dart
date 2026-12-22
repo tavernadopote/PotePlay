@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:poteplay/error_report.dart';
@@ -83,6 +84,41 @@ void main() {
       );
       expect(utf8.encode(url).length, lessThanOrEqualTo(qrMaxBytes));
       expect(() => encodeQrText(url), returnsNormally);
+    });
+
+
+    test('página do celular leva relatório completo, copiar e GitHub', () {
+      final page = errorReportPhonePage(
+        body: 'linha <script>alert(1)</script> & fim',
+        issueUrl: 'https://github.com/tavernadopote/PotePlay/issues/new?title=x&body=y',
+      );
+      expect(page, contains('Copiar relatório'));
+      expect(page, contains('Abrir no GitHub'));
+      expect(page, contains('&lt;script&gt;'));
+      expect(page, isNot(contains('<script>alert')));
+      expect(page, contains('navigator.clipboard'));
+    });
+
+    test('servidor local só serve com token e fecha', () async {
+      final server = ErrorReportPhoneServer(
+        body: 'relatório completo',
+        issueUrl: 'https://github.com/tavernadopote/PotePlay/issues/new',
+      );
+      expect(await server.start(hostOverride: '127.0.0.1'), isTrue);
+      final client = HttpClient();
+      try {
+        final ok = await (await client.getUrl(Uri.parse(server.url!))).close();
+        expect(ok.statusCode, 200);
+        expect(await utf8.decodeStream(ok), contains('relatório completo'));
+        final bad = await (await client.getUrl(
+          Uri.parse(server.url!).replace(path: '/sem-token/'),
+        )).close();
+        expect(bad.statusCode, 404);
+        await bad.drain<void>();
+      } finally {
+        client.close(force: true);
+        server.close();
+      }
     });
 
     test('consentimento desligado por padrão e persiste ligado', () async {
