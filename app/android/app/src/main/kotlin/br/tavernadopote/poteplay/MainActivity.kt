@@ -19,6 +19,7 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterActivity() {
     private var channel: MethodChannel? = null
     private var deeplinkChannel: MethodChannel? = null
+    private var castBridge: CastBridge? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -28,6 +29,10 @@ class MainActivity : FlutterActivity() {
             "poteplay/media3-player",
             Media3PlayerViewFactory(flutterEngine.dartExecutor.binaryMessenger)
         )
+        // Chromecast: celular envia pra TV (Default Media
+        // Receiver, sem registro). Preguiçoso por dentro:
+        // CastContext só nasce quando o Dart pergunta.
+        castBridge = CastBridge(this, flutterEngine.dartExecutor.binaryMessenger)
         channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "poteplay/auth")
         channel?.setMethodCallHandler { call, result ->
             if (call.method == "openUrl") {

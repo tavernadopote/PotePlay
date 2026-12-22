@@ -112,4 +112,9 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer-hls:$media3Version")
     implementation("androidx.media3:media3-exoplayer-dash:$media3Version")
     implementation("androidx.media3:media3-ui:$media3Version")
+    // Chromecast sender (Default Media Receiver do Google:
+    // sem registro/validação/taxa). Descoberta pelo
+    // MediaRouter, lista própria no Dart — sem AppCompat.
+    implementation("com.google.android.gms:play-services-cast-framework:22.0.0")
+    implementation("androidx.mediarouter:mediarouter:1.7.0")
 }

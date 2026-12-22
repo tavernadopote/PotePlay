@@ -1,0 +1,430 @@
+package br.tavernadopote.poteplay
+
+import android.content.Context
+import android.net.Uri
+import androidx.mediarouter.media.MediaRouteSelector
+import androidx.mediarouter.media.MediaRouter
+import com.google.android.gms.cast.CastMediaControlIntent
+import com.google.android.gms.cast.MediaInfo
+import com.google.android.gms.cast.MediaLoadRequestData
+import com.google.android.gms.cast.MediaMetadata
+import com.google.android.gms.cast.MediaQueueItem
+import com.google.android.gms.cast.MediaStatus
+import com.google.android.gms.cast.MediaTrack
+import com.google.android.gms.cast.framework.CastContext
+import com.google.android.gms.cast.framework.CastOptions
+import com.google.android.gms.cast.framework.CastSession
+import com.google.android.gms.cast.framework.OptionsProvider
+import com.google.android.gms.cast.framework.SessionManagerListener
+import com.google.android.gms.cast.framework.media.RemoteMediaClient
+import com.google.android.gms.common.images.WebImage
+import io.flutter.plugin.common.BinaryMessenger
+import io.flutter.plugin.common.EventChannel
+import io.flutter.plugin.common.MethodChannel
+
+/**
+ * Chromecast com o Default Media Receiver do Google
+ * (CC1AD845): sem registro, sem validação, sem taxa.
+ * Receiver com marca própria exigiria Cast Developer
+ * Console (US$ 5 uma vez) — depois, se valer.
+ */
+class PotePlayCastOptionsProvider : OptionsProvider {
+    override fun getCastOptions(context: Context): CastOptions =
+        CastOptions.Builder()
+            .setReceiverApplicationId(
+                CastMediaControlIntent.DEFAULT_MEDIA_RECEIVER_APPLICATION_ID
+            )
+            .build()
+
+    override fun getAdditionalSessionProviders(
+        context: Context
+    ): List<com.google.android.gms.cast.framework.SessionProvider>? = null
+}
+
+/**
+ * Sender Cast sem MediaRouteButton: descoberta pelo
+ * MediaRouter e lista própria no Dart (diálogo do app).
+ * Assim não precisa FragmentActivity/AppCompat e o visual
+ * segue o do PotePlay. O celular é o controle; a TV busca
+ * a URL da fonte direto (header/cookie da extensão não vai).
+ */
+class CastBridge(private val context: Context, messenger: BinaryMessenger) {
+    private var eventSink: EventChannel.EventSink? = null
+    private var castContext: CastContext? = null
+    private var pendingLoad: Map<*, *>? = null
+    private var pendingResult: MethodChannel.Result? = null
+    private var discovering = false
+    private var lastError: String? = null
+
+    private val router: MediaRouter by lazy { MediaRouter.getInstance(context) }
+    private val selector: MediaRouteSelector = MediaRouteSelector.Builder()
+        .addControlCategory(
+            CastMediaControlIntent.categoryForCast(
+                CastMediaControlIntent.DEFAULT_MEDIA_RECEIVER_APPLICATION_ID
+            )
+        )
+        .build()
+
+    private val routeCallback = object : MediaRouter.Callback() {
+        override fun onRouteAdded(router: MediaRouter, route: MediaRouter.RouteInfo) =
+            emitState()
+        override fun onRouteRemoved(router: MediaRouter, route: MediaRouter.RouteInfo) =
+            emitState()
+        override fun onRouteChanged(router: MediaRouter, route: MediaRouter.RouteInfo) =
+            emitState()
+        override fun onRouteSelected(
+            router: MediaRouter,
+            route: MediaRouter.RouteInfo,
+            reason: Int
+        ) = emitState()
+        override fun onRouteUnselected(
+            router: MediaRouter,
+            route: MediaRouter.RouteInfo,
+            reason: Int
+        ) = emitState()
+    }
+
+    private val sessionListener = object : SessionManagerListener<CastSession> {
+        override fun onSessionStarting(session: CastSession) = emitState()
+        override fun onSessionStarted(session: CastSession, sessionId: String) {
+            attachRemote(session)
+            flushPendingLoad()
+            emitState()
+        }
+        override fun onSessionStartFailed(session: CastSession, error: Int) {
+            lastError = "Não consegui conectar no aparelho (erro $error)."
+            pendingResult?.success(false)
+            pendingResult = null
+            pendingLoad = null
+            emitState()
+        }
+        override fun onSessionEnding(session: CastSession) = emitState()
+        override fun onSessionEnded(session: CastSession, error: Int) = emitState()
+        override fun onSessionResuming(session: CastSession, sessionId: String) =
+            emitState()
+        override fun onSessionResumed(session: CastSession, wasSuspended: Boolean) {
+            attachRemote(session)
+            flushPendingLoad()
+            emitState()
+        }
+        override fun onSessionResumeFailed(session: CastSession, error: Int) {
+            lastError = "A sessão anterior não voltou (erro $error)."
+            emitState()
+        }
+        override fun onSessionSuspended(session: CastSession, reason: Int) =
+            emitState()
+    }
+
+    private val remoteCallback = object : RemoteMediaClient.Callback() {
+        override fun onStatusUpdated() = emitState()
+        override fun onMetadataUpdated() = emitState()
+        override fun onQueueStatusUpdated() = emitState()
+    }
+
+    init {
+        MethodChannel(messenger, "poteplay/cast").setMethodCallHandler { call, result ->
+            when (call.method) {
+                "available" -> result.success(ensureContext() != null)
+                "startDiscovery" -> result.success(startDiscovery())
+                "stopDiscovery" -> {
+                    stopDiscovery()
+                    result.success(null)
+                }
+                "connectAndLoad" -> connectAndLoad(call.arguments as? Map<*, *>, result)
+                "play" -> { remote()?.play(); result.success(null) }
+                "pause" -> { remote()?.pause(); result.success(null) }
+                "stop" -> { remote()?.stop(); result.success(null) }
+                "seek" -> {
+                    val ms = (call.argument<Number>("positionMs"))?.toLong() ?: 0L
+                    remote()?.seek(ms)
+                    result.success(null)
+                }
+                "setVolume" -> {
+                    val v = call.argument<Number>("volume")?.toDouble() ?: 1.0
+                    try { session()?.setVolume(v.coerceIn(0.0, 1.0)) } catch (_: Exception) {}
+                    result.success(null)
+                }
+                "setMuted" -> {
+                    try {
+                        session()?.setMute(call.argument<Boolean>("muted") ?: false)
+                    } catch (_: Exception) {}
+                    result.success(null)
+                }
+                "setSubtitle" -> {
+                    setSubtitle(call.argument<Number>("index")?.toInt() ?: -1)
+                    result.success(null)
+                }
+                "queueNext" -> { remote()?.queueNext(null); result.success(null) }
+                "queuePrevious" -> { remote()?.queuePrev(null); result.success(null) }
+                "disconnect" -> {
+                    try {
+                        castContext?.sessionManager?.endCurrentSession(true)
+                    } catch (_: Exception) {}
+                    result.success(null)
+                }
+                else -> result.notImplemented()
+            }
+        }
+        EventChannel(messenger, "poteplay/cast/events").setStreamHandler(
+            object : EventChannel.StreamHandler {
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                    eventSink = events
+                    emitState()
+                }
+                override fun onCancel(arguments: Any?) {
+                    eventSink = null
+                }
+            }
+        )
+    }
+
+    private fun ensureContext(): CastContext? {
+        if (castContext != null) return castContext
+        return try {
+            // Sem Play Services (TV debloatada, aparelho antigo)
+            // isso lança: cast some, app segue normal.
+            val ctx = CastContext.getSharedInstance(context)
+            ctx.sessionManager.addSessionManagerListener(
+                sessionListener, CastSession::class.java
+            )
+            castContext = ctx
+            ctx
+        } catch (e: Exception) {
+            lastError = "Google Cast indisponível neste aparelho."
+            null
+        }
+    }
+
+    private fun session(): CastSession? =
+        castContext?.sessionManager?.currentCastSession
+
+    private fun remote(): RemoteMediaClient? = session()?.remoteMediaClient
+
+    private fun attachRemote(session: CastSession) {
+        try {
+            session.remoteMediaClient?.registerCallback(remoteCallback)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun routes(): List<MediaRouter.RouteInfo> =
+        router.routes.filter {
+            !it.isDefault && it.matchesSelector(selector) &&
+                it.playbackType == MediaRouter.RouteInfo.PLAYBACK_TYPE_REMOTE
+        }
+
+    private fun startDiscovery(): List<Map<String, Any?>> {
+        if (ensureContext() == null) return emptyList()
+        if (!discovering) {
+            discovering = true
+            router.addCallback(
+                selector, routeCallback,
+                MediaRouter.CALLBACK_FLAG_REQUEST_DISCOVERY
+            )
+        }
+        return routes().map {
+            mapOf(
+                "id" to it.id,
+                "name" to it.name,
+                "description" to it.description,
+                "selected" to it.isSelected
+            )
+        }
+    }
+
+    private fun stopDiscovery() {
+        if (!discovering) return
+        discovering = false
+        try { router.removeCallback(routeCallback) } catch (_: Exception) {}
+    }
+
+    private fun connectAndLoad(args: Map<*, *>?, result: MethodChannel.Result) {
+        if (args == null || ensureContext() == null) {
+            result.success(false)
+            return
+        }
+        lastError = null
+        val deviceId = args["deviceId"] as? String
+        val current = session()
+        if (current != null && current.isConnected) {
+            result.success(loadQueue(args))
+            return
+        }
+        val route = routes().firstOrNull { it.id == deviceId }
+        if (route == null) {
+            lastError = "Aparelho não encontrado na rede. " +
+                "Confira se ele está ligado e no mesmo Wi-Fi."
+            result.success(false)
+            emitState()
+            return
+        }
+        // Sessão abre ao selecionar a rota; a fila carrega no
+        // onSessionStarted (flushPendingLoad).
+        pendingLoad = args
+        pendingResult = result
+        router.selectRoute(route)
+        emitState()
+    }
+
+    private fun flushPendingLoad() {
+        val args = pendingLoad ?: return
+        pendingLoad = null
+        val ok = loadQueue(args)
+        pendingResult?.success(ok)
+        pendingResult = null
+    }
+
+    private fun mediaInfo(item: Map<*, *>): MediaInfo {
+        val live = item["live"] == true
+        val metadata = MediaMetadata(
+            if (live) MediaMetadata.MEDIA_TYPE_GENERIC
+            else MediaMetadata.MEDIA_TYPE_MOVIE
+        )
+        (item["title"] as? String)?.let {
+            metadata.putString(MediaMetadata.KEY_TITLE, it)
+        }
+        (item["subtitle"] as? String)?.let {
+            metadata.putString(MediaMetadata.KEY_SUBTITLE, it)
+        }
+        (item["posterUrl"] as? String)?.takeIf { it.isNotBlank() }?.let {
+            metadata.addImage(WebImage(Uri.parse(it)))
+        }
+        val tracks = mutableListOf<MediaTrack>()
+        val subs = item["subtitles"] as? List<*> ?: emptyList<Any>()
+        subs.forEachIndexed { index, raw ->
+            val sub = raw as? Map<*, *> ?: return@forEachIndexed
+            val url = sub["url"] as? String ?: return@forEachIndexed
+            val type = sub["contentType"] as? String ?: return@forEachIndexed
+            tracks.add(
+                MediaTrack.Builder(index.toLong(), MediaTrack.TYPE_TEXT)
+                    .setName(sub["label"] as? String ?: sub["lang"] as? String ?: "Legenda")
+                    .setSubtype(MediaTrack.SUBTYPE_SUBTITLES)
+                    .setContentId(url)
+                    .setContentType(type)
+                    .setLanguage(sub["lang"] as? String ?: "")
+                    .build()
+            )
+        }
+        return MediaInfo.Builder(item["url"] as? String ?: "")
+            .setStreamType(
+                if (live) MediaInfo.STREAM_TYPE_LIVE
+                else MediaInfo.STREAM_TYPE_BUFFERED
+            )
+            .setContentType(item["contentType"] as? String ?: "video/mp4")
+            .setMetadata(metadata)
+            .setStreamDuration((item["durationMs"] as? Number)?.toLong() ?: 0L)
+            .setMediaTracks(tracks)
+            .build()
+    }
+
+    private fun loadQueue(args: Map<*, *>): Boolean {
+        val remote = remote() ?: return false
+        val rawQueue = args["queue"] as? List<*> ?: return false
+        val items = rawQueue.mapNotNull { it as? Map<*, *> }
+        if (items.isEmpty()) return false
+        val startIndex = ((args["startIndex"] as? Number)?.toInt() ?: 0)
+            .coerceIn(0, items.lastIndex)
+        val positionMs = (args["positionMs"] as? Number)?.toLong() ?: 0L
+        return try {
+            if (items.size == 1) {
+                val item = items.first()
+                val active = (item["activeSubtitleIndex"] as? Number)?.toInt() ?: -1
+                val request = MediaLoadRequestData.Builder()
+                    .setMediaInfo(mediaInfo(item))
+                    .setAutoplay(true)
+                    .setCurrentTime(positionMs)
+                    .apply {
+                        if (active >= 0) setActiveTrackIds(longArrayOf(active.toLong()))
+                    }
+                    .build()
+                remote.load(request)
+            } else {
+                val queueItems = items.map { item ->
+                    val active = (item["activeSubtitleIndex"] as? Number)?.toInt() ?: -1
+                    MediaQueueItem.Builder(mediaInfo(item))
+                        .setAutoplay(true)
+                        .apply {
+                            if (active >= 0) {
+                                setActiveTrackIds(longArrayOf(active.toLong()))
+                            }
+                        }
+                        .build()
+                }.toTypedArray()
+                remote.queueLoad(
+                    queueItems, startIndex,
+                    MediaStatus.REPEAT_MODE_REPEAT_OFF, positionMs, null
+                )
+            }
+            true
+        } catch (e: Exception) {
+            lastError = "O aparelho recusou a fonte: ${e.message}"
+            emitState()
+            false
+        }
+    }
+
+    private fun setSubtitle(index: Int) {
+        val remote = remote() ?: return
+        try {
+            if (index < 0) {
+                // Desliga só a legenda, mantém outras faixas ativas.
+                val status = remote.mediaStatus ?: return
+                val keep = status.activeTrackIds
+                    ?.filter { id ->
+                        status.mediaInfo?.mediaTracks
+                            ?.firstOrNull { it.id == id }?.type != MediaTrack.TYPE_TEXT
+                    }?.toLongArray() ?: longArrayOf()
+                remote.setActiveMediaTracks(keep)
+            } else {
+                remote.setActiveMediaTracks(longArrayOf(index.toLong()))
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun emitState() {
+        val sink = eventSink ?: return
+        val session = session()
+        val remote = session?.remoteMediaClient
+        val status = remote?.mediaStatus
+        val playerState = when (status?.playerState) {
+            MediaStatus.PLAYER_STATE_PLAYING -> "playing"
+            MediaStatus.PLAYER_STATE_PAUSED -> "paused"
+            MediaStatus.PLAYER_STATE_BUFFERING,
+            MediaStatus.PLAYER_STATE_LOADING -> "buffering"
+            else -> "idle"
+        }
+        val activeSubtitle = status?.activeTrackIds?.firstOrNull { id ->
+            status.mediaInfo?.mediaTracks
+                ?.firstOrNull { it.id == id }?.type == MediaTrack.TYPE_TEXT
+        }?.toInt() ?: -1
+        sink.success(
+            mapOf(
+                "available" to (castContext != null),
+                "connected" to (session?.isConnected == true),
+                "connecting" to (pendingLoad != null ||
+                    (session != null && !session.isConnected && !session.isEnded)),
+                "deviceName" to session?.castDevice?.friendlyName,
+                "playerState" to playerState,
+                "positionMs" to (remote?.approximateStreamPosition ?: 0L),
+                "durationMs" to (remote?.streamDuration ?: 0L),
+                "volume" to (session?.volume ?: 1.0),
+                "muted" to (session?.isMute == true),
+                "queueLength" to (status?.queueItemCount ?: 0),
+                "queueIndex" to (status?.currentItemIndex ?: -1),
+                "activeSubtitleIndex" to activeSubtitle,
+                "error" to lastError
+            )
+        )
+    }
+
+    fun dispose() {
+        stopDiscovery()
+        try {
+            castContext?.sessionManager?.removeSessionManagerListener(
+                sessionListener, CastSession::class.java
+            )
+        } catch (_: Exception) {
+        }
+    }
+}

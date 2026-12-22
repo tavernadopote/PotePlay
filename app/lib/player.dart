@@ -9,6 +9,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_version.dart';
+import 'cast.dart';
 import 'device.dart';
 import 'error_report.dart';
 import 'extensions.dart';
@@ -1627,6 +1628,19 @@ class _PlayerPageState extends State<PlayerPage> {
 
   bool _playing = false;
   bool _buffering = true;
+
+  /// Chromecast (celular → TV, Default Media Receiver sem
+  /// registro): estado vindo do nativo e se o botão aparece.
+  /// Transmitindo, o player local pausa e a posição do
+  /// receiver alimenta progresso/continuar.
+  CastPlaybackState _castState = const CastPlaybackState();
+  bool _castAvailable = false;
+  StreamSubscription<CastPlaybackState>? _castSub;
+  bool get _castButtonVisible =>
+      Platform.isAndroid &&
+      !AppSettings.deviceIsTv &&
+      !widget.ephemeral &&
+      _castAvailable;
   bool _controlsVisible = true;
   bool _watchedFired = false;
   String? _error;
@@ -2076,6 +2090,33 @@ class _PlayerPageState extends State<PlayerPage> {
     _clockTimer = Timer.periodic(const Duration(seconds: 20), (_) {
       if (mounted && _controlsVisible) setState(() {});
     });
+    // Chromecast: só celular/tablet Android (na TV quem recebe
+    // é ela; no PC não há sender oficial). Sem Play Services,
+    // available() volta false e o botão nem aparece.
+    if (Platform.isAndroid && !AppSettings.deviceIsTv && !widget.ephemeral) {
+      unawaited(
+        CastService.instance.available().then((ok) {
+          if (mounted && ok) setState(() => _castAvailable = true);
+        }),
+      );
+      _castSub = CastService.instance.states.listen((state) {
+        if (!mounted) return;
+        final wasConnected = _castState.connected;
+        setState(() {
+          _castState = state;
+          if (state.connected && state.positionMs > 0) {
+            _position = Duration(milliseconds: state.positionMs);
+          }
+          if (state.connected && state.durationMs > 0) {
+            _duration = Duration(milliseconds: state.durationMs);
+          }
+        });
+        // Sessão caiu/encerrou: retoma aqui de onde a TV parou.
+        if (wasConnected && !state.connected && !state.connecting) {
+          unawaited(_resumeAfterCast());
+        }
+      });
+    }
     _engine = chooseInternalPlayerEngine(
       mode: appSettings.internalPlayerEngineMode,
       android: Platform.isAndroid,
@@ -2304,6 +2345,8 @@ class _PlayerPageState extends State<PlayerPage> {
   Future<void> _engineSeek(Duration target) =>
       _usingMedia3 ? _media3.seek(target) : _player.seek(target);
   Future<void> _enginePlay() => _usingMedia3 ? _media3.play() : _player.play();
+  Future<void> _enginePause() =>
+      _usingMedia3 ? _media3.pause() : _player.pause();
   Future<void> _enginePlayOrPause() =>
       _usingMedia3 ? _media3.playOrPause() : _player.playOrPause();
   Future<void> _engineStop() => _usingMedia3 ? _media3.stop() : _player.stop();
@@ -3629,6 +3672,8 @@ class _PlayerPageState extends State<PlayerPage> {
 
   @override
   void dispose() {
+    _castSub?.cancel();
+    unawaited(CastService.instance.stopDiscovery());
     _systemVolumeTimer?.cancel();
     if (Platform.isAndroid && !widget.embedded) {
       unawaited(
@@ -5049,6 +5094,322 @@ class _PlayerPageState extends State<PlayerPage> {
   }
 
   /// Topo: sombra/gradiente só atrás do título, pra contraste.
+  /// Legendas externas conhecidas (da fonte + busca nas
+  /// extensões já feita), no formato que o receiver aceita.
+  List<CastSubtitle> get _castSubtitles {
+    final seen = <String>{};
+    final out = <CastSubtitle>[];
+    void add(ExternalSubtitle s) {
+      if (seen.add(s.url)) {
+        out.add(CastSubtitle(lang: s.lang, url: s.url, label: s.lang));
+      }
+    }
+
+    _source.externalSubtitles.forEach(add);
+    _extSubsResult?.subtitles.forEach(add);
+    return out;
+  }
+
+  CastMediaItem _castItem() {
+    final subs = _castSubtitles;
+    final active = subs.indexWhere((s) => s.url == _selectedExtSubUrl);
+    return CastMediaItem(
+      url: _source.url ?? '',
+      title: _title,
+      subtitle: _source.addonName,
+      posterUrl: widget.item.posterUrl,
+      contentType: castContentType(
+        _source.url ?? '',
+        filename: _source.filename,
+      ),
+      live: widget.item.isLive,
+      durationMs: _duration.inMilliseconds,
+      subtitles: subs,
+      activeSubtitleIndex: active,
+    );
+  }
+
+  Future<void> _resumeAfterCast() async {
+    if (!mounted || widget.ephemeral) return;
+    await _engineSeek(_position);
+    await _enginePlay();
+    _poke();
+  }
+
+  /// Botão Cast: lista aparelhos da rede (descoberta leva um
+  /// instante), avisa os riscos da fonte e conecta já
+  /// carregando na posição atual. Player local pausa.
+  Future<void> _openCastDialog() async {
+    _poke();
+    if (_castState.connected) {
+      await _showCastControls();
+      return;
+    }
+    final warnings = castSourceWarnings(
+      url: _source.url,
+      notWebReady: _source.notWebReady,
+      hasHeaders: _source.httpHeaders.isNotEmpty,
+      filename: _source.filename,
+      subtitleUrls: [for (final s in _castSubtitles) s.url],
+    );
+    var devices = await CastService.instance.startDiscovery();
+    if (!mounted) return;
+    final chosen = await showDialog<CastDevice>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) {
+          // Descoberta é assíncrona: relê a lista algumas vezes
+          // enquanto o diálogo estiver aberto.
+          Future<void>.delayed(const Duration(seconds: 2), () async {
+            final found = await CastService.instance.startDiscovery();
+            if (dialogContext.mounted && found.length != devices.length) {
+              devices = found;
+              setDialogState(() {});
+            }
+          });
+          return AlertDialog(
+            title: const Text('Transmitir para'),
+            content: SizedBox(
+              width: 360,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  for (final warning in warnings)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Icon(Icons.info_outline, size: 16),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              warning,
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  if (devices.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 16),
+                      child: Row(
+                        children: [
+                          SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          ),
+                          SizedBox(width: 12),
+                          Expanded(
+                            child: Text(
+                              'Procurando aparelhos na rede… '
+                              'Chromecast ou TV com Cast, no mesmo Wi-Fi.',
+                            ),
+                          ),
+                        ],
+                      ),
+                    )
+                  else
+                    for (final device in devices)
+                      ListTile(
+                        leading: const Icon(Icons.cast),
+                        title: Text(device.name),
+                        subtitle: device.description == null
+                            ? null
+                            : Text(device.description!),
+                        onTap: () => Navigator.of(dialogContext).pop(device),
+                      ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(),
+                child: const Text('Cancelar'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    await CastService.instance.stopDiscovery();
+    if (chosen == null || !mounted) return;
+    if ((_source.url ?? '').isEmpty) {
+      _showFeedback(Icons.cast, 'Fonte sem endereço pra transmitir');
+      return;
+    }
+    await _enginePause();
+    final ok = await CastService.instance.connectAndLoad(
+      deviceId: chosen.id,
+      queue: [_castItem()],
+      positionMs: widget.item.isLive ? 0 : _position.inMilliseconds,
+    );
+    if (!mounted) return;
+    if (!ok) {
+      _showFeedback(
+        Icons.cast,
+        _castState.error ?? 'Não consegui transmitir pra ${chosen.name}',
+      );
+      await _enginePlay();
+    } else {
+      _showFeedback(Icons.cast_connected, 'Transmitindo pra ${chosen.name}');
+      _poke();
+    }
+  }
+
+  /// Controles da transmissão: tocar/pausar, ±10s, volume,
+  /// legenda externa, fila (quando há mais de um item) e
+  /// encerrar (retoma no celular de onde a TV parou).
+  Future<void> _showCastControls() async {
+    final subs = _castItem().acceptedSubtitles;
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) {
+          final state = _castState;
+          return AlertDialog(
+            title: Text(
+              'Transmitindo pra ${state.deviceName ?? 'TV'}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            content: SizedBox(
+              width: 360,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    _title,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 13),
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      if (state.queueLength > 1)
+                        IconButton(
+                          icon: const Icon(Icons.skip_previous),
+                          tooltip: 'Anterior na fila',
+                          onPressed: () =>
+                              unawaited(CastService.instance.queuePrevious()),
+                        ),
+                      IconButton(
+                        icon: const Icon(Icons.replay_10),
+                        tooltip: 'Voltar 10s',
+                        onPressed: () => unawaited(
+                          CastService.instance.seek(
+                            (state.positionMs - 10000).clamp(
+                              0,
+                              state.durationMs,
+                            ),
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        icon: Icon(
+                          state.playing ? Icons.pause : Icons.play_arrow,
+                          size: 32,
+                        ),
+                        tooltip: state.playing ? 'Pausar' : 'Tocar',
+                        onPressed: () => unawaited(
+                          state.playing
+                              ? CastService.instance.pause()
+                              : CastService.instance.play(),
+                        ),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.forward_10),
+                        tooltip: 'Avançar 10s',
+                        onPressed: () => unawaited(
+                          CastService.instance.seek(
+                            (state.positionMs + 10000).clamp(
+                              0,
+                              state.durationMs,
+                            ),
+                          ),
+                        ),
+                      ),
+                      if (state.queueLength > 1)
+                        IconButton(
+                          icon: const Icon(Icons.skip_next),
+                          tooltip: 'Próximo na fila',
+                          onPressed: () =>
+                              unawaited(CastService.instance.queueNext()),
+                        ),
+                    ],
+                  ),
+                  Row(
+                    children: [
+                      IconButton(
+                        icon: Icon(
+                          state.muted || state.volume == 0
+                              ? Icons.volume_off
+                              : Icons.volume_up,
+                        ),
+                        tooltip: 'Mudo',
+                        onPressed: () => unawaited(
+                          CastService.instance.setMuted(!state.muted),
+                        ),
+                      ),
+                      Expanded(
+                        child: Slider(
+                          value: state.volume.clamp(0.0, 1.0),
+                          onChanged: (v) =>
+                              unawaited(CastService.instance.setVolume(v)),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (subs.isNotEmpty)
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: Wrap(
+                        spacing: 8,
+                        children: [
+                          ChoiceChip(
+                            label: const Text('Sem legenda'),
+                            selected: state.activeSubtitleIndex < 0,
+                            onSelected: (_) =>
+                                unawaited(CastService.instance.setSubtitle(-1)),
+                          ),
+                          for (var i = 0; i < subs.length; i++)
+                            ChoiceChip(
+                              label: Text(subs[i].label ?? subs[i].lang),
+                              selected: state.activeSubtitleIndex == i,
+                              onSelected: (_) => unawaited(
+                                CastService.instance.setSubtitle(i),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () {
+                  unawaited(CastService.instance.disconnect());
+                  Navigator.of(dialogContext).pop();
+                },
+                child: const Text('Encerrar transmissão'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(),
+                child: const Text('Fechar'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
   Widget _topBar(Color accent) {
     // Celular em pé: título/voltar/engrenagem abaixo da
     // status bar (área segura superior), gradiente segue
@@ -5126,6 +5487,23 @@ class _PlayerPageState extends State<PlayerPage> {
               shadows: [Shadow(blurRadius: 6, color: Colors.black)],
             ),
           ),
+          // Chromecast: celular envia pra TV e vira controle.
+          if (_castButtonVisible) ...[
+            const SizedBox(width: 4),
+            IconButton(
+              icon: Icon(
+                _castState.connected ? Icons.cast_connected : Icons.cast,
+                color: Colors.white,
+                size: 20,
+              ),
+              style: IconButton.styleFrom(backgroundColor: Colors.black38),
+              tooltip: _castState.connected
+                  ? 'Transmitindo pra ${_castState.deviceName ?? 'TV'}'
+                  : 'Transmitir pra TV (Chromecast)',
+              visualDensity: VisualDensity.compact,
+              onPressed: () => unawaited(_openCastDialog()),
+            ),
+          ],
           // Engrenagem: atalhos/gestos por cima do vídeo
           // (quem abriu empilha a tela; voltar retorna aqui).
           // No topo pra não estourar a barra de baixo no
