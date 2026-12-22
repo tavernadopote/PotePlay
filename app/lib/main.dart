@@ -301,6 +301,10 @@ MediaItem mediaItemOfTmdbTitle(TmdbTitle t) => MediaItem(
   externalPosterUrl: t.posterUrl,
   externalFanartUrl: t.backdropUrl,
   country: t.country,
+  // Data real da fonte: sem ela a mescla ordenava só pelo
+  // ano e anime/filme/série não intercalavam por lançamento.
+  released: t.mediaType == 'tv' ? null : t.releaseDate,
+  firstAired: t.mediaType == 'tv' ? t.releaseDate : null,
   certification: t.certification,
   originalLanguage: t.originalLanguage,
   enTitle: t.originalTitle == t.title ? null : t.originalTitle,
@@ -4164,7 +4168,48 @@ class PosterGrid extends StatefulWidget {
 }
 
 class _PosterGridState extends State<PosterGrid> {
-  int _nearEndFiredFor = -1;
+  /// Assinatura da lista pra qual o "perto do fim" já
+  /// disparou. Era só a quantidade: trocar de filtro com a
+  /// mesma contagem da lista anterior (ex.: 100 de 30539 em
+  /// Coreia do Sul depois de outra grade de 100) bloqueava a
+  /// paginação pra sempre, sem botão de reserva (22/12/2026).
+  String? _nearEndFiredFor;
+  final _scrollController = ScrollController();
+
+  String _listSignature(List<MediaItem> items) => items.isEmpty
+      ? '0'
+      : '${items.length}|${mediaItemDedupeKey(items.first)}'
+            '|${mediaItemDedupeKey(items.last)}';
+
+  void _maybeFireNearEnd() {
+    if (!mounted || widget.onNearEnd == null) return;
+    if (!_scrollController.hasClients) return;
+    final pos = _scrollController.position;
+    if (pos.axis != Axis.vertical || pos.extentAfter >= 800) return;
+    final items = profileVisibleItems(
+      widget.items,
+      explicitAdultOptIn: widget.explicitAdultOptIn,
+    );
+    final signature = _listSignature(items);
+    if (_nearEndFiredFor == signature) return;
+    _nearEndFiredFor = signature;
+    widget.onNearEnd!();
+  }
+
+  @override
+  void didUpdateWidget(PosterGrid oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // Página nova anexada (ou carregamento terminou) com o
+    // usuário já parado no fim: nenhuma notificação de
+    // rolagem nova chega, então confere no próximo frame.
+    WidgetsBinding.instance.addPostFrameCallback((_) => _maybeFireNearEnd());
+  }
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -4197,16 +4242,14 @@ class _PosterGridState extends State<PosterGrid> {
         if (appSettings.contentViewMode == ContentViewMode.lista) {
           return NotificationListener<ScrollNotification>(
             onNotification: (n) {
-              if (widget.onNearEnd != null &&
-                  n.metrics.axis == Axis.vertical &&
-                  n.metrics.extentAfter < 800 &&
-                  _nearEndFiredFor != items.length) {
-                _nearEndFiredFor = items.length;
-                widget.onNearEnd!();
+              if (n.metrics.axis == Axis.vertical &&
+                  n.metrics.extentAfter < 800) {
+                _maybeFireNearEnd();
               }
               return false;
             },
             child: ListView.builder(
+              controller: _scrollController,
               scrollCacheExtent: appSettings.isTvLayout
                   ? const ScrollCacheExtent.pixels(0)
                   : null,
@@ -4224,16 +4267,14 @@ class _PosterGridState extends State<PosterGrid> {
         }
         return NotificationListener<ScrollNotification>(
           onNotification: (n) {
-            if (widget.onNearEnd != null &&
-                n.metrics.axis == Axis.vertical &&
-                n.metrics.extentAfter < 800 &&
-                _nearEndFiredFor != items.length) {
-              _nearEndFiredFor = items.length;
-              widget.onNearEnd!();
+            if (n.metrics.axis == Axis.vertical &&
+                n.metrics.extentAfter < 800) {
+              _maybeFireNearEnd();
             }
             return false;
           },
           child: GridView.builder(
+            controller: _scrollController,
             // TV fraca: sem pré-renderizar linhas fora da tela
             // (1098 títulos na Minha Lista engasgavam a abertura).
             scrollCacheExtent: appSettings.isTvLayout
@@ -7422,17 +7463,61 @@ class _PersonPageState extends State<PersonPage> {
 /// reordena o que já carregou/passou nos filtros. Popularidade
 /// mantém a ordem da fonte (é ela que sabe); data/nota ordenam
 /// localmente, combinável com qualquer filtro.
+/// País do item (código ou nome, como cada fonte manda)
+/// casa com o código do filtro? Desconhecido não casa.
+bool countryMatchesCode(String? country, String code) {
+  final c = country?.trim().toLowerCase();
+  if (c == null || c.isEmpty) return false;
+  const names = {
+    'brazil': 'br',
+    'united states': 'us',
+    'usa': 'us',
+    'united kingdom': 'gb',
+    'japan': 'jp',
+    'south korea': 'kr',
+    'korea': 'kr',
+    'china': 'cn',
+    'taiwan': 'tw',
+    'hong kong': 'hk',
+    'thailand': 'th',
+    'india': 'in',
+    'france': 'fr',
+    'germany': 'de',
+    'spain': 'es',
+    'italy': 'it',
+    'mexico': 'mx',
+    'argentina': 'ar',
+    'portugal': 'pt',
+    'canada': 'ca',
+    'australia': 'au',
+  };
+  return (names[c] ?? c) == code;
+}
+
 List<MediaItem> organizeItems(List<MediaItem> items, String sort) {
-  DateTime? dateOf(MediaItem i) => i.released ?? i.firstAired;
+  // Data real da fonte; sem ela, o ano vira aproximação
+  // (1º de janeiro) pra item sem data não afundar atrás de
+  // tudo que tem data, nem liderar só pelo ano.
+  DateTime? dateOf(MediaItem i) =>
+      i.released ?? i.firstAired ?? (i.year == null ? null : DateTime(i.year!));
+  final today = DateTime.now();
   int byDate(MediaItem a, MediaItem b, {required bool newest}) {
     final da = dateOf(a), db = dateOf(b);
+    if (newest) {
+      // "Mais recentes" é o que já lançou: futuro (2027 ainda
+      // não lançado) vai depois do lançado, mais perto
+      // primeiro — não lidera a grade (22/12/2026).
+      final fa = da != null && da.isAfter(today);
+      final fb = db != null && db.isAfter(today);
+      if (fa != fb) return fa ? 1 : -1;
+      if (fa && fb) return da.compareTo(db);
+    }
     if (da != null && db != null) {
       return newest ? db.compareTo(da) : da.compareTo(db);
     }
     if (da != null) return -1;
     if (db != null) return 1;
-    final ya = a.year ?? 0, yb = b.year ?? 0;
-    return newest ? yb.compareTo(ya) : ya.compareTo(yb);
+    return 0;
   }
 
   final indexed = items.asMap().entries.toList();
@@ -7626,6 +7711,13 @@ class _DiscoverPageState extends State<DiscoverPage> {
   /// carregadas e voltava pra primeira.
   bool _pendingDiscover = false;
   bool _pendingSearch = false;
+
+  /// "Mais" pedido enquanto uma página carregava (rolou até
+  /// o fim durante o carregamento): entra na fila e dispara
+  /// ao terminar, em vez de se perder e travar a grade no
+  /// fim sem continuidade (22/12/2026).
+  bool _pendingDiscoverMore = false;
+  bool _pendingSearchMore = false;
 
   /// Página que falhou no "mais": não tenta de novo sozinho
   /// (rolagem perto do fim viraria loop); o botão tenta.
@@ -8574,6 +8666,15 @@ class _DiscoverPageState extends State<DiscoverPage> {
               : null;
           warning ??= r.warning;
         }
+        // O endpoint de anime do Simkl não tem segmento de
+        // país: sem este corte, Todos + Coreia do Sul vinha
+        // com anime japonês misturado (22/12/2026). País
+        // desconhecido não entra em filtro de país.
+        if (type == 'anime' && filters.country != 'all') {
+          items = items
+              .where((i) => countryMatchesCode(i.country, filters.country))
+              .toList();
+        }
         perType[type] = items;
         successes++;
       } catch (e) {
@@ -8637,7 +8738,11 @@ class _DiscoverPageState extends State<DiscoverPage> {
       return;
     }
     if (_loading) {
-      if (!more) _pendingDiscover = true;
+      if (more) {
+        _pendingDiscoverMore = true;
+      } else {
+        _pendingDiscover = true;
+      }
       return;
     }
     if (more && _discoverMoreFailedPage == _page + 1) return;
@@ -8713,10 +8818,19 @@ class _DiscoverPageState extends State<DiscoverPage> {
         } else if (_pendingDiscover && !_searching) {
           _pendingDiscover = false;
           _loadDiscover();
+        } else if (_pendingDiscoverMore &&
+            !_searching &&
+            _discoverHasMore &&
+            _discoverMoreFailedPage == null) {
+          _pendingDiscoverMore = false;
+          _loadDiscover(more: true);
         } else if (!_searching &&
             _discoverHasMore &&
             _page < 6 &&
-            (_f.ageRating != null || _f.localizedOnly || _f.hideInLibrary) &&
+            (_f.ageRating != null ||
+                _f.localizedOnly ||
+                _f.hideInLibrary ||
+                _f.country != 'all') &&
             _visibleDiscoverItems.length < 12) {
           // Corte local (faixa/Localizado/biblioteca) esvaziou a
           // página: busca a seguinte sozinho em vez de deixar
@@ -8876,8 +8990,12 @@ class _DiscoverPageState extends State<DiscoverPage> {
     if (_loading) {
       // Aplicar filtro no meio de uma busca não pode se perder
       // (era um dos jeitos do catálogo "não atualizar").
-      // Repetir "mais" durante o carregamento é ignorado.
-      if (!more) _pendingSearch = true;
+      // "Mais" durante o carregamento entra na fila.
+      if (more) {
+        _pendingSearchMore = true;
+      } else {
+        _pendingSearch = true;
+      }
       return;
     }
     if (more && _searchMoreFailedPage == _searchPage + 1) return;
@@ -9068,6 +9186,12 @@ class _DiscoverPageState extends State<DiscoverPage> {
         } else if (_pendingDiscover && !_searching) {
           _pendingDiscover = false;
           _loadDiscover();
+        } else if (_pendingSearchMore &&
+            _searching &&
+            _searchHasMore &&
+            _searchMoreFailedPage == null) {
+          _pendingSearchMore = false;
+          _search(more: true);
         }
       }
     }
@@ -9138,35 +9262,8 @@ class _DiscoverPageState extends State<DiscoverPage> {
     return true;
   }
 
-  bool _countryMatches(MediaItem item) {
-    if (_searchAll || _f.type == 'anime' || _f.country == 'all') return true;
-    final c = item.country?.trim().toLowerCase();
-    if (c == null || c.isEmpty) return false;
-    const names = {
-      'brazil': 'br',
-      'united states': 'us',
-      'usa': 'us',
-      'united kingdom': 'gb',
-      'japan': 'jp',
-      'south korea': 'kr',
-      'korea': 'kr',
-      'china': 'cn',
-      'taiwan': 'tw',
-      'hong kong': 'hk',
-      'thailand': 'th',
-      'india': 'in',
-      'france': 'fr',
-      'germany': 'de',
-      'spain': 'es',
-      'italy': 'it',
-      'mexico': 'mx',
-      'argentina': 'ar',
-      'portugal': 'pt',
-      'canada': 'ca',
-      'australia': 'au',
-    };
-    return (names[c] ?? c) == _f.country;
-  }
+  bool _countryMatches(MediaItem item) =>
+      _f.country == 'all' || countryMatchesCode(item.country, _f.country);
 
   /// Descobrir visível: com "ocultar biblioteca" ligado, some o
   /// que já está na biblioteca (união local+Simkl, mesmo selo da
@@ -10354,7 +10451,6 @@ class _DiscoverPageState extends State<DiscoverPage> {
       return NotificationListener<ScrollNotification>(
         onNotification: (n) {
           if (_searchHasMore &&
-              !_loading &&
               !appSettings.economicMode &&
               n.metrics.axis == Axis.vertical &&
               n.metrics.extentAfter < 800) {
@@ -10364,14 +10460,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
         },
         child: ListView.builder(
           padding: const EdgeInsets.symmetric(vertical: 8),
-          itemCount:
-              _refs.length +
-              ((_searchHasMore &&
-                      (appSettings.economicMode ||
-                          _loading ||
-                          _searchMoreFailedPage != null))
-                  ? 1
-                  : 0),
+          itemCount: _refs.length + (_searchHasMore ? 1 : 0),
           itemBuilder: (context, i) {
             if (i >= _refs.length) {
               return Center(
@@ -10384,7 +10473,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
                             _searchMoreFailedPage = null;
                             _search(more: true);
                           },
-                    child: const Text('Carregar mais'),
+                    child: Text(_loading ? 'Carregando…' : 'Carregar mais'),
                   ),
                 ),
               );
@@ -10432,17 +10521,15 @@ class _DiscoverPageState extends State<DiscoverPage> {
         items: items,
         explicitAdultOptIn: _f.isAdultOptIn,
         firstFocusNode: _firstResultFocusNode,
-        onNearEnd: _searchHasMore && !_loading && !appSettings.economicMode
+        onNearEnd: _searchHasMore && !appSettings.economicMode
             ? () => _search(more: true)
             : null,
         footer: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (_searchHasMore &&
-                (appSettings.economicMode ||
-                    _loading ||
-                    _searchMoreFailedPage != null))
-              Center(
+            if (_searchHasMore)
+              Align(
+                alignment: Alignment.topCenter,
                 child: FilledButton.tonal(
                   onPressed: _loading
                       ? null
@@ -10489,15 +10576,12 @@ class _DiscoverPageState extends State<DiscoverPage> {
       items: visible,
       explicitAdultOptIn: _f.isAdultOptIn,
       firstFocusNode: _firstResultFocusNode,
-      onNearEnd: _discoverHasMore && !_loading && !appSettings.economicMode
+      onNearEnd: _discoverHasMore && !appSettings.economicMode
           ? () => _loadDiscover(more: true)
           : null,
-      footer:
-          _discoverHasMore &&
-              (appSettings.economicMode ||
-                  _loading ||
-                  _discoverMoreFailedPage != null)
-          ? Center(
+      footer: _discoverHasMore
+          ? Align(
+              alignment: Alignment.topCenter,
               child: FilledButton.tonal(
                 onPressed: _loading
                     ? null

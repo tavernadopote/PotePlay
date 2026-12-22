@@ -5,6 +5,9 @@
 - **Classificação conhecida completa o item:** título já visto no aparelho mantém a classificação guardada na base local ao passar pelo filtro de faixa.
 - **Paginação automática quando o corte local esvazia a página:** com faixa etária, Localizado ou Ocultar biblioteca ligados, se a página carregada sobra com poucos títulos visíveis, o app busca as páginas seguintes sozinho em vez de parar numa grade vazia com botão de carregar mais.
 - A contagem do topo avisa quando a faixa está contando só os títulos já carregados, e a tela vazia da faixa explica que só entra classificação conhecida.
+- **Descobrir continua carregando no fim da grade:** trocar de filtro com a mesma quantidade de títulos da grade anterior (ex.: 100 de 30539 em Coreia do Sul) travava a paginação — o gatilho do fim lembrava só a contagem. Agora ele reconhece a lista, o pedido de carregar mais durante um carregamento entra na fila em vez de se perder, e o botão **Carregar mais** fica sempre no fim da grade enquanto houver próxima página, como reserva.
+
+- **"Mais recentes" mesclado por data real:** a data de lançamento do TMDB agora atravessa até a grade (antes a mescla ordenava só pelo ano), lançamento futuro não lidera mais a lista, e anime de outro país não entra em filtro de país — Todos + Coreia do Sul vinha misturando 2027/2026 ainda não lançado com anime japonês antigo.
 
 ## Qual arquivo baixar?
 

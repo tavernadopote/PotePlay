@@ -542,6 +542,21 @@ class TmdbApi {
       params['vote_average.gte'] = '$minRating';
       params['vote_count.gte'] = '50';
     }
+    // "Mais recentes" é lançamento que já aconteceu: sem
+    // teto, o TMDB lidera com 2027/2026 ainda não lançado e
+    // quase nada atual aparece (Coreia do Sul, 22/12/2026).
+    // Ano futuro escolhido de propósito continua valendo.
+    if ((sort == 'release-date' || sort == 'release-date-asc') &&
+        (year == null || year <= DateTime.now().year)) {
+      final field = kind == 'movie' ? 'primary_release_date' : 'first_air_date';
+      final now = DateTime.now();
+      final today =
+          '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+      final existing = params['$field.lte'];
+      if (existing == null || existing.compareTo(today) > 0) {
+        params['$field.lte'] = today;
+      }
+    }
     params['sort_by'] = switch (sort) {
       'release-date' =>
         kind == 'movie' ? 'primary_release_date.desc' : 'first_air_date.desc',
