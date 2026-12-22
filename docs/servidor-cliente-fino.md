@@ -249,6 +249,82 @@ Decisões do desenho:
      de erro pra fora (GitHub) continua opt-in, com prévia exata, como
      já é no app.
 
+9. **Cliente fino da TV é um navegador isolado de serviço único
+   (pedido do Leandro, 22/12/2026).** Não é o navegador geral da TV
+   aberto numa página qualquer: é um APK casca mínimo, feito só pra
+   achar o servidor PotePlay da casa, logar nele e exibir a interface
+   que ele serve. Ele nasce na tela "procurando servidor", sem barra
+   de endereço, sem abas, sem histórico de navegação e sem caminho
+   pra abrir site arbitrário.
+   - **Isolamento do cliente:** WebView em modo quiosque de origem
+     única — só carrega a origem do servidor pareado (e os recursos
+     que ela serve); navegação pra fora, download, `file://`, intent
+     de outro app, popup e janela nova são bloqueados por padrão.
+     Sem acesso a arquivos, contatos, microfone/câmera ou
+     armazenamento do aparelho além do próprio cofre mínimo (token do
+     aparelho, último servidor, perfil lembrado e cache descartável
+     de imagens). Cookies/cache de terceiros desligados; limpar o
+     cliente apaga cache e pareamento, nunca dado do servidor.
+     Ponte JavaScript→nativo estreita e nomeada (tocar vídeo no
+     Media3, voltar, volume, sair) — página comprometida não ganha
+     comando genérico no aparelho. Segredo de conta (Simkl, AniList,
+     Trakt, TMDB, debrid) nunca desce pra TV.
+   - **Isolamento do servidor (o outro lado da mesma regra):** escuta
+     só na rede local, sem porta pra internet; token por aparelho com
+     menor privilégio e revogável; limite de pedidos e de pareamentos
+     pendentes; extensão/fonte é dado não confiável (sem SSRF pra
+     dentro da rede da casa, sem repassar header/token pra outro
+     destino). Cliente e servidor se tratam como vizinhos de rede,
+     não como o mesmo programa: tudo passa pela API autenticada.
+   - **Um procura o outro:** servidor anuncia `_poteplay._tcp` por
+     mDNS com nome amigável e identidade estável (não o IP); cliente
+     escuta, lista o que achou e reconecta sozinho no servidor
+     pareado mesmo se o DHCP trocar o IP. Não achou: QR do painel,
+     `poteplay.local` ou IP digitado como último recurso escondido.
+     Servidor também enxerga o cliente quando ele se apresenta no
+     pareamento (nome, tipo, capacidades) e o painel aprova/recusa.
+   - **Login em duas camadas, sem digitar senha com controle:**
+     primeiro o aparelho (pareamento por QR/código aprovado no
+     painel, token revogável), depois o perfil ("Quem vai
+     assistir?", PIN opcional por perfil). Trocar de perfil não
+     repareia o aparelho; revogar o aparelho derruba todos os perfis
+     naquela TV na hora.
+   - **Sincronização eficiente, servidor trabalhando:** cliente pede
+     tela pronta e enxuta (JSON pequeno, imagem já no tamanho de
+     exibição, grade virtualizada — meta: mais leve que YouTube no
+     navegador); servidor resolve catálogo, fonte, legenda e
+     rastreio. WebSocket mantém o canal vivo pra evento (progresso
+     de outro aparelho, "tocar isto na TV", servidor encerrando,
+     config mudada) sem polling; resposta com ETag/versão pra não
+     rebaixar o que não mudou. Progresso de reprodução sobe em
+     batidas espaçadas e no pause/sair, não a cada segundo.
+   - **Streaming sem pesar na TV:** `POST /play` devolve a decisão já
+     tomada pelo servidor — direct (TV toca a URL da fonte no Media3
+     nativo), proxy local com Range (quando header/CORS exige) ou
+     transcode (exceção). Cliente declara capacidades no pareamento
+     (codecs, teto de resolução/bitrate) e o servidor nunca manda
+     acima disso. Pré-busca da próxima fonte/episódio é trabalho do
+     servidor, com a TV só recebendo o pronto.
+   - **Navegação por controle é requisito, não adaptação:** foco
+     espacial determinístico (seta navega, OK age, voltar recua um
+     nível), foco sempre visível e exatamente no tamanho do botão,
+     rolagem que acompanha o foco e nenhum elemento alcançável só
+     por toque/mouse. A página do cliente fino nasce D-pad-first;
+     mouse/toque são o bônus, não o contrário.
+   - **Configuração dividida por dono (pedido do Leandro):** no
+     cliente/perfil fica só o que é daquela pessoa naquela TV —
+     perfil ativo, tema/aparência da tela, tamanho de card/colunas,
+     legenda/áudio preferidos, qualidade máxima daquela TV,
+     acessibilidade e sair/trocar perfil. No servidor fica o núcleo —
+     contas e tokens, extensões, fontes e prioridade, torrent/
+     debrid, cache, transcode, rede/porta, pareamentos, permissões
+     por perfil/aparelho, relatórios e atualização. Regra prática:
+     se mudar a configuração afeta outra pessoa, outro aparelho ou
+     guarda segredo, ela mora no servidor; o cliente só mostra o
+     resultado. Config de perfil feita na TV grava no servidor (vale
+     nos outros aparelhos daquele perfil), config só-daquela-TV fica
+     local e some ao desparear.
+
 ## O que reaproveita do código atual (conferido em 22/12/2026)
 
 O núcleo já está quase pronto pra isso, porque nasceu separado da tela:
@@ -297,6 +373,9 @@ REST JSON + WebSocket de eventos, tudo atrás do token de aparelho:
 - `POST /api/v1/progress` · `POST /api/v1/track` (status/nota/episódio —
   servidor distribui pra Simkl/AniList/Trakt/Local pela prioridade)
 - `GET /api/v1/channels` · `GET /api/v1/calendar` · `GET /api/v1/library`
+- `GET|PUT /api/v1/profile/{id}/settings` — só config do perfil
+  (aparência, legenda/áudio, qualidade); núcleo e segredo não têm
+  endpoint de cliente, só admin.
 - `WS /api/v1/events` — progresso, episódio novo, "tocar isto na TV"
   (celular manda, TV obedece: é o Chromecast caseiro sem Google).
 - `GET /` — a página do cliente fino (arquivos estáticos embutidos).
@@ -331,6 +410,9 @@ continua sendo o caminho padrão e o transcode é exceção avisada).
    página e navega o catálogo sem o app local e sem digitar IP.
    Critério: navegar na TCL sem travar nem reiniciar, achar o servidor
    sozinha depois de reiniciar o PC e revogar um cliente pelo painel.
+   O APK casca isolado (origem única, sem barra de endereço) entra já
+   nesta prova se a página no navegador da TV se mostrar instável;
+   senão, é o primeiro passo da fase 2.
 2. **Assistir**: `POST /play` direct + player nativo na TV (intent/APK
    casca mínima), progresso voltando pro servidor. Painel ganha
    reproduções agora e relatório operacional básico (sessões, modo,
@@ -360,7 +442,13 @@ continua sendo o caminho padrão e o transcode é exceção avisada).
 - Segurança: token por aparelho, revogável, só rede local, segredo
   (Simkl/AniList/Trakt/TMDB/debrid) nunca sai do servidor. Painel
   admin é superfície sensível: sessão própria, menor privilégio,
-  confirmação em ação destrutiva e auditoria local.
+  confirmação em ação destrutiva e auditoria local. Cliente fino
+  isolado de origem única reduz a superfície da TV, mas não substitui
+  autenticação: rede local continua sendo rede compartilhada, e
+  HTTP puro nela é legível por quem já está dentro — token curto,
+  revogável e sem segredo de conta é o que limita o estrago; HTTPS
+  local com certificado próprio é estudo da fase de pareamento, sem
+  prometer o que navegador de TV velho não aceita.
 - Relatório de usuário pode virar vigilância se nascer errado: por
   isso agregado por padrão, detalhe opt-in por perfil, retenção curta
   configurável, apagar/exportar no painel, infantil sem relatório

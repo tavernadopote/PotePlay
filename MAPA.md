@@ -55,7 +55,13 @@ cache enxuto.
   relatórios agregados exportáveis, rede/logs/manutenção),
   API admin separada do token de cliente e privacidade por
   desenho (dado na casa, detalhe opt-in, retenção/apagar,
-  infantil sem relatório comportamental); direct play
+  infantil sem relatório comportamental); cliente fino da TV
+  como navegador isolado de serviço único (APK casca origem
+  única, sem barra de endereço/abas, ponte nativa estreita,
+  login aparelho+perfil sem senha no controle, um procura o
+  outro por mDNS com QR/IP de reserva, sync por WebSocket sem
+  polling, D-pad-first; config de perfil no cliente, núcleo/
+  segredo só no servidor); direct play
   primeiro, proxy/transcode/torrent no PC como
   exceção. Núcleo atual reaproveita quase tudo (clientes só
   importam `foundation`); Flutter web descartado pro cliente
