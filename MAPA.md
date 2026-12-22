@@ -42,8 +42,10 @@ cache enxuto.
   com gatilho. Nada implementado sem sim do Leandro.
 - `docs/servidor-cliente-fino.md` — estudo/desenho 22/12/2026
   (pedido do Leandro, Seanime como modelo e Jellyfin de
-  referência): servidor local dentro do app completo
-  (interruptor "Servidor da casa") com API REST+WebSocket e
+  referência): app servidor em segundo plano (AppImage/Android)
+  com interface só de painel de configuração e acesso pelo
+  navegador/launcher, descoberta mDNS/QR sem IP manual, API
+  REST+WebSocket e
   página web leve embutida; TV fraca vira cliente fino
   (página navegável por controle, vídeo em player nativo
   Media3, nunca MSE no navegador); pareamento por QR, token

@@ -78,8 +78,9 @@ servidor + cliente fino, teia de aparelhos):
 
 ```
 ┌──────────────────────────── PC / celular forte ───────────────────────────┐
-│  PotePlay completo (Flutter, como hoje)                                    │
-│    └─ interruptor "Servidor da casa" liga o núcleo em modo servidor:      │
+│  PotePlay Servidor (AppImage/Android, segundo plano)                       │
+│    ├─ painel de configuração (ligar, pareados, contas, "Abrir PotePlay")  │
+│    └─ núcleo em modo servidor:                                            │
 │         API local (REST + WebSocket)  ·  página web embutida              │
 │         perfis/config/extensões/tokens moram AQUI                         │
 │         resolve fonte, cache, base local, torrent, transcode se precisar  │
@@ -102,10 +103,33 @@ Decisões do desenho:
    web e o cliente fino consomem. O app completo continua existindo e
    funcionando sozinho (modo local nunca morre — PC desligado não pode
    deixar a TV sem nada; ela volta pro app local ou avisa).
-2. **Servidor mora dentro do app completo** (interruptor em
-   Configurações), não um programa separado pra instalar/configurar.
-   Opcional depois: binário servidor puro (sem janela) pro PC que fica
-   ligado — mesmo código, outra casca, como o Seanime faz.
+2. **Forma do app servidor (pedido do Leandro, 22/12/2026): programa
+   que roda em segundo plano, cuja interface é só o painel de
+   configuração.** Não é o app completo com um interruptor escondido, nem
+   servidor pelado que a pessoa perde no PC se não souber o IP:
+   - **PC (AppImage primeiro):** abrir o PotePlay Servidor mostra um
+     painel simples — ligar/desligar o servidor, iniciar com o sistema,
+     aparelhos pareados (revogar), perfis/contas, pasta de cache, logs e
+     um botão grande **"Abrir o PotePlay"** que abre a página no
+     navegador padrão. Fechar a janela **não mata o servidor**: ele fica
+     em segundo plano (ícone na bandeja quando o ambiente tiver; sem
+     bandeja, o painel reabre pelo launcher e mostra que já está rodando,
+     sem subir uma segunda cópia). Sair de verdade é botão explícito
+     "Encerrar servidor" no painel.
+   - **Android (celular forte):** o mesmo desenho — app servidor com
+     painel de configuração, rodando em segundo plano como serviço em
+     primeiro plano com notificação discreta (exigência do Android pra
+     não ser morto), e o uso do PotePlay é pelo navegador ou pelo
+     launcher/cliente fino. É o que o Seanime já faz no Android; a
+     diferença que o Leandro quer é ter esse painel também no PC, onde
+     no Seanime a administração é pelo navegador.
+   - **Acesso ao PotePlay em si** é sempre pela página (navegador) ou
+     pelo launcher/cliente fino (TV) — o painel não é o catálogo. Isso
+     separa "administrar" de "assistir" e mantém um caminho só de
+     interface pra manter.
+   - O app completo atual continua existindo (modo local, aparelho
+     único); o servidor reaproveita o mesmo núcleo. São duas cascas do
+     mesmo código, não dois programas divergindo.
 3. **Cliente fino da TV: página web leve primeiro, APK casca depois.**
    - Página web servida pelo servidor, navegável por controle (foco
      visível, gramática seta/OK/voltar igual à do app), sem framework
@@ -128,6 +152,29 @@ Decisões do desenho:
 6. **Perfis e trava infantil valem no servidor**: cliente fino escolhe
    perfil, servidor filtra (adulto, faixa) antes de responder. Criança na
    TV não recebe nem o dado.
+7. **Ninguém decora IP (pedido do Leandro, 22/12/2026).** A complicação
+   clássica de app de servidor — "se não conhecer o endereço IP, perde o
+   programa no PC" — é proibida no desenho. Descoberta em camadas, da
+   mais automática pra manual:
+   - **Descoberta automática na rede local (mDNS/Bonjour):** o servidor
+     anuncia `_poteplay._tcp` com nome amigável ("PotePlay do PC da
+     sala"); launcher/cliente fino e o app no celular listam os
+     servidores achados e a pessoa só escolhe — sem digitar nada. É o
+     mesmo mecanismo de Chromecast/Spotify Connect. Ressalva honesta:
+     mDNS nem sempre atravessa roteador com isolamento de clientes ou
+     rede de convidado; por isso as camadas abaixo existem.
+   - **Nome fixo na rede:** `poteplay.local` (mDNS) como endereço que dá
+     pra digitar no navegador quando precisar, em vez de `192.168.x.x`.
+   - **QR no painel:** o painel de configuração mostra QR + endereço
+     atual; celular/TV leem e pareiam. O painel é sempre o lugar de
+     "cadê meu servidor?" — ele sabe o endereço mesmo se o IP mudar
+     (DHCP), porque é ele quem está servindo.
+   - **Launcher/cliente fino lembra o servidor pareado** e redescobre
+     pelo anúncio se o IP mudar; IP digitado na mão só como último
+     recurso, escondido em "não achei meu servidor".
+   - Porta fixa e conhecida (escolher uma alta e estável, ex. na faixa
+     8096-like do Jellyfin mas própria) pra endereço nunca virar
+     loteria; se ocupada, painel avisa e mostra a alternativa.
 
 ## O que reaproveita do código atual (conferido em 22/12/2026)
 
@@ -188,21 +235,28 @@ continua sendo o caminho padrão e o transcode é exceção avisada).
 
 ## Fases sugeridas (sem atropelar o app local)
 
-1. **Prova isolada**: interruptor "Servidor da casa" no app completo
-   servindo API de leitura (perfis, home, detalhe, fontes) + página web
-   mínima navegável por controle. TV abre a página e navega o catálogo
-   sem o app local. Critério: navegar na TCL sem travar nem reiniciar.
+1. **Prova isolada**: casca servidor mínima (painel de configuração +
+   segundo plano no PC) servindo API de leitura (perfis, home, detalhe,
+   fontes) + página web mínima navegável por controle, com descoberta
+   mDNS e QR no painel. TV abre a página e navega o catálogo sem o app
+   local e sem digitar IP. Critério: navegar na TCL sem travar nem
+   reiniciar, e achar o servidor sozinha depois de reiniciar o PC.
 2. **Assistir**: `POST /play` direct + player nativo na TV (intent/APK
    casca mínima), progresso voltando pro servidor. Critério: mesmo
    episódio 1080p que reiniciou a TV toca inteiro.
 3. **Proxy/transcode sob demanda** + torrent no servidor pra TV.
 4. **Teia**: celular como controle ("tocar na TV"), sincronização de
    perfis/config entre aparelhos pareados, mapa de aparelhos.
-5. **Servidor puro** (binário sem janela) e, só se fizer sentido,
-   nuvem de configuração por cima — nunca no lugar do local.
+5. **Servidor no Android** (serviço em primeiro plano + mesmo painel) e,
+   só se fizer sentido, nuvem de configuração por cima — nunca no lugar
+   do local. Binário sem janela só se alguém pedir; o painel é o padrão.
 
 ## Riscos e honestidade
 
+- Segundo plano tem custo honesto: no Android, serviço em primeiro
+  plano com notificação e algum consumo de bateria; no PC, processo
+  residente leve (sem janela, sem renderizar nada) e opção de iniciar
+  com o sistema desligável. Painel mostra estado e permite encerrar.
 - PC desligado = cliente fino sem servidor. Modo local do app na TV
   continua existindo como reserva; cliente fino é opção, não prisão.
 - Transcode queima CPU do PC e pode não acompanhar fonte pesada;

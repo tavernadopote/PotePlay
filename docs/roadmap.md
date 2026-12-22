@@ -142,8 +142,10 @@ basicamente as imagens/interface pronta.
   (HTML/JS leve, navegável por controle remoto). O mesmo núcleo de catálogo/
   cache/extensões do app desktop é reaproveitado; muda só a entrega.
 - **Desenho detalhado (22/12/2026):** estudo Seanime (modelo) × Jellyfin
-  (referência) em `docs/servidor-cliente-fino.md` — servidor dentro do app
-  completo, cliente fino na TV com vídeo nativo, pareamento por QR, fases
+  (referência) em `docs/servidor-cliente-fino.md` — app servidor em
+  segundo plano com painel de configuração (AppImage/Android), acesso pelo
+  navegador/launcher, descoberta mDNS/QR sem IP manual, cliente fino na TV
+  com vídeo nativo, fases
   e riscos. Pedido do Leandro depois de a TCL reiniciar reproduzindo.
 
 ## 7. Leveza e desempenho (orçamento)
