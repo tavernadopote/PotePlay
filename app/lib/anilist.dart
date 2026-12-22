@@ -33,10 +33,43 @@ class AniListUserList {
 /// públicas); o rastreio continua no Simkl, pareado pelos
 /// IDs (desenho em docs/anilist-base-anime.md, decisão do
 /// Leandro 22/12/2026). Sem conta/chave; falha cai no Simkl.
+/// Estado de rastreio de um anime na conta AniList.
+class AniListEntry {
+  const AniListEntry({this.status, this.progress = 0, this.score});
+  final String? status; // CURRENT|PLANNING|COMPLETED|PAUSED|DROPPED|REPEATING
+  final int progress;
+  final int? score; // 0–100
+}
+
+/// Status do app (vocabulário Simkl) → AniList.
+String? aniListStatusOf(String? appStatus) => switch (appStatus) {
+  'watching' => 'CURRENT',
+  'plantowatch' => 'PLANNING',
+  'completed' => 'COMPLETED',
+  'hold' => 'PAUSED',
+  'dropped' => 'DROPPED',
+  _ => null,
+};
+
+/// Status AniList → vocabulário do app.
+String? appStatusOfAniList(String? status) => switch (status) {
+  'CURRENT' || 'REPEATING' => 'watching',
+  'PLANNING' => 'plantowatch',
+  'COMPLETED' => 'completed',
+  'PAUSED' => 'hold',
+  'DROPPED' => 'dropped',
+  _ => null,
+};
+
 class AniListApi {
-  AniListApi({http.Client? client}) : _client = client ?? http.Client();
+  AniListApi({http.Client? client, this.token})
+    : _client = client ?? http.Client();
 
   final http.Client _client;
+
+  /// Token do perfil (só rastreio/leitura privada). Catálogo
+  /// público não usa e não precisa de login.
+  final String? token;
 
   static const _endpoint = 'https://graphql.anilist.co';
 
@@ -249,6 +282,8 @@ query ($page: Int, $perPage: Int, $sort: [MediaSort], $genres: [String], $tags: 
             'Content-Type': 'application/json',
             'Accept': 'application/json',
             'User-Agent': 'PotePlay/$appVersion',
+            if (token != null && token!.isNotEmpty)
+              'Authorization': 'Bearer $token',
           },
           body: jsonEncode({'query': query, 'variables': variables}),
         )
@@ -388,6 +423,187 @@ $_mediaFields
       return a.isCustom ? -1 : 1;
     });
     return out;
+  }
+
+  static List<String> _sortOf(String sort) => [
+    switch (sort) {
+      'voted' || 'rank' => 'SCORE_DESC',
+      'release-date' => 'START_DATE_DESC',
+      'release-date-asc' => 'START_DATE',
+      'title' => 'TITLE_ROMAJI',
+      _ => 'POPULARITY_DESC',
+    },
+  ];
+
+  /// Catálogo de anime sem login: Descobrir de anime vem da
+  /// AniList (base principal), com gênero/formato/ano dela.
+  /// Adulto só com opt-in explícito; infantil nunca.
+  Future<({List<MediaItem> items, bool hasMore, int? total})> browsePage({
+    int page = 1,
+    String sort = 'popular-this-month',
+    String? genre,
+    String? format,
+    int? year,
+    bool adultOptIn = false,
+  }) async {
+    final label = genre == null || genre == 'all'
+        ? null
+        : _titleCase(genre.replaceAll('-', ' '));
+    final isGenre = label != null && _genres.contains(label.toLowerCase());
+    final data = await _post(
+      '''
+query (\$page: Int, \$perPage: Int, \$sort: [MediaSort], \$genres: [String], \$tags: [String], \$format: MediaFormat, \$year: Int, \$isAdult: Boolean) {
+  Page(page: \$page, perPage: \$perPage) {
+    pageInfo { total hasNextPage }
+    media(type: ANIME, sort: \$sort, genre_in: \$genres, tag_in: \$tags, format: \$format, seasonYear: \$year, isAdult: \$isAdult) {
+$_mediaFields
+    }
+  }
+}
+''',
+      {
+        'page': page,
+        'perPage': 50,
+        'sort': _sortOf(sort),
+        if (isGenre) 'genres': [label],
+        if (label != null && !isGenre) 'tags': [label],
+        if (format != null && format != 'all')
+          'format': switch (format) {
+            'tv' => 'TV',
+            'movies' || 'movie' => 'MOVIE',
+            'ovas' => 'OVA',
+            'onas' => 'ONA',
+            'specials' => 'SPECIAL',
+            'music' => 'MUSIC',
+            _ => null,
+          },
+        'year': ?year,
+        // Sem opt-in, adulto fica fora do catálogo comum;
+        // gênero Hentai com opt-in pede adulto explicitamente.
+        'isAdult': !adultOptIn
+            ? false
+            : (label?.toLowerCase() == 'hentai' ? true : null),
+      }..removeWhere((_, v) => v == null),
+    );
+    return _pageOf(data);
+  }
+
+  /// Busca de anime sem login, direto na AniList.
+  Future<({List<MediaItem> items, bool hasMore, int? total})> searchAnime(
+    String query, {
+    int page = 1,
+  }) async {
+    final data = await _post(
+      '''
+query (\$page: Int, \$perPage: Int, \$search: String) {
+  Page(page: \$page, perPage: \$perPage) {
+    pageInfo { total hasNextPage }
+    media(type: ANIME, search: \$search, sort: [SEARCH_MATCH], isAdult: false) {
+$_mediaFields
+    }
+  }
+}
+''',
+      {'page': page, 'perPage': 50, 'search': query.trim()},
+    );
+    return _pageOf(data);
+  }
+
+  ({List<MediaItem> items, bool hasMore, int? total}) _pageOf(
+    Map<String, dynamic> data,
+  ) {
+    final pageJson = (data['Page'] as Map?)?.cast<String, dynamic>();
+    final info = (pageJson?['pageInfo'] as Map?)?.cast<String, dynamic>();
+    final items = <MediaItem>[];
+    for (final raw in (pageJson?['media'] as List?) ?? const []) {
+      if (raw is! Map) continue;
+      final item = mediaItemOfAniList(raw.cast<String, dynamic>(), tag: '');
+      if (item != null) items.add(item);
+    }
+    return (
+      items: items,
+      hasMore: info?['hasNextPage'] == true,
+      total: (info?['total'] as num?)?.toInt(),
+    );
+  }
+
+  /// Entrada de rastreio do usuário conectado pra este anime
+  /// (null = não está na lista dele). Exige token.
+  Future<AniListEntry?> entryOf(int mediaId) async {
+    final data = await _post(
+      '''
+query (\$id: Int) {
+  Media(id: \$id, type: ANIME) {
+    mediaListEntry { status progress score(format: POINT_100) }
+  }
+}
+''',
+      {'id': mediaId},
+    );
+    final entry = ((data['Media'] as Map?)?['mediaListEntry'] as Map?)
+        ?.cast<String, dynamic>();
+    if (entry == null) return null;
+    return AniListEntry(
+      status: entry['status']?.toString(),
+      progress: (entry['progress'] as num?)?.toInt() ?? 0,
+      score: (entry['score'] as num?)?.round(),
+    );
+  }
+
+  /// Grava rastreio na AniList (SaveMediaListEntry): status,
+  /// progresso em episódios e nota 0–100, o que vier. É o
+  /// destino do anime quando a conta está conectada.
+  Future<AniListEntry> saveEntry(
+    int mediaId, {
+    String? status,
+    int? progress,
+    int? score,
+  }) async {
+    final data = await _post(
+      r'''
+mutation ($mediaId: Int, $status: MediaListStatus, $progress: Int, $scoreRaw: Int) {
+  SaveMediaListEntry(mediaId: $mediaId, status: $status, progress: $progress, scoreRaw: $scoreRaw) {
+    status
+    progress
+    score(format: POINT_100)
+  }
+}
+''',
+      {
+        'mediaId': mediaId,
+        'status': ?status,
+        'progress': ?progress,
+        if (score != null) 'scoreRaw': score.clamp(0, 100),
+      },
+    );
+    final entry = (data['SaveMediaListEntry'] as Map?)?.cast<String, dynamic>();
+    return AniListEntry(
+      status: entry?['status']?.toString() ?? status,
+      progress: (entry?['progress'] as num?)?.toInt() ?? progress ?? 0,
+      score: (entry?['score'] as num?)?.round() ?? score,
+    );
+  }
+
+  /// Remove da lista AniList ("Não adicionado").
+  Future<void> deleteEntry(int mediaId) async {
+    final data = await _post(
+      r'''
+query ($id: Int) {
+  Media(id: $id, type: ANIME) { mediaListEntry { id } }
+}
+''',
+      {'id': mediaId},
+    );
+    final id =
+        (((data['Media'] as Map?)?['mediaListEntry'] as Map?)?['id'] as num?)
+            ?.toInt();
+    if (id == null) return;
+    await _post(
+      r'''
+mutation ($id: Int) { DeleteMediaListEntry(id: $id) { deleted } }
+''',
+      {'id': id},
+    );
   }
 
   /// Detalhe de um anime por id AniList ou idMal: metadado

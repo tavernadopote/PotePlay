@@ -4631,24 +4631,28 @@ class SimklApi {
   /// Devolve true se moveu pra Assistindo (a tela atualiza).
   Future<bool> _autoMoveToWatching(
     MediaItem item,
-    (bool, String?) before,
-  ) async {
+    (bool, String?) before, {
+    bool syncToSimkl = true,
+  }) async {
     // [before] é o status ANTES da escrita do episódio: depois
     // dela a biblioteca local já nasce "watching" sozinha e a
     // transição pro Simkl se perderia.
     if (!shouldAutoMoveToWatching(before.$2, known: before.$1)) return false;
-    await setListStatus(item, 'watching');
+    await setListStatus(item, 'watching', syncToSimkl: syncToSimkl);
     return true;
   }
 
   /// Marca/desmarca um episódio (POST /sync/history[/remove]).
+  /// [syncToSimkl] falso = só local: anime com AniList
+  /// conectada rastreia lá, não nos dois.
   /// Anime vai em numeração corrida, sem temporada (modelo AniDB).
   /// Devolve true se o status automático moveu pra Assistindo.
   Future<bool> setEpisodeWatched(
     MediaItem item,
     EpisodeItem ep,
-    bool watched,
-  ) async {
+    bool watched, {
+    bool syncToSimkl = true,
+  }) async {
     final before = watched ? await _knownListStatus(item) : (false, null);
     final entry = <String, dynamic>{
       'ids': _idsPayload(item),
@@ -4666,23 +4670,27 @@ class SimklApi {
           },
         ],
     };
-    await _writeSync(
-      watched ? '/sync/history' : '/sync/history/remove',
-      {
-        _syncKey(item): [entry],
-      },
-      dedupeKey: '${_titleKey(item)}|episode|${ep.key}',
-      title: item.title,
-      description:
-          '${watched ? 'Marcar' : 'Desmarcar'} episódio ${ep.number}'
-          '${ep.season != null && item.endpointType != 'anime' ? ' da temporada ${ep.season}' : ''}',
-    );
+    if (syncToSimkl) {
+      await _writeSync(
+        watched ? '/sync/history' : '/sync/history/remove',
+        {
+          _syncKey(item): [entry],
+        },
+        dedupeKey: '${_titleKey(item)}|episode|${ep.key}',
+        title: item.title,
+        description:
+            '${watched ? 'Marcar' : 'Desmarcar'} episódio ${ep.number}'
+            '${ep.season != null && item.endpointType != 'anime' ? ' da temporada ${ep.season}' : ''}',
+      );
+    }
     await _afterWrite(
       item,
       watchedAdd: watched ? {ep.key} : null,
       watchedRemove: watched ? null : {ep.key},
     );
-    return watched ? _autoMoveToWatching(item, before) : false;
+    return watched
+        ? _autoMoveToWatching(item, before, syncToSimkl: syncToSimkl)
+        : false;
   }
 
   /// Marca/desmarca vários episódios de uma vez (caixa de
@@ -4690,8 +4698,9 @@ class SimklApi {
   Future<bool> setEpisodesWatched(
     MediaItem item,
     List<EpisodeItem> eps,
-    bool watched,
-  ) async {
+    bool watched, {
+    bool syncToSimkl = true,
+  }) async {
     if (eps.isEmpty) return false;
     final before = watched ? await _knownListStatus(item) : (false, null);
     final entry = <String, dynamic>{'ids': _idsPayload(item)};
@@ -4714,23 +4723,27 @@ class SimklApi {
           },
       ];
     }
-    await _writeSync(
-      watched ? '/sync/history' : '/sync/history/remove',
-      {
-        _syncKey(item): [entry],
-      },
-      dedupeKey: '${_titleKey(item)}|episodes|${watched ? 'add' : 'remove'}',
-      title: item.title,
-      description:
-          '${watched ? 'Marcar' : 'Desmarcar'} ${eps.length} episódio(s)',
-    );
+    if (syncToSimkl) {
+      await _writeSync(
+        watched ? '/sync/history' : '/sync/history/remove',
+        {
+          _syncKey(item): [entry],
+        },
+        dedupeKey: '${_titleKey(item)}|episodes|${watched ? 'add' : 'remove'}',
+        title: item.title,
+        description:
+            '${watched ? 'Marcar' : 'Desmarcar'} ${eps.length} episódio(s)',
+      );
+    }
     final keys = {for (final e in eps) e.key};
     await _afterWrite(
       item,
       watchedAdd: watched ? keys : null,
       watchedRemove: watched ? null : keys,
     );
-    return watched ? _autoMoveToWatching(item, before) : false;
+    return watched
+        ? _autoMoveToWatching(item, before, syncToSimkl: syncToSimkl)
+        : false;
   }
 
   /// Filme: marca assistido / desmarca.
@@ -4755,36 +4768,47 @@ class SimklApi {
 
   /// Manda o título p/ um status da lista (POST /sync/add-to-list):
   /// plantowatch | watching | completed | hold | dropped.
-  Future<void> setListStatus(MediaItem item, String status) async {
-    await _writeSync(
-      '/sync/add-to-list',
-      {
-        _syncKey(item): [
-          {'ids': _idsPayload(item), 'to': status},
-        ],
-      },
-      dedupeKey: '${_titleKey(item)}|status',
-      title: item.title,
-      description: 'Mudar estado para ${_statusLabel(status)}',
-    );
+  Future<void> setListStatus(
+    MediaItem item,
+    String status, {
+    bool syncToSimkl = true,
+  }) async {
+    if (syncToSimkl) {
+      await _writeSync(
+        '/sync/add-to-list',
+        {
+          _syncKey(item): [
+            {'ids': _idsPayload(item), 'to': status},
+          ],
+        },
+        dedupeKey: '${_titleKey(item)}|status',
+        title: item.title,
+        description: 'Mudar estado para ${_statusLabel(status)}',
+      );
+    }
     await _afterWrite(item, status: status);
   }
 
   /// Remove o título da lista e do histórico (opção "Não adicionado"):
   /// POST /sync/history/remove sem temporadas/episódios é o caminho
   /// canônico da doc — sai da biblioteca inteira (e limpa a nota).
-  Future<void> removeFromLibrary(MediaItem item) async {
-    await _writeSync(
-      '/sync/history/remove',
-      {
-        _syncKey(item): [
-          {'ids': _idsPayload(item)},
-        ],
-      },
-      dedupeKey: '${_titleKey(item)}|remove',
-      title: item.title,
-      description: 'Remover da lista e do histórico',
-    );
+  Future<void> removeFromLibrary(
+    MediaItem item, {
+    bool syncToSimkl = true,
+  }) async {
+    if (syncToSimkl) {
+      await _writeSync(
+        '/sync/history/remove',
+        {
+          _syncKey(item): [
+            {'ids': _idsPayload(item)},
+          ],
+        },
+        dedupeKey: '${_titleKey(item)}|remove',
+        title: item.title,
+        description: 'Remover da lista e do histórico',
+      );
+    }
     await _afterWrite(item, remove: true, clearWatched: true);
   }
 
@@ -4830,21 +4854,27 @@ class SimklApi {
   /// login — pareia ao conectar); logado e Simkl fora, entra
   /// na fila de pendentes como qualquer edição. Fora de
   /// 1–10 lança [ArgumentError] sem tocar em nada.
-  Future<void> setUserRating(MediaItem item, int? rating) async {
+  Future<void> setUserRating(
+    MediaItem item,
+    int? rating, {
+    bool syncToSimkl = true,
+  }) async {
     if (rating != null && (rating < 1 || rating > 10)) {
       throw ArgumentError.value(rating, 'rating', 'nota é de 1 a 10');
     }
-    await _writeSync(
-      rating == null ? '/sync/ratings/remove' : '/sync/ratings',
-      {
-        _syncKey(item): [
-          {'rating': ?rating, 'ids': _idsPayload(item)},
-        ],
-      },
-      dedupeKey: '${_titleKey(item)}|rating',
-      title: item.title,
-      description: rating == null ? 'Remover nota' : 'Dar nota $rating',
-    );
+    if (syncToSimkl) {
+      await _writeSync(
+        rating == null ? '/sync/ratings/remove' : '/sync/ratings',
+        {
+          _syncKey(item): [
+            {'rating': ?rating, 'ids': _idsPayload(item)},
+          ],
+        },
+        dedupeKey: '${_titleKey(item)}|rating',
+        title: item.title,
+        description: rating == null ? 'Remover nota' : 'Dar nota $rating',
+      );
+    }
     await _afterWrite(item, userRating: rating, updateUserRating: true);
     // Detalhe já em cache reflete a nota nova sem reler.
     final detailKey = 'detail-v2|${item.endpointType}|${item.simklId}';

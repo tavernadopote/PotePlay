@@ -13,6 +13,7 @@ import 'package:dynamic_system_colors/dynamic_system_colors.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'anilist.dart';
+import 'anilist_auth.dart';
 import 'anime_pairing.dart';
 import 'app_version.dart';
 import 'auth.dart';
@@ -69,6 +70,33 @@ final traktClientIdNotifier = ValueNotifier<String>('');
 String get effectiveTraktClientId => officialTraktClientId.isNotEmpty
     ? officialTraktClientId
     : traktClientIdNotifier.value.trim();
+
+/// Rastreio de anime (Leandro, 22/12/2026): AniList
+/// conectada manda; sem conexão, Simkl. Filme/série sempre
+/// Simkl. Local sempre grava (biblioteca do aparelho).
+bool animeTracksOnAniList(MediaItem item) =>
+    item.endpointType == 'anime' &&
+    aniListAuth.isConnected &&
+    item.ids['anilist'] != null;
+
+/// Sobe status/progresso/nota do anime pra AniList.
+/// Best-effort com erro propagado pra tela avisar.
+Future<void> syncAnimeToAniList(
+  MediaItem item, {
+  String? appStatus,
+  int? progress,
+  int? rating,
+  bool clearRating = false,
+}) async {
+  final id = int.tryParse(item.ids['anilist'] ?? '');
+  if (id == null || !aniListAuth.isConnected) return;
+  await AniListApi(token: aniListAuth.token).saveEntry(
+    id,
+    status: aniListStatusOf(appStatus),
+    progress: progress,
+    score: clearRating ? 0 : (rating == null ? null : rating * 10),
+  );
+}
 
 /// Compartilhar a chave TMDB por perfil (Leandro, 19/12/2026):
 /// caixa grande com caixinhas — dono compartilha ou guarda só
@@ -1048,6 +1076,7 @@ Future<void> switchProfile(String id) async {
   await profileStore.setActive(id);
   await appSettings.loadForProfile(id);
   await simklAuth.loadForProfile(id);
+  await aniListAuth.loadForProfile(id);
   addonStore.setActiveProfile(id);
   await tmdbKeySharing.reload();
   unawaited(api.loadLocalLibrary());
@@ -1087,6 +1116,7 @@ Future<void> main(List<String> args) async {
   await profileStore.load();
   await appSettings.loadForProfile(profileStore.activeId);
   await simklAuth.loadForProfile(profileStore.activeId);
+  await aniListAuth.loadForProfile(profileStore.activeId);
   addonStore.setActiveProfile(profileStore.activeId);
   await tmdbKeySharing.reload();
   traktClientIdNotifier.value = prefs.getString('trakt_client_id') ?? '';
@@ -8929,21 +8959,33 @@ class _DiscoverPageState extends State<DiscoverPage> {
     Object? firstError;
     var successes = 0;
     for (final type in types) {
-      // Anime sem login não tem fonte (Simkl exige); com TMDB
-      // o resto da grade anda sem ele.
-      if (type == 'anime' && !simklAuth.isLoggedIn) continue;
       try {
         List<MediaItem>? items;
-        if (type == 'anime' &&
-            filters.ageRating == 18 &&
-            !profileStore.active.kid) {
-          final r = await AniListApi().adultPage(
-            page: page,
-            sort: filters.sort,
-          );
-          items = r.items;
-          hasMore = hasMore || r.hasMore;
-          total = (total != null && r.total != null) ? total + r.total! : null;
+        // Catálogo de anime é AniList, sem login (base
+        // principal); Simkl só de reserva se ela falhar.
+        // Filme/série é TMDB (abaixo), rastreio Simkl.
+        if (type == 'anime' && aniListAnimeBaseEnabled) {
+          try {
+            final r = await AniListApi().browsePage(
+              page: page,
+              sort: filters.sort,
+              genre: filters.genre,
+              format: filters.animeType,
+              year: filters.yearIsDecade ? null : filters.year,
+              adultOptIn:
+                  !profileStore.active.kid &&
+                  (filters.ageRating == 18 || filters.genre == 'hentai'),
+            );
+            if (r.items.isNotEmpty || page > 1) {
+              items = r.items;
+              hasMore = hasMore || r.hasMore;
+              total = (total != null && r.total != null)
+                  ? total + r.total!
+                  : null;
+            }
+          } catch (_) {
+            items = null; // cai pro Simkl abaixo
+          }
         }
         if (items == null && type != 'anime' && _tmdbSearch) {
           final r = await TmdbApi(tmdbKeyNotifier.value.trim())
@@ -9066,10 +9108,13 @@ class _DiscoverPageState extends State<DiscoverPage> {
   }
 
   Future<void> _loadDiscover({bool more = false}) async {
+    // Anime tem catálogo AniList sem login; filme/série sem
+    // TMDB nem Simkl não tem fonte.
     if (!simklAuth.isLoggedIn &&
         !_tmdbSearch &&
         addonStore.enabled.isEmpty &&
         !_f.hasTag &&
+        _f.type != 'anime' &&
         !discoverSourceNotifier.value.startsWith('ext:')) {
       return;
     }
@@ -9336,8 +9381,13 @@ class _DiscoverPageState extends State<DiscoverPage> {
     }
     if (more && _searchMoreFailedPage == _searchPage + 1) return;
     final scope = (_effectiveMode, _searchType);
-    if (_effectiveMode == 'titles' && !simklAuth.isLoggedIn && !_tmdbSearch) {
+    if (_effectiveMode == 'titles' &&
+        !simklAuth.isLoggedIn &&
+        !_tmdbSearch &&
+        _searchType != 'anime' &&
+        _searchType != 'all') {
       // Sem login e sem TMDB: tenta a base local antes do convite.
+      // Anime/Todos têm AniList sem login.
       final local = await enrichLocalizedTitles(
         await localBase.search(q, _searchType),
       );
@@ -9361,15 +9411,30 @@ class _DiscoverPageState extends State<DiscoverPage> {
     try {
       if (_effectiveMode == 'titles') {
         final page = more ? _searchPage + 1 : 1;
-        // Híbrida: com TMDB, filme/série (o que existe nos dois)
-        // puxa do TMDB e a base local complementa com o que só o
-        // Simkl tem; anime é território Simkl (TMDB é fraco
-        // nele). Sem TMDB, tudo Simkl. TMDB vazio/erro cai pro
-        // Simkl; Simkl sem cota cai pra base local.
+        // Catálogo por tipo (Leandro, 22/12/2026): filme/série
+        // TMDB, anime AniList sem login; Simkl é rastreio e
+        // reserva. Todos mescla TMDB + AniList.
         final useTmdb = _tmdbSearch && _searchType != 'anime';
         List<MediaItem>? results;
         var hasMore = false;
         String? warning;
+        if (_searchType == 'anime' || _searchType == 'all') {
+          try {
+            final r = await AniListApi().searchAnime(q, page: page);
+            if (r.items.isNotEmpty) {
+              if (_searchType == 'anime') {
+                results = r.items;
+                hasMore = r.hasMore;
+              } else {
+                // Todos: AniList entra junto do TMDB abaixo.
+                results = r.items;
+                hasMore = r.hasMore;
+              }
+            }
+          } catch (_) {
+            if (_searchType == 'anime') results = null;
+          }
+        }
         if (useTmdb) {
           try {
             final kind = switch (_searchType) {
@@ -9380,8 +9445,12 @@ class _DiscoverPageState extends State<DiscoverPage> {
             final r = await TmdbApi(tmdbKeyNotifier.value.trim())
                 .searchTitles(kind, q, page: page, language: titleTmdbLanguage);
             if (r.titles.isNotEmpty) {
-              results = r.titles.map(mediaItemOfTmdbTitle).toList();
-              hasMore = page < r.totalPages;
+              final tmdbResults = r.titles.map(mediaItemOfTmdbTitle).toList();
+              // Todos: intercala AniList (anime) com TMDB.
+              results = results == null
+                  ? tmdbResults
+                  : [...tmdbResults, ...results];
+              hasMore = hasMore || page < r.totalPages;
               if (!more) {
                 // Tipo junto do id TMDB: filme e série repetem
                 // número, um não pode esconder o outro.
@@ -12190,6 +12259,9 @@ class _SettingsPageState extends State<SettingsPage> {
   // substitui, lixeira apaga com confirmação.
   final TextEditingController _tmdbController = TextEditingController();
   final TextEditingController _traktController = TextEditingController();
+  final TextEditingController _anilistTokenController = TextEditingController();
+  final TextEditingController _anilistClientController =
+      TextEditingController();
   final TextEditingController _debridKeyController = TextEditingController();
   final TextEditingController _torrentServerController =
       TextEditingController();
@@ -13483,7 +13555,160 @@ class _SettingsPageState extends State<SettingsPage> {
           subtitle: 'Busca de listas públicas pelo nome, na aba Listas.',
         ),
         _traktSection(context),
+        const SizedBox(height: 24),
+        _sectionHeader(
+          Icons.animation_outlined,
+          'AniList',
+          subtitle:
+              'Catálogo de anime sem login; conectando, o '
+              'rastreio de anime passa a ser nela.',
+        ),
+        _anilistSection(context),
       ],
+    );
+  }
+
+  Widget _anilistSection(BuildContext context) {
+    return AnimatedBuilder(
+      animation: aniListAuth,
+      builder: (context, _) {
+        if (aniListAuth.isConnected) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Conectado como ${aniListAuth.userName ?? 'usuário AniList'}. '
+                'Anime marcado aqui sobe pra sua lista AniList; '
+                'filme e série continuam no Simkl.',
+                style: const TextStyle(fontSize: 12),
+              ),
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                onPressed: () async {
+                  await aniListAuth.disconnect();
+                  if (context.mounted) setState(() {});
+                },
+                icon: const Icon(Icons.logout, size: 16),
+                label: const Text('Sair da AniList'),
+              ),
+            ],
+          );
+        }
+        final uri = aniListAuth.authorizeUri();
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Sem conectar, anime já vem do catálogo AniList e '
+              'o rastreio fica no Simkl. Conectando, status, '
+              'progresso e nota de anime passam a morar na sua '
+              'lista AniList. O login é por PIN: abra o link, '
+              'aprove e cole aqui o token que a AniList mostrar '
+              '(vale cerca de 1 ano; nunca compartilhe).',
+              style: TextStyle(fontSize: 12),
+            ),
+            const SizedBox(height: 8),
+            if (uri == null) ...[
+              const Text(
+                'O registro oficial do PotePlay na AniList está '
+                'pendente. Quem quiser usar já pode registrar um '
+                'app próprio (redirect '
+                'https://anilist.co/api/v2/oauth/pin) e colar o '
+                'Client ID aqui. Nunca cole o Client Secret.',
+                style: TextStyle(fontSize: 12),
+              ),
+              const SizedBox(height: 8),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Flexible(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 280),
+                      child: TvTextField(
+                        controller: _anilistClientController,
+                        decoration: const InputDecoration(
+                          labelText: 'Client ID da AniList',
+                          isDense: true,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton(
+                    onPressed: () async {
+                      await aniListAuth.saveOwnClientId(
+                        _anilistClientController.text,
+                      );
+                      _anilistClientController.clear();
+                      if (context.mounted) setState(() {});
+                    },
+                    child: const Text('Salvar'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+            ] else
+              Align(
+                alignment: Alignment.centerLeft,
+                child: FilledButton.icon(
+                  onPressed: () => openExternalUrl(uri.toString()),
+                  icon: const Icon(Icons.login, size: 16),
+                  label: const Text('Entrar com AniList (abrir PIN)'),
+                ),
+              ),
+            const SizedBox(height: 8),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Flexible(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 420),
+                    child: TvTextField(
+                      controller: _anilistTokenController,
+                      obscureText: true,
+                      decoration: const InputDecoration(
+                        labelText: 'Token do PIN da AniList',
+                        isDense: true,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                FilledButton(
+                  onPressed: aniListAuth.busy
+                      ? null
+                      : () async {
+                          try {
+                            final name = await aniListAuth.connectWithToken(
+                              _anilistTokenController.text,
+                            );
+                            _anilistTokenController.clear();
+                            if (context.mounted) {
+                              setState(() {});
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    'AniList conectada: $name. Rastreio '
+                                    'de anime agora é nela.',
+                                  ),
+                                ),
+                              );
+                            }
+                          } catch (e) {
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(content: Text(e.toString())),
+                              );
+                            }
+                          }
+                        },
+                  child: const Text('Conectar'),
+                ),
+              ],
+            ),
+          ],
+        );
+      },
     );
   }
 
@@ -17217,9 +17442,33 @@ class _DetailPageState extends State<DetailPage> {
       } catch (_) {}
     }
     if (!mounted) return;
+    // Rastreio de anime conectado é AniList: estado dela
+    // manda na tela (status, progresso, nota).
+    if (animeTracksOnAniList(_item)) {
+      try {
+        final entry = await AniListApi(token: aniListAuth.token)
+            .entryOf(int.parse(_item.ids['anilist']!));
+        if (!mounted) return;
+        if (entry != null) {
+          setState(() {
+            _listStatus = appStatusOfAniList(entry.status) ?? _listStatus;
+            if (entry.progress > 0) {
+              _watched = {for (var n = 1; n <= entry.progress; n++) '1:$n'};
+              _countController.text = '${entry.progress}';
+            }
+            if (entry.score != null && entry.score! > 0) {
+              _userRating = (entry.score! / 10).round().clamp(1, 10);
+            }
+          });
+        }
+      } catch (_) {}
+    }
+    if (!mounted) return;
     try {
       final known = await api.userRatingOf(_item);
-      if (mounted && known != null) setState(() => _userRating = known);
+      if (mounted && known != null && !animeTracksOnAniList(_item)) {
+        setState(() => _userRating = known);
+      }
     } catch (_) {}
     if (!mounted) return;
     // Sinopse localizada + elenco via TMDB (chave do usuário; sem
@@ -17407,13 +17656,20 @@ class _DetailPageState extends State<DetailPage> {
   Future<void> _setUserRating(int? rating) async {
     setState(() => _busyRating = true);
     try {
-      await api.setUserRating(_item, rating);
+      await api.setUserRating(_item, rating, syncToSimkl: !_onAniList);
+      if (_onAniList) {
+        await syncAnimeToAniList(
+          _item,
+          rating: rating,
+          clearRating: rating == null,
+        );
+      }
       if (mounted) {
         setState(() => _userRating = rating);
         _snack(
           rating == null
               ? 'Nota removida.'
-              : 'Sua nota: $rating/10 (salva no Simkl).',
+              : 'Sua nota: $rating/10 (salva no ${_onAniList ? 'AniList' : 'Simkl'}).',
         );
       }
     } catch (e) {
@@ -17591,12 +17847,30 @@ class _DetailPageState extends State<DetailPage> {
     }
   }
 
+  bool get _onAniList => animeTracksOnAniList(_item);
+
+  /// Anime com AniList conectada: progresso/status sobem pra
+  /// ela (Simkl não recebe); sem conexão, Simkl como antes.
+  Future<void> _syncAniList({int? progress, String? status}) async {
+    if (!_onAniList) return;
+    await syncAnimeToAniList(_item, progress: progress, appStatus: status);
+  }
+
   Future<void> _toggleEpisode(EpisodeItem ep) async {
     // Sem login marca na biblioteca local; pareia ao conectar.
     final target = !_watched.contains(ep.key);
     setState(() => _busyEps.add(ep.key));
     try {
-      final moved = await api.setEpisodeWatched(_item, ep, target);
+      final moved = await api.setEpisodeWatched(
+        _item,
+        ep,
+        target,
+        syncToSimkl: !_onAniList,
+      );
+      await _syncAniList(
+        progress: target ? ep.number : ep.number - 1,
+        status: target ? 'watching' : null,
+      );
       if (target) appSettings.recordWatchedType(watchedTypeOfItem(_item));
       if (mounted) {
         setState(() {
@@ -17697,7 +17971,13 @@ class _DetailPageState extends State<DetailPage> {
     final toAdd = target.where((e) => !_watched.contains(e.key)).toList();
     setState(() => _busyEps.add(ep.key));
     try {
-      final moved = await api.setEpisodesWatched(_item, toAdd, true);
+      final moved = await api.setEpisodesWatched(
+        _item,
+        toAdd,
+        true,
+        syncToSimkl: !_onAniList,
+      );
+      await _syncAniList(progress: ep.number, status: 'watching');
       if (mounted) {
         setState(() {
           _watched = {..._watched, ...target.map((e) => e.key)};
@@ -17728,8 +18008,10 @@ class _DetailPageState extends State<DetailPage> {
           _item,
           all.where((e) => !_watched.contains(e.key)).toList(),
           true,
+          syncToSimkl: !_onAniList,
         );
-        await api.setListStatus(_item, status);
+        await api.setListStatus(_item, status, syncToSimkl: !_onAniList);
+        await _syncAniList(progress: all.length, status: status);
         if (mounted) {
           setState(() {
             _watched = {..._watched, ...all.map((e) => e.key)};
@@ -17737,7 +18019,8 @@ class _DetailPageState extends State<DetailPage> {
           });
         }
       } else {
-        await api.setListStatus(_item, status);
+        await api.setListStatus(_item, status, syncToSimkl: !_onAniList);
+        await _syncAniList(status: status);
       }
       if (mounted) setState(() => _listStatus = status);
       _snack(
@@ -17774,8 +18057,18 @@ class _DetailPageState extends State<DetailPage> {
         .toList();
     setState(() => _busyCount = true);
     try {
-      final moved = await api.setEpisodesWatched(_item, toAdd, true);
-      await api.setEpisodesWatched(_item, toRemove, false);
+      final moved = await api.setEpisodesWatched(
+        _item,
+        toAdd,
+        true,
+        syncToSimkl: !_onAniList,
+      );
+      await api.setEpisodesWatched(
+        _item,
+        toRemove,
+        false,
+        syncToSimkl: !_onAniList,
+      );
       if (mounted) {
         setState(() {
           _watched = {..._watched, ...desired}
@@ -17799,9 +18092,10 @@ class _DetailPageState extends State<DetailPage> {
         setState(() => _listStatus = 'watching');
       }
       if (status != null && status != _listStatus) {
-        await api.setListStatus(_item, status);
+        await api.setListStatus(_item, status, syncToSimkl: !_onAniList);
         if (mounted) setState(() => _listStatus = status);
       }
+      await _syncAniList(progress: n, status: status);
       await _refreshEpisodeFractions();
       _snack('Progresso salvo: $n de ${regular.length} episódios.');
       return true;
@@ -18885,7 +19179,11 @@ class _DetailPageState extends State<DetailPage> {
     if (confirm != true || !mounted) return;
     setState(() => _busyList = true);
     try {
-      await api.removeFromLibrary(_item);
+      await api.removeFromLibrary(_item, syncToSimkl: !_onAniList);
+      if (_onAniList) {
+        await AniListApi(token: aniListAuth.token)
+            .deleteEntry(int.parse(_item.ids['anilist']!));
+      }
       if (mounted) {
         setState(() {
           _listStatus = null;
@@ -23465,7 +23763,17 @@ Future<EpisodeItem?> _openPlayerInner(
     } else if (choice == 'assistido') {
       try {
         if (episode != null) {
-          await api.setEpisodeWatched(item, episode, true);
+          await api.setEpisodeWatched(
+            item,
+            episode,
+            true,
+            syncToSimkl: !animeTracksOnAniList(item),
+          );
+          await syncAnimeToAniList(
+            item,
+            progress: episode.number,
+            appStatus: 'watching',
+          );
         } else {
           await api.setMovieWatched(item, true);
         }
@@ -23585,7 +23893,17 @@ Future<EpisodeItem?> _openPlayerInner(
       onWatched: () async {
         try {
           if (episode != null) {
-            await api.setEpisodeWatched(item, episode, true);
+            await api.setEpisodeWatched(
+              item,
+              episode,
+              true,
+              syncToSimkl: !animeTracksOnAniList(item),
+            );
+            await syncAnimeToAniList(
+              item,
+              progress: episode.number,
+              appStatus: 'watching',
+            );
           } else {
             await api.setMovieWatched(item, true);
           }
