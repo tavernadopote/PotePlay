@@ -9,9 +9,9 @@ void main() {
     appSettings.layout = LayoutMode.auto;
   });
 
-  test('versão atual 0.1.10 com versionCode crescente', () {
-    expect(appVersion, '0.1.10');
-    expect(appVersionCode, 1100);
+  test('versão atual 0.1.11 com versionCode crescente', () {
+    expect(appVersion, '0.1.11');
+    expect(appVersionCode, 1110);
     expect(appVersionCode, greaterThan(1011));
   });
 

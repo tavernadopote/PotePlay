@@ -74,14 +74,17 @@ class AniListApi {
         },
       ],
       if (isGenre) 'genres': [label] else 'tags': [label],
+      // Hentai: isAdult explícito (a AniList separa adulto por
+      // essa flag; gênero sozinho pode misturar).
+      if (label.toLowerCase() == 'hentai') 'isAdult': true,
     };
   }
 
   static const _query = r'''
-query ($page: Int, $perPage: Int, $sort: [MediaSort], $genres: [String], $tags: [String]) {
+query ($page: Int, $perPage: Int, $sort: [MediaSort], $genres: [String], $tags: [String], $isAdult: Boolean) {
   Page(page: $page, perPage: $perPage) {
     pageInfo { total hasNextPage }
-    media(type: ANIME, sort: $sort, genre_in: $genres, tag_in: $tags) {
+    media(type: ANIME, sort: $sort, genre_in: $genres, tag_in: $tags, isAdult: $isAdult) {
       id
       idMal
       title { romaji english native }
@@ -144,6 +147,67 @@ query ($page: Int, $perPage: Int, $sort: [MediaSort], $genres: [String], $tags: 
     for (final raw in (pageJson['media'] as List?) ?? const []) {
       if (raw is! Map) continue;
       final item = mediaItemOfAniList(raw.cast<String, dynamic>(), tag: tag);
+      if (item != null) items.add(item);
+    }
+    return (
+      items: items,
+      hasMore: info?['hasNextPage'] == true,
+      total: (info?['total'] as num?)?.toInt(),
+    );
+  }
+
+  /// Página só de anime adulto (faixa 18): isAdult=true na
+  /// fonte, sem login/chave. Teto da AniList: profundidade
+  /// de 5000 entradas (page × perPage).
+  Future<({List<MediaItem> items, bool hasMore, int? total})> adultPage({
+    int page = 1,
+    String sort = 'popular-this-month',
+  }) async {
+    final res = await _client
+        .post(
+          Uri.parse(_endpoint),
+          headers: {
+            'Content-Type': 'application/json',
+            'Accept': 'application/json',
+            'User-Agent': 'PotePlay/$appVersion',
+          },
+          body: jsonEncode({
+            'query': _query,
+            'variables': {
+              'page': page,
+              'perPage': 50,
+              'sort': [
+                switch (sort) {
+                  'voted' || 'rank' => 'SCORE_DESC',
+                  'release-date' || 'release-date-asc' => 'START_DATE_DESC',
+                  _ => 'POPULARITY_DESC',
+                },
+              ],
+              'isAdult': true,
+            },
+          }),
+        )
+        .timeout(const Duration(seconds: 20));
+    if (res.statusCode != 200) {
+      throw StateError('AniList respondeu ${res.statusCode}');
+    }
+    final data = jsonDecode(utf8.decode(res.bodyBytes));
+    if (data is! Map) throw const FormatException('AniList sem dados');
+    final errors = data['errors'];
+    if (errors is List && errors.isNotEmpty) {
+      throw StateError('AniList recusou a consulta adulta');
+    }
+    final pageJson = ((data['data'] as Map?)?['Page'] as Map?)
+        ?.cast<String, dynamic>();
+    if (pageJson == null) throw const FormatException('AniList sem página');
+    final info = (pageJson['pageInfo'] as Map?)?.cast<String, dynamic>();
+    final items = <MediaItem>[];
+    for (final raw in (pageJson['media'] as List?) ?? const []) {
+      if (raw is! Map) continue;
+      final item = mediaItemOfAniList(
+        raw.cast<String, dynamic>(),
+        tag: 'Hentai',
+      );
       if (item != null) items.add(item);
     }
     return (

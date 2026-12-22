@@ -486,11 +486,23 @@ class TmdbApi {
     String network = 'all',
     String sort = 'popular-this-month',
     double? minRating,
+    int? ageRating,
     int page = 1,
     String language = 'pt-BR',
     String? nameTranslation,
   }) async {
-    final params = <String, String>{'page': '$page', 'include_adult': 'false'};
+    // Faixa etária na fonte: certificação BR exata (L/10/12/
+    // 14/16/18) do discover; 18 também libera include_adult.
+    // Sem isso a lista vinha sem classificação e o corte local
+    // esvaziava a grade (22/12/2026).
+    final params = <String, String>{
+      'page': '$page',
+      'include_adult': ageRating == 18 ? 'true' : 'false',
+      if (ageRating != null) ...{
+        'certification_country': 'BR',
+        'certification': ageRating == 0 ? 'L' : '$ageRating',
+      },
+    };
     // Filtro "Localizado": só obras com tradução de nome
     // naquele locale (ex.: pt-BR). É pista de localização,
     // não garantia de dublagem — a descrição do filtro diz.
@@ -547,7 +559,16 @@ class TmdbApi {
       language: language,
     );
     if (data == null) return null;
-    return parseTitleResult(data, mediaType: kind);
+    final result = parseTitleResult(data, mediaType: kind);
+    if (ageRating == null) return result;
+    // A consulta já filtrou pela certificação BR: carimba nos
+    // itens pra faixa local reconhecer (lista não traz o campo).
+    final cert = ageRating == 0 ? 'L' : '$ageRating';
+    return TmdbTitleResult(
+      titles: [for (final t in result.titles) t.withCertification(cert)],
+      totalPages: result.totalPages,
+      totalResults: result.totalResults,
+    );
   }
 
   /// Slug de gênero do Simkl → id do TMDB (filme).
@@ -1174,6 +1195,7 @@ class TmdbTitle {
     this.country,
     this.popularity,
     this.releaseDate,
+    this.certification,
   });
   final int tmdbId;
   final String mediaType;
@@ -1196,6 +1218,28 @@ class TmdbTitle {
   /// Data de lançamento/estreia (ordenar filme+série
   /// mesclados por lançamento sem ficar só no ano).
   final DateTime? releaseDate;
+
+  /// Certificação conhecida pela consulta (discover filtrado
+  /// por faixa BR); a lista do TMDB não traz o campo por item.
+  final String? certification;
+
+  TmdbTitle withCertification(String cert) => TmdbTitle(
+    tmdbId: tmdbId,
+    mediaType: mediaType,
+    title: title,
+    originalTitle: originalTitle,
+    year: year,
+    overview: overview,
+    posterPath: posterPath,
+    backdropPath: backdropPath,
+    rating: rating,
+    genres: genres,
+    originalLanguage: originalLanguage,
+    country: country,
+    popularity: popularity,
+    releaseDate: releaseDate,
+    certification: cert,
+  );
 
   String? get posterUrl =>
       posterPath == null ? null : 'https://image.tmdb.org/t/p/w342$posterPath';

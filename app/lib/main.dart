@@ -301,6 +301,7 @@ MediaItem mediaItemOfTmdbTitle(TmdbTitle t) => MediaItem(
   externalPosterUrl: t.posterUrl,
   externalFanartUrl: t.backdropUrl,
   country: t.country,
+  certification: t.certification,
   originalLanguage: t.originalLanguage,
   enTitle: t.originalTitle == t.title ? null : t.originalTitle,
   // A consulta já foi no idioma configurado: este é o título
@@ -491,6 +492,16 @@ List<MediaItem> profileVisibleItems(
       ))
         item,
   ];
+}
+
+/// Completa a classificação com a já vista na base local:
+/// lista do Simkl/TMDB nem sempre traz certification, e sem
+/// completar o filtro de faixa cortava título conhecido.
+MediaItem withKnownCertification(MediaItem item) {
+  if (item.certification != null) return item;
+  final known = localBase.certificationFor(item);
+  if (known == null) return item;
+  return item.mergedWith(MediaItem(title: item.title, certification: known));
 }
 
 /// Rótulo adulto de chip do Detalhe/filtro (Hentai/Ecchi/
@@ -4126,6 +4137,7 @@ class PosterGrid extends StatefulWidget {
     this.firstFocusNode,
     this.onNearEnd,
     this.hideLibraryBadge = false,
+    this.explicitAdultOptIn = false,
   });
   final List<MediaItem> items;
   final Widget? footer;
@@ -4142,6 +4154,11 @@ class PosterGrid extends StatefulWidget {
   final FocusNode? firstFocusNode;
   final bool hideLibraryBadge;
 
+  /// Opt-in adulto explícito da página (tag Hentai/faixa 18):
+  /// sem repassar, a grade filtrava de novo o que o Descobrir
+  /// já tinha liberado — contagem 103, grade vazia (22/12/2026).
+  final bool explicitAdultOptIn;
+
   @override
   State<PosterGrid> createState() => _PosterGridState();
 }
@@ -4151,7 +4168,10 @@ class _PosterGridState extends State<PosterGrid> {
 
   @override
   Widget build(BuildContext context) {
-    final items = profileVisibleItems(widget.items);
+    final items = profileVisibleItems(
+      widget.items,
+      explicitAdultOptIn: widget.explicitAdultOptIn,
+    );
     return LayoutBuilder(
       builder: (context, c) {
         final format = predominantCardFormat(items);
@@ -8458,6 +8478,21 @@ class _DiscoverPageState extends State<DiscoverPage> {
         warning: null,
       );
     }
+    // Faixa 18 em anime: Simkl não filtra faixa e a lista fina
+    // nem traz classificação; AniList tem isAdult de verdade.
+    // Só perfil adulto (opt-in da faixa escolhida).
+    if (filters.ageRating == 18 &&
+        !all &&
+        filters.type == 'anime' &&
+        !profileStore.active.kid) {
+      final r = await AniListApi().adultPage(page: page, sort: filters.sort);
+      return (
+        items: r.items,
+        hasMore: r.hasMore,
+        total: r.total,
+        warning: null,
+      );
+    }
     final types = all ? const ['movie', 'tv', 'anime'] : [filters.type];
     final perType = <String, List<MediaItem>>{};
     var hasMore = false;
@@ -8471,7 +8506,18 @@ class _DiscoverPageState extends State<DiscoverPage> {
       if (type == 'anime' && !simklAuth.isLoggedIn) continue;
       try {
         List<MediaItem>? items;
-        if (type != 'anime' && _tmdbSearch) {
+        if (type == 'anime' &&
+            filters.ageRating == 18 &&
+            !profileStore.active.kid) {
+          final r = await AniListApi().adultPage(
+            page: page,
+            sort: filters.sort,
+          );
+          items = r.items;
+          hasMore = hasMore || r.hasMore;
+          total = (total != null && r.total != null) ? total + r.total! : null;
+        }
+        if (items == null && type != 'anime' && _tmdbSearch) {
           final r = await TmdbApi(tmdbKeyNotifier.value.trim())
               .discoverFiltered(
                 type,
@@ -8482,6 +8528,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
                 network: all ? 'all' : filters.network,
                 sort: filters.sort,
                 minRating: filters.minRating,
+                ageRating: filters.ageRating,
                 page: page,
                 language: titleTmdbLanguage,
                 nameTranslation: filters.localizedOnly
@@ -8666,6 +8713,15 @@ class _DiscoverPageState extends State<DiscoverPage> {
         } else if (_pendingDiscover && !_searching) {
           _pendingDiscover = false;
           _loadDiscover();
+        } else if (!_searching &&
+            _discoverHasMore &&
+            _page < 6 &&
+            (_f.ageRating != null || _f.localizedOnly || _f.hideInLibrary) &&
+            _visibleDiscoverItems.length < 12) {
+          // Corte local (faixa/Localizado/biblioteca) esvaziou a
+          // página: busca a seguinte sozinho em vez de deixar
+          // grade vazia com "Carregar mais" (22/12/2026).
+          _loadDiscover(more: true);
         }
       }
     }
@@ -9128,7 +9184,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
       items = items.where((i) => i.hasLocalizedTitleFor(lang)).toList();
     }
     if (_f.ageRating != null) {
-      items = items.where(_f.ageMatches).toList();
+      items = items.map(withKnownCertification).where(_f.ageMatches).toList();
     }
     return organizeItems(
       profileVisibleItems(items, explicitAdultOptIn: _f.isAdultOptIn),
@@ -9155,7 +9211,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
         !item.hasLocalizedTitleFor(localizationTarget.language)) {
       return false;
     }
-    if (!_f.ageMatches(item)) return false;
+    if (!_f.ageMatches(withKnownCertification(item))) return false;
     if (!_f.yearMatches(item.year)) return false;
     if (_f.minRating != null && (item.rating ?? 0) < _f.minRating!) {
       return false;
@@ -9362,7 +9418,8 @@ class _DiscoverPageState extends State<DiscoverPage> {
         : '${visible.length} de $_total títulos'
               '${_f.minRating != null ? ' (nota filtrada nos carregados)' : ''}'
               '${_f.hideInLibrary ? ' (sem minha biblioteca)' : ''}'
-              '${_f.localizedOnly ? ' (localizados)' : ''}';
+              '${_f.localizedOnly ? ' (localizados)' : ''}'
+              '${_f.ageRating != null ? ' (faixa nos carregados)' : ''}';
   }
 
   /// Aviso/erro discreto na linha do topo: ícone (e rótulo
@@ -10373,6 +10430,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
       // Contagem mora discreta na linha do topo (_countText).
       return PosterGrid(
         items: items,
+        explicitAdultOptIn: _f.isAdultOptIn,
         firstFocusNode: _firstResultFocusNode,
         onNearEnd: _searchHasMore && !_loading && !appSettings.economicMode
             ? () => _search(more: true)
@@ -10415,6 +10473,10 @@ class _DiscoverPageState extends State<DiscoverPage> {
                   'instale uma extensão, que descobre sem login.'
             : _loading || !_started
             ? 'Carregando…'
+            : _f.ageRating != null && _items.isNotEmpty
+            ? 'Nada da faixa ${_f.ageRatingLabel} nas páginas '
+                  'carregadas (só entra classificação conhecida). '
+                  'Carregue mais ou afrouxe o filtro.'
             : _f.hasTag
             ? profileStore.active.kid
                   ? 'Conteúdo adulto não aparece em perfil infantil.'
@@ -10425,6 +10487,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
     }
     return PosterGrid(
       items: visible,
+      explicitAdultOptIn: _f.isAdultOptIn,
       firstFocusNode: _firstResultFocusNode,
       onNearEnd: _discoverHasMore && !_loading && !appSettings.economicMode
           ? () => _loadDiscover(more: true)

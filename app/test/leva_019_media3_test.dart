@@ -123,8 +123,8 @@ void main() {
   });
 
   test('versão atual com versionCode crescente', () {
-    expect(appVersion, '0.1.10');
-    expect(appVersionCode, 1100);
+    expect(appVersion, '0.1.11');
+    expect(appVersionCode, 1110);
   });
 
   test('motor interno entra na transferência sem segredo', () {

@@ -1,0 +1,17 @@
+# PotePlay 0.1.11
+
+- **Grade do Descobrir não fica mais vazia com contagem cheia:** na página da tag Hentai (e na faixa 18), a contagem mostrava os títulos carregados mas a grade vinha em branco — a grade filtrava o conteúdo adulto de novo, sem saber do opt-in da página. Agora o opt-in atravessa até a grade; perfil infantil continua sem ver nada disso.
+- **Filtro de faixa etária busca na fonte:** filme e série agora pedem ao TMDB a certificação brasileira exata da faixa escolhida (Livre, 10, 12, 14, 16 ou 18 anos), e anime na faixa 18 vem da AniList com o filtro adulto dela. Antes a lista chegava sem classificação e o corte local esvaziava a grade, principalmente em Todos + 18 anos.
+- **Classificação conhecida completa o item:** título já visto no aparelho mantém a classificação guardada na base local ao passar pelo filtro de faixa.
+- **Paginação automática quando o corte local esvazia a página:** com faixa etária, Localizado ou Ocultar biblioteca ligados, se a página carregada sobra com poucos títulos visíveis, o app busca as páginas seguintes sozinho em vez de parar numa grade vazia com botão de carregar mais.
+- A contagem do topo avisa quando a faixa está contando só os títulos já carregados, e a tela vazia da faixa explica que só entra classificação conhecida.
+
+## Qual arquivo baixar?
+
+- Celular Android: APK arm64-v8a.
+- TV Android (TCL e afins): APK armeabi-v7a.
+- PC Linux: AppImage. PC Windows: zip.
+
+Atualizar por cima da versão anterior mantém login, biblioteca e configurações.
+
+**Full Changelog**: https://github.com/tavernadopote/PotePlay/compare/v0.1.10-instavel...v0.1.11-instavel
