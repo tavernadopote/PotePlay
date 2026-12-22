@@ -47,7 +47,7 @@ void main() {
     expect(parseNavPlacement('side'), NavPlacement.side);
   });
 
-  testWidgets('busca TV: anel acende e dica OK não cobre a seta', (
+  testWidgets('busca TV: anel acende sem texto de dica sobre a seta', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(1280, 720);
@@ -73,13 +73,11 @@ void main() {
       ),
     );
     await tester.pump();
-    expect(find.text('OK para editar'), findsOneWidget);
+    // Sem pílula "OK para editar" (Leandro, 21/12/2026): o anel
+    // de foco basta e nada cobre a seta do sufixo.
+    expect(find.text('OK para editar'), findsNothing);
     expect(_borderLit(tester, find.byType(TvTextField)), isTrue);
-    final hint = tester.getRect(find.text('OK para editar'));
-    final arrow = tester.getRect(find.byIcon(Icons.arrow_forward));
-    expect(hint.right, lessThan(arrow.left));
-    final hintStyle = tester.widget<Text>(find.text('OK para editar')).style;
-    expect(hintStyle?.fontSize, greaterThanOrEqualTo(13));
+    expect(find.byIcon(Icons.arrow_forward), findsOneWidget);
   });
 
   testWidgets('chip em moldura acende com foco dentro', (tester) async {

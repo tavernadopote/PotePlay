@@ -1451,7 +1451,6 @@ class TvTextField extends StatefulWidget {
 
 class _TvTextFieldState extends State<TvTextField> {
   bool _editing = false;
-  bool _navFocused = false;
   // Dois nós na TV: navegação pousa no campo sem editar e o
   // EditableText fica fora do foco (ExcludeFocus), senão ele
   // consome as setas movendo o cursor e o D-pad nunca atravessa
@@ -1464,31 +1463,7 @@ class _TvTextFieldState extends State<TvTextField> {
   FocusNode get _navNode => widget.focusNode ?? _ownNavNode;
 
   @override
-  void initState() {
-    super.initState();
-    _navNode.addListener(_syncNavFocus);
-  }
-
-  @override
-  void didUpdateWidget(TvTextField old) {
-    super.didUpdateWidget(old);
-    if (old.focusNode != widget.focusNode) {
-      (old.focusNode ?? _ownNavNode).removeListener(_syncNavFocus);
-      _navNode.addListener(_syncNavFocus);
-      _syncNavFocus();
-    }
-  }
-
-  void _syncNavFocus() {
-    final focused = _navNode.hasPrimaryFocus;
-    if (mounted && focused != _navFocused) {
-      setState(() => _navFocused = focused);
-    }
-  }
-
-  @override
   void dispose() {
-    _navNode.removeListener(_syncNavFocus);
     _editNode.dispose();
     _ownNavNode.dispose();
     super.dispose();
@@ -1562,7 +1537,6 @@ class _TvTextFieldState extends State<TvTextField> {
   @override
   Widget build(BuildContext context) {
     final tv = appSettings.effectiveLayout == LayoutMode.tv;
-    final scheme = Theme.of(context).colorScheme;
     final field = TextField(
       controller: widget.controller,
       decoration: widget.decoration,
@@ -1583,8 +1557,6 @@ class _TvTextFieldState extends State<TvTextField> {
       maxLines: widget.maxLines,
       minLines: widget.minLines,
       textAlign: widget.textAlign,
-      // Texto do campo e dica "OK" no mesmo tamanho base:
-      // antes a dica era 10px sobre a seta do sufixo.
       style: widget.style ?? const TextStyle(fontSize: 14),
       readOnly: widget.readOnly || (tv && !_editing),
       showCursor: !tv || _editing,
@@ -1603,43 +1575,10 @@ class _TvTextFieldState extends State<TvTextField> {
         focusNode: _navNode,
         autofocus: widget.autofocus,
         onKeyEvent: _onKey,
+        // Sem texto de dica: focar mostra o anel e OK edita,
+        // como em qualquer controle (Leandro, 21/12/2026).
         child: TvFocusFrame(
-          child: Stack(
-            children: [
-              ExcludeFocus(excluding: !_editing, child: field),
-              if (!_editing && _navFocused)
-                Positioned(
-                  // Com ícone(s) no sufixo (seta/limpar do
-                  // Descobrir), a dica mora ANTES deles, em
-                  // pílula própria — nunca por cima da seta
-                  // (Leandro, 21/12/2026).
-                  right: widget.decoration?.suffixIcon == null ? 8 : 104,
-                  top: 0,
-                  bottom: 0,
-                  child: Center(
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 3,
-                      ),
-                      decoration: BoxDecoration(
-                        color: scheme.surfaceContainerHighest,
-                        borderRadius: BorderRadius.circular(999),
-                        border: Border.all(color: scheme.primary),
-                      ),
-                      child: Text(
-                        'OK para editar',
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                          color: scheme.primary,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-            ],
-          ),
+          child: ExcludeFocus(excluding: !_editing, child: field),
         ),
       ),
     );

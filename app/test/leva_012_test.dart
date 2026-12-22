@@ -81,7 +81,9 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pump();
     await tester.pump();
-    expect(find.text('OK para editar'), findsOneWidget);
+    // Sem texto de dica; fora de edição o campo é só leitura.
+    expect(find.text('OK para editar'), findsNothing);
+    expect(tester.widget<TextField>(find.byType(TextField)).readOnly, isTrue);
     // Seta direita em navegação alcança o filtro ao lado.
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
     await tester.pump();
@@ -90,15 +92,17 @@ void main() {
     // Volta pro campo em navegação e OK entra em edição.
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
     await tester.pump();
-    expect(find.text('OK para editar'), findsOneWidget);
+    expect(find.text('OK para editar'), findsNothing);
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pump();
     expect(find.text('OK para editar'), findsNothing);
+    expect(tester.widget<TextField>(find.byType(TextField)).readOnly, isFalse);
     // Voltar sai da edição e pousa de novo no campo.
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pump();
     await tester.pump();
-    expect(find.text('OK para editar'), findsOneWidget);
+    expect(find.text('OK para editar'), findsNothing);
+    expect(tester.widget<TextField>(find.byType(TextField)).readOnly, isTrue);
   });
 
   testWidgets('TvSafeSlider TV não altera navegando', (tester) async {

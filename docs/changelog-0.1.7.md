@@ -2,6 +2,7 @@
 
 - **Configurações sem cartão gigante:** saiu o cartão único que agrupava a pasta inteira e espremia o celular. Agora cada configuração mora no seu próprio cartão ilhado, com respiro entre eles, servindo de âncora visual e de navegação por controle. Cabeçalhos de seção ficam fora dos cartões, só orientando.
 - **Grupos no estilo lista conectada:** título de grupo leve fora dos cartões; cada configuração é uma linha/cartão próprio, com cantos conectados aos vizinhos do mesmo grupo (primeiro e último arredondados, meio quase reto). Ícones em quadradinho, valor atual visível e seta nas escolhas, que abrem popup com opções em rádio e botão OK. Slider tem título e valor em pílula à direita, com a barra abaixo no mesmo cartão; switch fica à direita da descrição.
+- **Sem texto de dica no campo:** saiu a pílula "OK para editar" dos campos de texto na TV. O anel de foco mostra onde você está e o OK edita, como em qualquer controle — o comportamento não mudou.
 - **Mais largura útil no celular:** a tela da pasta usa margens menores, então os controles ganham espaço em vez de serem empurrados para baixo.
 
 ## Qual arquivo baixar?
