@@ -1,0 +1,52 @@
+# PotePlay — checklist de release (erros repetidos de CI)
+
+Pedido do Leandro em 23/12/2026: anotar os erros que já
+derrubaram a CI mais de uma vez, para não repetir. Conferir
+antes de cada push com `[publicar ...]`.
+
+## Antes de publicar
+
+- [ ] **Versão em todos os lugares:** `app/pubspec.yaml`,
+  `app/lib/app_version.dart` (versão + versionCode + comentário)
+  e título da janela Linux (`app/linux/runner/my_application.cc`).
+  versionCode sempre maior que o da release anterior, nunca
+  reutilizar.
+- [ ] **Teste de versão sem número fixo:** teste que crava
+  `'0.1.13'`/`1130` quebra a cada bump (derrubou a CI da
+  0.1.13 e quase a da 0.1.14). O teste certo lê a constante
+  (`appVersion`/`appVersionCode`) e confere que bate com o
+  `pubspec.yaml` — bump não exige editar teste.
+- [ ] **Goldens de layout:** mudança de layout invalida as
+  fotos de referência. Golden sem PNG no repositório não pode
+  derrubar a CI (comparação só onde o PNG existe; asserções
+  funcionais rodam sempre). Antes de atualizar golden, olhar a
+  imagem nova de verdade em 400/1280/1920 — nunca atualizar no
+  escuro. Cuidado com troca automática (regex) dentro do
+  próprio helper de golden: já gerou helper recursivo e lint.
+- [ ] **Lint do analyze derruba tudo:** `flutter analyze` na CI
+  falha até com `info` (ex.: `unnecessary_string_interpolations`
+  derrubou a CI #124). Rodar analyze antes do push e tratar
+  info como erro.
+- [ ] **Teste de rótulo/tamanho frágil:** teste cravando texto
+  ou largura exata de botão quebra quando o desenho muda de
+  propósito (botão Continuar 168 → 192 derrubou a CI da
+  0.1.14 com 808 testes verdes e 1 vermelho). Preferir
+  comportamento: rótulo presente, alvo certo, largura mínima e
+  altura padrão — não o pixel exato.
+- [ ] **Changelog da versão** em `docs/changelog-<versao>.md`,
+  pt-BR, sem figurinhas, com "Qual arquivo baixar?" e Full
+  Changelog comparando com a tag anterior.
+- [ ] **Sem segredo/dado pessoal** nos arquivos do push:
+  varrer token/senha/chave; `app/android/local.properties`
+  nunca entra; Client ID público não é segredo, segredo nunca
+  entra no app nem no repositório.
+- [ ] **Snapshot só com o que mudou:** manifest explícito dos
+  arquivos alterados/novos em texto UTF-8, sem PNG de golden,
+  sem `test/failures/`, sem cache/build.
+- [ ] **Acompanhar a CI até o fim:** release só existe quando
+  os assets (APK celular, APK TV, AppImage, ZIP Windows e
+  SHA256SUMS) estão anexados na tag. Job verde sozinho não
+  prova release; 404 na tag = ainda não publicou ou falhou.
+- [ ] **Falhou, corrige tudo de uma vez:** ler todas as
+  anotações da CI e corrigir o conjunto antes de republicar,
+  para não gastar uma rodada por erro.

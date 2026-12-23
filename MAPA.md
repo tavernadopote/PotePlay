@@ -114,6 +114,9 @@ cache enxuto.
   avançado (mecanismo, padrão já certo, errar quebra,
   diagnóstico) e lista classificada por grupo; configuração
   nova se classifica por ele ao nascer.
+- `docs/checklist-release.md` — checklist de release com os
+  erros repetidos de CI (teste de versão fixo, golden, lint,
+  rótulo/tamanho frágil); conferir antes de publicar.
 - `docs/changelog.md` — processo obrigatório de changelog de
   release: toda release ganha `docs/changelog-<versao>.md` em
   Markdown, pt-BR e sem figurinhas, pronto para colar nas Release

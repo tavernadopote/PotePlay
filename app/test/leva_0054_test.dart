@@ -242,7 +242,8 @@ void main() {
           matching: find.byType(FilledButton),
         ),
       );
-      expect(button.width, 168);
+      expect(button.width, greaterThanOrEqualTo(168));
+      expect(button.height, 48);
     });
   });
 }

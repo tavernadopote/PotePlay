@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:poteplay/app_version.dart';
 import 'package:poteplay/main.dart' show cleanSynopsisText;
@@ -9,9 +10,9 @@ void main() {
     appSettings.layout = LayoutMode.auto;
   });
 
-  test('versão atual 0.1.14 com versionCode crescente', () {
-    expect(appVersion, '0.1.14');
-    expect(appVersionCode, 1140);
+  test('versão constante bate com pubspec, code crescente', () {
+    final pubspec = File('pubspec.yaml').readAsStringSync();
+    expect(pubspec, contains('version: $appVersion+$appVersionCode'));
     expect(appVersionCode, greaterThan(1011));
   });
 

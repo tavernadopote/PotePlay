@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:poteplay/app_version.dart';
 import 'package:poteplay/media3_player.dart';
@@ -231,9 +232,10 @@ void main() {
     });
   });
 
-  test('versão atual com versionCode crescente', () {
-    expect(appVersion, '0.1.14');
-    expect(appVersionCode, 1140);
+  test('versão constante bate com pubspec, code crescente', () {
+    final pubspec = File('pubspec.yaml').readAsStringSync();
+    expect(pubspec, contains('version: $appVersion+$appVersionCode'));
+    expect(appVersionCode, greaterThan(1011));
   });
 
   test('motor interno entra na transferência sem segredo', () {
