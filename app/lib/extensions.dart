@@ -1617,8 +1617,8 @@ String? realVideoFilename(StreamSource source) {
 
 /// Cliente do protocolo Stremio. [client] injetável p/ teste com mock.
 class StremioClient {
-  StremioClient([http.Client? client]) : _client = client ?? http.Client();
-  final http.Client _client;
+  StremioClient([this._injectedClient]);
+  final http.Client? _injectedClient;
 
   static const _timeout = Duration(seconds: 12);
 
@@ -1671,21 +1671,30 @@ class StremioClient {
     final uri = Uri.parse(url);
     final request = http.Request('GET', uri)
       ..headers['User-Agent'] = appUserAgent;
-    final res = await _client.send(request);
-    if (res.statusCode != 200) {
-      throw Exception('Extensão respondeu ${res.statusCode} (${uri.host}).');
-    }
-    if (res.contentLength != null && res.contentLength! > maxResponseBytes) {
-      throw const FormatException('Resposta da extensão grande demais.');
-    }
-    final bytes = <int>[];
-    await for (final chunk in res.stream) {
-      bytes.addAll(chunk);
-      if (bytes.length > maxResponseBytes) {
+    // Cliente nasce por requisição (e fecha no fim): o
+    // global criado na abertura guardava o HttpClient da
+    // época e ignorava override posterior.
+    final client = _injectedClient ?? http.Client();
+    try {
+      final res = await client.send(request);
+      if (res.statusCode != 200) {
+        throw Exception('Extensão respondeu ${res.statusCode} (${uri.host}).');
+      }
+      if (res.contentLength != null &&
+          res.contentLength! > maxResponseBytes) {
         throw const FormatException('Resposta da extensão grande demais.');
       }
+      final bytes = <int>[];
+      await for (final chunk in res.stream) {
+        bytes.addAll(chunk);
+        if (bytes.length > maxResponseBytes) {
+          throw const FormatException('Resposta da extensão grande demais.');
+        }
+      }
+      return bytes;
+    } finally {
+      if (_injectedClient == null) client.close();
     }
-    return bytes;
   }
 
   Future<Map<String, dynamic>> _getJson(String url) async {

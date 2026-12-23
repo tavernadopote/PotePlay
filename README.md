@@ -81,6 +81,9 @@ Configurações → Sobre → Créditos.
   organização de configurações na TV.
 - Kototoro — referência das ilhas de configurações: cada ajuste no seu
   card, grupo leve por fora.
+- [SmartTube](https://github.com/yuliskov/SmartTube) — referência do
+  player simples na TV fraca: um motor só, buffer folgado, resolução
+  escolhida na origem e ajuste fino desligado por padrão.
 - [Seanime](https://github.com/5rahim/seanime) — modelo do servidor da
   casa: servidor forte servindo página leve, aparelho fraco só exibindo e
   tocando.

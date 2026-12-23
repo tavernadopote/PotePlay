@@ -1,0 +1,253 @@
+// Leva 23/12/2026, frente B: layout do Detalhe e do painel
+// de filtros (celular e TV/PC), moderno Material, alinhado,
+// acesso rápido ao importante e listas enormes contidas.
+// Goldens novos: gerar/olhar no CI (VM sem Flutter) antes de
+// fechar a leva — não atualizar às cegas.
+import 'dart:io';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:poteplay/main.dart';
+import 'package:poteplay/settings.dart';
+import 'package:poteplay/simkl.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+Future<void> _loadFont() async {
+  for (final path in [
+    '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
+    '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',
+  ]) {
+    final bytes = File(path).readAsBytesSync();
+    final loader = FontLoader('Roboto')
+      ..addFont(Future.value(ByteData.view(Uint8List.fromList(bytes).buffer)));
+    await loader.load();
+  }
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(() => SharedPreferences.setMockInitialValues({}));
+  setUp(() => appSettings.alwaysShowSourceButtons = true);
+  setUpAll(_loadFont);
+  tearDown(() => appSettings.layout = LayoutMode.auto);
+
+  test('sinopse: pt-BR vence TV de fábrica em inglês', () {
+    expect(
+      resolveOverviewLanguage(setting: 'auto', deviceLanguage: 'en'),
+      'pt-BR',
+    );
+    expect(
+      resolveOverviewLanguage(setting: 'auto', deviceLanguage: 'pt'),
+      'pt-BR',
+    );
+    expect(
+      resolveOverviewLanguage(setting: 'en', deviceLanguage: 'pt'),
+      'en-US',
+    );
+    expect(
+      resolveOverviewLanguage(
+        setting: 'auto',
+        deviceLanguage: 'en',
+        explicitLocalizationTag: 'es-ES',
+      ),
+      'es-ES',
+    );
+    expect(
+      resolveOverviewLanguage(
+        setting: 'auto',
+        deviceLanguage: 'ja',
+        deviceCountry: 'JP',
+      ),
+      'ja-JP',
+    );
+  });
+
+  const item = MediaItem(
+    title: 'THE GHOST IN THE SHELL',
+    year: 2026,
+    endpointType: 'anime',
+    rating: 8.8,
+    epCount: 10,
+    genres: ['Action', 'Sci-fi', 'Seinen', 'Mecha'],
+    tags: [
+      'Cyberpunk',
+      'Android',
+      'Police',
+      'Philosophy',
+      'Dystopia',
+      'Future',
+      'Military',
+      'Politics',
+      'Robot',
+      'Artificial Intelligence',
+      'Detective',
+      'Conspiracy',
+      'Hacking',
+      'Urban',
+      'Violence',
+      'Existential',
+    ],
+    overview: 'Sinopse localizada em português para conferir a ordem.',
+    runtime: 24,
+    trailers: [
+      TrailerInfo(name: 'Trailer', youtubeId: 'abc123', type: 'trailer'),
+    ],
+  );
+
+  for (final (w, h) in [(1920.0, 1080.0), (1280.0, 800.0), (400.0, 800.0)]) {
+    testWidgets('detalhe alinhado ${w.toInt()}', (tester) async {
+      appSettings.layout = w < 600 ? LayoutMode.phone : LayoutMode.auto;
+      tester.view.physicalSize = Size(w, h);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: appSettings.theme(Brightness.dark),
+          home: const RepaintBoundary(
+            key: ValueKey('shot'),
+            child: DetailPage(item: item),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+
+      // Título uma vez só (sem duplicar na barra superior).
+            expect(find.text('THE GHOST IN THE SHELL'), findsOneWidget);
+
+      // Ações logo após o cabeçalho, mesma altura de 48 e
+      // alinhadas no topo; rastreio depois; gêneros/tags
+      // depois da sinopse.
+      Rect buttonOf(String label) => tester.getRect(
+        find.ancestor(
+          of: find.text(label),
+          matching: find.byWidgetPredicate(
+            (widget) => widget is FilledButton || widget is OutlinedButton,
+          ),
+        ),
+      );
+      final assistir = buttonOf('Assistir');
+      final fontes = buttonOf('Fontes');
+      final trailer = buttonOf('Trailer');
+      for (final rect in [assistir, fontes, trailer]) {
+        expect(rect.height, closeTo(48, 0.5));
+        expect(rect.top, closeTo(assistir.top, 0.5));
+      }
+      final sinopse = tester.getRect(
+        find.textContaining('Sinopse localizada'),
+      );
+      expect(assistir.bottom, lessThan(sinopse.top));
+      final generos = tester.getRect(find.text('Gêneros e tags'));
+      expect(generos.top, greaterThan(sinopse.bottom));
+      // Um "Mais N" só pra gêneros+tags juntos.
+      expect(find.byKey(const ValueKey('collapsible-chips-more')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await expectLater(
+        find.byKey(const ValueKey('shot')),
+        matchesGoldenFile('goldens/detalhe-layout-2312-${w.toInt()}.png'),
+      );
+    });
+
+    testWidgets('painel de filtros alinhado ${w.toInt()}', (tester) async {
+      appSettings.layout = w < 600 ? LayoutMode.phone : LayoutMode.auto;
+      tester.view.physicalSize = Size(w, h);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: appSettings.theme(Brightness.dark),
+          home: const RepaintBoundary(
+            key: ValueKey('shot'),
+            child: DiscoverPage(
+              initialFilters: DiscoverFilters(genre: 'action', year: 2024),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      // Ativos removíveis visíveis sem abrir o painel.
+      expect(find.byKey(const ValueKey('active-filter-Ação')), findsOneWidget);
+      expect(find.byKey(const ValueKey('active-filter-2024')), findsOneWidget);
+
+      await tester.tap(find.byTooltip('Filtros'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      // Grupos claros, sem traço solto.
+      for (final label in [
+        'Tipo',
+        'Outras buscas',
+        'Fonte de pesquisa',
+        'Organizar',
+        'Filtrar',
+        'Refinar',
+      ]) {
+        expect(find.text(label), findsOneWidget, reason: label);
+      }
+      expect(find.text('—'), findsNothing);
+
+      // Switches em linhas alinhadas: mesmo x direito.
+      final hide = tester.getRect(
+        find.byKey(const ValueKey('hide-in-library-toggle')),
+      );
+      final localized = tester.getRect(
+        find.byKey(const ValueKey('localized-only-toggle')),
+      );
+      expect(hide.height, closeTo(48, 0.5));
+      expect(localized.height, closeTo(48, 0.5));
+      expect(hide.right, closeTo(localized.right, 0.5));
+      expect(hide.left, closeTo(localized.left, 0.5));
+
+      // Rodapé fixo sem truncar: estado inteiro acima das
+      // ações, Aplicar com 48 de altura dentro do painel.
+      final panel = tester.getRect(
+        find.byKey(const ValueKey('discover-filters-panel')),
+      );
+      final aplicar = tester.getRect(
+        find.ancestor(
+          of: find.text('Aplicar filtros'),
+          matching: find.byType(FilledButton),
+        ),
+      );
+      expect(aplicar.height, closeTo(48, 0.5));
+      expect(aplicar.bottom, lessThanOrEqualTo(panel.bottom));
+      expect(find.textContaining('alterações pendentes'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await expectLater(
+        find.byKey(const ValueKey('shot')),
+        matchesGoldenFile('goldens/filtros-layout-2312-${w.toInt()}.png'),
+      );
+    });
+  }
+
+  testWidgets('tags enormes: expandir contido com busca', (tester) async {
+    appSettings.layout = LayoutMode.phone;
+    tester.view.physicalSize = const Size(400, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: appSettings.theme(Brightness.dark),
+        home: const DetailPage(item: item),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    final more = find.byKey(const ValueKey('collapsible-chips-more'));
+    await tester.ensureVisible(more);
+    await tester.pump();
+    await tester.tap(more);
+    await tester.pump();
+    // Busca dentro do grupo e rolagem interna: o resto da
+    // página não é empurrado pela lista inteira.
+    expect(
+      find.byKey(const ValueKey('collapsible-chips-search')),
+      findsOneWidget,
+    );
+    expect(find.text('Mostrar menos'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+}

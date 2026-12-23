@@ -1065,7 +1065,7 @@ void main() {
   });
 
   testWidgets(
-    'detalhe: sem outdoor, gênero ao lado do pôster, emissora embaixo',
+    'detalhe: sem outdoor, gênero depois da sinopse, emissora embaixo',
     (tester) async {
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
@@ -1090,14 +1090,14 @@ void main() {
       final poster = tester.getRect(
         find.byKey(const ValueKey('detail-poster')),
       );
-      // Gênero logo abaixo do nome/meta, ao lado do pôster;
-      // emissora desceu pra seção unificada Onde assistir
-      // (19/12/2026), fora do bloco do pôster.
+      // Gêneros depois da sinopse, largura cheia (desenho
+      // 23/12/2026) — não mais ao lado do pôster. Emissora
+      // na seção unificada Onde assistir, fora do pôster.
+      final sinopse = tester.getRect(find.text('Sinopse.'));
       for (final label in ['Comedy']) {
         final r = tester.getRect(find.text(label));
-        expect(r.left, greaterThan(poster.right), reason: label);
-        expect(r.top, greaterThan(poster.top), reason: label);
-        expect(r.bottom, lessThan(poster.bottom), reason: label);
+        expect(r.top, greaterThan(sinopse.bottom), reason: label);
+        expect(r.left, lessThan(poster.right), reason: label);
       }
       // Assistir visível sem rolar numa janela 1280x800.
       expect(tester.getRect(find.text('Assistir')).bottom, lessThan(800));
@@ -1110,8 +1110,13 @@ void main() {
         find.byKey(const ValueKey('detail-poster')),
       );
       final comedy = tester.getRect(find.text('Comedy'));
-      expect(comedy.left, greaterThan(posterEstreito.right));
-      expect(comedy.bottom, lessThan(posterEstreito.bottom));
+      // Estreito idem: gênero embaixo da sinopse, não ao
+      // lado do pôster.
+      expect(comedy.left, lessThan(posterEstreito.right));
+      expect(
+        comedy.top,
+        greaterThan(tester.getRect(find.text('Sinopse.')).bottom),
+      );
     },
   );
 

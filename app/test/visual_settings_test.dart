@@ -44,8 +44,11 @@ void main() {
     // Grupos visíveis na lista.
     expect(find.text('CONTA E PERFIS'), findsOneWidget);
     expect(find.text('APARÊNCIA'), findsOneWidget);
-    // Descrição diz o que tem dentro (config escondida aparece).
-    expect(find.textContaining('pular abertura'), findsWidgets);
+    // Grade de pastas nova: cartão tem nome+resumo, a
+    // descrição mora no cabeçalho da subpágina — não vaza
+    // pra grade (ex.: 'pular abertura' do Player).
+    expect(find.text('Perfis'), findsOneWidget);
+    expect(find.textContaining('pular abertura'), findsNothing);
     await expectLater(
       find.byKey(const ValueKey('shot-config-1920')),
       matchesGoldenFile('goldens/configuracoes-1920.png'),
@@ -113,12 +116,21 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Player e fontes'), findsOneWidget);
     expect(find.text('REPRODUÇÃO'), findsOneWidget);
-    // "Perfis" só sobra como título do conteúdo já aberto à direita.
-    expect(find.text('Perfis'), findsOneWidget);
+    // Grade de pastas sem painel à direita: o que não casa
+    // com a busca some de verdade.
+    expect(find.text('Perfis'), findsNothing);
     await tester.enterText(find.byType(TextField).first, 'cache');
     await tester.pumpAndSettle();
     expect(find.text('Armazenamento'), findsOneWidget);
     expect(find.text('SISTEMA'), findsOneWidget);
+    // Avançado desligado (padrão): termo só da subcategoria
+    // Avançado não aparece nem pela busca — não expor o
+    // que está escondido de propósito (23/12/2026).
+    appSettings.advancedSettingsEnabled = false;
+    await tester.enterText(find.byType(TextField).first, 'media3');
+    await tester.pumpAndSettle();
+    expect(find.text('Player e fontes'), findsNothing);
+    expect(find.text('Nada encontrado por aqui.'), findsOneWidget);
     await tester.enterText(find.byType(TextField).first, 'xyzzy');
     await tester.pumpAndSettle();
     expect(find.text('Nada encontrado por aqui.'), findsOneWidget);

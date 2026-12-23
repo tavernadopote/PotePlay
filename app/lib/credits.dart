@@ -86,6 +86,13 @@ const creditGroups = <CreditGroup>[
           'seu card, grupo leve por fora.',
     ),
     CreditEntry(
+      'SmartTube',
+      'Referência do player simples na TV fraca: um motor só, '
+          'buffer folgado, resolução escolhida na origem e '
+          'ajuste fino desligado por padrão.',
+      'https://github.com/yuliskov/SmartTube',
+    ),
+    CreditEntry(
       'Seanime',
       'Modelo do servidor da casa: servidor forte servindo '
           'página leve, aparelho fraco só exibindo e tocando.',

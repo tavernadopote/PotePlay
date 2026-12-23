@@ -35,6 +35,86 @@ InternalPlayerEngine chooseInternalPlayerEngine({
   };
 }
 
+/// Buffer da TV fraca no modelo SmartTube (23/12/2026): janela
+/// folgada de até 30 s em vez dos 10–15 s apertados da contenção
+/// — buffer curto rebufferizava e descartava frame. O piso de
+/// 15 s é o que carrega sem olhar bytes; dos 15 aos 30 s o teto
+/// em bytes manda, pra fonte de bitrate alto não estourar a RAM.
+/// Arranque 2,5 s e retomada 5 s são os valores medidos do
+/// padrão médio do SmartTube.
+const weakTvBufferMinMs = 15000;
+const weakTvBufferMaxMs = 30000;
+const weakTvBufferStartMs = 2500;
+const weakTvBufferResumeMs = 5000;
+
+/// Teto em bytes do buffer da TV fraca: RAM total/18 (o maior
+/// nível do SmartTube; ≈51 MiB na TCL de 917 MB), preso entre
+/// 24 e 64 MiB pra aparelho fora da curva não ficar sem buffer
+/// nem guardar demais. RAM desconhecida (0) cai no meio-termo.
+int weakTvBufferTargetBytes(int totalMemoryBytes) {
+  if (totalMemoryBytes <= 0) return 32 * 1024 * 1024;
+  return (totalMemoryBytes ~/ 18).clamp(24 * 1024 * 1024, 64 * 1024 * 1024);
+}
+
+/// Ajustes finos do player da TV, nomeados e preparados pra
+/// subcategoria Avançado das configurações (Leandro,
+/// 23/12/2026, modelo SmartTube: ter o ajuste não obriga usar).
+/// Todos desligados por padrão — o padrão é o caminho simples —
+/// e já ligados no comportamento, pra quando a auditoria das
+/// configurações expuser a subcategoria eles funcionarem de
+/// verdade, sem opção decorativa. Perfil infantil nunca acessa.
+class TvPlayerAdvancedTweaks {
+  const TvPlayerAdvancedTweaks({
+    this.allowLibmpvFallback = false,
+    this.forceHardwareAudio = false,
+  });
+
+  /// Permitir cair pra reserva libmpv na TV quando o Media3
+  /// falhar. Desligado: erro degrada trocando fonte/qualidade.
+  final bool allowLibmpvFallback;
+
+  /// Forçar decoder de áudio de hardware também no AAC/MP3,
+  /// contra a exceção provada na TCL. Desligado: AAC/MP3 em
+  /// software primeiro, resto hardware.
+  final bool forceHardwareAudio;
+}
+
+/// Valores de fábrica: tudo desligado, padrão simples.
+/// Os vigentes vêm das configurações do perfil
+/// ([currentTvPlayerAdvancedTweaks]).
+const tvPlayerAdvancedTweaks = TvPlayerAdvancedTweaks();
+
+/// Ajustes vigentes do perfil ativo: só valem com
+/// configurações avançadas ligadas e fora do perfil
+/// infantil (a trava mora em AppSettings).
+TvPlayerAdvancedTweaks currentTvPlayerAdvancedTweaks() =>
+    TvPlayerAdvancedTweaks(
+      allowLibmpvFallback: appSettings.effectiveTvAllowLibmpvFallback,
+      forceHardwareAudio: appSettings.effectiveTvForceHardwareAudio,
+    );
+
+/// Na TV o Media3 é o caminho único (modelo SmartTube, um motor
+/// só): se ele falhar, NÃO cai pra reserva libmpv — na TV fraca
+/// ela é `mediacodec-copy`, copia cada frame pra RAM e foi onde
+/// a 0.1.12 congelou e reiniciou a TCL ao sair. Erro na TV
+/// degrada trocando de fonte/qualidade, preservando a posição.
+/// Fora da TV (celular com Media3 forçado) a reserva continua.
+/// Só o ajuste avançado [TvPlayerAdvancedTweaks.allowLibmpvFallback]
+/// (desligado por padrão) reabre a reserva na TV.
+bool media3FallbackToLibmpvAllowed({
+  required bool tv,
+  TvPlayerAdvancedTweaks tweaks = tvPlayerAdvancedTweaks,
+}) => !tv || tweaks.allowLibmpvFallback;
+
+/// Motivo honesto da reserva recusada na TV, pro diagnóstico e
+/// pra tela de erro: diz o que falhou e qual é a saída.
+String media3TvFallbackRefusedReason(Object error) =>
+    'Media3 falhou na TV e a reserva libmpv foi recusada de '
+    'propósito: nela o vídeo copia frame por CPU '
+    '(mediacodec-copy) e congela/reinicia a TV fraca. '
+    'A saída é trocar de fonte ou de qualidade, na mesma '
+    'posição. Erro: $error';
+
 /// Erro do Media3 traduzido pra ponte: código do ExoPlayer +
 /// mensagem. Quem decide fallback é o PlayerPage.
 class Media3PlaybackException implements Exception {
@@ -62,7 +142,10 @@ class Media3PlayerState {
     this.error,
     this.decoderName,
     this.audioDecoderName,
+    this.audioPolicy,
     this.bufferBytes,
+    this.bufferTargetBytes,
+    this.totalMemoryMb,
     this.availableMemoryMb,
     this.lowMemory = false,
     this.heapUsedMb,
@@ -87,7 +170,18 @@ class Media3PlayerState {
   /// heap Java usado e frames descartados pelo decoder.
   final String? decoderName;
   final String? audioDecoderName;
+
+  /// Política de áudio que o nativo aplicou (ex.: software
+  /// primeiro só pra AAC/MP3 na TV, hardware no resto) — o
+  /// diagnóstico mostra o porquê junto do decoder que engajou.
+  final String? audioPolicy;
   final int? bufferBytes;
+
+  /// Teto em bytes configurado no LoadControl e RAM total do
+  /// aparelho: prova no diagnóstico se o buffer folgado
+  /// (RAM/18) entrou de verdade nesta TV.
+  final int? bufferTargetBytes;
+  final int? totalMemoryMb;
   final int? availableMemoryMb;
   final bool lowMemory;
   final int? heapUsedMb;
@@ -146,7 +240,10 @@ class Media3PlayerState {
       completed: map['completed'] == true,
       decoderName: map['decoderName'] as String?,
       audioDecoderName: map['audioDecoderName'] as String?,
+      audioPolicy: map['audioPolicy'] as String?,
       bufferBytes: (map['bufferBytes'] as num?)?.toInt(),
+      bufferTargetBytes: (map['bufferTargetBytes'] as num?)?.toInt(),
+      totalMemoryMb: (map['totalMemoryMb'] as num?)?.toInt(),
       availableMemoryMb: (map['availableMemoryMb'] as num?)?.toInt(),
       lowMemory: map['lowMemory'] == true,
       heapUsedMb: (map['heapUsedMb'] as num?)?.toInt(),
@@ -357,7 +454,19 @@ class Media3PlayerView extends StatelessWidget {
             id: params.id,
             viewType: viewType,
             layoutDirection: TextDirection.ltr,
-            creationParams: {'weakTv': weakTv, 'live': live},
+            creationParams: {
+              'weakTv': weakTv,
+              'live': live,
+              // Política de buffer da TV fraca nasce aqui (uma
+              // fonte só, testável); o nativo só aplica e
+              // calcula o teto em bytes pela RAM do aparelho.
+              'bufferMinMs': weakTvBufferMinMs,
+              'bufferMaxMs': weakTvBufferMaxMs,
+              'bufferStartMs': weakTvBufferStartMs,
+              'bufferResumeMs': weakTvBufferResumeMs,
+              'forceHardwareAudio':
+                  currentTvPlayerAdvancedTweaks().forceHardwareAudio,
+            },
             creationParamsCodec: const StandardMessageCodec(),
             onFocus: () => params.onFocusChanged(true),
           )

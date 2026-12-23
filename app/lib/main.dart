@@ -18,6 +18,7 @@ import 'anilist_phone_login.dart';
 import 'anime_pairing.dart';
 import 'app_version.dart';
 import 'auth.dart';
+import 'cast_ui.dart';
 import 'channels.dart';
 import 'config_transfer.dart';
 import 'credits.dart';
@@ -348,21 +349,44 @@ CardImageFormat classifyCardImage(double? aspect, {bool isLive = false}) {
 /// 'simkl' força Simkl, 'tmdb' força TMDB (híbrido: anime
 /// continua Simkl). Seletor visível na barra do Descobrir.
 final discoverSourceNotifier = ValueNotifier<String>('auto');
-String get tmdbLanguage {
-  final v = overviewLangNotifier.value;
-  if (v == 'auto') {
-    final loc = deviceLocale;
-    final country = loc.countryCode;
-    return country == null || country.isEmpty
-        ? loc.languageCode
-        : '${loc.languageCode}-$country';
+/// Idioma da sinopse localizada. No Automático, uma TV de
+/// fábrica em inglês não pode derrubar a prioridade do
+/// pt-BR (celular em pt, TV em inglês, Leandro 22/12/2026):
+/// localização explícita vence, aparelho em pt vira pt-BR e
+/// aparelho em inglês cai pra pt-BR — inglês continua
+/// disponível escolhendo Inglês em Localização. Outros
+/// idiomas do aparelho são respeitados.
+String resolveOverviewLanguage({
+  required String setting,
+  required String deviceLanguage,
+  String? deviceCountry,
+  String? explicitLocalizationTag,
+}) {
+  if (setting != 'auto') {
+    return switch (setting) {
+      'pt' => 'pt-BR',
+      'en' => 'en-US',
+      _ => setting,
+    };
   }
-  return switch (v) {
-    'pt' => 'pt-BR',
-    'en' => 'en-US',
-    _ => v,
-  };
+  if (explicitLocalizationTag != null &&
+      explicitLocalizationTag.isNotEmpty) {
+    return explicitLocalizationTag;
+  }
+  if (deviceLanguage == 'pt' || deviceLanguage == 'en') return 'pt-BR';
+  return deviceCountry == null || deviceCountry.isEmpty
+      ? deviceLanguage
+      : '$deviceLanguage-$deviceCountry';
 }
+
+String get tmdbLanguage => resolveOverviewLanguage(
+  setting: overviewLangNotifier.value,
+  deviceLanguage: deviceLocale.languageCode,
+  deviceCountry: deviceLocale.countryCode,
+  explicitLocalizationTag: appSettings.localizationLocale == 'device'
+      ? null
+      : localizationTarget.tag,
+);
 
 /// Idioma do aparelho (padrão dos títulos e da localização).
 Locale get deviceLocale => PlatformDispatcher.instance.locale;
@@ -1193,7 +1217,7 @@ PageRoute<T> fadeSlideRoute<T>({required WidgetBuilder builder}) {
 /// Troca o perfil ativo: tema/layout e login Simkl passam a ser os dele.
 Future<void> switchProfile(String id) async {
   await profileStore.setActive(id);
-  await appSettings.loadForProfile(id);
+  await appSettings.loadForProfile(id, isKid: profileStore.active.kid);
   await simklAuth.loadForProfile(id);
   await aniListAuth.loadForProfile(id);
   await traktAuth.loadForProfile(id);
@@ -1234,7 +1258,10 @@ Future<void> main(List<String> args) async {
       prefs.getInt('tv_idle_profile_minutes') ?? 60;
   AppSettings.deviceIsTv = await DeviceBridge.isTv();
   await profileStore.load();
-  await appSettings.loadForProfile(profileStore.activeId);
+  await appSettings.loadForProfile(
+    profileStore.activeId,
+    isKid: profileStore.active.kid,
+  );
   await simklAuth.loadForProfile(profileStore.activeId);
   await aniListAuth.loadForProfile(profileStore.activeId);
   await traktAuth.loadForProfile(profileStore.activeId);
@@ -1822,6 +1849,16 @@ class Shell extends StatefulWidget {
 class _ShellState extends State<Shell> {
   int _index = 0;
 
+  /// Chave global do corpo (abas): girar o celular cruza os
+  /// 720px e o corpo muda de lugar na árvore (SafeArea +
+  /// barra inferior <-> coluna/cabeçalho + Expanded). Sem a
+  /// chave, essa mudança destruía e recriava TODAS as abas —
+  /// abrir uma série da pesquisa, deitar o celular e voltar
+  /// zerava termo, filtros, resultados e rolagem (Leandro,
+  /// 23/12/2026). Com ela, o elemento só muda de pai e o
+  /// estado inteiro sobrevive à rotação e à volta do detalhe.
+  final _bodyKey = GlobalKey(debugLabel: 'shell-body');
+
   @override
   void initState() {
     super.initState();
@@ -1983,6 +2020,7 @@ class _ShellState extends State<Shell> {
         ? _index
         : visible.first;
     final body = IndexedStack(
+      key: _bodyKey,
       index: effective,
       children: [
         for (var i = 0; i < pages.length; i++)
@@ -3125,6 +3163,26 @@ class _TvGlobalFocusRingState extends State<TvGlobalFocusRing> {
     var radius = radii.button;
     ctx.visitAncestorElements((e) {
       final w = e.widget;
+      // InkWell pelado (card de canal, bloco de EPG): o raio
+      // exato é o que ele mesmo declara — sem isso caía no
+      // raio de botão (pílula) sobre retângulo quase quadrado.
+      if (w is InkWell) {
+        final br = w.borderRadius;
+        if (br != null) {
+          radius = br.topLeft.x;
+          return false;
+        }
+        final cb = w.customBorder;
+        if (cb is CircleBorder) {
+          radius = 999;
+          return false;
+        }
+        if (cb is RoundedRectangleBorder &&
+            cb.borderRadius is BorderRadius) {
+          radius = (cb.borderRadius as BorderRadius).topLeft.x;
+          return false;
+        }
+      }
       if (w is ListTile || w is SwitchListTile || w is CheckboxListTile) {
         radius = radii.card;
         return false;
@@ -3133,8 +3191,23 @@ class _TvGlobalFocusRingState extends State<TvGlobalFocusRing> {
         radius = radii.field;
         return false;
       }
-      if (w is Switch || w is SegmentedButton) {
-        radius = appSettings.geoRadius(999);
+      if (w is ChoiceChip ||
+          w is FilterChip ||
+          w is InputChip ||
+          w is ActionChip ||
+          w is RawChip) {
+        radius = radii.chip;
+        return false;
+      }
+      if (w is Switch) {
+        // O interruptor é pílula em qualquer geometria: o
+        // overlay segue o formato real dele, não o raio
+        // configurado dos outros controles.
+        radius = 999;
+        return false;
+      }
+      if (w is Checkbox || w is Radio) {
+        radius = appSettings.geoRadius(8);
         return false;
       }
       if (w is DropdownButton || w is PopupMenuButton) {
@@ -3161,6 +3234,10 @@ class _TvGlobalFocusRingState extends State<TvGlobalFocusRing> {
   }
 
   void _schedule() {
+    // Mede já (o layout do controle focado já existe) pra
+    // overlay não ficar um frame atrasado sobre o controle
+    // anterior; o post-frame remede depois de rolagem/layout.
+    if (mounted) _measure();
     if (_scheduled) return;
     _scheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -3189,6 +3266,8 @@ class _TvGlobalFocusRingState extends State<TvGlobalFocusRing> {
           if (e.widget is TvFocusFrame ||
               e.widget is FocusBorderInkWell ||
               e.widget is ButtonStyleButton ||
+              e.widget is IconButton ||
+              e.widget is SegmentedButton ||
               e.widget is PosterCard ||
               e.widget is _TvEpisodeFocus ||
               e.widget is TvSafeSlider ||
@@ -7349,12 +7428,23 @@ class _TitleListFiltersPanelState extends State<_TitleListFiltersPanel> {
 
   Widget _chip(String label, bool selected, VoidCallback onTap) => TvFocusFrame(
     exactRadius: appSettings.geometry.radii.chip,
-    child: ChoiceChip(
-      label: Text(label, style: const TextStyle(fontSize: 12)),
-      selected: selected,
-      visualDensity: VisualDensity.compact,
-      showCheckmark: false,
-      onSelected: (_) => setState(onTap),
+    child: ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 36),
+      child: ChoiceChip(
+        label: Text(
+          label,
+          style: const TextStyle(fontSize: 12),
+          maxLines: 1,
+          softWrap: false,
+        ),
+        selected: selected,
+        visualDensity: VisualDensity.compact,
+        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+        showCheckmark: false,
+        onSelected: (_) => setState(onTap),
+      ),
     ),
   );
 
@@ -7544,20 +7634,20 @@ class _TitleListFiltersPanelState extends State<_TitleListFiltersPanel> {
               ),
             ),
           ),
-          const SizedBox(height: 24),
+          const SizedBox(height: 16),
+          // Contagem acima das ações: rodapé nunca trunca.
+          Text(
+            _draft.activeCount == 0
+                ? 'Sem filtro ativo'
+                : '${_draft.activeCount} filtro(s) ativo(s)',
+            style: const TextStyle(fontSize: 12),
+            maxLines: 1,
+            softWrap: false,
+          ),
+          const SizedBox(height: 8),
           Row(
             children: [
-              Flexible(
-                child: Text(
-                  _draft.activeCount == 0
-                      ? 'Sem filtro ativo'
-                      : '${_draft.activeCount} filtro(s) ativo(s)',
-                  style: const TextStyle(fontSize: 12),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-              const SizedBox(width: 8),
+              const Spacer(),
               TextButton(
                 onPressed: () => setState(
                   () => _draft = TitleListFilters(
@@ -8530,8 +8620,9 @@ class _DiscoverPageState extends State<DiscoverPage> {
   /// (Trakt sem chave TMDB), anime AniList, Simkl de reserva.
   String get _forcedSource => discoverSourceNotifier.value;
   bool get _sourceIsAuto => _forcedSource == 'auto';
-  // Tipos só-busca aparecem sempre (com traço separador);
-  // sem TMDB eles mostram o convite/chave, não somem.
+  // Modo vale como escolhido (link direto do Detalhe pode
+  // abrir pessoas/keyword); no painel, os modos TMDB só
+  // aparecem com chave + busca ampliada (ver Outras buscas).
   String get _effectiveMode => _mode;
   bool get _searching => _activeQuery.isNotEmpty;
   String get _searchType => _searchAll ? 'all' : _f.type;
@@ -10281,11 +10372,14 @@ class _DiscoverPageState extends State<DiscoverPage> {
     required List<(T, String)> options,
     required ValueChanged<T> onChanged,
   }) {
+    // Altura fixa de 48 e largura da célula da grade: todos
+    // os dropdowns iguais, alvo generoso (Leandro, 22/12/2026).
     return TvFocusFrame(
       radius: 20,
       child: Container(
-        constraints: const BoxConstraints(maxWidth: 168),
-        padding: const EdgeInsets.symmetric(horizontal: 6),
+        height: 48,
+        alignment: Alignment.center,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
         decoration: BoxDecoration(
           border: Border.all(
             color: Theme.of(context).colorScheme.onSurface
@@ -10306,7 +10400,15 @@ class _DiscoverPageState extends State<DiscoverPage> {
           dropdownColor: Theme.of(context).colorScheme.surfaceContainerHigh,
           items: [
             for (final o in options)
-              DropdownMenuItem(value: o.$1, child: Text(o.$2)),
+              DropdownMenuItem(
+                value: o.$1,
+                child: Text(
+                  o.$2,
+                  maxLines: 1,
+                  softWrap: false,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
           ],
           onChanged: (v) {
             if (v != null) onChanged(v);
@@ -10326,16 +10428,66 @@ class _DiscoverPageState extends State<DiscoverPage> {
     // fora, senão o controle anda invisível nos filtros.
     return TvFocusFrame(
       exactRadius: appSettings.geometry.radii.chip,
-      child: ChoiceChip(
-        focusNode: focusNode,
-        label: Text(label, style: const TextStyle(fontSize: 13)),
-        selected: selected,
-        visualDensity: VisualDensity.compact,
-        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        labelPadding: const EdgeInsets.symmetric(horizontal: 4),
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-        onSelected: (_) => onPick(),
+      // Altura fixa de 36 pra grade alinhada; espaçamento de
+      // 8 entre chips mantém o alvo sem tocar no vizinho.
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 36),
+        child: ChoiceChip(
+          focusNode: focusNode,
+          label: Text(
+            label,
+            style: const TextStyle(fontSize: 13),
+            maxLines: 1,
+            softWrap: false,
+          ),
+          selected: selected,
+          visualDensity: VisualDensity.compact,
+          materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+          onSelected: (_) => onPick(),
+        ),
       ),
+    );
+  }
+
+  /// Grade de células iguais pros dropdowns (referência
+  /// Prime/Kototoro, Leandro 22/12/2026): 2 colunas no
+  /// estreito, 3 no largo, mesma largura/altura e
+  /// espaçamento único de 8; célula que sobra na última
+  /// fileira ocupa o lugar dela, sem órfão desalinhado.
+  Widget _dropdownGrid(List<Widget> cells) {
+    if (cells.isEmpty) return const SizedBox.shrink();
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final cols = constraints.maxWidth >= 560 ? 3 : 2;
+        final rows = <Widget>[];
+        for (var i = 0; i < cells.length; i += cols) {
+          final slice = cells.sublist(
+            i,
+            i + cols > cells.length ? cells.length : i + cols,
+          );
+          if (rows.isNotEmpty) rows.add(const SizedBox(height: 8));
+          rows.add(
+            Row(
+              children: [
+                for (var j = 0; j < cols; j++) ...[
+                  if (j > 0) const SizedBox(width: 8),
+                  Expanded(
+                    child: j < slice.length
+                        ? slice[j]
+                        : const SizedBox(height: 48),
+                  ),
+                ],
+              ],
+            ),
+          );
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: rows,
+        );
+      },
     );
   }
 
@@ -10449,18 +10601,27 @@ class _DiscoverPageState extends State<DiscoverPage> {
     required bool value,
     required ValueChanged<bool> onChanged,
   }) {
+    // Linha inteira clicável de 48: rótulo à esquerda,
+    // switch sempre na mesma coluna direita (YouTube/
+    // Animetail) — nada de switch solto no meio do painel.
     return TvFocusFrame(
       child: InkWell(
         key: key,
         borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
         onTap: () => onChanged(!value),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+        child: SizedBox(
+          height: 48,
           child: Row(
-            mainAxisSize: MainAxisSize.min,
             children: [
-              Text(label, style: const TextStyle(fontSize: 13)),
-              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  label,
+                  style: const TextStyle(fontSize: 13),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              const SizedBox(width: 8),
               ExcludeFocus(
                 child: Switch(
                   value: value,
@@ -10567,11 +10728,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
     return [
       const SizedBox(height: 8),
       _panelLabel(context, 'Categoria de $name'),
-      Wrap(
-        spacing: 8,
-        runSpacing: 8,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        children: [
+      _dropdownGrid([
           if (categories.isNotEmpty)
             _dropdown<String>(
               value: categories.containsKey(_draftExtCategory)
@@ -10598,8 +10755,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
                 }
               }),
             ),
-        ],
-      ),
+      ]),
     ];
   }
 
@@ -10671,32 +10827,30 @@ class _DiscoverPageState extends State<DiscoverPage> {
                               () => _draftSelectType(t.$1),
                               focusNode: _typeFocusNodes[t.$1],
                             ),
-                          ...[
-                            // Traço separador (0.1.4): tipos sem
-                            // busca à esquerda, só-busca à direita,
-                            // espaçamento igual dos dois lados.
-                            Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 2,
-                              ),
-                              child: Text(
-                                '—',
-                                style: TextStyle(
-                                  color: Theme.of(context)
-                                      .colorScheme
-                                      .onSurfaceVariant,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
-                            ),
-                            for (final m in _modes.skip(1))
+                        ]),
+                        // Dois grupos por natureza, sem traço
+                        // solto no fim da fileira (Leandro,
+                        // 22/12/2026): mídia acima, outras
+                        // buscas rotuladas abaixo.
+                        const SizedBox(height: 8),
+                        _panelLabel(context, 'Outras buscas'),
+                        wrap([
+                          // Modos TMDB (pessoas/estúdios/
+                          // coleções/palavras-chave) só com
+                          // chave + busca ampliada ligada:
+                          // desligada, nem aparecem (o toggle
+                          // promete isso). Streaming/Listas
+                          // não dependem do TMDB e ficam.
+                          for (final m in _modes.skip(1))
+                            if (_tmdbSearch ||
+                                m.$1 == 'streaming' ||
+                                m.$1 == 'lists')
                               _choice(
                                 m.$2,
                                 mode == m.$1,
                                 () => _draftSelectMode(m.$1),
                                 focusNode: _typeFocusNodes[m.$1],
                               ),
-                          ],
                         ]),
                         if (mode == 'titles') ...[
                           const SizedBox(height: 8),
@@ -10753,53 +10907,56 @@ class _DiscoverPageState extends State<DiscoverPage> {
                           if (_draftSource.startsWith('ext:'))
                             ..._extExtraPanel(context),
                           const SizedBox(height: 8),
-                          // Organizar é separado de filtrar
-                          // (rótulos próprios, mesma linha
-                          // compacta): combina com qualquer filtro.
-                          Wrap(
-                            spacing: 16,
-                            runSpacing: 4,
-                            crossAxisAlignment: WrapCrossAlignment.center,
+                          // Organizar separado de Filtrar:
+                          // linha rótulo/valor alinhada, depois
+                          // switches em linhas inteiras com o
+                          // controle na mesma coluna direita.
+                          Row(
                             children: [
-                              Text(
-                                'Organizar',
-                                style: Theme.of(context).textTheme.labelLarge,
-                              ),
-                              _dropdown<String>(
-                                value: f.sort,
-                                options: _sorts,
-                                onChanged: (v) =>
-                                    _updateDraft(f.copyWith(sort: v)),
-                              ),
-                              Text(
-                                'Filtrar',
-                                style: Theme.of(context).textTheme.labelLarge,
-                              ),
-                              _panelSwitch(
-                                key: const ValueKey('hide-in-library-toggle'),
-                                label: 'Ocultar minha biblioteca',
-                                value: f.hideInLibrary,
-                                onChanged: (v) =>
-                                    _updateDraft(f.copyWith(hideInLibrary: v)),
-                              ),
-                              // Localizado é sinal TMDB/Simkl/
-                              // base local; AniList/Trakt não
-                              // entregam título pt-BR.
-                              if (_draftSource != 'anilist' &&
-                                  _draftSource != 'trakt')
-                                _panelSwitch(
-                                  key: const ValueKey('localized-only-toggle'),
-                                  label:
-                                      'Localizado (${localizationTarget.tag})',
-                                  value: f.localizedOnly,
-                                  onChanged: (v) => _updateDraft(
-                                    f.copyWith(localizedOnly: v),
-                                  ),
+                              SizedBox(
+                                width: 96,
+                                child: Text(
+                                  'Organizar',
+                                  style: Theme.of(
+                                    context,
+                                  ).textTheme.labelLarge,
                                 ),
+                              ),
+                              Expanded(
+                                child: _dropdown<String>(
+                                  value: f.sort,
+                                  options: _sorts,
+                                  onChanged: (v) =>
+                                      _updateDraft(f.copyWith(sort: v)),
+                                ),
+                              ),
                             ],
                           ),
                           const SizedBox(height: 8),
-                          wrap([
+                          _panelLabel(context, 'Filtrar'),
+                          _panelSwitch(
+                            key: const ValueKey('hide-in-library-toggle'),
+                            label: 'Ocultar minha biblioteca',
+                            value: f.hideInLibrary,
+                            onChanged: (v) =>
+                                _updateDraft(f.copyWith(hideInLibrary: v)),
+                          ),
+                          // Localizado é sinal TMDB/Simkl/
+                          // base local; AniList/Trakt não
+                          // entregam título pt-BR.
+                          if (_draftSource != 'anilist' &&
+                              _draftSource != 'trakt')
+                            _panelSwitch(
+                              key: const ValueKey('localized-only-toggle'),
+                              label: 'Localizado (${localizationTarget.tag})',
+                              value: f.localizedOnly,
+                              onChanged: (v) => _updateDraft(
+                                f.copyWith(localizedOnly: v),
+                              ),
+                            ),
+                          const SizedBox(height: 8),
+                          _panelLabel(context, 'Refinar'),
+                          _dropdownGrid([
                             _dropdown<String>(
                               value: f.hasTag
                                   ? 'tag:${f.tag}'
@@ -10954,40 +11111,61 @@ class _DiscoverPageState extends State<DiscoverPage> {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       const Divider(height: 20),
-                      // Rodapé numa linha só: estado à esquerda,
-                      // ações à direita.
+                      // Estado acima das ações, nunca truncado
+                      // no meio da fileira (Leandro, 22/12/2026);
+                      ...[
+                        Text(
+                          _draftDirty
+                              ? 'Alterações pendentes'
+                              : 'Sem alterações pendentes',
+                          maxLines: 1,
+                          softWrap: false,
+                          style: Theme.of(context).textTheme.bodySmall
+                              ?.copyWith(
+                                color: Theme.of(
+                                  context,
+                                ).colorScheme.onSurfaceVariant,
+                              ),
+                        ),
+                        const SizedBox(height: 4),
+                      ],
                       Row(
                         children: [
-                          Expanded(
-                            child: Text(
-                              _draftDirty
-                                  ? 'Alterações pendentes'
-                                  : 'Sem alterações pendentes',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.bodySmall
-                                  ?.copyWith(
-                                    color: Theme.of(context)
-                                        .colorScheme
-                                        .onSurfaceVariant,
-                                  ),
-                            ),
-                          ),
+                          const Spacer(),
                           TextButton(
                             onPressed: _clearDraft,
                             style: TextButton.styleFrom(
                               minimumSize: const Size(0, 48),
+                              tapTargetSize: MaterialTapTargetSize.padded,
+              visualDensity: VisualDensity.standard,
                             ),
-                            child: const Text('Limpar'),
+                            child: const Text(
+                              'Limpar',
+                              maxLines: 1,
+                              softWrap: false,
+                            ),
                           ),
                           const SizedBox(width: 8),
-                          FilledButton.icon(
+                          SizedBox(
+                            height: 48,
+                            child: FilledButton.icon(
                             onPressed: _confirmFilters,
                             style: FilledButton.styleFrom(
                               minimumSize: const Size(0, 48),
+                              tapTargetSize: MaterialTapTargetSize.padded,
+              visualDensity: VisualDensity.standard,
+                              maximumSize: const Size(
+                                double.infinity,
+                                48,
+                              ),
                             ),
                             icon: const Icon(Icons.check, size: 18),
-                            label: const Text('Aplicar filtros'),
+                            label: const Text(
+                              'Aplicar filtros',
+                              maxLines: 1,
+                              softWrap: false,
+                            ),
+                            ),
                           ),
                         ],
                       ),
@@ -10996,6 +11174,131 @@ class _DiscoverPageState extends State<DiscoverPage> {
                 ),
               ],
             ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Filtros ativos removíveis acima dos resultados
+  /// (Leandro, 22/12/2026): dá pra ver o que está cortando
+  /// a lista e tirar um por um sem abrir o painel. Fileira
+  /// rolável de altura fixa — não empurra a grade além dela.
+  Widget _activeFilterChips(BuildContext context, double pad) {
+    if (_effectiveMode != 'titles' || _filtersOpen) {
+      return const SizedBox.shrink();
+    }
+    void apply(DiscoverFilters next, {bool reload = true}) {
+      appSettings.setDiscoverHideInLibrary(next.hideInLibrary);
+      appSettings.setDiscoverLocalizedOnly(next.localizedOnly);
+      setState(() => _f = next);
+      if (reload && !_searching) _loadDiscover();
+    }
+
+    String labelOf(List<(String, String)> options, String value) {
+      for (final o in options) {
+        if (o.$1 == value) return o.$2;
+      }
+      return value;
+    }
+
+    final chips = <(String, VoidCallback)>[
+      if (_f.genre != 'all')
+        (
+          labelOf(_genreOptions, _f.genre),
+          () => apply(_f.copyWith(genre: 'all')),
+        ),
+      if (_f.hasTag)
+        (_f.tag, () => apply(_f.copyWith(clearTag: true))),
+      if (_f.year != null)
+        (
+          _f.yearIsDecade ? 'Anos ${_f.year}' : '${_f.year}',
+          () => apply(_f.copyWith(clearYear: true)),
+        ),
+      if (_f.country != 'all')
+        (
+          labelOf(_countries, _f.country),
+          () => apply(_f.copyWith(country: 'all')),
+        ),
+      if (_f.network != 'all')
+        (
+          labelOf(_networks[_f.type] ?? const [], _f.network),
+          () => apply(_f.copyWith(network: 'all')),
+        ),
+      if (_f.animeType != 'all')
+        (
+          'Formato: ${_f.animeType}',
+          () => apply(_f.copyWith(animeType: 'all')),
+        ),
+      if (_f.tvType != 'all')
+        ('Formato: ${_f.tvType}', () => apply(_f.copyWith(tvType: 'all'))),
+      if (_f.minRating != null)
+        (
+          'Nota ${_f.minRating!.toStringAsFixed(0)}+',
+          () => apply(_f.copyWith(clearRating: true), reload: false),
+        ),
+      if (_f.ageRatingLabel != null)
+        (
+          _f.ageRatingLabel!,
+          () => apply(_f.copyWith(clearAgeRating: true), reload: false),
+        ),
+      if (_f.hideInLibrary)
+        (
+          'Ocultando minha biblioteca',
+          () => apply(_f.copyWith(hideInLibrary: false), reload: false),
+        ),
+      if (_f.localizedOnly)
+        (
+          'Localizado (${localizationTarget.tag})',
+          () => apply(_f.copyWith(localizedOnly: false)),
+        ),
+      if (discoverSourceNotifier.value != 'auto')
+        (
+          discoverSourceNotifier.value.startsWith('ext:')
+              ? discoverSourceNotifier.value.substring(4)
+              : discoverSourceNotifier.value,
+          () {
+            discoverSourceNotifier.value = 'auto';
+            SharedPreferences.getInstance().then(
+              (prefs) => prefs.setString('discover_source', 'auto'),
+            );
+            if (!_searching) _loadDiscover();
+          },
+        ),
+      if (_appliedExtCategory.isNotEmpty)
+        (
+          _appliedExtCategory.split('|').last,
+          () {
+            setState(() => _appliedExtCategory = '');
+            if (!_searching) _loadDiscover();
+          },
+        ),
+    ];
+    if (chips.isEmpty) return const SizedBox.shrink();
+    return SizedBox(
+      height: 44,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        padding: EdgeInsets.fromLTRB(pad, 0, pad, 8),
+        itemCount: chips.length,
+        separatorBuilder: (_, _) => const SizedBox(width: 8),
+        itemBuilder: (context, i) => TvFocusFrame(
+          exactRadius: appSettings.geometry.radii.chip,
+          child: InputChip(
+            key: ValueKey('active-filter-${chips[i].$1}'),
+            label: Text(
+              chips[i].$1,
+              style: const TextStyle(fontSize: 12),
+              maxLines: 1,
+              softWrap: false,
+            ),
+            visualDensity: VisualDensity.compact,
+            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+            deleteIcon: const Icon(Icons.close, size: 16),
+            onDeleted: chips[i].$2,
+            onPressed: chips[i].$2,
           ),
         ),
       ),
@@ -11211,6 +11514,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
                       ],
                     ),
                   ),
+                _activeFilterChips(context, pad),
                 Expanded(
                   child: LayoutBuilder(
                     builder: (context, stackConstraints) => Stack(
@@ -12584,6 +12888,7 @@ class _SettingsCategory {
     required this.summary,
     required this.builder,
     required this.kidAllowed,
+    this.advancedKeywords = '',
   });
 
   /// Agrupamento da lista (Conta e perfis, Aparência, Reprodução,
@@ -12614,6 +12919,11 @@ class _SettingsCategory {
   /// de pasta aberta não entra nela: ou muda pra pasta
   /// trancada, ou a pasta inteira vira `false`.
   final bool kidAllowed;
+
+  /// Termos dos ajustes da subcategoria Avançado: só entram
+  /// na busca com configurações avançadas ligadas (e nunca
+  /// no perfil infantil) — desligado, nem aparece.
+  final String advancedKeywords;
 
   bool get kidLocked => !kidAllowed;
 }
@@ -12867,6 +13177,9 @@ class _SettingsPageState extends State<SettingsPage> {
           '${appSettings.navPlacement == NavPlacement.top ? ' · cabeçalho' : ''}',
       builder: _appearanceContent,
       kidAllowed: true,
+      advancedKeywords:
+          'avançado avançadas layout manual colunas linhas '
+          'cartazes escala interface',
     ),
     _SettingsCategory(
       group: 'Aparência',
@@ -12894,14 +13207,17 @@ class _SettingsPageState extends State<SettingsPage> {
           'pular abertura.',
       keywords:
           'player fontes busca extensões uma por vez simultânea '
-          'vídeo hardware hwdec qualidade fps travando 4k 1080p '
+          'vídeo qualidade fps travando 4k 1080p '
           'cam filtro hierarquia prioridade seeders legenda '
           'subtitle tamanho fonte cor pular abertura encerramento '
           'continuar retomar perguntar assistido porcentagem '
           'minutos restantes assistir automático download offline '
-          'arquivo local mpv vlc cache rede sincronia diagnóstico '
-          'decodificador placa processador volume pareado aparelho '
+          'arquivo local mpv vlc volume pareado aparelho '
           'orientação horizontal deitado girar tela',
+      advancedKeywords:
+          'avançado avançadas motor interno media3 libmpv reserva '
+          'fallback hardware hwdec decodificador placa processador '
+          'cache rede sincronia diagnóstico áudio aac tv fraca',
       summary: () =>
           '${appSettings.sourceMode == SourceSearchMode.sequential ? 'Uma por vez' : 'Simultânea'}'
           ' · ${appSettings.sourceHierarchy.map((c) => c.label).join(' > ')}',
@@ -13022,6 +13338,8 @@ class _SettingsPageState extends State<SettingsPage> {
           : 'Cache em disco desligado',
       builder: _storageContent,
       kidAllowed: false,
+      advancedKeywords:
+          'avançado avançadas percentual teto limite cache disco',
     ),
     _SettingsCategory(
       group: 'Sistema',
@@ -13036,6 +13354,8 @@ class _SettingsPageState extends State<SettingsPage> {
       summary: () => 'PotePlay $appVersion (beta)',
       builder: _aboutContent,
       kidAllowed: false,
+      advancedKeywords:
+          'avançado avançadas atualizações instáveis beta teste',
     ),
   ];
 
@@ -13108,6 +13428,8 @@ class _SettingsPageState extends State<SettingsPage> {
         a.cacheSecs != 120,
         a.watchedPercent != 90,
         a.resumeAskMode != ResumeAskMode.ask,
+        a.tvAllowLibmpvFallback,
+        a.tvForceHardwareAudio,
       ]),
       'Torrent/P2P' => n([
         a.torrentMode != TorrentMode.off,
@@ -13139,7 +13461,7 @@ class _SettingsPageState extends State<SettingsPage> {
         diskCacheConfigNotifier.value.percent != 5,
         diskCacheConfigNotifier.value.capMb != 50,
       ]),
-      'Sobre' => n([a.receiveUnstableUpdates]),
+      'Sobre' => n([a.receiveUnstableUpdates, a.advancedSettingsEnabled]),
       _ => 0,
     };
   }
@@ -13152,7 +13474,9 @@ class _SettingsPageState extends State<SettingsPage> {
                 _categories[i].title.toLowerCase().contains(q) ||
                 _categories[i].group.toLowerCase().contains(q) ||
                 _categories[i].description.toLowerCase().contains(q) ||
-                _categories[i].keywords.contains(q)) &&
+                _categories[i].keywords.contains(q) ||
+                (appSettings.advancedSettingsVisible &&
+                    _categories[i].advancedKeywords.contains(q))) &&
             (!_onlyModified || _modifiedCount(_categories[i].title) > 0))
           i,
     ];
@@ -13198,7 +13522,7 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
           const SizedBox(width: 8),
           TvFocusFrame(
-            radius: appSettings.geoRadius(12),
+            exactRadius: appSettings.geoRadius(12),
             child: IconButton(
               tooltip: 'Só modificadas',
               isSelected: _onlyModified,
@@ -13246,6 +13570,47 @@ class _SettingsPageState extends State<SettingsPage> {
           const SizedBox(width: 12),
           const Expanded(child: Divider(height: 1)),
         ],
+      ),
+    );
+  }
+
+  /// Subcategoria Avançado dentro do próprio grupo
+  /// (Leandro, 23/12/2026): só existe com configurações
+  /// avançadas ligadas e fora do perfil infantil; desligado,
+  /// nem aparece. O padrão de tudo continua simples.
+  List<Widget> _advancedSection(List<Widget> children) {
+    if (!appSettings.advancedSettingsVisible) return const [];
+    return [
+      const SizedBox(height: 24),
+      _sectionHeader(
+        Icons.tune_outlined,
+        'Avançado',
+        subtitle:
+            'Ajuste fino pra quem quer mexer. Ter o ajuste não '
+            'obriga usar: o padrão já é o caminho simples.',
+      ),
+      ...children,
+    ];
+  }
+
+  /// Interruptor geral das configurações avançadas, no topo
+  /// da grade. Perfil infantil nem vê.
+  Widget _advancedMasterToggle() {
+    if (profileStore.active.kid) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+      child: Card(
+        margin: EdgeInsets.zero,
+        child: SwitchListTile(
+          title: const Text('Configurações avançadas'),
+          subtitle: const Text(
+            'Mostra a subcategoria Avançado dentro de cada '
+            'grupo. Desligado, ela nem aparece e tudo volta '
+            'ao padrão simples.',
+          ),
+          value: appSettings.advancedSettingsEnabled,
+          onChanged: appSettings.setAdvancedSettingsEnabled,
+        ),
       ),
     );
   }
@@ -13376,6 +13741,7 @@ class _SettingsPageState extends State<SettingsPage> {
     return Column(
       children: [
         if (!searchInTitle) _searchField(),
+        _advancedMasterToggle(),
         Expanded(
           child: visible.isEmpty
               ? Padding(
@@ -15203,25 +15569,6 @@ class _SettingsPageState extends State<SettingsPage> {
           onChanged: appSettings.setUiScale,
         ),
         const SizedBox(height: 16),
-        _fieldLabel('Cartazes visíveis'),
-        Text('Colunas no celular: ${appSettings.posterColumnsPhone}'),
-        TvSafeSlider(
-          value: appSettings.posterColumnsPhone.toDouble(),
-          min: 2,
-          max: 6,
-          divisions: 4,
-          label: '${appSettings.posterColumnsPhone}',
-          onChanged: (v) => appSettings.setPosterColumnsPhone(v.round()),
-        ),
-        Text('Colunas na TV: ${appSettings.posterColumnsTv}'),
-        TvSafeSlider(
-          value: appSettings.posterColumnsTv.toDouble(),
-          min: 2,
-          max: 8,
-          divisions: 6,
-          label: '${appSettings.posterColumnsTv}',
-          onChanged: (v) => appSettings.setPosterColumnsTv(v.round()),
-        ),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           title: const Text('Sombras nos cartões e botões'),
@@ -15261,51 +15608,7 @@ class _SettingsPageState extends State<SettingsPage> {
           'informações nas páginas de conteúdo.',
           style: TextStyle(fontSize: 12),
         ),
-        Text('Linhas na TV: ${appSettings.posterRowsTv}'),
-        TvSafeSlider(
-          value: appSettings.posterRowsTv.toDouble(),
-          min: 1,
-          max: 4,
-          divisions: 3,
-          label: '${appSettings.posterRowsTv}',
-          onChanged: (v) => appSettings.setPosterRowsTv(v.round()),
-        ),
         const SizedBox(height: 24),
-        _fieldLabel('Layout'),
-        // Chips com moldura própria: no seletor segmentado a
-        // opção focada no controle era invisível (21/12/2026).
-        TvEditGate(
-          current: appSettings.layout,
-          onRestore: (v) => appSettings.setLayout(v as LayoutMode),
-          child: Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              for (final (mode, icon, label) in const [
-                (LayoutMode.auto, Icons.auto_awesome_outlined, 'Automático'),
-                (LayoutMode.pc, Icons.computer_outlined, 'PC'),
-                (LayoutMode.phone, Icons.smartphone_outlined, 'Celular'),
-                (LayoutMode.tv, Icons.tv_outlined, 'TV'),
-              ])
-                TvFocusFrame(
-                  exactRadius: appSettings.geometry.radii.chip,
-                  child: ChoiceChip(
-                    avatar: Icon(icon, size: 16),
-                    label: Text(label),
-                    selected: appSettings.layout == mode,
-                    onSelected: (_) => appSettings.setLayout(mode),
-                  ),
-                ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 8),
-        const Text(
-          'Automático: navegação de PC/TV ou barra inferior '
-          'no celular, conforme a largura da janela. TV: '
-          'navegação só com direcionais, OK e voltar; segurar '
-          'OK num episódio abre o menu de assistido.',
-        ),
         const SizedBox(height: 24),
         _sectionHeader(Icons.tv_outlined, 'Navegação no PC e na TV'),
         const Text(
@@ -15432,6 +15735,71 @@ class _SettingsPageState extends State<SettingsPage> {
               }
             },
           ),
+        ..._advancedSection([
+        _fieldLabel('Cartazes visíveis'),
+        Text('Colunas no celular: ${appSettings.posterColumnsPhone}'),
+        TvSafeSlider(
+          value: appSettings.posterColumnsPhone.toDouble(),
+          min: 2,
+          max: 6,
+          divisions: 4,
+          label: '${appSettings.posterColumnsPhone}',
+          onChanged: (v) => appSettings.setPosterColumnsPhone(v.round()),
+        ),
+        Text('Colunas na TV: ${appSettings.posterColumnsTv}'),
+        TvSafeSlider(
+          value: appSettings.posterColumnsTv.toDouble(),
+          min: 2,
+          max: 8,
+          divisions: 6,
+          label: '${appSettings.posterColumnsTv}',
+          onChanged: (v) => appSettings.setPosterColumnsTv(v.round()),
+        ),
+        Text('Linhas na TV: ${appSettings.posterRowsTv}'),
+        TvSafeSlider(
+          value: appSettings.posterRowsTv.toDouble(),
+          min: 1,
+          max: 4,
+          divisions: 3,
+          label: '${appSettings.posterRowsTv}',
+          onChanged: (v) => appSettings.setPosterRowsTv(v.round()),
+        ),
+        _fieldLabel('Layout'),
+        // Chips com moldura própria: no seletor segmentado a
+        // opção focada no controle era invisível (21/12/2026).
+        TvEditGate(
+          current: appSettings.layout,
+          onRestore: (v) => appSettings.setLayout(v as LayoutMode),
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final (mode, icon, label) in const [
+                (LayoutMode.auto, Icons.auto_awesome_outlined, 'Automático'),
+                (LayoutMode.pc, Icons.computer_outlined, 'PC'),
+                (LayoutMode.phone, Icons.smartphone_outlined, 'Celular'),
+                (LayoutMode.tv, Icons.tv_outlined, 'TV'),
+              ])
+                TvFocusFrame(
+                  exactRadius: appSettings.geometry.radii.chip,
+                  child: ChoiceChip(
+                    avatar: Icon(icon, size: 16),
+                    label: Text(label),
+                    selected: appSettings.layout == mode,
+                    onSelected: (_) => appSettings.setLayout(mode),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 8),
+        const Text(
+          'Automático: navegação de PC/TV ou barra inferior '
+          'no celular, conforme a largura da janela. TV: '
+          'navegação só com direcionais, OK e voltar; segurar '
+          'OK num episódio abre o menu de assistido.',
+        ),
+        ]),
       ],
     );
   }
@@ -16021,68 +16389,6 @@ class _SettingsPageState extends State<SettingsPage> {
         ),
         _ExternalPlayerStatus(),
         const SizedBox(height: 16),
-        _fieldLabel('Motor interno'),
-        SegmentedButton<InternalPlayerEngineMode>(
-          segments: const [
-            ButtonSegment(
-              value: InternalPlayerEngineMode.auto,
-              icon: Icon(Icons.auto_awesome_outlined),
-              label: Text('Automático'),
-            ),
-            ButtonSegment(
-              value: InternalPlayerEngineMode.media3,
-              icon: Icon(Icons.tv_outlined),
-              label: Text('Media3'),
-            ),
-            ButtonSegment(
-              value: InternalPlayerEngineMode.libmpv,
-              icon: Icon(Icons.movie_outlined),
-              label: Text('libmpv'),
-            ),
-          ],
-          selected: {appSettings.internalPlayerEngineMode},
-          onSelectionChanged: (v) =>
-              appSettings.setInternalPlayerEngineMode(v.first),
-        ),
-        const SizedBox(height: 8),
-        const Text(
-          'Automático usa Media3/ExoPlayer na TV Android — o vídeo '
-          'vai direto pra tela, sem passar pela interface, que é o '
-          'que congestionava TV fraca — e libmpv no PC/celular. Se '
-          'o Media3 não abrir uma fonte, o libmpv tenta a mesma '
-          'fonte na mesma posição. Media3 forçado só vale no Android.',
-        ),
-        const SizedBox(height: 16),
-        _fieldLabel('Decodificador de vídeo'),
-        SegmentedButton<DecoderMode>(
-          segments: const [
-            ButtonSegment(
-              value: DecoderMode.gpuSafe,
-              icon: Icon(Icons.memory_outlined),
-              label: Text('Placa de vídeo'),
-            ),
-            ButtonSegment(
-              value: DecoderMode.gpuAuto,
-              icon: Icon(Icons.bolt_outlined),
-              label: Text('Placa (auto)'),
-            ),
-            ButtonSegment(
-              value: DecoderMode.cpu,
-              icon: Icon(Icons.developer_board_outlined),
-              label: Text('Processador'),
-            ),
-          ],
-          selected: {appSettings.decoder},
-          onSelectionChanged: (v) => appSettings.setDecoder(v.first),
-        ),
-        const SizedBox(height: 8),
-        const Text(
-          'Placa de vídeo (recomendado) decodifica na GPU no modo '
-          'que fica fluido com o vídeo embutido. Placa (auto) tenta '
-          'o caminho direto e pode picotar. Processador só se o '
-          'vídeo der artefato ou tela preta.',
-        ),
-        const SizedBox(height: 16),
         _fieldLabel('Qualidade de reprodução'),
         SegmentedButton<VideoQuality>(
           segments: const [
@@ -16110,47 +16416,6 @@ class _SettingsPageState extends State<SettingsPage> {
           'Leve reduz escala e filtros — use se travar mesmo na placa de vídeo.',
         ),
         const SizedBox(height: 16),
-        _fieldLabel('Cache de rede'),
-        SegmentedButton<int>(
-          segments: const [
-            ButtonSegment(value: 30, label: Text('30s')),
-            ButtonSegment(value: 120, label: Text('2 min')),
-            ButtonSegment(value: 300, label: Text('5 min')),
-          ],
-          selected: {appSettings.cacheSecs},
-          onSelectionChanged: (v) => appSettings.setCacheSecs(v.first),
-        ),
-        const SizedBox(height: 8),
-        const Text(
-          'Cache maior segura travadas de rede, mas demora mais pra começar e usa mais memória.',
-        ),
-        const SizedBox(height: 16),
-        _fieldLabel('Sincronia de vídeo'),
-        SegmentedButton<String>(
-          segments: const [
-            ButtonSegment(value: 'audio', label: Text('Áudio (padrão)')),
-            ButtonSegment(value: 'display-resample', label: Text('Tela suave')),
-            ButtonSegment(value: 'display-adrop', label: Text('Tela firme')),
-          ],
-          selected: {appSettings.videoSync},
-          onSelectionChanged: (v) => appSettings.setVideoSync(v.first),
-        ),
-        const SizedBox(height: 8),
-        const Text(
-          'Áudio é o padrão do MPV. Se o vídeo picotar mesmo com '
-          'fps certo no diagnóstico, testa Tela suave ou firme.',
-        ),
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          title: const Text('Diagnóstico de reprodução'),
-          subtitle: const Text(
-            'Mostra codec, decodificador real, fps e frames '
-            'descartados sobre o vídeo. O último resumo fica em '
-            'Configurações → Sobre.',
-          ),
-          value: appSettings.playbackDiagnostic,
-          onChanged: appSettings.setPlaybackDiagnostic,
-        ),
         const SizedBox(height: 24),
         _sectionHeader(
           Icons.subtitles_outlined,
@@ -16290,6 +16555,139 @@ class _SettingsPageState extends State<SettingsPage> {
           label: '${appSettings.watchedRemainingMinutes} min',
           onChanged: (v) => appSettings.setWatchedRemainingMinutes(v.round()),
         ),
+        ..._advancedSection([
+        _fieldLabel('Motor interno'),
+        SegmentedButton<InternalPlayerEngineMode>(
+          segments: const [
+            ButtonSegment(
+              value: InternalPlayerEngineMode.auto,
+              icon: Icon(Icons.auto_awesome_outlined),
+              label: Text('Automático'),
+            ),
+            ButtonSegment(
+              value: InternalPlayerEngineMode.media3,
+              icon: Icon(Icons.tv_outlined),
+              label: Text('Media3'),
+            ),
+            ButtonSegment(
+              value: InternalPlayerEngineMode.libmpv,
+              icon: Icon(Icons.movie_outlined),
+              label: Text('libmpv'),
+            ),
+          ],
+          selected: {appSettings.internalPlayerEngineMode},
+          onSelectionChanged: (v) =>
+              appSettings.setInternalPlayerEngineMode(v.first),
+        ),
+        const SizedBox(height: 8),
+        const Text(
+          'Automático usa Media3/ExoPlayer na TV Android — o vídeo '
+          'vai direto pra tela, sem passar pela interface, que é o '
+          'que congestionava TV fraca — e libmpv no PC/celular. Na '
+          'TV o Media3 é o caminho único: se uma fonte falhar, o '
+          'app tenta outra fonte ou qualidade na mesma posição, '
+          'sem cair pro motor de reserva que congela TV fraca. '
+          'Media3 forçado só vale no Android.',
+        ),
+        const SizedBox(height: 16),
+        _fieldLabel('Decodificador de vídeo'),
+        SegmentedButton<DecoderMode>(
+          segments: const [
+            ButtonSegment(
+              value: DecoderMode.gpuSafe,
+              icon: Icon(Icons.memory_outlined),
+              label: Text('Placa de vídeo'),
+            ),
+            ButtonSegment(
+              value: DecoderMode.gpuAuto,
+              icon: Icon(Icons.bolt_outlined),
+              label: Text('Placa (auto)'),
+            ),
+            ButtonSegment(
+              value: DecoderMode.cpu,
+              icon: Icon(Icons.developer_board_outlined),
+              label: Text('Processador'),
+            ),
+          ],
+          selected: {appSettings.decoder},
+          onSelectionChanged: (v) => appSettings.setDecoder(v.first),
+        ),
+        const SizedBox(height: 8),
+        const Text(
+          'Placa de vídeo (recomendado) decodifica na GPU no modo '
+          'que fica fluido com o vídeo embutido. Placa (auto) tenta '
+          'o caminho direto e pode picotar. Processador só se o '
+          'vídeo der artefato ou tela preta.',
+        ),
+        const SizedBox(height: 16),
+        _fieldLabel('Cache de rede'),
+        SegmentedButton<int>(
+          segments: const [
+            ButtonSegment(value: 30, label: Text('30s')),
+            ButtonSegment(value: 120, label: Text('2 min')),
+            ButtonSegment(value: 300, label: Text('5 min')),
+          ],
+          selected: {appSettings.cacheSecs},
+          onSelectionChanged: (v) => appSettings.setCacheSecs(v.first),
+        ),
+        const SizedBox(height: 8),
+        const Text(
+          'Cache maior segura travadas de rede, mas demora mais pra começar e usa mais memória.',
+        ),
+        const SizedBox(height: 16),
+        _fieldLabel('Sincronia de vídeo'),
+        SegmentedButton<String>(
+          segments: const [
+            ButtonSegment(value: 'audio', label: Text('Áudio (padrão)')),
+            ButtonSegment(value: 'display-resample', label: Text('Tela suave')),
+            ButtonSegment(value: 'display-adrop', label: Text('Tela firme')),
+          ],
+          selected: {appSettings.videoSync},
+          onSelectionChanged: (v) => appSettings.setVideoSync(v.first),
+        ),
+        const SizedBox(height: 8),
+        const Text(
+          'Áudio é o padrão do MPV. Se o vídeo picotar mesmo com '
+          'fps certo no diagnóstico, testa Tela suave ou firme.',
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Diagnóstico de reprodução'),
+          subtitle: const Text(
+            'Mostra codec, decodificador real, fps e frames '
+            'descartados sobre o vídeo. O último resumo fica em '
+            'Configurações → Sobre.',
+          ),
+          value: appSettings.playbackDiagnostic,
+          onChanged: appSettings.setPlaybackDiagnostic,
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('TV: permitir motor de reserva (libmpv)'),
+          subtitle: const Text(
+            'Desligado (padrão): se o Media3 falhar na TV, o '
+            'app troca de fonte ou qualidade na mesma posição. '
+            'Ligado: cai pro libmpv, que em TV fraca copia cada '
+            'frame pelo processador e pode congelar ou '
+            'reiniciar o aparelho. Só ligue pra testar.',
+          ),
+          value: appSettings.tvAllowLibmpvFallback,
+          onChanged: appSettings.setTvAllowLibmpvFallback,
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('TV: forçar áudio de hardware (AAC/MP3)'),
+          subtitle: const Text(
+            'Desligado (padrão): AAC/MP3 decodificam por '
+            'software na TV, porque o decoder de hardware de '
+            'algumas TVs fracas falha ao iniciar. Ligado: força '
+            'o hardware também neles — pode aliviar o '
+            'processador ou fazer o áudio nem começar.',
+          ),
+          value: appSettings.tvForceHardwareAudio,
+          onChanged: appSettings.setTvForceHardwareAudio,
+        ),
+        ]),
       ],
     );
   }
@@ -17266,6 +17664,29 @@ class _SettingsPageState extends State<SettingsPage> {
           'menos usado sai primeiro.',
         ),
         const SizedBox(height: 16),
+        const SizedBox(height: 16),
+        FutureBuilder<(int, int, int?)>(
+          future: diskCache.usage(),
+          builder: (context, snap) {
+            final (used, limit, free) = snap.data ?? (0, 0, null);
+            return Text(
+              snap.hasData
+                  ? 'Usando ${_mb(used)} de ${_mb(limit)}'
+                        '${free == null ? '' : ' · ${_mb(free)} livres no aparelho'}'
+                  : 'Calculando…',
+            );
+          },
+        ),
+        const SizedBox(height: 12),
+        OutlinedButton.icon(
+          onPressed: () async {
+            await diskCache.clear();
+            if (mounted) setState(() {});
+          },
+          icon: const Icon(Icons.cleaning_services_outlined),
+          label: const Text('Limpar cache em disco'),
+        ),
+        ..._advancedSection([
         _fieldLabel('Percentual do espaço livre'),
         SegmentedButton<int>(
           segments: const [
@@ -17292,28 +17713,7 @@ class _SettingsPageState extends State<SettingsPage> {
               ? (v) => _setDiskCache(config.copyWith(capMb: v.first))
               : null,
         ),
-        const SizedBox(height: 16),
-        FutureBuilder<(int, int, int?)>(
-          future: diskCache.usage(),
-          builder: (context, snap) {
-            final (used, limit, free) = snap.data ?? (0, 0, null);
-            return Text(
-              snap.hasData
-                  ? 'Usando ${_mb(used)} de ${_mb(limit)}'
-                        '${free == null ? '' : ' · ${_mb(free)} livres no aparelho'}'
-                  : 'Calculando…',
-            );
-          },
-        ),
-        const SizedBox(height: 12),
-        OutlinedButton.icon(
-          onPressed: () async {
-            await diskCache.clear();
-            if (mounted) setState(() {});
-          },
-          icon: const Icon(Icons.cleaning_services_outlined),
-          label: const Text('Limpar cache em disco'),
-        ),
+        ]),
       ],
     );
   }
@@ -17538,7 +17938,8 @@ class _UpdateSectionState extends State<_UpdateSection> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        SwitchListTile(
+        if (appSettings.advancedSettingsVisible)
+          SwitchListTile(
           contentPadding: EdgeInsets.zero,
           title: const Text('Incluir atualizações instáveis'),
           subtitle: const Text(
@@ -17743,6 +18144,21 @@ class _DiagnosticSectionState extends State<_DiagnosticSection> {
         .showSnackBar(const SnackBar(content: Text('Diagnóstico copiado.')));
   }
 
+  /// Diagnóstico copiável pelo celular (Leandro, 22/12/2026):
+  /// na TV o Copiar não serve — QR abre página local temporária
+  /// com o mesmo texto do Copiar (diagnóstico + cota), prévia
+  /// exata no diálogo e nada fora da rede da casa.
+  Future<void> _diagnosticQr() async {
+    final engineInfo = await _info;
+    if (!mounted) return;
+    await showDiagnosticQrDialog(
+      context,
+      diagnostic:
+          '${appSettings.diagnosticReport(engineInfo)}\n'
+          '${_quotaText(SimklApi.rateLimitNotifier.value)}',
+    );
+  }
+
   /// Relatório opt-in: prévia exata, issue pré-preenchida no
   /// navegador ou QR pro celular na TV. Nada sai daqui sem a
   /// pessoa tocar e confirmar no GitHub com a própria conta.
@@ -17804,6 +18220,11 @@ class _DiagnosticSectionState extends State<_DiagnosticSection> {
                   size: 18,
                 ),
                 label: Text(_copied ? 'Copiado!' : 'Copiar diagnóstico'),
+              ),
+              FilledButton.tonalIcon(
+                onPressed: _diagnosticQr,
+                icon: const Icon(Icons.qr_code_2_outlined, size: 18),
+                label: const Text('Copiar pelo celular (QR)'),
               ),
               if (appSettings.errorReportsEnabled)
                 FilledButton.tonalIcon(
@@ -17950,24 +18371,66 @@ class _ArrowCarouselState extends State<ArrowCarousel> {
 /// (Leandro, 20/12/2026: títulos alternativos/canais/palavras
 /// exageravam e tomavam a tela; meia linha é a seta de expandir).
 class _CollapsibleChips extends StatefulWidget {
-  const _CollapsibleChips({required this.chips, this.estimatedChipWidth});
+  const _CollapsibleChips({
+    required this.chips,
+    this.estimatedChipWidth,
+    this.limit = 6,
+    this.searchLabels,
+  });
   final List<Widget> chips;
   final double? estimatedChipWidth;
-  static const int limit = 6;
+
+  /// Quantos chips aparecem recolhido (o "Mais N" é o último
+  /// da mesma grade, altura igual à dos demais).
+  final int limit;
+
+  /// Rótulos paralelos aos chips: com lista enorme, expandir
+  /// ganha busca própria dentro do grupo contido.
+  final List<String>? searchLabels;
   @override
   State<_CollapsibleChips> createState() => _CollapsibleChipsState();
 }
 
 class _CollapsibleChipsState extends State<_CollapsibleChips> {
   bool _expanded = false;
+  String _query = '';
 
   int _visibleLimit(double width) {
     final est = widget.estimatedChipWidth;
-    if (est == null || width <= 0) return _CollapsibleChips.limit;
+    if (est == null || width <= 0) return widget.limit;
     final perRow = ((width + 8) / (est + 8)).floor().clamp(1, 12);
     // 2 linhas cheias + meia linha (a seta mora nela).
     return perRow * 2 + (perRow / 2).ceil();
   }
+
+  Widget _framed(Widget chip) => TvFocusFrame(
+    exactRadius: appSettings.geometry.radii.chip,
+    child: chip,
+  );
+
+  Widget _moreChip(int hidden) => _framed(
+    ActionChip(
+      key: const ValueKey('collapsible-chips-more'),
+      avatar: Icon(
+        _expanded ? Icons.expand_less : Icons.expand_more,
+        size: 14,
+      ),
+      label: Text(
+        _expanded ? 'Mostrar menos' : 'Mais $hidden',
+        style: const TextStyle(fontSize: 12),
+        maxLines: 1,
+        softWrap: false,
+      ),
+      visualDensity: VisualDensity.compact,
+      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+      onPressed: () => setState(() {
+        _expanded = !_expanded;
+        if (!_expanded) _query = '';
+      }),
+    ),
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -17976,37 +18439,66 @@ class _CollapsibleChipsState extends State<_CollapsibleChips> {
         final limit = _visibleLimit(constraints.maxWidth);
         final total = widget.chips.length;
         final hidden = total - limit;
-        final shown = (_expanded || hidden <= 0)
-            ? widget.chips
-            : widget.chips.take(limit).toList();
-        return Wrap(
-          spacing: 8,
-          runSpacing: 8,
+        if (!_expanded || hidden <= 0) {
+          return Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              for (final chip in widget.chips.take(limit)) _framed(chip),
+              if (hidden > 0) _moreChip(hidden),
+            ],
+          );
+        }
+        // Expandido continua CONTIDO no grupo (Leandro,
+        // 22/12/2026): busca própria quando a lista é enorme
+        // e rolagem interna com teto — abrir tags/gêneros não
+        // empurra nem desalinha o resto da página.
+        final labels = widget.searchLabels;
+        final q = _query.trim().toLowerCase();
+        final indices = [
+          for (var i = 0; i < total; i++)
+            if (q.isEmpty ||
+                labels == null ||
+                i >= labels.length ||
+                labels[i].toLowerCase().contains(q))
+              i,
+        ];
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Moldura de foco em todo chip do Detalhe
-            // (gênero/tag/onde assistir/criação/palavra-chave):
-            // chip do tema não acende sozinho no controle.
-            for (final chip in shown)
-              TvFocusFrame(
-                radius: appSettings.geometry.radii.chip,
-                child: chip,
-              ),
-            if (hidden > 0)
-              TvFocusFrame(
-                radius: appSettings.geometry.radii.chip,
-                child: ActionChip(
-                  avatar: Icon(
-                    _expanded ? Icons.expand_less : Icons.expand_more,
-                    size: 14,
+            if (labels != null && total > 12) ...[
+              SizedBox(
+                height: 48,
+                child: TvTextField(
+                  key: const ValueKey('collapsible-chips-search'),
+                  onChanged: (v) => setState(() => _query = v),
+                  decoration: const InputDecoration(
+                    isDense: true,
+                    prefixIcon: Icon(Icons.search, size: 18),
+                    hintText: 'Procurar neste grupo',
                   ),
-                  label: Text(
-                    _expanded ? 'Mostrar menos' : 'Mais $hidden',
-                    style: const TextStyle(fontSize: 12),
-                  ),
-                  visualDensity: VisualDensity.compact,
-                  onPressed: () => setState(() => _expanded = !_expanded),
                 ),
               ),
+              const SizedBox(height: 8),
+            ],
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 192),
+              child: SingleChildScrollView(
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    for (final i in indices) _framed(widget.chips[i]),
+                    if (indices.isEmpty)
+                      const Text('Nada com esse nome neste grupo.'),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            _moreChip(hidden),
           ],
         );
       },
@@ -19254,6 +19746,19 @@ class _DetailPageState extends State<DetailPage> {
             icon: Icons.list,
             enabled: ep.aired,
           ),
+        // Transmitir direto (Leandro, 22/12/2026): resolve a
+        // fonte e abre o controle do Cast, sem abrir o
+        // episódio nem carregar no aparelho. Só celular/tablet
+        // Android — na TV quem recebe é ela, PC sem sender.
+        if (showSourceButtons &&
+            castDirectPlatform &&
+            !AppSettings.deviceIsTv)
+          AnchoredOption(
+            value: 'cast',
+            label: 'Transmitir este episódio (Chromecast)',
+            icon: Icons.cast,
+            enabled: ep.aired,
+          ),
         AnchoredOption(
           value: 'toggle',
           label: watched
@@ -19276,6 +19781,8 @@ class _DetailPageState extends State<DetailPage> {
         await _play(ep);
       case 'sources':
         await _showSources(ep);
+      case 'cast':
+        await _castDirect(ep);
       case 'toggle':
         await _toggleEpisode(ep);
       case 'previous':
@@ -19546,6 +20053,226 @@ class _DetailPageState extends State<DetailPage> {
     );
     await _refreshAfterPlayer();
     if (next != null && mounted) unawaited(_play(next));
+  }
+
+  /// Transmitir direto (Chromecast, Leandro 22/12/2026):
+  /// resolve a fonte igual ao Assistir automático (mesmo
+  /// filtro/prioridade/reuso de link fresco), mas NÃO abre o
+  /// episódio nem carrega no aparelho — cai direto na tela de
+  /// controle do Cast (cast_ui.dart). Sem fonte HTTP, a folha
+  /// de Fontes vira escolha manual pra transmitir; P2P não
+  /// transmite direto (o receiver busca HTTP sozinho).
+  /// Serve episódio e filme (episode null); o botão do filme
+  /// espera a fileira de ações fechar o layout pra não colidir.
+  Future<void> _castDirect([EpisodeItem? episode]) async {
+    if (_busyPlay) {
+      _snack('Já estou abrindo — um instante.');
+      return;
+    }
+    final target = episode ?? _targetEpisode;
+    if (addonStore.enabled.isEmpty) {
+      _snack(
+        'Sem extensão de fontes instalada não há o que '
+        'transmitir — instale uma em Extensões.',
+      );
+      return;
+    }
+    final generation = ++_playGeneration;
+    setState(() => _busyPlay = true);
+    final navigator = Navigator.of(context);
+    final loadingRoute = fadeSlideRoute<void>(
+      builder: (_) => PlayLoadingPage(
+        item: _item,
+        episode: target,
+        message: 'Procurando fonte pra transmitir…',
+        displayTitle: _displayTitle,
+      ),
+    );
+    var userCancelled = false;
+    var settledByUs = false;
+    unawaited(
+      navigator.push(loadingRoute).then((_) {
+        if (!settledByUs) {
+          userCancelled = true;
+          if (generation == _playGeneration) {
+            _playGeneration++;
+            if (mounted) setState(() => _busyPlay = false);
+          }
+        }
+      }),
+    );
+    void closeLoading() {
+      settledByUs = true;
+      if (loadingRoute.isActive) navigator.removeRoute(loadingRoute);
+    }
+
+    StreamSource? chosen;
+    String? manualReason;
+    try {
+      await lastSourceCache.load().timeout(
+        const Duration(milliseconds: 300),
+        onTimeout: () {},
+      );
+      final lastChoice = lastSourceCache.lookupFor(_item, episode: target);
+      final exactChoice = lastSourceCache.lookupExact(_item, episode: target);
+      if (exactChoice != null &&
+          identical(exactChoice, lastChoice) &&
+          exactChoice.playable &&
+          exactChoice.url != null &&
+          exactChoice.isFresh(const Duration(hours: 2))) {
+        chosen = exactChoice.toSource();
+      } else {
+        await _ensureSourceIds();
+        if (!mounted || userCancelled || generation != _playGeneration) {
+          return;
+        }
+        final prefetched =
+            _sourcesCache['${_item.endpointType}|${_item.simklId ?? _item.title}|${target?.key ?? ''}'];
+        final result = prefetched != null && prefetched.sources.isNotEmpty
+            ? SourcesResult(
+                sources: List<StreamSource>.of(prefetched.sources),
+                errors: const {},
+              )
+            : await addonStore.fetchSources(
+                _item,
+                target,
+                appSettings.effectiveSourceMode,
+              );
+        if (!mounted || userCancelled || generation != _playGeneration) {
+          return;
+        }
+        final http = result.sources
+            .where((s) => !s.isP2p && (s.url ?? '').isNotEmpty)
+            .toList();
+        if (http.isEmpty) {
+          manualReason = result.sources.isEmpty
+              ? 'Nenhuma fonte encontrada nas extensões instaladas.'
+              : 'Só fontes P2P aqui — o Chromecast não toca '
+                    'torrent direto. Escolha uma fonte HTTP em '
+                    'Fontes, se houver.';
+        } else {
+          var ordered = filterAndSortSources(
+            http,
+            allowed: appSettings.allowedQualities,
+            hierarchy: appSettings.sourceHierarchy,
+            languagePrimary: appSettings.audioPrimary,
+            languageSecondary:
+                appSettings.audioSecondary ?? appSettings.subPrimary,
+          );
+          if (ordered.visible.isEmpty) {
+            ordered = filterAndSortSources(
+              http,
+              allowed: appSettings.allowedQualities,
+              hierarchy: appSettings.sourceHierarchy,
+              languagePrimary: appSettings.audioPrimary,
+              languageSecondary:
+                  appSettings.audioSecondary ?? appSettings.subPrimary,
+              showHidden: true,
+            );
+            _snack(
+              'Seu filtro de qualidade escondeu todas as fontes — '
+              'transmitindo a melhor disponível.',
+            );
+          }
+          chosen =
+              pickNextEpisodeSource(ordered.visible, last: lastChoice) ??
+              ordered.visible.first;
+        }
+      }
+    } finally {
+      closeLoading();
+      if (mounted && generation == _playGeneration) {
+        setState(() => _busyPlay = false);
+      }
+    }
+    if (!mounted || userCancelled || generation != _playGeneration) return;
+    if (manualReason != null) {
+      _snack(manualReason);
+      await _ensureSourceIds();
+      if (!mounted) return;
+      final manual = await showSourcesSheet(context, _item, target);
+      if (manual == null || !mounted) return;
+      if (manual.isP2p || (manual.url ?? '').isEmpty) {
+        _snack(
+          'Essa fonte é P2P/sem endereço HTTP — o Chromecast '
+          'não busca torrent sozinho. Assistir aqui no aparelho '
+          'continua valendo.',
+        );
+        return;
+      }
+      chosen = manual;
+    }
+    final source = chosen;
+    if (source == null) return;
+    if (!source.isP2p) {
+      unawaited(lastSourceCache.rememberFor(_item, source, episode: target));
+    }
+    final start = appSettings.resumePlayback
+        ? await PlaybackProgress.load(_item, target)
+        : null;
+    if (!mounted) return;
+    final episodeLabel = target == null
+        ? null
+        : target.isSpecial || target.season == 0
+        ? 'Especial · Episódio ${target.number}'
+        : 'T${target.season ?? 1}:E${target.number}';
+    var watchedFired = false;
+    await showCastDirectFlow(
+      context,
+      item: castItemForSource(
+        source: source,
+        title: episodeLabel == null
+            ? _displayTitle
+            : '$_displayTitle — $episodeLabel',
+        subtitle: '${source.addonName} · ${source.quality.label}',
+        posterUrl: _item.posterUrl,
+      ),
+      warnings: castWarningsForSource(source),
+      startPositionMs: start?.inMilliseconds ?? 0,
+      onProgress: (position, duration) {
+        // Progresso/continuar e assistido valem igual ao
+        // player local, alimentados pelo receiver.
+        unawaited(PlaybackProgress.save(_item, target, position, duration));
+        if (!watchedFired &&
+            PrivacyGuard.canAutoRegister(looksAdult: _item.looksAdult) &&
+            reachedWatchedThreshold(
+              position: position,
+              duration: duration,
+              percent: appSettings.watchedPercent,
+              remainingMinutes: appSettings.watchedRemainingMinutes,
+            )) {
+          watchedFired = true;
+          unawaited(_markCastWatched(target));
+        }
+      },
+    );
+    if (mounted) await _refreshAfterPlayer();
+  }
+
+  /// Assistido via transmissão: mesmo caminho do onWatched do
+  /// player (Local + destinos conectados), best-effort.
+  Future<void> _markCastWatched(EpisodeItem? episode) async {
+    try {
+      if (episode != null) {
+        await api.setEpisodeWatched(
+          _item,
+          episode,
+          true,
+          syncToSimkl: simklSyncs(_item),
+        );
+        await syncTrackingDestinations(
+          _item,
+          progress: episode.number,
+          status: 'watching',
+          episodesWatched: [episode],
+        );
+      } else {
+        await api.setMovieWatched(_item, true);
+        await syncTrackingDestinations(_item, status: 'completed');
+      }
+    } catch (_) {
+      // Marcar assistido é best-effort; não interrompe a TV.
+    }
   }
 
   /// Botão Trailer: popup estilo Fontes com o carrossel de
@@ -19960,11 +20687,9 @@ class _DetailPageState extends State<DetailPage> {
           tooltip: 'Voltar',
           onPressed: () => Navigator.of(context).maybePop(),
         ),
-        title: Text(
-          _displayTitle,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-        ),
+        // Sem título na barra: ele mora só no cabeçalho
+        // compacto (duplicado custava espaço, Leandro
+        // 22/12/2026).
       ),
       // Proporção cheia (Leandro, 15/12/2026): conteúdo +
       // coluna ocupam a largura toda com margem de 24 —
@@ -20116,30 +20841,22 @@ class _DetailPageState extends State<DetailPage> {
             },
             child: _actionsRow(context),
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 12),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 900),
+            child: _trackerDestinationsRow(context),
+          ),
           ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 900),
             child: _synopsis(context, wide),
           ),
         ],
-        // TV: emissoras/gêneros moram abaixo dos episódios
-        // (Leandro, 16/12/2026) — no topo eles custavam
-        // cliques de controle até o episódio. Minha lista
-        // subiu pra linha das ações. Outros modos mantêm aqui.
-        if (!tv) ...[
-          ..._detailChips(context),
-          // Minha lista no espaço vazio abaixo dos gêneros,
-          // ao lado do pôster (Leandro, 15/12/2026): card
-          // compacto com largura máxima, sem ocupar a faixa
-          // inteira da tela como antes.
-          if (!mobilePortrait) ...[
-            const SizedBox(height: 12),
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 640),
-              child: _trackingCard(context),
-            ),
-          ],
-        ],
+        // Gêneros/tags moram depois da sinopse/episódios em
+        // todas as telas (Leandro, 22/12/2026): no topo eles
+        // empurravam Continuar/Fontes/Trailer pra baixo.
+        // Ações e rastreio entram logo abaixo do cabeçalho
+        // compacto, fora da coluna do pôster.
+
       ],
     );
     final posterRow = Row(
@@ -20178,15 +20895,28 @@ class _DetailPageState extends State<DetailPage> {
         ),
       ],
     );
-    if (!mobilePortrait) return posterRow;
-    // Celular em pé: cartão abaixo do pôster/título,
-    // largura inteira da tela (Leandro, 20/12/2026).
+    if (tv) return posterRow;
+    // Ordem da primeira tela (Leandro, 22/12/2026):
+    // cabeçalho compacto -> ações importantes -> rastreio
+    // enxuto. Sinopse/episódios vêm no _header e
+    // gêneros/tags só depois deles.
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         posterRow,
         const SizedBox(height: 12),
-        _trackingCard(context, fullWidth: true),
+        _actionsRow(context),
+        const SizedBox(height: 12),
+        if (mobilePortrait)
+          _trackingCard(context, fullWidth: true)
+        else
+          Align(
+            alignment: Alignment.centerLeft,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 640),
+              child: _trackingCard(context),
+            ),
+          ),
       ],
     );
   }
@@ -20198,91 +20928,79 @@ class _DetailPageState extends State<DetailPage> {
   /// "Onde assistir" embaixo (Leandro, 19/12/2026: chips de
   /// emissora no topo duplicavam o onde assistir e abriam
   /// página diferente).
+  /// Gêneros e tags numa seção só, compacta, depois da
+  /// sinopse/episódios (Leandro, 22/12/2026): gêneros
+  /// primeiro, tags por relevância, um "Mais N" só na mesma
+  /// grade de altura fixa; expandir é contido com busca e
+  /// rolagem interna (_CollapsibleChips). Tag adulta não
+  /// aparece em perfil infantil; em perfil adulto o clique
+  /// é o opt-in da página, mesmo com ocultar adulto ligado.
   List<Widget> _detailChips(BuildContext context) {
+    final kid = profileStore.active.kid;
+    final genres = [
+      for (final g in _item.genres)
+        if (!(kid && isAdultChipLabel(g))) g,
+    ];
+    final tags = [
+      for (final t in _item.tags)
+        if (!(kid && isAdultChipLabel(t))) t,
+    ];
+    if (genres.isEmpty && tags.isEmpty) return const [];
+    final fontSize = MediaQuery.sizeOf(context).width >= 900 ? 13.0 : 12.0;
+    Widget chip(String label, {bool tag = false}) => ActionChip(
+      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      key: tag ? ValueKey('detail-tag-$label') : null,
+      avatar: tag ? const Icon(Icons.label_outline, size: 14) : null,
+      label: Text(
+        label,
+        style: TextStyle(fontSize: fontSize),
+        maxLines: 1,
+        softWrap: false,
+      ),
+      visualDensity: VisualDensity.compact,
+      labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+      onPressed: () => Navigator.of(context).push(
+        fadeSlideRoute(
+          builder: (_) => DiscoverPage(
+            initialFilters: detailChipDiscoverFilters(
+              tag
+                  ? 'anime'
+                  : _item.endpointType == 'movies'
+                  ? 'movie'
+                  : _item.endpointType,
+              label,
+              supportedGenreSlugs: {
+                for (final option
+                    in _DiscoverPageState._genres[tag
+                        ? 'anime'
+                        : _item.endpointType == 'movies'
+                        ? 'movie'
+                        : _item.endpointType]!)
+                  option.$1,
+              },
+            ),
+          ),
+        ),
+      ),
+    );
     return [
-      // Tags do Simkl (anime): descobrir pelo tema, não só
-      // pelo nome (Leandro, 19/12/2026). Tag adulta não
-      // aparece em perfil infantil; em perfil adulto o clique
-      // é o opt-in da página, mesmo com ocultar adulto ligado.
-      if (_item.tags.isNotEmpty) ...[
-        const SizedBox(height: 8),
-        _CollapsibleChips(
-          chips: [
-            for (final t in _item.tags)
-              if (!(profileStore.active.kid && isAdultChipLabel(t)))
-                ActionChip(
-                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  key: ValueKey('detail-tag-$t'),
-                  avatar: const Icon(Icons.label_outline, size: 14),
-                  label: Text(
-                    t,
-                    style: TextStyle(
-                      fontSize: MediaQuery.sizeOf(context).width >= 900
-                          ? 13
-                          : 12,
-                    ),
-                  ),
-                  visualDensity: VisualDensity.compact,
-                  onPressed: () => Navigator.of(context).push(
-                    fadeSlideRoute(
-                      builder: (_) => DiscoverPage(
-                        initialFilters: detailChipDiscoverFilters(
-                          'anime',
-                          t,
-                          supportedGenreSlugs: {
-                            for (final g
-                                in _DiscoverPageState._genres['anime']!)
-                              g.$1,
-                          },
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-          ],
+      const SizedBox(height: 16),
+      Text(
+        'Gêneros e tags',
+        style: Theme.of(context).textTheme.labelLarge?.copyWith(
+          color: Theme.of(context).colorScheme.onSurfaceVariant,
         ),
-      ],
-      if (_item.genres.isNotEmpty) ...[
-        const SizedBox(height: 8),
-        _CollapsibleChips(
-          chips: [
-            for (final g in _item.genres)
-              if (!(profileStore.active.kid && isAdultChipLabel(g)))
-                ActionChip(
-                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  label: Text(
-                    g,
-                    style: TextStyle(
-                      fontSize: MediaQuery.sizeOf(context).width >= 900
-                          ? 13
-                          : 12,
-                    ),
-                  ),
-                  visualDensity: VisualDensity.compact,
-                  onPressed: () => Navigator.of(context).push(
-                    fadeSlideRoute(
-                      builder: (_) => DiscoverPage(
-                        initialFilters: detailChipDiscoverFilters(
-                          _item.endpointType == 'movies'
-                              ? 'movie'
-                              : _item.endpointType,
-                          g,
-                          supportedGenreSlugs: {
-                            for (final option
-                                in _DiscoverPageState
-                                    ._genres[_item.endpointType == 'movies'
-                                    ? 'movie'
-                                    : _item.endpointType]!)
-                              option.$1,
-                          },
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-          ],
-        ),
-      ],
+      ),
+      const SizedBox(height: 8),
+      _CollapsibleChips(
+        limit: 8,
+        searchLabels: [...genres, ...tags],
+        chips: [
+          for (final g in genres) chip(g),
+          for (final t in tags) chip(t, tag: true),
+        ],
+      ),
     ];
   }
 
@@ -20293,6 +21011,10 @@ class _DetailPageState extends State<DetailPage> {
     final tv = appSettings.effectiveLayout == LayoutMode.tv;
     final compact = !tv && MediaQuery.sizeOf(context).width < 560;
     final assistW = compact ? 118.0 : 168.0;
+    // Mesma altura (48) pros três, em qualquer tela: alvo
+    // generoso e fileira alinhada, sem Continuar mais alto
+    // que Fontes/Trailer (Leandro, 22/12/2026).
+    const actionH = 48.0;
     final tvButtonStyle = tv
         ? FilledButton.styleFrom(minimumSize: const Size(0, 48))
         : null;
@@ -20314,10 +21036,15 @@ class _DetailPageState extends State<DetailPage> {
                   autofocus: tv,
                   style: (tvButtonStyle ?? const ButtonStyle()).copyWith(
                     minimumSize: WidgetStatePropertyAll(
-                      Size(assistW, tv ? 48 : (compact ? 44 : 40)),
+                      Size(compact ? 0 : assistW, actionH),
                     ),
-                    maximumSize: WidgetStatePropertyAll(
-                      Size(assistW, tv ? 48 : (compact ? 44 : 40)),
+                    maximumSize: const WidgetStatePropertyAll(
+                      Size(double.infinity, actionH),
+                    ),
+                    tapTargetSize: MaterialTapTargetSize.padded,
+              visualDensity: VisualDensity.standard,
+                    padding: const WidgetStatePropertyAll(
+                      EdgeInsets.symmetric(horizontal: 8),
                     ),
                   ),
                   onPressed: _busyPlay ? null : () => _play(),
@@ -20328,8 +21055,13 @@ class _DetailPageState extends State<DetailPage> {
                           child: CircularProgressIndicator(strokeWidth: 2),
                         )
                       : const Icon(Icons.play_arrow, size: 18),
+                  // Uma linha só, sem partir a palavra
+                  // ("Continu/ar"): se apertar, reticências.
                   label: Text(
                     _busyPlay ? 'Procurando…' : (_continueLabel ?? 'Assistir'),
+                    maxLines: 1,
+                    softWrap: false,
+                    overflow: TextOverflow.ellipsis,
                   ),
                 ),
                 // Barrinha de onde parou, embutida no botão.
@@ -20354,20 +21086,20 @@ class _DetailPageState extends State<DetailPage> {
           button: true,
           label: 'Ver fontes de $_displayTitle',
           child: FilledButton.tonalIcon(
-            style:
-                tvButtonStyle ??
-                (compact
-                    ? FilledButton.styleFrom(
-                        minimumSize: const Size(0, 44),
-                        padding: const EdgeInsets.symmetric(horizontal: 6),
-                        textStyle: const TextStyle(fontSize: 13),
-                      )
-                    : null),
+            style: FilledButton.styleFrom(
+              minimumSize: const Size(0, actionH),
+              tapTargetSize: MaterialTapTargetSize.padded,
+              visualDensity: VisualDensity.standard,
+              maximumSize: const Size(double.infinity, actionH),
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              textStyle: compact ? const TextStyle(fontSize: 13) : null,
+            ),
             onPressed: () => _showSources(_targetEpisode),
             icon: const Icon(Icons.list, size: 18),
             label: const Text(
               'Fontes',
               maxLines: 1,
+              softWrap: false,
               overflow: TextOverflow.ellipsis,
             ),
           ),
@@ -20375,32 +21107,36 @@ class _DetailPageState extends State<DetailPage> {
       ],
       if (_item.trailers.isNotEmpty)
         OutlinedButton.icon(
-          style: tv
-              ? OutlinedButton.styleFrom(minimumSize: const Size(0, 48))
-              : compact
-              ? OutlinedButton.styleFrom(
-                  minimumSize: const Size(0, 44),
-                  padding: const EdgeInsets.symmetric(horizontal: 6),
-                  textStyle: const TextStyle(fontSize: 13),
-                )
-              : null,
+          style: OutlinedButton.styleFrom(
+            minimumSize: const Size(0, actionH),
+              tapTargetSize: MaterialTapTargetSize.padded,
+              visualDensity: VisualDensity.standard,
+            maximumSize: const Size(double.infinity, actionH),
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            textStyle: compact ? const TextStyle(fontSize: 13) : null,
+          ),
           onPressed: () => _showTrailers(),
           icon: const Icon(Icons.smart_display_outlined, size: 18),
           label: const Text(
             'Trailer',
             maxLines: 1,
+            softWrap: false,
             overflow: TextOverflow.ellipsis,
           ),
         ),
       if (tv) ..._tvTrackingControls(context),
     ];
     if (compact) {
-      // Uma linha só, proporcional: nada cai pra baixo.
+      // Uma linha só, proporcional: primário mais largo,
+      // nada cai pra baixo nem parte palavra.
       return Row(
         children: [
           for (final (i, b) in buttons.indexed) ...[
             if (i > 0) const SizedBox(width: 8),
-            Expanded(child: b),
+            Expanded(
+              flex: i == 0 && showSourceButtons ? 3 : 2,
+              child: SizedBox(height: actionH, child: b),
+            ),
           ],
         ],
       );
@@ -20409,7 +21145,9 @@ class _DetailPageState extends State<DetailPage> {
       spacing: 8,
       runSpacing: 8,
       crossAxisAlignment: WrapCrossAlignment.center,
-      children: buttons,
+      children: [
+        for (final b in buttons) SizedBox(height: actionH, child: b),
+      ],
     );
   }
 
@@ -20420,8 +21158,10 @@ class _DetailPageState extends State<DetailPage> {
     final regular = _regularEpisodes;
     final total = regular.isNotEmpty ? regular.length : (_item.epCount ?? 0);
     final watched = _isSeries ? _watchedRegularCount() : 0;
+    // Disponível/Salva mora abaixo das ações, alinhado à
+    // esquerda — dentro do Wrap ele flutuava órfão à
+    // direita (foto da TCL, 22/12/2026).
     return [
-      _trackerDestinationsRow(context),
       _listSplitButton(context),
       _ratingStar(context),
       if (_isSeries) _tvEpisodeStepper(context, watched, total),
@@ -20435,9 +21175,19 @@ class _DetailPageState extends State<DetailPage> {
         if (_loading) const LinearProgressIndicator(minHeight: 2),
         Text(
           cleanSynopsisText(
-            (tmdbFeaturesNotifier.value.overview ? _extras?.overview : null) ??
-                _item.overview ??
-                'Sem sinopse por aqui ainda.',
+            // Localizada (pt) vence; vazia não bloqueia a da
+            // origem — sinopse em branco era pior que a
+            // reserva.
+            [
+                  if (tmdbFeaturesNotifier.value.overview) _extras?.overview,
+                  _item.overview,
+                ]
+                .whereType<String>()
+                .map((t) => t.trim())
+                .firstWhere(
+                  (t) => t.isNotEmpty,
+                  orElse: () => 'Sem sinopse por aqui ainda.',
+                ),
           ),
           style: wide
               ? Theme.of(context).textTheme.bodyLarge
@@ -20456,13 +21206,15 @@ class _DetailPageState extends State<DetailPage> {
         children: [
           // No modo TV ações e sinopse já estão na coluna
           // central do topo (16:9): aqui começa nos episódios.
+          // Ações já subiram pra logo após o cabeçalho
+          // compacto (_posterTitle): aqui é sinopse, depois
+          // episódios, depois gêneros/tags.
           if (!tv) ...[
-            const SizedBox(height: 16),
-            _actionsRow(context),
             const SizedBox(height: 16),
             _synopsis(context, wide),
             if (_isSeries && !_pcEpisodeColumn(context))
               ..._episodeSection(context),
+            ..._detailChips(context),
           ],
           // TV: temporadas + episódios logo abaixo da descrição
           // e acima do elenco/restante — descer no controle cai
@@ -20816,57 +21568,78 @@ class _DetailPageState extends State<DetailPage> {
         if (cannotTrackReason(kind, _item) != null)
           cannotTrackReason(kind, _item)!,
     ];
+    // Grade enxuta e alinhada (Leandro, 22/12/2026): rótulo
+    // numa coluna fixa, chips de altura fixa quebrando
+    // sempre na mesma coluna — sem fileira órfã torta.
+    Widget row(String label, List<Widget> chips) => Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SizedBox(
+          width: 96,
+          child: Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Text(
+              label,
+              maxLines: 1,
+              softWrap: false,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+        ),
+        Expanded(
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: chips,
+          ),
+        ),
+      ],
+    );
+    Widget chip({required Key key, required IconData icon, required String label}) =>
+        Chip(
+          key: key,
+          avatar: Icon(icon, size: 14),
+          label: Text(
+            label,
+            style: const TextStyle(fontSize: 12),
+            maxLines: 1,
+            softWrap: false,
+          ),
+          visualDensity: VisualDensity.compact,
+          materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+        );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (available.isNotEmpty) ...[
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              Text(
-                'Disponível em:',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
-                ),
+          row('Disponível em:', [
+            for (final source in available)
+              chip(
+                key: ValueKey('available-source-$source'),
+                icon: Icons.link,
+                label: mediaSourceLabel(source),
               ),
-              for (final source in available)
-                Chip(
-                  key: ValueKey('available-source-$source'),
-                  avatar: const Icon(Icons.link, size: 16),
-                  label: Text(mediaSourceLabel(source)),
-                  visualDensity: VisualDensity.compact,
-                ),
-            ],
-          ),
-          const SizedBox(height: 6),
+          ]),
+          const SizedBox(height: 8),
         ],
         if (destinations.length >= 2)
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              Text(
-                'Salva em:',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
-                ),
+          row('Salva em:', [
+            for (final kind in destinations)
+              chip(
+                key: ValueKey('tracker-destination-${kind.name}'),
+                icon: canTrackOn(kind, _item)
+                    ? Icons.check
+                    : Icons.link_off,
+                label: kind.label,
               ),
-              for (final kind in destinations)
-                Chip(
-                  key: ValueKey('tracker-destination-${kind.name}'),
-                  avatar: canTrackOn(kind, _item)
-                      ? const Icon(Icons.check, size: 16)
-                      : const Icon(Icons.link_off, size: 16),
-                  label: Text(kind.label),
-                  visualDensity: VisualDensity.compact,
-                ),
-            ],
-          ),
+          ]),
         for (final reason in reasons) ...[
-          const SizedBox(height: 6),
+          const SizedBox(height: 8),
           Text(
             reason,
             style: theme.textTheme.bodySmall?.copyWith(
@@ -20874,7 +21647,7 @@ class _DetailPageState extends State<DetailPage> {
             ),
           ),
         ],
-        const SizedBox(height: 10),
+        const SizedBox(height: 8),
       ],
     );
   }
@@ -21483,7 +22256,18 @@ class _DetailPageState extends State<DetailPage> {
         );
       }
       addSection('Informações', infoSection);
-      if (item.altTitles.isNotEmpty) {
+      // Título alternativo igual ao principal não é
+      // alternativo: é duplicação na tela.
+      final altTitles = item.altTitles
+          .where(
+            (t) =>
+                t.name.trim().toLowerCase() !=
+                    item.title.trim().toLowerCase() &&
+                t.name.trim().toLowerCase() !=
+                    _displayTitle.trim().toLowerCase(),
+          )
+          .toList();
+      if (altTitles.isNotEmpty) {
         out.add(const SizedBox(height: 12));
         out.add(
           Text('Títulos alternativos', style: theme.textTheme.titleSmall),
@@ -21493,7 +22277,7 @@ class _DetailPageState extends State<DetailPage> {
           _CollapsibleChips(
             estimatedChipWidth: 260,
             chips: [
-              for (final t in item.altTitles)
+              for (final t in altTitles)
                 // Clicável: busca pelo título alternativo como ele
                 // é (romaji, original, outro idioma) — Simkl e TMDB
                 // casam busca por título alternativo, então dá pra
@@ -21979,7 +22763,7 @@ class _DetailPageState extends State<DetailPage> {
           children: [
             Text('Coleção: ', style: theme.textTheme.titleSmall),
             TvFocusFrame(
-              radius: appSettings.geometry.radii.chip,
+              exactRadius: appSettings.geometry.radii.chip,
               child: ActionChip(
                 avatar: const Icon(
                   Icons.collections_bookmark_outlined,
@@ -24560,6 +25344,69 @@ class _SourcesPanelState extends State<SourcesPanel> {
   bool _filtersOpen = false;
   LastSourceChoice? _lastUsed;
 
+  /// Foco inicial na TV (Leandro, 22/12/2026: na tela de
+  /// escolher fontes o foco sumia e as setas não mostravam
+  /// nada mudar — o painel abria sem foco nenhum dentro).
+  /// Nasce na primeira fonte; enquanto busca sem fonte
+  /// ainda, nasce visível no chip "Todas" e desce pra
+  /// primeira fonte quando ela chega, se a pessoa não tiver
+  /// navegado pra outro controle nesse meio-tempo.
+  final _allChipFocusNode = FocusNode(debugLabel: 'sources-all-chip');
+  final _firstSourceFocusNode = FocusNode(debugLabel: 'sources-first');
+  bool _chipFocusPlaced = false;
+  bool _initialFocusDone = false;
+
+  bool get _focusInsidePanel {
+    final primary = FocusManager.instance.primaryFocus;
+    if (primary == null) return false;
+    if (primary == _allChipFocusNode ||
+        primary == _firstSourceFocusNode) {
+      return true;
+    }
+    var inside = false;
+    primary.context?.visitAncestorElements((e) {
+      if (e.widget is SourcesPanel) {
+        inside = true;
+        return false;
+      }
+      return true;
+    });
+    return inside;
+  }
+
+  void _ensureInitialFocus(bool hasVisible) {
+    if (!appSettings.isTvLayout || _initialFocusDone) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _initialFocusDone) return;
+      if (hasVisible && _firstSourceFocusNode.context != null) {
+        // Já navegou pra outro controle do painel enquanto
+        // buscava: não rouba o foco de onde a pessoa está.
+        if (_chipFocusPlaced &&
+            _focusInsidePanel &&
+            !_allChipFocusNode.hasFocus) {
+          _initialFocusDone = true;
+          return;
+        }
+        _initialFocusDone = true;
+        _firstSourceFocusNode.requestFocus();
+        final ctx = _firstSourceFocusNode.context;
+        if (ctx != null) {
+          Scrollable.ensureVisible(ctx, alignment: 0.2);
+        }
+      } else if (!_chipFocusPlaced && _allChipFocusNode.context != null) {
+        _chipFocusPlaced = true;
+        _allChipFocusNode.requestFocus();
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _allChipFocusNode.dispose();
+    _firstSourceFocusNode.dispose();
+    super.dispose();
+  }
+
   @override
   void initState() {
     super.initState();
@@ -24655,6 +25502,7 @@ class _SourcesPanelState extends State<SourcesPanel> {
           return (b.seeders ?? -1).compareTo(a.seeders ?? -1);
         }),
     };
+    _ensureInitialFocus(visible.isNotEmpty);
     final langOptions = <String>{
       for (final s in sources) ...s.languageCodes,
     }.toList()..sort();
@@ -24758,6 +25606,7 @@ class _SourcesPanelState extends State<SourcesPanel> {
                   Padding(
                     padding: const EdgeInsets.only(right: 8),
                     child: ChoiceChip(
+                      focusNode: _allChipFocusNode,
                       label: Text('Todas (${sources.length})'),
                       selected: _filter == null,
                       onSelected: (_) => setState(() => _filter = null),
@@ -24940,7 +25789,7 @@ class _SourcesPanelState extends State<SourcesPanel> {
             else if (visible.isNotEmpty)
               for (var i = 0; i < visible.length; i++) ...[
                 if (i > 0) const Divider(height: 1),
-                _sourceTile(context, visible[i]),
+                _sourceTile(context, visible[i], first: i == 0),
               ],
             if (errorsByAddon.isNotEmpty) ...[
               const SizedBox(height: 12),
@@ -24956,7 +25805,11 @@ class _SourcesPanelState extends State<SourcesPanel> {
     );
   }
 
-  Widget _sourceTile(BuildContext context, StreamSource s) {
+  Widget _sourceTile(
+    BuildContext context,
+    StreamSource s, {
+    bool first = false,
+  }) {
     final scheme = Theme.of(context).colorScheme;
     // Tudo que a extensão entregou, sem cortar linha nem repetir:
     // título completo no título; os outros campos embaixo.
@@ -24988,8 +25841,14 @@ class _SourcesPanelState extends State<SourcesPanel> {
     return Semantics(
       button: true,
       label: 'Fonte ${s.displayTitle}, de ${s.addonName}, ${s.quality.label}',
-      child: ListTile(
-        contentPadding: EdgeInsets.zero,
+      // Moldura própria no raio exato do card: acende junto
+      // com o foco, sem depender da medição do overlay
+      // global no frame seguinte.
+      child: TvFocusFrame(
+        exactRadius: appSettings.geometry.radii.card,
+        child: ListTile(
+          focusNode: first ? _firstSourceFocusNode : null,
+          contentPadding: EdgeInsets.zero,
         // Logo da extensão quando o manifesto tem; senão genérico.
         // Logo com contraste automático (placa ajustada).
         leading: SizedBox(
@@ -25064,6 +25923,7 @@ class _SourcesPanelState extends State<SourcesPanel> {
             Navigator.of(context).pop(s);
           }
         },
+        ),
       ),
     );
   }

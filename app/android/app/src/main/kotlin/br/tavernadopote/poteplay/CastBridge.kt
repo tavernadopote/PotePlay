@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.mediarouter.media.MediaRouteSelector
 import androidx.mediarouter.media.MediaRouter
 import com.google.android.gms.cast.CastMediaControlIntent
+import com.google.android.gms.cast.MediaError
 import com.google.android.gms.cast.MediaInfo
 import com.google.android.gms.cast.MediaLoadRequestData
 import com.google.android.gms.cast.MediaMetadata
@@ -99,7 +100,18 @@ class CastBridge(private val context: Context, messenger: BinaryMessenger) {
             emitState()
         }
         override fun onSessionEnding(session: CastSession) = emitState()
-        override fun onSessionEnded(session: CastSession, error: Int) = emitState()
+        override fun onSessionEnded(session: CastSession, error: Int) {
+            // Sessão caiu antes de carregar: resolve o futuro
+            // do Dart em vez de pendurar a tela de conectar.
+            if (pendingResult != null) {
+                lastError = "A sessão com o aparelho encerrou " +
+                    "antes de reproduzir (erro $error)."
+                pendingResult?.success(false)
+                pendingResult = null
+                pendingLoad = null
+            }
+            emitState()
+        }
         override fun onSessionResuming(session: CastSession, sessionId: String) =
             emitState()
         override fun onSessionResumed(session: CastSession, wasSuspended: Boolean) {
@@ -109,6 +121,9 @@ class CastBridge(private val context: Context, messenger: BinaryMessenger) {
         }
         override fun onSessionResumeFailed(session: CastSession, error: Int) {
             lastError = "A sessão anterior não voltou (erro $error)."
+            pendingResult?.success(false)
+            pendingResult = null
+            pendingLoad = null
             emitState()
         }
         override fun onSessionSuspended(session: CastSession, reason: Int) =
@@ -119,6 +134,16 @@ class CastBridge(private val context: Context, messenger: BinaryMessenger) {
         override fun onStatusUpdated() = emitState()
         override fun onMetadataUpdated() = emitState()
         override fun onQueueStatusUpdated() = emitState()
+        override fun onMediaError(error: MediaError) {
+            // Receiver recusou a fonte (codec/contêiner/header):
+            // o load já tinha voltado "ok", então sem isto a
+            // tela ficava em silêncio com a TV parada.
+            lastError = "O aparelho recusou esta fonte " +
+                "(${error.detailedErrorCode}). Pode ser o formato " +
+                "do arquivo ou cabeçalho que a fonte exige — " +
+                "tente outra fonte em Fontes."
+            emitState()
+        }
     }
 
     init {

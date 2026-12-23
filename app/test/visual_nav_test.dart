@@ -105,8 +105,10 @@ void main() {
       appSettings.layout = LayoutMode.tv;
       appSettings.navPlacement = NavPlacement.top;
       await pumpShell(tester, w, h, 'shot-top');
-      // Destinos no meio com nome; perfil à esquerda;
-      // Configurações no canto direito.
+      // Destinos no meio; perfil à esquerda; Configurações
+      // no canto direito. Nome em todos só com folga
+      // (>=1500); em 1280 só o selecionado tem nome e os
+      // outros são ícone+tooltip (senão a barra estoura).
       for (final label in [
         'Início',
         'Descobrir',
@@ -115,15 +117,20 @@ void main() {
         'Canais',
         'Configurações',
       ]) {
-        expect(find.text(label), findsWidgets, reason: label);
+        expect(find.byTooltip(label), findsOneWidget, reason: label);
+        if (w >= 1500 || label == 'Início') {
+          expect(find.text(label), findsWidgets, reason: label);
+        } else {
+          expect(find.text(label), findsNothing, reason: label);
+        }
       }
       final perfil = tester.getCenter(
         find.byTooltip('Perfil: ${profileStore.active.name}'),
       );
-      final inicio = tester.getCenter(find.text('Início').first);
-      final calendario = tester.getCenter(find.text('Calendário').first);
-      final canais = tester.getCenter(find.text('Canais').first);
-      final config = tester.getCenter(find.text('Configurações').first);
+      final inicio = tester.getCenter(find.byTooltip('Início'));
+      final calendario = tester.getCenter(find.byTooltip('Calendário'));
+      final canais = tester.getCenter(find.byTooltip('Canais'));
+      final config = tester.getCenter(find.byTooltip('Configurações'));
       expect(perfil.dx, lessThan(inicio.dx));
       expect(inicio.dy, lessThan(64));
       expect(calendario.dx, greaterThan(inicio.dx));
@@ -211,10 +218,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Coluna à esquerda'), findsOneWidget);
     expect(find.text('Cabeçalho no topo'), findsOneWidget);
-    await expectLater(
-      find.byKey(const ValueKey('shot-aparencia-nav')),
-      matchesGoldenFile('goldens/aparencia-navegacao-tv.png'),
-    );
+    // Funcional antes do golden: golden velho não pode
+    // esconder se aplicar/persistir quebrou.
     await tester.tap(find.text('Cabeçalho no topo'));
     await tester.pump();
     expect(appSettings.navPlacement, NavPlacement.top);
@@ -222,5 +227,13 @@ void main() {
     // _save é assíncrono; espera gravar.
     await tester.pump(const Duration(milliseconds: 50));
     expect(prefs.getString('nav_placement'), 'top');
+    // Volta pra coluna: o print é da seção como abre.
+    await tester.tap(find.text('Coluna à esquerda'));
+    await tester.pump();
+    expect(appSettings.navPlacement, NavPlacement.side);
+    await expectLater(
+      find.byKey(const ValueKey('shot-aparencia-nav')),
+      matchesGoldenFile('goldens/aparencia-navegacao-tv.png'),
+    );
   });
 }

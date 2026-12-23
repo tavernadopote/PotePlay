@@ -139,9 +139,11 @@ void main() {
         expect(lista.center.dx, closeTo(w / 2, 30));
         expect(lista.top, greaterThan(poster.bottom));
       } else {
-        // PC: Minha lista compacta ao lado do pôster.
-        expect(lista.left, greaterThan(poster.right - 1));
-        expect(lista.top, greaterThan(genero.bottom));
+        // PC (23/12/2026): ações logo após o cabeçalho,
+        // rastreio enxuto em seguida e gêneros/tags só
+        // depois da sinopse/episódios.
+        expect(lista.top, greaterThan(poster.bottom));
+        expect(lista.top, lessThan(genero.top));
       }
       // Botão dividido: estado à esquerda, seta à direita.
       expect(find.byIcon(Icons.arrow_drop_down), findsOneWidget);

@@ -58,7 +58,8 @@ void main() {
       );
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
-      expect(find.text('Minha Lista'), findsOneWidget);
+      // Título é Text.rich ('Minha Lista · Sua biblioteca').
+      expect(find.textContaining('Minha Lista'), findsOneWidget);
       expect(find.byKey(const ValueKey('content-page-filters')), findsOneWidget);
       await expectLater(
         find.byKey(ValueKey('shot-lista-0059-$label')),

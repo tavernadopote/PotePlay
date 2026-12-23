@@ -83,8 +83,15 @@ void main() {
     setUp(() {
       SharedPreferences.setMockInitialValues({});
       appSettings.layout = LayoutMode.tv;
+      // Idioma de título fixo: no aparelho de teste (en) o
+      // alternativo 'en' viraria o título exibido e sairia
+      // da lista de alternativos (não é duplicação).
+      appSettings.titleLangAnime = 'pt';
     });
-    tearDown(() => appSettings.layout = LayoutMode.auto);
+    tearDown(() {
+      appSettings.layout = LayoutMode.auto;
+      appSettings.titleLangAnime = 'device';
+    });
 
     const item = MediaItem(
       title: 'Anime de Teste',
@@ -143,8 +150,9 @@ void main() {
 
     testWidgets('alt/TMDB embaixo, painel dentro da janela', (tester) async {
       await pumpDetail(tester);
-      // Rola até o fim pra montar as seções de baixo.
-      for (var i = 0; i < 6; i++) {
+      // Rola até o fim pra montar as seções de baixo
+      // (Detalhe novo é mais alto: 6 arrastos não chegam).
+      for (var i = 0; i < 14; i++) {
         await tester.drag(
           find.byType(CustomScrollView),
           const Offset(0, -600),

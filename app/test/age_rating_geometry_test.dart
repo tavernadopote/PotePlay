@@ -116,6 +116,10 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.text('Filtros'));
     await tester.pump(const Duration(milliseconds: 300));
+    // Painel novo é mais alto: faixa fica abaixo da dobra,
+    // rola até ela antes de abrir o menu.
+    await tester.ensureVisible(find.text('Qualquer faixa'));
+    await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.text('Qualquer faixa'));
     await tester.pumpAndSettle();
     expect(find.text('Livre'), findsWidgets);

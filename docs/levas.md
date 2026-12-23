@@ -36,6 +36,34 @@ de anime depois da 0.1.0. Antes de gerar a próxima build,
 perguntar "foi tudo pra fechar a próxima versão?" se ele não
 fechar a leva.
 
+### Leva em andamento (23/12/2026, sem versão fechada)
+
+- Player da TV simplificado no modelo SmartTube (item 12 da
+  fila): Media3 caminho único na TV sem cair pra reserva
+  libmpv/`mediacodec-copy`, buffer folgado (janela até 30 s,
+  teto RAM/18), um limitador só (resolução na fonte), áudio
+  hardware primeiro com exceção AAC/MP3 software primeiro,
+  diagnóstico com motor/decoder/motivo e ajustes finos
+  nomeados pra subcategoria Avançado desligados por padrão.
+  Aguardando teste na TCL do Leandro — não provado, sem
+  release ainda.
+- Configurações avançadas (item 14): interruptor geral
+  desligado de fábrica, subcategoria Avançado por grupo
+  (Player/Aparência/Armazenamento/Sobre), busca sem termo
+  avançado com interruptor desligado, perfil infantil sem
+  acesso nem efeito, ajustes TV do player ligados de verdade.
+  Aguardando CI/teste do Leandro.
+- Leva inteira de 23/12 (Leandro: tacar tudo no meio):
+  rotação não zera pesquisa, foco TV visível/inicial/no
+  raio, layout Detalhe/filtros celular+TV, Chromecast no
+  menu do episódio direto pro controle (botão do filme
+  pendente da fileira de ações), QR do diagnóstico da TV
+  pro celular. Bateria local completa: analyze limpo e
+  884 testes verdes com goldens atualizados e amostras
+  olhadas (400/1280/1920). Kotlin do Cast e comportamento
+  na TCL/celular aguardam CI + teste do Leandro; sem
+  release ainda.
+
 ### 0.0.60 (19/12/2026)
 
 - **Cor Sistema variante clara/escura**: fundo do sistema
@@ -1222,3 +1250,47 @@ Confirmado Leandro 2026-12-20: atualização pelo app deu certo.
 ## 0.1.3 — TV parte 1+2 + performance (21/12/2026, +1030 instável)
 
 Teste do Leandro na TCL: barra horizontal padrão (coluna só explícita), anel de foco visível Descobrir/filtros/busca/navegação/Detalhe (temporada, gêneros via chips colapsáveis, relacionados/recomendados/similares/elenco) — causa raiz: TvFocusFrame escutava Focus filho e não acendia com foco ancestral (busca); dica OK vira pílula antes da seta, 13px, só com foco; banner inteiro focável (lados trocam, limite/cima sai navegação, baixo fileira, OK abre); Detalhe voltar pras ações rola ao topo (capa inteira); Calendário dia focável + popup de mídias, voltar fecha; Configurações TV mestre-detalhe sempre, pastas compactas sem descrição, selo "N fora do padrão" + filtro Só modificadas, ↑/↓ nas pontas não pulam de coluna, seletor Layout em chips com moldura, busca com anel; padrão TV 7 colunas (janela estreita limita). Performance: coordenador único de molduras de foco (sem varrer árvore por tecla), slider em rascunho só aplica no OK (escala/fonte não rebuilda app a cada seta), descarte de OK/voltar repetido e rajada de setas enfileirada, banner decode 960 na TV. Versionamento (Leandro 21/12): correções 0.1.3/0.1.4, features grandes (LAN etc.) só 0.2; ~34 frentes autorizadas, divididas em levas, bugs/performance TV primeiro, changelog por release.
+
+## 0.1.7 — pendências do teste na TV (noite de 21/12/2026, relatadas no chat principal)
+
+Registrado para nada se perder; a 0.1.7 segue acumulando e só
+publica quando o Leandro fechar a leva. Já entraram nela (chat
+especializado): ilhas de Configurações, card
+compacto/confortável, legendas de extensão, Torrent/P2P
+desligado por padrão com debrid, tag Hentai, cantos dos
+filtros, auditoria de arredondamento/foco e filtro de faixa
+etária. Pendente do teste dele na 0.1.6, em ordem:
+
+1. **Player TV (prioridade máxima):** reprodução trava e
+   congestiona o aparelho inteiro, mesmo em 1080p com arquivo
+   de pouco mais de 300 MB (não era o 4K; ele desativou 4K e
+   144p e travou igual). Sem navegação pelo controle nos
+   controles de baixo; tirar o play/pause gigante do centro
+   na TV (controles já ficam embaixo). Ao despausar, acumula
+   informação no centro da tela. Voltar: 1º toque esconde a
+   interface e o vídeo continua; 2º toque sai do player
+   (hoje o 1º toque já sai).
+2. **Menu de contexto do episódio:** abrir onde está o
+   episódio selecionado ou no centro da tela, nunca no canto
+   superior. Segurar OK para abrir o contexto não pode dar
+   play: esperar soltar o botão antes de aceitar o próximo
+   comando.
+3. **Fonte de pesquisa como filtro de verdade:** selecionar
+   uma extensão (ex.: King Cine, que não mostrou nada e ficou
+   como Mesclado) troca o catálogo na hora, sem precisar
+   clicar em Descobrir para atualizar; nem todas as fontes
+   funcionam hoje. Ele vai confirmar no Stremio se o King
+   Cine isolado entrega catálogo, mas o pedido vale de
+   qualquer jeito. Com "Todos", mostrar tudo da extensão.
+4. **Dicionário de tipos:** unificar como cada extensão
+   nomeia os tipos — "movie" é Filme; "animes"/"Anime"/
+   "Animes" é Anime; idem variações de escrita/idioma para
+   Série — para Filmes/Séries/Anime identificarem o conteúdo
+   dentro de qualquer extensão.
+5. **Dois anéis de navegação na TV:** ao mudar a força do
+   arredondamento, aparecem dois anéis de foco sobrepostos
+   com raios diferentes, perceptível nos cantos (ex.: botões
+   da página de uma série). Um anel só, seguindo o
+   arredondamento escolhido, em toda tela — sintoma exato da
+   auditoria de arredondamento já feita, a reverificar no
+   aparelho.

@@ -62,7 +62,12 @@ class Media3PlayerViewFactory(
             messenger,
             viewId,
             weakTv = params["weakTv"] == true,
-            live = params["live"] == true
+            live = params["live"] == true,
+            bufferMinMs = (params["bufferMinMs"] as? Number)?.toInt() ?: 15_000,
+            bufferMaxMs = (params["bufferMaxMs"] as? Number)?.toInt() ?: 30_000,
+            bufferStartMs = (params["bufferStartMs"] as? Number)?.toInt() ?: 2_500,
+            bufferResumeMs = (params["bufferResumeMs"] as? Number)?.toInt() ?: 5_000,
+            forceHardwareAudio = params["forceHardwareAudio"] == true
         )
     }
 }
@@ -73,7 +78,12 @@ private class Media3PlayerPlatformView(
     messenger: BinaryMessenger,
     viewId: Int,
     private val weakTv: Boolean,
-    private val live: Boolean
+    private val live: Boolean,
+    private val bufferMinMs: Int,
+    private val bufferMaxMs: Int,
+    private val bufferStartMs: Int,
+    private val bufferResumeMs: Int,
+    private val forceHardwareAudio: Boolean
 ) : PlatformView, MethodChannel.MethodCallHandler, EventChannel.StreamHandler,
     Player.Listener {
 
@@ -87,6 +97,11 @@ private class Media3PlayerPlatformView(
     private val trackSelector = DefaultTrackSelector(context)
     private val loadControl: DefaultLoadControl
     private val allocator = DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE)
+
+    // Diagnóstico: teto de buffer realmente configurado e RAM
+    // total, pra provar na TV se a política entrou.
+    private var bufferTargetBytes: Int = 0
+    private var totalMemoryMb: Long? = null
     private var decoderName: String? = null
     private var audioDecoderName: String? = null
     private var tracksDirty = true
@@ -105,27 +120,51 @@ private class Media3PlayerPlatformView(
 
     init {
         loadControl = if (weakTv) {
-            // Contenção 22/12/2026: a TCL (~1 GB) reiniciou
-            // reproduzindo na 0.1.10. Teto em bytes bem menor,
-            // janela curta e ZERO back buffer retido — cada MiB
-            // conta ao lado de Flutter+decoder+SurfaceView.
+            // Modelo SmartTube (23/12/2026): buffer FOLGADO em
+            // vez de estrangulado. A contenção anterior (janela
+            // 10–15 s + teto de 12 MiB priorizando tamanho)
+            // rebufferizava e descartava frame na TCL. Agora:
+            // janela de até 30 s, arranque 2,5 s, retomada 5 s
+            // (padrão médio do SmartTube) e teto em bytes de
+            // RAM/18 preso entre 24 e 64 MiB (≈51 MiB na TCL de
+            // 917 MB). Piso de 15 s carrega sem olhar bytes;
+            // dos 15 aos 30 s o teto em bytes manda, pra fonte
+            // de bitrate alto não estourar a RAM. Sem back
+            // buffer retido: buscar pra trás recarrega, RAM
+            // livre vale mais nesta TV. Vale VOD e live (live
+            // só carrega o que já existe no servidor).
+            val am = context
+                .getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            val mem = ActivityManager.MemoryInfo()
+            am?.getMemoryInfo(mem)
+            totalMemoryMb =
+                if (mem.totalMem > 0) mem.totalMem / (1024 * 1024) else null
+            bufferTargetBytes = if (mem.totalMem > 0) {
+                (mem.totalMem / 18).coerceIn(
+                    24L * 1024 * 1024,
+                    64L * 1024 * 1024
+                ).toInt()
+            } else {
+                32 * 1024 * 1024
+            }
             DefaultLoadControl.Builder()
                 .setAllocator(allocator)
                 .setBufferDurationsMs(
-                    if (live) 8_000 else 10_000,
-                    if (live) 12_000 else 15_000,
-                    1_500,
-                    3_000
+                    bufferMinMs,
+                    bufferMaxMs,
+                    bufferStartMs,
+                    bufferResumeMs
                 )
-                .setTargetBufferBytes(if (live) 8 * 1024 * 1024 else 12 * 1024 * 1024)
+                .setTargetBufferBytes(bufferTargetBytes)
                 .setPrioritizeTimeOverSizeThresholds(false)
                 .setBackBuffer(0, false)
                 .build()
         } else {
+            bufferTargetBytes = 64 * 1024 * 1024
             DefaultLoadControl.Builder()
                 .setAllocator(allocator)
                 .setBufferDurationsMs(15_000, 50_000, 2_500, 5_000)
-                .setTargetBufferBytes(64 * 1024 * 1024)
+                .setTargetBufferBytes(bufferTargetBytes)
                 .setPrioritizeTimeOverSizeThresholds(false)
                 .setBackBuffer(10_000, true)
                 .build()
@@ -139,16 +178,23 @@ private class Media3PlayerPlatformView(
                         DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF
                     )
                     .setEnableDecoderFallback(true)
-                    // Áudio por software primeiro na TV: o decoder
-                    // AAC de hardware da TCL falhou ao iniciar
+                    // Áudio: hardware primeiro é a regra (modelo
+                    // SmartTube), com UMA exceção provada na TCL:
+                    // o decoder AAC de hardware falhou ao iniciar
                     // (ERROR_CODE_DECODER_INIT_FAILED, mp4a.40.2
-                    // 48 kHz, foto 22/12/2026) e derrubou a
-                    // reprodução inteira pra reserva. AAC/MP3 em
-                    // software é barato; AC3/DTS sem decoder de
-                    // software seguem na lista de hardware depois.
-                    // Vídeo continua hardware (DEFAULT).
+                    // 48 kHz, foto 22/12/2026). Sem reserva libmpv
+                    // na TV, repetir hardware primeiro no AAC
+                    // arrisca não tocar nada; AAC/MP3 em software
+                    // é barato e o decoder que engajou vai pro
+                    // diagnóstico. AC3/DTS e vídeo seguem hardware
+                    // (DEFAULT). Forçar hardware de volta é ajuste
+                    // fino nomeado pra subcategoria Avançado
+                    // (forceHardwareAudio, desligado por padrão).
                     .setMediaCodecSelector { mimeType, secure, tunneling ->
-                        if (weakTv && mimeType.startsWith("audio/")) {
+                        if (weakTv && !forceHardwareAudio &&
+                            (mimeType == MimeTypes.AUDIO_AAC ||
+                                mimeType == MimeTypes.AUDIO_MPEG)
+                        ) {
                             MediaCodecSelector.PREFER_SOFTWARE
                                 .getDecoderInfos(mimeType, secure, tunneling)
                         } else {
@@ -209,10 +255,18 @@ private class Media3PlayerPlatformView(
     override fun dispose() {
         if (disposed) return
         disposed = true
-        handler.removeCallbacks(ticker)
+        handler.removeCallbacksAndMessages(null)
         player.removeListener(this)
+        // Sair limpo: para, solta a mídia e a superfície antes
+        // de liberar — decoder/surface pendurados na saída eram
+        // suspeitos do reinício da TCL ao fechar o player.
+        player.playWhenReady = false
+        player.stop()
+        player.clearMediaItems()
         playerView.player = null
         player.release()
+        decoderName = null
+        audioDecoderName = null
         eventSink = null
     }
 
@@ -285,6 +339,11 @@ private class Media3PlayerPlatformView(
     private fun open(args: Map<*, *>) {
         currentArgs = args
         lastError = null
+        // Decoder da fonte anterior não vaza pro diagnóstico
+        // desta: até engajar, o diagnóstico diz que não engajou.
+        decoderName = null
+        audioDecoderName = null
+        tracksDirty = true
         externalSubtitles.clear()
         val subs = args["subtitles"] as? List<*> ?: emptyList<Any>()
         for (sub in subs) {
@@ -298,45 +357,33 @@ private class Media3PlayerPlatformView(
             )
         }
         val quality = args["quality"] as? String ?: "auto"
+        // Um limitador só (modelo SmartTube, 23/12/2026): a
+        // resolução escolhida na fonte. A fila automática da TV
+        // já corta fonte acima de 1080p (capSourcesForWeakTv) e
+        // aqui o TrackSelector só segura o TAMANHO da variante
+        // adaptativa (HLS/DASH) no mesmo teto — sem teto de
+        // bitrate nem de fps decidindo a mesma coisa por cima e
+        // rejeitando a faixa boa. "Leve" é 720p; na TV nem
+        // "alta" libera 4K (decoder da TCL não aguenta).
         val maxWidth: Int
         val maxHeight: Int
-        val maxBitrate: Int
-        val maxFrameRate: Int
         when {
-            // TV fraca: nem "alta" libera 4K/60fps — decoder da
-            // TCL não aguenta e o aparelho reinicia. Alta nela
-            // é 1080p com bitrate maior, nunca ilimitado.
-            weakTv && quality == "leve" -> {
+            quality == "leve" -> {
                 maxWidth = 1280; maxHeight = 720
-                maxBitrate = 4_000_000; maxFrameRate = 30
-            }
-            weakTv && quality == "alta" -> {
-                maxWidth = 1920; maxHeight = 1080
-                maxBitrate = 12_000_000; maxFrameRate = 30
             }
             weakTv -> {
                 maxWidth = 1920; maxHeight = 1080
-                maxBitrate = 8_000_000; maxFrameRate = 30
-            }
-            quality == "alta" -> {
-                maxWidth = Int.MAX_VALUE; maxHeight = Int.MAX_VALUE
-                maxBitrate = Int.MAX_VALUE; maxFrameRate = Int.MAX_VALUE
-            }
-            quality == "leve" -> {
-                maxWidth = 1280; maxHeight = 720
-                maxBitrate = 4_000_000; maxFrameRate = 30
             }
             else -> {
                 maxWidth = Int.MAX_VALUE; maxHeight = Int.MAX_VALUE
-                maxBitrate = Int.MAX_VALUE; maxFrameRate = Int.MAX_VALUE
             }
         }
         trackSelector.parameters = trackSelector.parameters.buildUpon()
             .clearOverrides()
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
             .setMaxVideoSize(maxWidth, maxHeight)
-            .setMaxVideoBitrate(maxBitrate)
-            .setMaxVideoFrameRate(maxFrameRate)
+            .setMaxVideoBitrate(Int.MAX_VALUE)
+            .setMaxVideoFrameRate(Int.MAX_VALUE)
             .setPreferredAudioLanguage(args["audioLanguage"] as? String)
             .setPreferredTextLanguage(args["subtitleLanguage"] as? String)
             .build()
@@ -610,7 +657,15 @@ private class Media3PlayerPlatformView(
                     else emptyList(),
                 "decoderName" to decoderName,
                 "audioDecoderName" to audioDecoderName,
+                "audioPolicy" to if (weakTv && !forceHardwareAudio) {
+                    "software primeiro só AAC/MP3 (hardware AAC " +
+                        "falhou na TCL); resto hardware"
+                } else {
+                    "hardware primeiro"
+                },
                 "bufferBytes" to allocator.totalBytesAllocated,
+                "bufferTargetBytes" to bufferTargetBytes,
+                "totalMemoryMb" to totalMemoryMb,
                 "availableMemoryMb" to
                     if (mem.availMem > 0) mem.availMem / (1024 * 1024) else null,
                 "lowMemory" to mem.lowMemory,

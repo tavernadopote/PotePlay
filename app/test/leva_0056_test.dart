@@ -186,7 +186,7 @@ void main() {
   });
 
   group('painel de filtros compacto', () {
-    testWidgets('switches na linha do rótulo, rodapé uma linha, '
+    testWidgets('switches na linha do rótulo, estado acima das ações, '
         'filtros da extensão só com ela como fonte', (tester) async {
       tester.view.physicalSize = const Size(1280, 1000);
       tester.view.devicePixelRatio = 1.0;
@@ -236,12 +236,13 @@ void main() {
         ),
       );
       expect((label.dy - toggle.dy).abs(), lessThan(12));
-      // Rodapé numa linha: estado e Aplicar alinhados.
+      // Rodapé novo (23/12/2026): estado inteiro acima das
+      // ações, sem truncar — não é mais uma linha só.
       final state = tester.getCenter(
         find.textContaining('alterações pendentes'),
       );
       final apply = tester.getCenter(find.text('Aplicar filtros'));
-      expect((state.dy - apply.dy).abs(), lessThan(16));
+      expect(state.dy, lessThan(apply.dy - 16));
       // Escolher a extensão como fonte revela os filtros dela.
       await tester.tap(find.text('ExtTeste'));
       await tester.pump(const Duration(milliseconds: 300));

@@ -172,6 +172,65 @@ void main() {
     expect(libmpvSurfaceFailed('osc script loaded'), isFalse);
   });
 
+  group('simplificação SmartTube na TV fraca (23/12/2026)', () {
+    test('buffer folgado: janela 30s, arranque 2,5s, retomada 5s', () {
+      expect(weakTvBufferMaxMs, 30000);
+      expect(weakTvBufferMinMs, lessThan(weakTvBufferMaxMs));
+      expect(weakTvBufferStartMs, 2500);
+      expect(weakTvBufferResumeMs, 5000);
+    });
+
+    test('teto em bytes é RAM/18 preso entre 24 e 64 MiB', () {
+      // TCL do Leandro: 917 MB → ≈51 MiB.
+      final tcl = weakTvBufferTargetBytes(917 * 1024 * 1024);
+      expect(tcl, greaterThan(48 * 1024 * 1024));
+      expect(tcl, lessThan(54 * 1024 * 1024));
+      expect(weakTvBufferTargetBytes(256 * 1024 * 1024), 24 * 1024 * 1024);
+      expect(weakTvBufferTargetBytes(4 * 1024 * 1024 * 1024), 64 * 1024 * 1024);
+      expect(weakTvBufferTargetBytes(0), 32 * 1024 * 1024);
+    });
+
+    test('na TV não cai pra reserva libmpv; fora dela continua', () {
+      expect(media3FallbackToLibmpvAllowed(tv: true), isFalse);
+      expect(media3FallbackToLibmpvAllowed(tv: false), isTrue);
+      // Só o ajuste avançado (desligado por padrão) reabre.
+      expect(
+        media3FallbackToLibmpvAllowed(
+          tv: true,
+          tweaks: const TvPlayerAdvancedTweaks(allowLibmpvFallback: true),
+        ),
+        isTrue,
+      );
+      expect(tvPlayerAdvancedTweaks.allowLibmpvFallback, isFalse);
+      expect(tvPlayerAdvancedTweaks.forceHardwareAudio, isFalse);
+    });
+
+    test('motivo da reserva recusada é honesto e nomeia a saída', () {
+      final reason = media3TvFallbackRefusedReason(
+        'ERROR_CODE_DECODER_INIT_FAILED',
+      );
+      expect(reason, contains('mediacodec-copy'));
+      expect(reason, contains('trocar de fonte ou de qualidade'));
+      expect(reason, contains('ERROR_CODE_DECODER_INIT_FAILED'));
+    });
+
+    test('diagnóstico nativo traz teto de buffer, RAM e áudio', () {
+      final state = Media3PlayerState.fromMap({
+        'decoderName': 'OMX.MTK.VIDEO.DECODER.AVC',
+        'audioDecoderName': 'c2.android.aac.decoder',
+        'audioPolicy': 'software primeiro só AAC/MP3',
+        'bufferBytes': 30 * 1024 * 1024,
+        'bufferTargetBytes': 51 * 1024 * 1024,
+        'totalMemoryMb': 917,
+        'availableMemoryMb': 210,
+      });
+      expect(state.audioDecoderName, 'c2.android.aac.decoder');
+      expect(state.audioPolicy, contains('AAC/MP3'));
+      expect(state.bufferTargetBytes, 51 * 1024 * 1024);
+      expect(state.totalMemoryMb, 917);
+    });
+  });
+
   test('versão atual com versionCode crescente', () {
     expect(appVersion, '0.1.12');
     expect(appVersionCode, 1120);

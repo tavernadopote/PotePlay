@@ -479,9 +479,10 @@ String playerNormalizeAf({
 }
 
 /// Media3 morreu iniciando decoder (foto 22/12/2026: áudio
-/// AAC mp4a.40.2 48 kHz na TCL). Repetir Media3 fonte após
-/// fonte só repete o mesmo erro: na sessão do player, vai
-/// direto pra reserva depois da primeira vez.
+/// AAC mp4a.40.2 48 kHz na TCL). Classificador pro diagnóstico:
+/// desde 23/12/2026 isso NÃO manda mais pra reserva libmpv na
+/// TV (ela congelava/reiniciava a fraca) — degrada trocando de
+/// fonte/qualidade, e cada fonte nova tenta o Media3 de novo.
 bool media3DecoderInitFailed(Object error) =>
     '$error'.contains('DECODER_INIT_FAILED');
 
@@ -1618,11 +1619,15 @@ class _PlayerPageState extends State<PlayerPage> {
   final Media3PlayerController _media3 = Media3PlayerController();
 
   /// Motor interno desta abertura: Media3 na TV (padrão
-  /// automático), libmpv fora dela e como reserva quando o
-  /// Media3 falha na mesma fonte.
+  /// automático, caminho único nela), libmpv fora dela e como
+  /// reserva quando o Media3 falha fora da TV.
   InternalPlayerEngine _engine = InternalPlayerEngine.libmpv;
   bool _media3FallbackTried = false;
-  bool _media3DecoderDead = false;
+
+  /// Último motivo de reserva libmpv recusada na TV (modelo
+  /// SmartTube): vai pro diagnóstico e pra tela de erro, pra
+  /// nunca parecer que o app "não tentou nada".
+  String? _fallbackRefusedReason;
   bool _libmpvHwdecDead = false;
   bool _cpuRetryTried = false;
   Media3PlayerState? _media3Diag;
@@ -2378,10 +2383,27 @@ class _PlayerPageState extends State<PlayerPage> {
   /// Media3 falhou nesta fonte: libmpv de reserva na mesma
   /// fonte, posição e faixas escolhidas. Uma vez por fonte —
   /// se o libmpv também falhar, o fallback de fontes assume.
+  ///
+  /// Na TV a reserva é RECUSADA (modelo SmartTube, um motor
+  /// só): lá o libmpv é `mediacodec-copy`, o caminho que
+  /// congelou a 0.1.12 e reiniciou a TCL ao sair. Quem chama
+  /// segue pro fallback de fontes (outra fonte/qualidade na
+  /// mesma posição) ou pra tela de erro honesta com Trocar de
+  /// fonte. O motivo fica registrado pro diagnóstico.
   Future<bool> _fallbackToLibmpv(Object error, {Duration? resumeAt}) async {
     if (!_usingMedia3 || _media3FallbackTried || !mounted) return false;
+    if (!media3FallbackToLibmpvAllowed(
+      tv: AppSettings.deviceIsTv,
+      tweaks: currentTvPlayerAdvancedTweaks(),
+    )) {
+      _fallbackRefusedReason = media3TvFallbackRefusedReason(error);
+      _engineLog.add(sanitizePlayerLog('[media3] $_fallbackRefusedReason'));
+      if (_engineLog.length > 30) _engineLog.removeAt(0);
+      _saveEngineLogDiagnostic('Reserva libmpv recusada na TV');
+      unawaited(_collectDiagnostic(force: true));
+      return false;
+    }
     _media3FallbackTried = true;
-    if (media3DecoderInitFailed(error)) _media3DecoderDead = true;
     final at = fallbackResumePosition(
       explicit: resumeAt,
       position: _position,
@@ -2816,7 +2838,7 @@ class _PlayerPageState extends State<PlayerPage> {
   String _friendlyError(Object e) {
     final raw = '$e';
     final lower = raw.toLowerCase();
-    final String msg;
+    String msg;
     if (lower.contains('403') || lower.contains('401')) {
       msg =
           'A fonte recusou o acesso (pode exigir login ou ter '
@@ -2834,6 +2856,15 @@ class _PlayerPageState extends State<PlayerPage> {
           'do ar ou num formato que o player não lê.';
     } else {
       msg = 'Não consegui tocar esta fonte.';
+    }
+    // Na TV não há reserva libmpv (congela/reinicia a fraca):
+    // a saída honesta é outra fonte ou qualidade menor, na
+    // mesma posição — a tela de erro já traz Trocar de fonte.
+    if (_usingMedia3 && AppSettings.deviceIsTv) {
+      msg =
+          '$msg Na TV o player não troca pro motor de reserva '
+          '(ele congela aparelho fraco); tente outra fonte ou '
+          'uma qualidade menor — a posição fica guardada.';
     }
     return '$msg\n${sanitizePlayerLog(raw)}';
   }
@@ -3623,32 +3654,42 @@ class _PlayerPageState extends State<PlayerPage> {
     );
   }
 
-  Future<void> _collectDiagnostic() async {
+  /// [force] coleta mesmo sem ter aberto (erro na abertura):
+  /// é justamente aí que o diagnóstico precisa dizer o motor,
+  /// o decoder que engajou (ou não) e o motivo do erro/reserva
+  /// recusada.
+  Future<void> _collectDiagnostic({bool force = false}) async {
     if (_usingMedia3) {
-      if (!_opened) return;
+      if (!_opened && !force) return;
       final d = _media3Diag;
       final video = _selected.video;
+      String mib(int? bytes) =>
+          bytes == null ? '?' : '${(bytes / 1048576).toStringAsFixed(0)}MiB';
       final text =
           'motor Media3/ExoPlayer · SurfaceView nativa · '
           'vídeo ${_videoWidth ?? '?'}x${_videoHeight ?? '?'} '
           '${video.codec ?? ''} '
           '${video.bitrate == null ? '' : '${(video.bitrate! / 1000000).toStringAsFixed(1)}Mbps '}'
-          'decoder ${d?.decoderName ?? '?'} áudio ${d?.audioDecoderName ?? '?'} · '
-          'buffer ${_buffer.inSeconds}s/'
-          '${d?.bufferBytes == null ? '?' : '${(d!.bufferBytes! / 1048576).toStringAsFixed(0)}MiB'} · '
-          'RAM livre ${d?.availableMemoryMb ?? '?'}MB'
+          'decoder ${d?.decoderName ?? 'não engajou'} '
+          'áudio ${d?.audioDecoderName ?? 'não engajou'}'
+          '${d?.audioPolicy == null ? '' : ' (${d!.audioPolicy})'} · '
+          'buffer ${_buffer.inSeconds}s/${mib(d?.bufferBytes)}'
+          ' de teto ${mib(d?.bufferTargetBytes)} · '
+          'RAM ${d?.availableMemoryMb ?? '?'}MB livres de '
+          '${d?.totalMemoryMb ?? '?'}MB'
           '${d?.lowMemory == true ? ' (lowMemory)' : ''} · '
           'heap ${d?.heapUsedMb ?? '?'}MB · '
           'descartados ${d?.droppedFrames ?? '?'} · '
-          'fonte ${_sourceReport()}';
+          'fonte ${_sourceReport()}'
+          '${_fallbackRefusedReason == null ? '' : ' · $_fallbackRefusedReason'}';
       appSettings.saveLastDiagnostic(sanitizePlayerLog(text));
       if (mounted && appSettings.playbackDiagnostic) {
         setState(() => _diagnostic = text);
       }
       return;
     }
-    final platform = _player.platform;
-    if (platform is! NativePlayer || !_opened) return;
+    final platform = _playerOrNull?.platform;
+    if (platform is! NativePlayer || (!_opened && !force)) return;
     Future<String> prop(String name) async {
       try {
         return await platform.getProperty(name);
@@ -3664,10 +3705,12 @@ class _PlayerPageState extends State<PlayerPage> {
     final dropDec = await prop('decoder-frame-drop-count');
     final avsync = await prop('avsync');
     final text =
-        'codec $codec · hwdec ${hwdec.isEmpty ? 'nenhum (CPU)' : hwdec} · '
+        'motor libmpv · codec $codec · '
+        'hwdec ${hwdec.isEmpty ? 'nenhum (CPU)' : hwdec} · '
         'fps $fps · descartados vo $dropVo/dec $dropDec · avsync $avsync · '
         'textura ${_textureWidth ?? '?'}x${_textureHeight ?? '?'} · '
-        'fonte ${_sourceReport()}';
+        'fonte ${_sourceReport()}'
+        '${_fallbackRefusedReason == null ? '' : ' · $_fallbackRefusedReason'}';
     appSettings.saveLastDiagnostic(sanitizePlayerLog(text));
     if (mounted && appSettings.playbackDiagnostic) {
       setState(() => _diagnostic = text);
@@ -6724,14 +6767,15 @@ class _PlayerPageState extends State<PlayerPage> {
     }
     setState(() {
       _source = chosen;
-      _engine = _media3DecoderDead
-          ? InternalPlayerEngine.libmpv
-          : chooseInternalPlayerEngine(
-              mode: appSettings.internalPlayerEngineMode,
-              android: Platform.isAndroid,
-              tv: AppSettings.deviceIsTv,
-              hasSeparateAudio: chosen.audioUrl != null,
-            );
+      // Na TV cada fonte nova tenta o Media3 de novo: decoder
+      // que falhou numa fonte não condena as próximas pro
+      // libmpv/`mediacodec-copy` (era o caminho da 0.1.12).
+      _engine = chooseInternalPlayerEngine(
+        mode: appSettings.internalPlayerEngineMode,
+        android: Platform.isAndroid,
+        tv: AppSettings.deviceIsTv,
+        hasSeparateAudio: chosen.audioUrl != null,
+      );
       if (_engine == InternalPlayerEngine.libmpv) _ensureLibmpv();
       _media3FallbackTried = false;
       _fallbackTrackPreference = null;

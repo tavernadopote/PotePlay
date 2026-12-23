@@ -20,6 +20,7 @@ void main() {
       'Nuvio',
       'Stremio',
       'Kototoro',
+      'SmartTube',
       'MALSync',
     ]) {
       expect(names, contains(expected), reason: expected);

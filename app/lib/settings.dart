@@ -852,6 +852,37 @@ class AppSettings extends ChangeNotifier {
   /// conta. Consentimento não viaja na exportação de configuração.
   bool errorReportsEnabled = false;
 
+  /// Configurações avançadas (Leandro, 23/12/2026, modelo
+  /// SmartTube): ter o ajuste não obriga usar. Desligado de
+  /// fábrica — a subcategoria Avançado de cada grupo nem
+  /// aparece (nem na busca) e ajuste avançado ligado não
+  /// vale enquanto o interruptor estiver desligado: é a
+  /// chave geral que volta tudo ao padrão simples de uma
+  /// vez. Perfil infantil nunca vê nem vale, mesmo com o
+  /// interruptor ligado num perfil adulto (valores são por
+  /// perfil e [activeProfileIsKid] trava o efetivo).
+  bool advancedSettingsEnabled = false;
+
+  /// Perfil ativo é infantil (quem carrega informa em
+  /// [loadForProfile]): trava configurações avançadas.
+  bool activeProfileIsKid = false;
+
+  /// Ajustes finos do player da TV (subcategoria Avançado
+  /// de Player e fontes), desligados de fábrica.
+  bool tvAllowLibmpvFallback = false;
+  bool tvForceHardwareAudio = false;
+
+  /// Avançado visível/editável agora: interruptor ligado e
+  /// perfil não infantil.
+  bool get advancedSettingsVisible =>
+      advancedSettingsEnabled && !activeProfileIsKid;
+
+  /// Efetivos: só valem com o avançado visível.
+  bool get effectiveTvAllowLibmpvFallback =>
+      advancedSettingsVisible && tvAllowLibmpvFallback;
+  bool get effectiveTvForceHardwareAudio =>
+      advancedSettingsVisible && tvForceHardwareAudio;
+
   /// Modo privado (sessão, nunca persiste): ligado, nada é
   /// registrado automaticamente — histórico de pesquisa,
   /// progresso/continuar, marcação de assistido, relevância
@@ -897,7 +928,8 @@ class AppSettings extends ChangeNotifier {
     );
   }
 
-  Future<void> loadForProfile(String profileId) async {
+  Future<void> loadForProfile(String profileId, {bool isKid = false}) async {
+    activeProfileIsKid = isKid;
     keyPrefix = profileId == 'padrao' ? '' : 'profile_${profileId}_';
     // Volta aos padrões antes de ler: perfil novo não herda o anterior.
     themeMode = ThemeMode.dark;
@@ -984,6 +1016,9 @@ class AppSettings extends ChangeNotifier {
     internalPlayerEngineMode = InternalPlayerEngineMode.auto;
     playbackDiagnostic = false;
     errorReportsEnabled = false;
+    advancedSettingsEnabled = false;
+    tvAllowLibmpvFallback = false;
+    tvForceHardwareAudio = false;
     privateMode = false;
     blurAdultCovers = false;
     neverRegisterAdult = true;
@@ -1259,6 +1294,12 @@ class AppSettings extends ChangeNotifier {
       _ => InternalPlayerEngineMode.auto,
     };
     playbackDiagnostic = p.getBool('${keyPrefix}playback_diagnostic') ?? false;
+    advancedSettingsEnabled =
+        p.getBool('${keyPrefix}advanced_settings_enabled') ?? false;
+    tvAllowLibmpvFallback =
+        p.getBool('${keyPrefix}tv_allow_libmpv_fallback') ?? false;
+    tvForceHardwareAudio =
+        p.getBool('${keyPrefix}tv_force_hardware_audio') ?? false;
     errorReportsEnabled =
         p.getBool('${keyPrefix}error_reports_enabled') ?? false;
     blurAdultCovers = p.getBool('${keyPrefix}blur_adult_covers') ?? false;
@@ -1997,6 +2038,24 @@ class AppSettings extends ChangeNotifier {
   void setErrorReportsEnabled(bool v) {
     errorReportsEnabled = v;
     _save('error_reports_enabled', v);
+    notifyListeners();
+  }
+
+  void setAdvancedSettingsEnabled(bool v) {
+    advancedSettingsEnabled = v;
+    _save('advanced_settings_enabled', v);
+    notifyListeners();
+  }
+
+  void setTvAllowLibmpvFallback(bool v) {
+    tvAllowLibmpvFallback = v;
+    _save('tv_allow_libmpv_fallback', v);
+    notifyListeners();
+  }
+
+  void setTvForceHardwareAudio(bool v) {
+    tvForceHardwareAudio = v;
+    _save('tv_force_hardware_audio', v);
     notifyListeners();
   }
 

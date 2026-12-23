@@ -252,19 +252,59 @@ document.getElementById('copiar').addEventListener('click', async () => {
 });
 </script></body></html>''';
 
-/// Servidor local temporário do relatório (mesmo padrão do
-/// adicionar extensão pelo celular): token de 128 bits no
-/// caminho, sem ele 404, só GET da página, expira e fecha
-/// com o diálogo. Nada sai da rede local por aqui.
-class ErrorReportPhoneServer {
-  ErrorReportPhoneServer({
-    required this.body,
-    required this.issueUrl,
+/// Página que o celular abre pelo QR do Diagnóstico (Sobre):
+/// o diagnóstico COMPLETO pra copiar e colar onde for pedir
+/// ajuda. Sem GitHub aqui — copiar é o destino; relatar é o
+/// botão vizinho, com consentimento próprio. O texto já vem
+/// sanitizado de quem chama (mesma limpeza do relatório), e a
+/// prévia na TV mostra exatamente este texto.
+String diagnosticPhonePage({required String diagnostic}) =>
+    '''
+<!doctype html>
+<html lang="pt-BR"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>PotePlay — diagnóstico</title>
+<style>body{font-family:system-ui,sans-serif;margin:20px;background:#111;color:#eee}
+textarea{width:100%;min-height:46vh;font:13px ui-monospace,monospace;padding:12px;
+border-radius:12px;box-sizing:border-box;background:#1c1c22;color:#eee;border:1px solid #444}
+button{display:block;width:100%;font-size:17px;padding:14px;border-radius:12px;
+box-sizing:border-box;text-align:center;margin-top:12px}
+button{background:#7c5cff;color:#fff;border:0;font-weight:700}
+p{color:#bbb;line-height:1.45}#ok{color:#8ee6a0;min-height:1.4em}</style></head>
+<body><h2>Diagnóstico do PotePlay</h2>
+<p>Este é o diagnóstico completo que a TV montou. Copie e
+cole onde for pedir ajuda. Nada foi enviado pra lugar
+nenhum.</p>
+<textarea id="diagnostico" readonly>${_escapeHtml(diagnostic)}</textarea>
+<button id="copiar" type="button">Copiar diagnóstico</button>
+<p id="ok" role="status"></p>
+<p>Esta página só existe enquanto o diálogo estiver aberto na
+TV, na mesma rede. Feche o diálogo para encerrar.</p>
+<script>
+document.getElementById('copiar').addEventListener('click', async () => {
+  const t = document.getElementById('diagnostico');
+  const ok = document.getElementById('ok');
+  try { await navigator.clipboard.writeText(t.value); }
+  catch (e) { t.focus(); t.select(); document.execCommand('copy'); }
+  ok.textContent = 'Diagnóstico copiado.';
+});
+</script></body></html>''';
+
+/// Servidor local temporário de página pro celular (mesmo
+/// padrão do adicionar extensão pelo celular): token de 128
+/// bits no caminho, sem ele 404, só GET da página, expira e
+/// fecha com o diálogo. Nada sai da rede local por aqui.
+/// Relatório de erro e diagnóstico usam este mesmo servidor —
+/// um padrão seguro só, sem cópia divergindo.
+class LocalPhonePageServer {
+  LocalPhonePageServer({
+    required this.page,
     this.timeout = const Duration(minutes: 10),
   });
 
-  final String body;
-  final String issueUrl;
+  /// HTML servido no caminho com token.
+  final String page;
   final Duration timeout;
   HttpServer? _server;
   Timer? _timer;
@@ -307,7 +347,7 @@ class ErrorReportPhoneServer {
       return;
     }
     res.headers.contentType = ContentType.html;
-    res.write(errorReportPhonePage(body: body, issueUrl: issueUrl));
+    res.write(page);
     await res.close();
   }
 
@@ -316,6 +356,21 @@ class ErrorReportPhoneServer {
     _server?.close(force: true);
     _server = null;
   }
+}
+
+/// Servidor do relatório de erro (página completa + GitHub).
+class ErrorReportPhoneServer extends LocalPhonePageServer {
+  ErrorReportPhoneServer({
+    required String body,
+    required String issueUrl,
+    super.timeout,
+  }) : super(page: errorReportPhonePage(body: body, issueUrl: issueUrl));
+}
+
+/// Servidor do diagnóstico (página de copiar, sem envio).
+class DiagnosticPhoneServer extends LocalPhonePageServer {
+  DiagnosticPhoneServer({required String diagnostic, super.timeout})
+    : super(page: diagnosticPhonePage(diagnostic: diagnostic));
 }
 
 /// Abre [url] no navegador do sistema (mesmo caminho do
@@ -380,10 +435,20 @@ Future<void> showErrorReportDialog(
               if (preferQr) ...[
                 const SizedBox(height: 16),
                 Center(
-                  child: _ErrorReportPhoneQr(
-                    body: body,
-                    issueUrl: url,
+                  child: _LocalPhoneQr(
+                    server: ErrorReportPhoneServer(
+                      body: body,
+                      issueUrl: url,
+                    ),
                     fallbackUrl: qrUrl,
+                    localHint:
+                        'Aponte a câmera do celular (mesma rede): '
+                        'abre uma página com o relatório completo '
+                        'pra copiar ou abrir no GitHub.',
+                    fallbackHint:
+                        'Sem rede local: o QR abre a issue com o '
+                        'resumo. O texto completo está acima pra '
+                        'copiar.',
                   ),
                 ),
               ],
@@ -410,10 +475,17 @@ Future<void> showErrorReportDialog(
               context: context,
               builder: (context) => AlertDialog(
                 title: const Text('Abrir no celular'),
-                content: _ErrorReportPhoneQr(
-                  body: body,
-                  issueUrl: url,
+                content: _LocalPhoneQr(
+                  server: ErrorReportPhoneServer(body: body, issueUrl: url),
                   fallbackUrl: qrUrl,
+                  localHint:
+                      'Aponte a câmera do celular (mesma rede): '
+                      'abre uma página com o relatório completo '
+                      'pra copiar ou abrir no GitHub.',
+                  fallbackHint:
+                      'Sem rede local: o QR abre a issue com o '
+                      'resumo. O texto completo está acima pra '
+                      'copiar.',
                   size: 240,
                 ),
                 actions: [
@@ -444,31 +516,108 @@ Future<void> showErrorReportDialog(
   );
 }
 
-/// QR da TV: aponta pra página local do relatório completo no
-/// celular (copiar/Abrir no GitHub). Sem rede local, cai pro QR
-/// enxuto direto da issue.
-class _ErrorReportPhoneQr extends StatefulWidget {
-  const _ErrorReportPhoneQr({
-    required this.body,
-    required this.issueUrl,
-    required this.fallbackUrl,
+/// Diagnóstico copiável pelo celular (Sobre → Diagnóstico,
+/// item 13 da fila): na TV, Copiar não serve pra nada — o QR
+/// abre página local temporária (token, mesma rede, expira e
+/// fecha com o diálogo, mesmo padrão do relatório de erro)
+/// com o diagnóstico completo pra copiar no celular. A prévia
+/// mostra EXATAMENTE o texto que a página serve, já passado
+/// pela mesma sanitização do relatório (sem dado pessoal
+/// novo: é o mesmo diagnóstico do botão Copiar, limpo).
+/// Nada é enviado pra fora da rede local.
+Future<void> showDiagnosticQrDialog(
+  BuildContext context, {
+  required String diagnostic,
+}) {
+  final text = sanitizeReportText(diagnostic.trim());
+  return showDialog<void>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('Diagnóstico no celular'),
+      content: SizedBox(
+        width: 560,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Aponte a câmera do celular (mesma rede) pro QR: '
+                'abre uma página temporária com este diagnóstico '
+                'pra copiar e colar onde for pedir ajuda. A '
+                'página só existe enquanto este diálogo estiver '
+                'aberto e nada sai da rede da casa. Este é o '
+                'texto exato que o celular recebe:',
+              ),
+              const SizedBox(height: 12),
+              SelectableText(
+                text,
+                style: const TextStyle(fontSize: 11, fontFamily: 'monospace'),
+              ),
+              const SizedBox(height: 16),
+              Center(
+                child: _LocalPhoneQr(
+                  server: DiagnosticPhoneServer(diagnostic: text),
+                  localHint:
+                      'Aponte a câmera do celular (mesma rede): '
+                      'abre o diagnóstico completo pra copiar.',
+                  fallbackHint:
+                      'Sem rede local pra abrir a página no '
+                      'celular — confira o Wi-Fi/cabo da TV. O '
+                      'texto completo está acima.',
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton.icon(
+          onPressed: () async {
+            await Clipboard.setData(ClipboardData(text: text));
+            if (context.mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('Diagnóstico copiado.')),
+              );
+            }
+          },
+          icon: const Icon(Icons.copy_outlined, size: 18),
+          label: const Text('Copiar'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Fechar'),
+        ),
+      ],
+    ),
+  );
+}
+
+/// QR da TV: aponta pra página local temporária no celular
+/// (relatório completo ou diagnóstico). Sem rede local, cai
+/// pro QR de reserva quando existe (issue enxuta); sem
+/// reserva, avisa em vez de mostrar QR que não resolve.
+class _LocalPhoneQr extends StatefulWidget {
+  const _LocalPhoneQr({
+    required this.server,
+    required this.localHint,
+    required this.fallbackHint,
+    this.fallbackUrl,
     this.size = 220,
   });
 
-  final String body;
-  final String issueUrl;
-  final String fallbackUrl;
+  final LocalPhonePageServer server;
+  final String localHint;
+  final String fallbackHint;
+  final String? fallbackUrl;
   final double size;
 
   @override
-  State<_ErrorReportPhoneQr> createState() => _ErrorReportPhoneQrState();
+  State<_LocalPhoneQr> createState() => _LocalPhoneQrState();
 }
 
-class _ErrorReportPhoneQrState extends State<_ErrorReportPhoneQr> {
-  late final ErrorReportPhoneServer _server = ErrorReportPhoneServer(
-    body: widget.body,
-    issueUrl: widget.issueUrl,
-  );
+class _LocalPhoneQrState extends State<_LocalPhoneQr> {
+  late final LocalPhonePageServer _server = widget.server;
   bool? _started;
 
   @override
@@ -495,18 +644,23 @@ class _ErrorReportPhoneQrState extends State<_ErrorReportPhoneQr> {
       );
     }
     final local = _started! ? _server.url : null;
+    final qrText = local ?? widget.fallbackUrl;
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        QrTextView(text: local ?? widget.fallbackUrl, size: widget.size),
+        if (qrText != null)
+          QrTextView(text: qrText, size: widget.size)
+        else
+          SizedBox(
+            width: widget.size,
+            height: widget.size,
+            child: const Center(
+              child: Icon(Icons.wifi_off_outlined, size: 48),
+            ),
+          ),
         const SizedBox(height: 8),
         Text(
-          local != null
-              ? 'Aponte a câmera do celular (mesma rede): abre uma '
-                    'página com o relatório completo pra copiar ou '
-                    'abrir no GitHub.'
-              : 'Sem rede local: o QR abre a issue com o resumo. '
-                    'O texto completo está acima pra copiar.',
+          local != null ? widget.localHint : widget.fallbackHint,
           textAlign: TextAlign.center,
         ),
         if (local != null) ...[

@@ -67,7 +67,7 @@ Future<T?> showCenteredFloating<T>(
                 maxWidth: maxWidth,
                 maxHeight: size.height * 0.86,
               ),
-              child: builder(context),
+              child: _FloatingInitialFocus(child: builder(context)),
             ),
           ),
         ),
@@ -260,4 +260,107 @@ class _AnchoredOptionTileState<T> extends State<_AnchoredOptionTile<T>> {
       ),
     );
   }
+}
+
+/// Foco inicial das janelas flutuantes na TV: abrir qualquer
+/// janela nasce com o foco visível num controle óbvio, sem
+/// precisar apertar seta pra "achar" onde a navegação está
+/// (Leandro, 22/12/2026 — na escolha de fontes o foco sumia
+/// e as setas não mostravam nada mudar). Quem já pousa o
+/// próprio foco (autofocus do conteúdo, primeira fonte)
+/// vence: esta rede só age se, dois frames depois de abrir,
+/// nenhum foco estiver dentro da janela.
+class _FloatingInitialFocus extends StatefulWidget {
+  const _FloatingInitialFocus({required this.child});
+  final Widget child;
+  @override
+  State<_FloatingInitialFocus> createState() =>
+      _FloatingInitialFocusState();
+}
+
+class _FloatingInitialFocusState extends State<_FloatingInitialFocus> {
+  @override
+  void initState() {
+    super.initState();
+    // Dois frames de espera (quem pousa o próprio foco
+    // vence) e novas tentativas por alguns frames: a rota
+    // modal pode retomar o foco pro escopo depois da
+    // transição, deixando a janela sem foco visível.
+    var attempts = 0;
+    void tryPlace() {
+      if (!mounted || _place()) return;
+      if (++attempts < 12) {
+        WidgetsBinding.instance.addPostFrameCallback((_) => tryPlace());
+      }
+    }
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => tryPlace());
+    });
+  }
+
+  /// True quando o foco já está dentro (ou nada a fazer).
+  bool _place() {
+    if (!mounted || !appSettings.isTvLayout) return true;
+    final primary = FocusManager.instance.primaryFocus;
+    var inside = false;
+    primary?.context?.visitAncestorElements((e) {
+      if (e.widget is _FloatingInitialFocus) {
+        inside = true;
+        return false;
+      }
+      return true;
+    });
+    if (inside) return true;
+    final screen = MediaQuery.sizeOf(context);
+    final candidates = <(FocusNode, Rect)>[];
+    // Nós focáveis da janela: botões criam o nó por dentro
+    // (Focus sem focusNode explícito), então a lista vem dos
+    // descendentes do escopo, filtrados pra dentro da janela.
+    for (final node in FocusScope.of(context).descendants) {
+      if (!node.canRequestFocus) continue;
+      final ctx = node.context;
+      if (ctx == null) continue;
+      var inside = false;
+      ctx.visitAncestorElements((e) {
+        if (e.widget is _FloatingInitialFocus) {
+          inside = true;
+          return false;
+        }
+        return true;
+      });
+      if (!inside) continue;
+      final box = ctx.findRenderObject();
+      if (box is RenderBox &&
+          box.hasSize &&
+          box.size.width > 8 &&
+          box.size.height > 8) {
+        candidates.add((node, box.localToGlobal(Offset.zero) & box.size));
+      }
+    }
+    if (candidates.isEmpty) return false;
+    // Ordem de leitura (linha, depois coluna), preferindo
+    // quem já está na tela; fora dela, o primeiro mesmo
+    // assim, rolando até ele.
+    candidates.sort((a, b) {
+      final rowA = (a.$2.top / 24).floor();
+      final rowB = (b.$2.top / 24).floor();
+      if (rowA != rowB) return rowA.compareTo(rowB);
+      return a.$2.left.compareTo(b.$2.left);
+    });
+    final onScreen = candidates.where(
+      (c) => c.$2.overlaps(Offset.zero & screen),
+    );
+    final chosen = (onScreen.isNotEmpty ? onScreen.first : candidates.first)
+        .$1;
+    chosen.requestFocus();
+    final ctx = chosen.context;
+    if (ctx != null) {
+      Scrollable.ensureVisible(ctx, alignment: 0.5);
+    }
+    return true;
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }

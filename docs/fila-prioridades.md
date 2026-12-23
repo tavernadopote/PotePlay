@@ -37,6 +37,296 @@ Regras que valem pra fila inteira:
   colado nas Release notes — processo em `docs/changelog.md`.
 - Nada de opção de enfeite: o que aparece tem que funcionar.
 
+## Próxima leva — layout do Detalhe no celular (pedido do Leandro, noite de 22/12/2026)
+
+Origem: print dele da 0.1.12 no celular (THE GHOST IN THE SHELL).
+Palavras dele: "ajustar o layout e economizar espaços",
+"tenho alergia a layout quebrados como esse onde as coisas
+ficam tudo desalinhados" e alinhamento em todo o layout é
+de extrema importância, com uso fácil e acesso rápido ao
+que é importante. **Trabalho de amanhã (23/12), não da noite.**
+
+O que o print mostra, pra atacar nessa ordem:
+
+**Estado 23/12/2026 (frente B, aguardando CI + teste do
+Leandro — nada provado ainda; VM sem Flutter, goldens novos
+em `app/test/layout_detalhe_filtros_2312_test.dart` pra
+gerar e OLHAR em 400/1280/1920 no CI, junto dos goldens
+antigos do Detalhe/painel que mudam):** itens 1–8 e a parte
+de layout do 10 implementados — título só no cabeçalho
+compacto; Continuar/Fontes/Trailer logo após ele, os três
+com 48 de altura, uma linha só sem partir palavra;
+Disponível/Salva em grade de rótulo fixo + chips de altura
+fixa (na TV saiu de dentro da fileira de botões, onde
+flutuava órfão); gêneros+tags numa seção compacta depois
+da sinopse/episódios, um "Mais N" só, expandir contido com
+busca e rolagem interna; painel de filtros com grupos
+Tipo/Outras buscas (sem traço solto)/Fonte/Organizar/
+Filtrar/Refinar/Formato, chips de 36, switches em linhas
+de 48 com controle na mesma coluna, dropdowns de 48 em
+grade de células iguais sem órfão, rodapé fixo com estado
+inteiro acima das ações e filtros ativos removíveis acima
+dos resultados; sinopse no Automático prioriza pt-BR
+também com a TV em inglês (`resolveOverviewLanguage`;
+inglês continua escolhível em Localização). Foco lavado da
+TV (item 10/11) é da frente de foco global, não desta.
+
+1. **Ações importantes sobem** — Continuar/Fontes/Trailer
+   só aparecem depois de tags, gêneros e cartão de rastreio;
+   acesso rápido ao importante vem antes do resto.
+2. **Botão Continuar quebra** — texto parte em "Continu/ar"
+   e o botão fica mais alto que Fontes/Trailer; os três com
+   mesma altura, alinhados, sem quebra de palavra.
+3. **Título duplicado** — aparece na barra superior e de
+   novo no cabeçalho; manter um só e ganhar o espaço.
+4. **Tags e gêneros gigantes** — chips grandes com "Mais 16"
+   e "Mais 4" ocupam meia tela; chips compactos, mesma
+   altura/padding, agrupados sem desalinhar as fileiras.
+5. **Cartão Disponível/Salva enxuto** — chips menores e
+   alinhados numa grade só, sem fileira órfã (MyAnimeList
+   sozinho), mantendo a informação de fontes e destinos.
+6. **Regra geral da leva** — economizar espaço onde der,
+   alinhamento padronizado em todo o layout (mesmas margens,
+   alturas e espaçamentos), conferido em print/golden de
+   celular (~400) olhado de verdade antes de entregar.
+7. **Painel de filtros entra na mesma leva** — print dele da
+   noite de 22/12 ("os filtros de pesquisas estão tristes"):
+   chips de Tipo/Fonte quebrando irregular, switches soltos,
+   dropdowns desalinhados com órfão e rodapé truncando.
+   Pesquisa de referências e proposta completa (ordem nova do
+   Detalhe, painel por natureza, tokens de alinhamento) em
+   `docs/layout-detalhe-filtros-pesquisa.md` — ler antes de
+   mexer nas duas telas.
+8. **Critério do Leandro (22/12, 22:27)** — resultado moderno,
+   encaixado no Material Design e confortável de navegar, sem
+   medo de tocar no item errado: alvos de toque generosos e
+   separados, grupos claros e nenhuma lista enorme (gêneros,
+   tags, fontes) abrindo de um jeito que quebre o layout.
+   Lista grande fica contida no próprio grupo/folha, com busca,
+   rolagem interna e selecionados visíveis; abrir um grupo não
+   empurra nem desalinha o resto. Referências dele: folha
+   agrupada do Kototoro, sanfona do Animetail, coluna
+   rótulo/valor do YouTube, grade de células iguais do Prime e
+   abas Filtrar/Ordenar/Visualizar herdadas do Tachiyomi —
+   modernizar o padrão, não copiar a aparência antiga.
+9. **Chromecast direto do episódio** — print dele de 22/12
+   22:38: o menu do episódio (Assistir / Fontes / Marcar)
+   ganha também a opção de reproduzir no Chromecast, sem
+   precisar abrir o episódio e esperar carregar no aparelho;
+   a fonte resolve e já abre na tela de controle do Cast.
+   Polir os passos até reproduzir entra na mesma leva de
+   amanhã (23/12), junto do layout.
+   Pré-requisito do teste (22/12, 22:42): a TCL dele pode
+   estar com o receptor Chromecast built-in/Google Cast
+   desativado no debloat, e o Google Play Services da TV
+   está desativado por ele — Cast depende dele no receptor,
+   então conferir/reativar os dois (medindo o peso na TV
+   fraca) vem antes de testar o atalho; app de terceiro
+   (ex.: AirScreen) só como último recurso.
+   **Implementado em 23/12/2026 (aguardando CI + teste no
+   celular com a TCL — nada provado ainda):** menu do
+   episódio (celular/tablet Android) ganha "Transmitir este
+   episódio (Chromecast)"; a fonte resolve igual ao Assistir
+   automático (filtro/prioridade/reuso de link fresco, tela
+   de carregamento cancelável) e cai direto na tela de
+   controle do Cast (`cast_ui.dart`), sem abrir o episódio
+   nem carregar no aparelho. Passos polidos: conferir sender
+   (Play Services do celular), avisos honestos da fonte antes
+   de conectar, descoberta relida a cada 2 s com checklist do
+   receptor após 12 s sem aparelho (Cast built-in + Play
+   Services da TV + mesmo Wi-Fi), timeout de conexão de 30 s
+   com erro honesto, controles ao vivo (posição/seek ±10 s/
+   volume/legenda WebVTT-TTML), progresso/continuar e
+   assistido alimentados pelo receiver, fechar mantém
+   transmitindo e reabrir oferece só os controles; sem fonte
+   HTTP, Fontes vira escolha manual e P2P é recusado com
+   motivo. Nativo: erro do receiver (codec/header) vira
+   mensagem e sessão que cai não pendura a tela. Botão do
+   filme não entrou nesta leva: cairia na fileira de ações
+   que a frente de layout está mexendo — o caminho já aceita
+   filme, falta só o botão quando a fileira fechar. Teste
+   dele: primeiro o pré-requisito acima na TCL, depois menu
+   do episódio → aparelho → reproduzindo na TV.
+10. **Desalinhamento também na TV** — foto dele de 22/12
+    22:55 na TCL: título duplicado, botão de ação focado
+    lavado sem texto legível, chips Disponível/Salva em
+    fileiras tortas, Assistindo flutuando órfão à direita,
+    controle de episódio solto e sinopse em inglês na TV
+    (no celular veio em pt-BR — conferir por que a prioridade
+    de sinopse localizada não valeu nesse perfil/aparelho).
+    A leva de layout vale pra todas as telas, não só celular:
+    mesma ordem, mesmos tokens, foco legível e conferência em
+    print/golden 1920 olhado de verdade.
+11. **Foco de navegação na TV** — relato dele de 22/12 22:57:
+    o destaque de foco ainda não aparece em todas as
+    interfaces e não respeita a borda configurada: ele pôs
+    arredondamento quase zero e, em áreas específicas como
+    Configurações, o foco continua extremamente arredondado.
+    Regra: foco é sobreposição clareada exatamente do tamanho
+    e do formato do botão, seguindo o raio configurado em
+    qualquer tela/componente, sempre visível e com texto
+    legível — auditar todas as interfaces na leva de layout.
+    Caso concreto dele: na tela de escolher fontes o foco
+    some de vez; depois apareceu, mas ele apertava as setas
+    sem ver nada mudar — foco inicial invisível ou perdido
+    fora da área visível também é bug: ao abrir qualquer tela,
+    o foco nasce visível num item óbvio e nunca some ao navegar.
+    **Implementado em 23/12/2026 (aguardando CI + teste na TCL —
+    nada provado ainda; VM sem Flutter, sem screenshot):**
+    painel de fontes nasce com foco visível (chip "Todas"
+    enquanto busca, primeira fonte quando chega, sem roubar
+    de quem já navegou) e tile com moldura própria no raio
+    exato do card; janela flutuante centralizada sem foco
+    próprio pousa no primeiro controle em ordem de leitura;
+    overlay global parou de duplicar quem já clareia sozinho
+    no formato exato (botão de ícone e segmentado — era a
+    pílula sobre segmento quase quadrado em Configurações) e
+    passou a ler o raio exato de chip, InkWell pelado (card
+    de canal/EPG), caixa de seleção/radio e do interruptor
+    (pílula real dele); três molduras que escalavam o raio
+    duas vezes corrigidas. Testes novos em
+    `app/test/leva_2312_foco_rotacao_test.dart` pra CI.
+12. **Hipótese do Leandro: algum limitador nosso estrangula o
+    vídeo na TV** (22/12 23:00) — nas palavras dele, medo de
+    ter macete demais pra ficar leve, igual Minecraft cheio de
+    mod de otimização que não se conversa e pesa mais que um
+    terço deles; a auditoria inclui remover otimização
+    redundante/conflitante e deixar um caminho só, simples.
+    Princípio dele: o que é bom naturalmente — como escolher a
+    resolução no próprio app — costuma funcionar melhor que
+    macete por linha de comando mexendo em cache a cada frame;
+    preferir controle simples e nativo a truque escondido.
+    Otimizar demais pode estar
+    impedindo carregamento minimamente funcional. Auditar
+    limitador por limitador com teste A/B e diagnóstico, sem
+    chutar: teto de qualidade/bitrate/fps da TV fraca, buffer
+    Media3 em bytes e janela, áudio AAC por software, escolha
+    de fonte/qualidade automática, fallback de decoder e
+    composição da superfície. Comparar a mesma fonte/episódio
+    no Arvio/Stremio e no PotePlay; afrouxar um limite por vez
+    em build de teste e medir arranque, buffer, frames e RAM
+    antes de concluir que é a TV. Sintoma dele na 0.1.12
+    (22/12 23:01): roda travando muito — áudio anda um pouco
+    com imagem congelada, pula frame, demora, vem mais um
+    pouco de áudio e repete. Ao tentar sair do player, a TV
+    reiniciou de novo (22/12 23:04) — contenção da 0.1.12 não
+    resolveu o reinício; não pedir pra ele repetir esse teste.
+    Diagnóstico da foto dele (23:05): libmpv, h264,
+    hwdec mediacodec-copy, 23,976 fps, 607 frames descartados
+    no decoder, avsync 15,5, textura 960x540, fonte FenixFlix
+    1080p — ou seja, caiu pra reserva libmpv com cópia por CPU,
+    o caminho que satura a TV fraca.
+    **Estudo SmartTube feito** (`docs/player-smarttube-combinacao.md`):
+    a leveza dele é a combinação — app nativo com um ExoPlayer
+    só, SurfaceView direta (TextureView só ajuste/Android
+    antigo), formato padrão pelo suporte real do decoder e
+    formato sem suporte escondido, buffer padrão folgado
+    (30 s, sem teto em bytes no nível médio), hardware primeiro
+    com software de reserva, dezenas de tweaks desligados por
+    padrão e erro degradando em degraus (fonte de dados →
+    buffer → qualidade) sem trocar de motor. Parte é da fonte
+    (escada adaptativa do YouTube), que extensão não tem: no
+    PotePlay a resolução certa se escolhe na fonte. Auditoria
+    A/B registrada no estudo, um degrau por vez: Media3 sem
+    cair pra libmpv → buffer estilo SmartTube → um limitador
+    só → áudio hardware → tela nativa sem Flutter. Regra:
+    padrão simples, macete é exceção desligada por padrão.
+    **Implementado em 23/12/2026 (degraus A–C juntos, build de
+    teste, aguardando teste na TCL — nada provado ainda):**
+    na TV o Media3 é caminho único e erro NÃO cai mais pra
+    reserva libmpv/`mediacodec-copy` (degrada pra outra
+    fonte/qualidade na mesma posição, motivo no diagnóstico);
+    buffer folgado janela até 30 s (piso 15 s), arranque 2,5 s,
+    retomada 5 s, teto em bytes RAM/18 entre 24–64 MiB
+    (≈51 MiB na TCL); um limitador só (resolução na fonte,
+    TrackSelector sem teto de bitrate/fps); áudio hardware
+    primeiro com exceção provada AAC/MP3 software primeiro
+    (hardware AAC falhou na TCL), decoder que engajou e
+    política no diagnóstico; saída libera player/superfície
+    limpo. Ajustes finos nomeados e ligados no código pra
+    subcategoria Avançado (`TvPlayerAdvancedTweaks`:
+    permitir reserva libmpv, forçar áudio hardware), desligados
+    por padrão e sem UI ainda — auditoria completa das
+    configurações é o item 14. Se ainda congelar/reiniciar,
+    próximo degrau é a tela nativa sem Flutter (E).
+13. **Diagnóstico da TV copiável pelo celular** — print dele
+    de 22/12 23:10: em Sobre → Diagnóstico só há Copiar
+    diagnóstico (inútil na TV) e Relatar no GitHub. Adicionar
+    botão QR que abre página local no celular com o diagnóstico
+    completo pra copiar, reaproveitando o padrão seguro já usado
+    no relatório de erro e no login por QR.
+    **Implementado em 23/12/2026 (aguardando CI + teste na
+    TCL com o celular — nada provado ainda):** Sobre →
+    Diagnóstico ganha "Copiar pelo celular (QR)" ao lado do
+    Copiar; o diálogo mostra a prévia exata do texto que o
+    celular recebe (mesmo diagnóstico + cota do botão Copiar,
+    passado pela sanitização do relatório — sem dado pessoal
+    novo) e o QR abre página local temporária de copiar
+    (token de 128 bits, mesma rede, só GET, expira em 10 min
+    e fecha com o diálogo; servidor generalizado
+    `LocalPhonePageServer`, o mesmo do relatório de erro).
+    Sem rede local, o diálogo avisa em vez de mostrar QR que
+    não resolve. Teste dele: na TCL, Sobre → Diagnóstico →
+    QR → câmera do celular → copiar e colar.
+14. **Configurações avançadas escondidas por padrão** (pedido
+    dele 22/12 23:38, modelo SmartTube): ter ajuste não obriga
+    usar. Auditar todas as configurações e mover o que for
+    avançado pra uma subcategoria Avançado dentro do próprio
+    grupo; opção de ativar configurações avançadas controla
+    ver/editar — desativada, elas nem aparecem. Perfil infantil
+    nunca acessa configuração avançada, mesmo com a opção ligada
+    no perfil adulto. Padrão de tudo continua simples e nativo.
+    Implementado em 23/12/2026 (aguardando CI/teste do
+    Leandro, sem release): interruptor geral no topo de
+    Configurações (perfil infantil nem vê), subcategoria
+    Avançado dentro do grupo — Player e fontes (motor interno,
+    decodificador, cache de rede, sincronia, diagnóstico e os
+    ajustes TV reserva libmpv/áudio hardware, desligados por
+    padrão e ligados de verdade), Aparência (cartazes/linhas/
+    layout manual), Armazenamento (percentual/teto do cache) e
+    Sobre (atualizações instáveis). Desligado, nem aparece —
+    inclusive na busca (termos avançados só casam com o
+    interruptor ligado) — e ajuste fino novo do player ligado
+    não vale enquanto o interruptor estiver desligado (volta
+    ao padrão simples); escolha antiga já feita (ex.:
+    atualizações instáveis, layout manual) continua valendo,
+    só some da tela, pra não cortar quem já usa. Contas/login/chaves ficam
+    fora de propósito: são porta de entrada, não ajuste fino;
+    grupos já trancados pro infantil seguem trancados.
+    Auditoria completa com critério e lista por grupo em
+    `docs/configuracoes-avancadas-auditoria.md`.
+15. **Bug: girar o celular zera a pesquisa** — relato dele de
+    23/12 00:42: abre uma série a partir da página de pesquisa,
+    deita o celular (gira a tela) e, ao voltar, a pesquisa
+    zerou. Preservar termo, filtros, resultados e posição da
+    rolagem ao girar e ao voltar do detalhe.
+    **Implementado em 23/12/2026 (aguardando CI + teste no
+    celular — nada provado ainda):** causa era o corpo do
+    Shell mudando de lugar na árvore ao cruzar 720px na
+    rotação (barra inferior <-> coluna/cabeçalho), o que
+    destruía e recriava todas as abas; o corpo ganhou chave
+    global e só muda de pai, preservando termo, filtros,
+    resultados e rolagem ao girar e ao voltar do detalhe.
+    Teste de rotação (400 -> 1000 -> 400, mesmo estado) em
+    `app/test/leva_2312_foco_rotacao_test.dart` pra CI.
+16. **Filtro do Kototoro como referência** — print dele de
+    23/12 00:53 ("agora esse filtro deu uma aula"), entra no
+    item 7 (painel de filtros) desta leva. O que copiar do
+    desenho, sem copiar código: contador de filtros ativos
+    no título e no botão Filters; Tipo em botões segmentados
+    grandes; predefinição de idioma em chips com Gerenciar;
+    tipo de fonte em chips marcáveis com contador (9/9),
+    reunindo os ecossistemas num grupo só; interruptores em
+    ilhas com explicação curta embaixo (apenas fontes
+    fixadas, esconder fontes vazias, tags bloqueadas com
+    Gerenciar e estado); rodapé fixo Resetar / Cancelar /
+    Aplicar. Fora da folha, atalho rápido "Esconder fontes
+    vazias" ao lado de Filters e resultados agrupados por
+    fonte com contagem e "See all". Ligação direta com o
+    que já estava na fila: fonte como filtro de verdade,
+    fonte vazia (caso King Cine) escondível, e dicionário
+    de tipos das extensões (movie=Filme, animes/Anime=Anime).
+
 ## P0 — antes de fechar a 0.1.0 (primeira estável)
 
 1. ~~**Teste do Leandro na 0.0.61**~~ — **confirmado
