@@ -150,6 +150,7 @@ class Media3PlayerState {
     this.lowMemory = false,
     this.heapUsedMb,
     this.droppedFrames,
+    this.nativeActivity = false,
   });
 
   final bool playing;
@@ -186,6 +187,12 @@ class Media3PlayerState {
   final bool lowMemory;
   final int? heapUsedMb;
   final int? droppedFrames;
+
+  /// True quando quem tocou foi a tela nativa da TV (Activity
+  /// sem Flutter durante a reprodução, degrau E); false na
+  /// PlatformView com composição híbrida. Vai pro diagnóstico
+  /// pra prova na TCL dizer qual caminho engajou.
+  final bool nativeActivity;
 
   static Duration _dur(Object? v) =>
       Duration(milliseconds: (v as num?)?.toInt() ?? 0);
@@ -248,6 +255,7 @@ class Media3PlayerState {
       lowMemory: map['lowMemory'] == true,
       heapUsedMb: (map['heapUsedMb'] as num?)?.toInt(),
       droppedFrames: (map['droppedFrames'] as num?)?.toInt(),
+      nativeActivity: map['nativeActivity'] == true,
       error: errorCode == null
           ? null
           : Media3PlaybackException(
@@ -320,23 +328,120 @@ Tracks media3TracksFromMaps({
   );
 }
 
-/// Ponte Dart ↔ ExoPlayer nativo. A PlatformView cria os canais
-/// por id; comandos antes da view nascer esperam ela (o _open do
-/// PlayerPage começa no initState, a view nasce no primeiro frame).
+/// Saída da tela nativa da TV: ação que o usuário fez lá
+/// (exit = voltar, sources = botão Fontes, error = motor
+/// falhou e a tela saiu da frente) e posição final, pra o
+/// PlayerPage salvar progresso e decidir o resto.
+class NativePlayerExit {
+  const NativePlayerExit({
+    required this.action,
+    required this.position,
+    required this.duration,
+  });
+
+  final String action;
+  final Duration position;
+  final Duration duration;
+}
+
+/// Escolha manual de faixa feita no menu da tela nativa, pra
+/// lembrar por série igual ao painel do Flutter.
+class NativeTrackChoice {
+  const NativeTrackChoice({
+    required this.isAudio,
+    this.language,
+    this.label,
+    this.off = false,
+  });
+
+  final bool isAudio;
+  final String? language;
+  final String? label;
+  final bool off;
+}
+
+/// Ponte Dart ↔ ExoPlayer nativo. Dois transportes, mesmo
+/// contrato de estado/comandos:
+///
+/// - PlatformView (celular com Media3 forçado): canais por id;
+///   comandos antes da view nascer esperam ela.
+/// - Tela nativa da TV (degrau E, 23/12/2026): Activity
+///   Android sem Flutter durante a reprodução, canal único
+///   `poteplay/native-player`. A 0.1.13 reiniciou a TCL antes
+///   do vídeo aparecer com a composição híbrida por cima.
 class Media3PlayerController {
   MethodChannel? _methods;
   StreamSubscription<dynamic>? _events;
   final Completer<void> _ready = Completer<void>();
   final _states = StreamController<Media3PlayerState>.broadcast();
+  final _nativeExits = StreamController<NativePlayerExit>.broadcast();
+  final _nativeTrackChoices =
+      StreamController<NativeTrackChoice>.broadcast();
+  Completer<bool>? _resumeChoice;
   Media3PlayerState _state = const Media3PlayerState();
   bool _disposed = false;
+  bool _nativeActivity = false;
 
   Stream<Media3PlayerState> get states => _states.stream;
+  Stream<NativePlayerExit> get nativeExits => _nativeExits.stream;
+  Stream<NativeTrackChoice> get nativeTrackChoices =>
+      _nativeTrackChoices.stream;
   Media3PlayerState get state => _state;
   bool get isReady => _methods != null;
+  bool get usesNativeActivity => _nativeActivity;
+
+  /// Liga o transporte da tela nativa (TV). Chamar antes do
+  /// primeiro open; depois disso attach() é ignorado.
+  void useNativeActivity() {
+    if (_disposed || _nativeActivity) return;
+    _nativeActivity = true;
+    _methods = const MethodChannel('poteplay/native-player');
+    _methods!.setMethodCallHandler((call) async {
+      final args = call.arguments;
+      switch (call.method) {
+        case 'state':
+          if (args is Map) {
+            _state = Media3PlayerState.fromMap(args, previous: _state);
+            if (!_states.isClosed) _states.add(_state);
+          }
+        case 'exited':
+          if (args is Map && !_nativeExits.isClosed) {
+            _nativeExits.add(
+              NativePlayerExit(
+                action: '${args['action'] ?? 'exit'}',
+                position: Duration(
+                  milliseconds: (args['positionMs'] as num?)?.toInt() ?? 0,
+                ),
+                duration: Duration(
+                  milliseconds: (args['durationMs'] as num?)?.toInt() ?? 0,
+                ),
+              ),
+            );
+          }
+        case 'trackChosen':
+          if (args is Map && !_nativeTrackChoices.isClosed) {
+            _nativeTrackChoices.add(
+              NativeTrackChoice(
+                isAudio: args['type'] == 'audio',
+                language: args['language'] as String?,
+                label: args['label'] as String?,
+                off: args['off'] == true,
+              ),
+            );
+          }
+        case 'resumeChoice':
+          final keep = args is Map && args['keep'] == true;
+          if (_resumeChoice != null && !_resumeChoice!.isCompleted) {
+            _resumeChoice!.complete(keep);
+          }
+      }
+      return null;
+    });
+    if (!_ready.isCompleted) _ready.complete();
+  }
 
   void attach(int viewId) {
-    if (_disposed) return;
+    if (_disposed || _nativeActivity) return;
     _methods = MethodChannel('poteplay/media3/$viewId');
     _events = EventChannel('poteplay/media3/$viewId/events')
         .receiveBroadcastStream()
@@ -366,6 +471,7 @@ class Media3PlayerController {
     List<Map<String, String>> subtitles = const [],
     String? audioLanguage,
     String? subtitleLanguage,
+    String? title,
   }) => _call('open', {
     'url': url,
     'headers': headers,
@@ -377,12 +483,58 @@ class Media3PlayerController {
     'subtitles': subtitles,
     'audioLanguage': audioLanguage,
     'subtitleLanguage': subtitleLanguage,
+    // Título só pra HUD da tela nativa; PlatformView ignora.
+    'title': title,
+    'forceHardwareAudio':
+        currentTvPlayerAdvancedTweaks().forceHardwareAudio,
   });
 
   Future<void> play() => _call('play');
   Future<void> pause() => _call('pause');
   Future<void> playOrPause() => _call('playOrPause');
-  Future<void> stop() => _call('stop');
+
+  /// Na tela nativa, parar também fecha a Activity: quem chama
+  /// stop é caminho de erro/fallback, e a tela de erro honesta
+  /// do Flutter precisa aparecer. Troca de fonte não passa por
+  /// aqui (open recarrega na mesma tela).
+  Future<void> stop() async {
+    await _call('stop');
+    if (_nativeActivity) await _call('close');
+  }
+
+  /// Fecha a tela nativa sem evento de saída (dispose do
+  /// PlayerPage, troca de episódio decidida no Dart).
+  Future<void> closeNative() async {
+    if (_nativeActivity) await _call('close');
+  }
+
+  /// Pergunta continuar/do início na própria tela nativa
+  /// (o Flutter está atrás dela). True = continuar.
+  Future<bool> askResumeNative(Duration position) async {
+    if (!_nativeActivity) return true;
+    _resumeChoice = Completer<bool>();
+    await _call('resumePrompt', {'positionMs': position.inMilliseconds});
+    return _resumeChoice!.future.timeout(
+      const Duration(minutes: 5),
+      onTimeout: () => true,
+    );
+  }
+
+  /// Botão Pular da tela nativa (segmento de abertura/
+  /// encerramento ativo no modo botão). Null esconde.
+  Future<void> setNativeSkip(Duration? end, String? label) async {
+    if (!_nativeActivity) return;
+    await _call('setSkip', {
+      'endMs': end?.inMilliseconds,
+      'label': label,
+    });
+  }
+
+  /// Aviso curto na tela nativa (tentando outra fonte etc.).
+  Future<void> nativeNotice(String? text) async {
+    if (!_nativeActivity) return;
+    await _call('notice', text);
+  }
   Future<void> seek(Duration position) =>
       _call('seek', position.inMilliseconds);
   Future<void> setRate(double speed) => _call('setRate', speed);
@@ -417,10 +569,15 @@ class Media3PlayerController {
     if (_disposed) return;
     _disposed = true;
     try {
-      await _methods?.invokeMethod<void>('dispose');
+      await _methods?.invokeMethod<void>(
+        _nativeActivity ? 'close' : 'dispose',
+      );
     } catch (_) {}
+    _methods?.setMethodCallHandler(null);
     await _events?.cancel();
     await _states.close();
+    await _nativeExits.close();
+    await _nativeTrackChoices.close();
   }
 }
 

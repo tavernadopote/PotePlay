@@ -146,6 +146,7 @@ class MediaItem {
     this.tags = const [],
     this.sources = const [],
     this.extensionIconUrl,
+    this.lastWatchedAt,
   });
 
   final String title;
@@ -260,6 +261,10 @@ class MediaItem {
   /// inferir dos ids. Selo na capa (cartas sobrepostas).
   final List<String> sources;
   final String? extensionIconUrl;
+
+  /// Último episódio/progresso assistido de verdade — nunca
+  /// data de adicionar/editar. Null = só adicionado.
+  final DateTime? lastWatchedAt;
 
   List<String> get effectiveSources {
     if (sources.isNotEmpty) return sources.take(3).toList();
@@ -790,6 +795,12 @@ class MediaItem {
     genres: {...genres, ...other.genres}.toList(),
     epCount: other.epCount ?? epCount,
     status: other.status ?? status,
+    lastWatchedAt: (other.lastWatchedAt?.isAfter(
+              lastWatchedAt ?? DateTime.fromMillisecondsSinceEpoch(0),
+            ) ??
+            false)
+        ? other.lastWatchedAt
+        : lastWatchedAt,
     isSample: isSample,
     // União: detalhe costuma trazer mais IDs; nenhum dos dois perde.
     ids: {...ids, ...other.ids},
@@ -1048,6 +1059,7 @@ class MediaItem {
     'usersPercent': usersPercent,
     'usersCount': usersCount,
     'userRating': userRating,
+    'lastWatchedAt': lastWatchedAt?.toIso8601String(),
     'localizedSignalLanguages': localizedSignalLanguages.toList(),
     if (full) ...{
       'relations': [for (final m in relations) m.toCacheJson()],
@@ -1161,6 +1173,7 @@ class MediaItem {
       usersPercent: j['usersPercent']?.toString(),
       usersCount: (j['usersCount'] as num?)?.toInt(),
       userRating: parseUserRating(j['userRating'] ?? j['user_rating']),
+      lastWatchedAt: date('lastWatchedAt'),
     );
   }
 }
@@ -1225,6 +1238,29 @@ class EpisodeItem {
       tvdbEpisode: (tvdb?['episode'] as num?)?.toInt(),
     );
   }
+}
+
+/// Episódio alvo do Continuar: progresso real primeiro; senão o
+/// próximo regular não assistido, mesmo ainda não lançado (11/12
+/// assistidos aponta T1:E12, nunca volta pro E1). Tudo assistido
+/// volta ao primeiro pra reassistir.
+EpisodeItem? continueTargetEpisode(
+  List<EpisodeItem> episodes,
+  Set<String> watched,
+  Map<String, double> fractions,
+) {
+  if (episodes.isEmpty) return null;
+  for (final ep in episodes) {
+    if (!ep.isSpecial &&
+        !watched.contains(ep.key) &&
+        (fractions[ep.key] ?? 0) > 0) {
+      return ep;
+    }
+  }
+  for (final ep in episodes) {
+    if (!ep.isSpecial && !watched.contains(ep.key)) return ep;
+  }
+  return episodes.first;
 }
 
 /// Estado do usuário num título (POST /sync/watched, exige login).
@@ -1646,10 +1682,13 @@ class LocalLibraryEntry {
     this.status,
     Set<String>? watched,
     required this.updatedAt,
+    this.lastWatchedAt,
+    List<(String, DateTime)>? history,
     this.pairedScope,
     int? userRating,
     bool userRatingKnown = false,
   }) : watched = watched ?? {},
+       history = history ?? [],
        userRating = userRating ?? item.userRating,
        // Nota presente = conhecida; nota apagada de propósito
        // também é conhecida (null sabido ≠ nunca mexeu) — é o
@@ -1661,6 +1700,8 @@ class LocalLibraryEntry {
   String? status;
   Set<String> watched;
   DateTime updatedAt;
+  DateTime? lastWatchedAt;
+  List<(String, DateTime)> history;
   String? pairedScope;
 
   /// Nota do usuário guardada no aparelho (vale sem login;
@@ -1675,6 +1716,11 @@ class LocalLibraryEntry {
     'status': status,
     'watched': watched.toList(),
     'updatedAt': updatedAt.millisecondsSinceEpoch,
+    'lastWatchedAt': lastWatchedAt?.millisecondsSinceEpoch,
+    'history': [
+      for (final h in history)
+        {'ep': h.$1, 'at': h.$2.millisecondsSinceEpoch},
+    ],
     'pairedScope': pairedScope,
     'userRating': userRating,
     'userRatingKnown': userRatingKnown,
@@ -1693,11 +1739,55 @@ class LocalLibraryEntry {
       updatedAt: DateTime.fromMillisecondsSinceEpoch(
         (j['updatedAt'] as num?)?.toInt() ?? 0,
       ),
+      lastWatchedAt: (j['lastWatchedAt'] as num?) == null
+          ? null
+          : DateTime.fromMillisecondsSinceEpoch(
+              (j['lastWatchedAt'] as num).toInt(),
+            ),
+      history: [
+        for (final h in asList(j['history']).whereType<Map>())
+          (
+            '${h['ep'] ?? ''}',
+            DateTime.fromMillisecondsSinceEpoch(
+              (h['at'] as num?)?.toInt() ?? 0,
+            ),
+          ),
+      ],
       pairedScope: j['pairedScope']?.toString(),
       userRating: MediaItem.parseUserRating(j['userRating']),
       userRatingKnown: j['userRatingKnown'] == true,
     );
   }
+}
+
+class WatchHistoryEntry {
+  const WatchHistoryEntry({
+    required this.item,
+    required this.episodeKey,
+    required this.at,
+  });
+  final MediaItem item;
+  final String episodeKey; // 'temporada:episódio', 'filme' ou ''
+  final DateTime at;
+  String get episodeLabel {
+    if (episodeKey.isEmpty) return 'Assistido';
+    if (episodeKey == 'filme') return 'Filme assistido';
+    final parts = episodeKey.split(':');
+    return parts.length == 2
+        ? 'Temporada ${parts[0]} · Episódio ${parts[1]}'
+        : 'Episódio $episodeKey';
+  }
+}
+
+/// Ordem Continuar assistindo/Atualizado recentemente:
+/// último assistido primeiro, sem assistir por último.
+int compareLastWatched(MediaItem a, MediaItem b) {
+  final aw = a.lastWatchedAt;
+  final bw = b.lastWatchedAt;
+  if (aw == null && bw == null) return 0;
+  if (aw == null) return 1;
+  if (bw == null) return -1;
+  return bw.compareTo(aw);
 }
 
 /// Lista personalizada do Simkl (Custom Lists, beta).
@@ -3318,6 +3408,7 @@ class SimklApi {
           genres: item.genres,
           epCount: item.epCount,
           status: entry['status']?.toString() ?? item.status,
+          lastWatchedAt: DateTime.tryParse('${entry['last_watched_at']}'),
           ids: item.ids,
           network: item.network,
           studios: item.studios,
@@ -3503,6 +3594,7 @@ class SimklApi {
     bool clearWatched = false,
     int? userRating,
     bool updateUserRating = false,
+    bool watchedNow = false,
   }) async {
     final local = await _loadLocal();
     final existing = findLocalEntry(local, item);
@@ -3540,6 +3632,20 @@ class SimklApi {
     // Episódio marcado sem status: está assistindo.
     entry.status ??= entry.watched.isNotEmpty ? 'watching' : null;
     entry.updatedAt = _clock();
+    if (watchedNow) {
+      entry.lastWatchedAt = _clock();
+      final eps = (watchedAdd?.isNotEmpty ?? false)
+          ? watchedAdd!
+          : const {'filme'};
+      for (final ep in eps) {
+        entry.history.removeWhere((h) => h.$1 == ep);
+        entry.history.add((ep, _clock()));
+      }
+      entry.history.sort((a, b) => b.$2.compareTo(a.$2));
+      if (entry.history.length > 200) {
+        entry.history = entry.history.sublist(0, 200);
+      }
+    }
     if (!_loggedIn) entry.pairedScope = null;
     await _saveLocal();
   }
@@ -3578,7 +3684,16 @@ class SimklApi {
         if (existingKey != null) merged.remove(existingKey);
         merged[e.key] = (
           e.updatedAt,
-          e.item.mergedWith(existing?.$2 ?? e.item).withStatus(e.status),
+          e.item
+              .mergedWith(existing?.$2 ?? e.item)
+              .mergedWith(
+                MediaItem(
+                  title: e.item.title,
+                  endpointType: e.item.endpointType,
+                  lastWatchedAt: e.lastWatchedAt,
+                ),
+              )
+              .withStatus(e.status),
         );
       }
       // Nota local conhecida manda sobre a cópia do Simkl
@@ -3985,12 +4100,88 @@ class SimklApi {
       } catch (_) {}
     }
     final entries = await _unionEntries();
-    return [
+    final out = [
       for (final e in entries)
         if ((e.$2.endpointType != 'movies' && e.$2.status == 'watching') ||
             (e.$2.endpointType == 'movies' && e.$2.status == 'completed'))
           e.$2,
     ];
+    // Progresso do player também é assistir de verdade:
+    // carimba o horário salvo junto da posição.
+    final prefs = await SharedPreferences.getInstance();
+    for (var i = 0; i < out.length; i++) {
+      final item = out[i];
+      final id = item.simklId?.toString() ?? item.title;
+      final marker = 'progress_${item.endpointType}_${id}_';
+      DateTime? latest = item.lastWatchedAt;
+      for (final k in prefs.getKeys()) {
+        if (!k.contains(marker) || !k.endsWith('_at')) continue;
+        final ms = prefs.getInt(k);
+        if (ms == null) continue;
+        final at = DateTime.fromMillisecondsSinceEpoch(ms);
+        if (latest == null || at.isAfter(latest)) latest = at;
+      }
+      if (latest != item.lastWatchedAt) {
+        out[i] = item.mergedWith(
+          MediaItem(
+            title: item.title,
+            endpointType: item.endpointType,
+            lastWatchedAt: latest,
+          ),
+        );
+      }
+    }
+    // Continuar assistindo: último assistido de verdade no
+    // topo; só adicionado (sem lastWatchedAt) nunca sobe.
+    out.sort(compareLastWatched);
+    return out;
+  }
+
+  /// Histórico de assistidos (Leandro, 23/12/2026): episódios/
+  /// filmes em ordem recente, local primeiro; remoto entra
+  /// pelo last_watched_at quando não há registro local.
+  Future<List<WatchHistoryEntry>> historyEntries() async {
+    final local = await _loadLocal();
+    final out = <WatchHistoryEntry>[];
+    final seenTitles = <String>{};
+    for (final e in local.values) {
+      for (final h in e.history) {
+        out.add(
+          WatchHistoryEntry(item: e.item, episodeKey: h.$1, at: h.$2),
+        );
+        seenTitles.add(e.key);
+      }
+    }
+    final entries = await _unionEntries();
+    for (final e in entries) {
+      final at = e.$2.lastWatchedAt;
+      if (at == null || seenTitles.contains(libraryKeyOf(e.$2))) continue;
+      out.add(WatchHistoryEntry(item: e.$2, episodeKey: '', at: at));
+    }
+    out.sort((a, b) => b.at.compareTo(a.at));
+    return out.take(500).toList();
+  }
+
+  /// Apaga um registro do histórico local (não desmarca
+  /// assistido nem apaga nos serviços — sem inventar sync).
+  Future<void> removeHistoryEntry(WatchHistoryEntry entry) async {
+    final local = await _loadLocal();
+    final found = findLocalEntry(local, entry.item);
+    if (found == null) return;
+    found.history.removeWhere(
+      (h) => h.$1 == entry.episodeKey && h.$2 == entry.at,
+    );
+    if (found.history.isEmpty) found.lastWatchedAt = null;
+    await _saveLocal();
+  }
+
+  Future<void> clearHistory() async {
+    final local = await _loadLocal();
+    for (final e in local.values) {
+      e.history = [];
+      e.lastWatchedAt = null;
+    }
+    await _saveLocal();
   }
 
   /// Minha Lista da Home (carrossel fixo, segundo do topo):
@@ -4330,6 +4521,8 @@ class SimklApi {
       clearWatched: clearWatched,
       userRating: userRating,
       updateUserRating: updateUserRating,
+      watchedNow:
+          (watchedAdd?.isNotEmpty ?? false) || status == 'completed',
     );
     await _applyLocalWrite(
       item,

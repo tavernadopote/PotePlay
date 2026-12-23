@@ -236,13 +236,13 @@ void main() {
         ),
       );
       expect((label.dy - toggle.dy).abs(), lessThan(12));
-      // Rodapé novo (23/12/2026): estado inteiro acima das
-      // ações, sem truncar — não é mais uma linha só.
+      // Rodapé compacto (Leandro, 23/12/2026): uma linha só,
+      // estado e ações alinhados, sem bloco alto.
       final state = tester.getCenter(
-        find.textContaining('alterações pendentes'),
+        find.textContaining('alterações'),
       );
-      final apply = tester.getCenter(find.text('Aplicar filtros'));
-      expect(state.dy, lessThan(apply.dy - 16));
+      final apply = tester.getCenter(find.text('Aplicar'));
+      expect((state.dy - apply.dy).abs(), lessThan(12));
       // Escolher a extensão como fonte revela os filtros dela.
       await tester.tap(find.text('ExtTeste'));
       await tester.pump(const Duration(milliseconds: 300));

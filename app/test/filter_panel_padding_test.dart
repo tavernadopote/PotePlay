@@ -26,10 +26,10 @@ void main() {
       find.byKey(const ValueKey('discover-filters-panel')),
     );
     final tipo = tester.getRect(find.text('Tipo'));
-    final sem = tester.getRect(find.textContaining('alterações pendentes'));
+    final sem = tester.getRect(find.textContaining('alterações'));
     final aplicar = tester.getRect(
       find.ancestor(
-        of: find.text('Aplicar filtros'),
+        of: find.text('Aplicar'),
         matching: find.byType(FilledButton),
       ),
     );

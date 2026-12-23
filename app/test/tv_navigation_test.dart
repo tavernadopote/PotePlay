@@ -182,12 +182,12 @@ void main() {
   ) async {
     await pumpDetail(tester, 1920, 1080);
     // Ação principal é a primeira parada. Série já começada
-    // (1:1 e 1:2 assistidos): o botão é Continuar T1:E3,
+    // (1:1 e 1:2 assistidos): o botão é só Continuar (alvo fora dele),
     // não Assistir.
-    expect(_hasFocus(tester, find.text('Continuar T1:E3')), isTrue);
+    expect(_hasFocus(tester, find.text('Continuar')), isTrue);
     // Split + stepper na mesma linha das ações, sem caixa:
     // mesmos topos (uma fileira só).
-    final assistir = tester.getRect(find.text('Continuar T1:E3'));
+    final assistir = tester.getRect(find.text('Continuar'));
     final split = tester.getRect(find.text('Não adicionado'));
     final stepper = tester.getRect(
       find.byKey(const ValueKey('detail-tv-stepper-pill')),
@@ -267,8 +267,8 @@ void main() {
     tester,
   ) async {
     await pumpDetail(tester, 1920, 1080);
-    // Já começada: ação principal é Continuar T1:E3.
-    expect(_hasFocus(tester, find.text('Continuar T1:E3')), isTrue);
+    // Já começada: ação principal é Continuar, alvo T1:E3 fora do botão.
+    expect(_hasFocus(tester, find.text('Continuar')), isTrue);
     var reached = false;
     var steps = 0;
     for (var i = 0; i < 10 && !reached; i++) {
@@ -795,7 +795,7 @@ void main() {
     await tester.pump();
     await tester.tap(find.text('Séries'));
     await tester.pump();
-    await tester.tap(find.text('Aplicar filtros'));
+    await tester.tap(find.text('Aplicar'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 350));
     expect(find.text('Filmes'), findsNothing);

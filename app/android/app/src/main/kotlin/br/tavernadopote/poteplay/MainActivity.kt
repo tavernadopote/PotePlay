@@ -29,6 +29,18 @@ class MainActivity : FlutterActivity() {
             "poteplay/media3-player",
             Media3PlayerViewFactory(flutterEngine.dartExecutor.binaryMessenger)
         )
+        // Tela de player nativa da TV (degrau E): Activity sem
+        // Flutter durante a reprodução. O Dart manda comandos
+        // e recebe estado/saída pelo mesmo contrato da
+        // PlatformView; celular/PC não usam este canal.
+        val nativePlayerChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "poteplay/native-player"
+        )
+        NativePlayerBridge.register(nativePlayerChannel)
+        nativePlayerChannel.setMethodCallHandler { call, result ->
+            NativePlayerBridge.handle(call, result, this)
+        }
         // Chromecast: celular envia pra TV (Default Media
         // Receiver, sem registro). Preguiçoso por dentro:
         // CastContext só nasce quando o Dart pergunta.

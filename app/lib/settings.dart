@@ -778,6 +778,7 @@ class AppSettings extends ChangeNotifier {
   static const defaultHomeRows = [
     'simkl:history',
     'simkl:anime',
+    'anilist:season',
     'simkl:movies',
     'simkl:tv',
     'simkl:calendar',

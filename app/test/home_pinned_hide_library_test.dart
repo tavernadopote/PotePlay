@@ -93,7 +93,7 @@ void main() {
     test('tudo removido: fixas continuam os dois primeiros', () {
       appSettings.homeRows = [];
       appSettings.homeAutoExtensionRows = false;
-      expect(effectiveHomeRows(), pinnedHomeRows);
+      expect(effectiveHomeRows(), [...pinnedHomeRows, 'anilist:season']);
     });
 
     test('homeLibrary/history leem a biblioteca local sem login', () async {
@@ -269,7 +269,7 @@ void main() {
       await tester.tap(toggle);
       await tester.pump();
       // Rascunho: ainda não aplicou.
-      await tester.tap(find.text('Aplicar filtros'));
+      await tester.tap(find.text('Aplicar'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
       expect(find.text('Já tenho'), findsNothing);

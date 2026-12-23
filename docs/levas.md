@@ -1294,3 +1294,80 @@ etária. Pendente do teste dele na 0.1.6, em ordem:
    arredondamento escolhido, em toda tela — sintoma exato da
    auditoria de arredondamento já feita, a reverificar no
    aparelho.
+
+## 0.1.14-instavel (publicada 23/12/2026)
+
+- Layout Detalhe: PC/largo cartão de rastreio ao lado da capa
+  no espaço do cabeçalho; mobile Assistir/Fontes empilhados
+  abaixo do título/meta ao lado da capa, mesma largura/altura,
+  cartão de rastreio abaixo do pôster como estava; sem botão
+  espelhar (lógica futura não decidida); gêneros embaixo.
+- Contagem de episódios única na tela (maior entre lista real
+  e metadado) e status traduzido pt-BR.
+- Painel de filtros (prints Leandro 0.1.13): largura contida
+  a 720 no PC, Organizar dropdown de 260 em vez de largura
+  inteira, switches Filtrar lado a lado no largo/empilhados
+  no estreito, barra de rolagem sempre visível e rodapé fixo
+  fora da área rolável com fundo próprio, sem cobrir conteúdo.
+- Correção Leandro 23/12: PC painel de filtros usa o espaço
+  sobrando (até 1120) com grupos em 2-3 colunas, todos os
+  filtros visíveis sem rolagem quando couber; mobile ficou
+  muito bom organizadinho, sem mexer; TV mantém layout padrão
+  compacto fácil no controle — colunas na TV só se ele aprovar
+  o resultado depois.
+- Rodapé dos filtros compacto de uma linha (estado curto +
+  Limpar/Aplicar de 40, sem bloco alto) no mobile e PC;
+  mobile com respiro menor, grupos mais juntos e selo
+  "role para ver mais" deixando a rolagem clara.
+- Continuar assistindo/Minha Lista por último assistido de
+  verdade (episódio marcado, filme concluído, progresso do
+  player, last_watched_at do Simkl); só adicionado/editado não
+  sobe. Organizador ganha "Atualizado recentemente" com essa
+  base e é o padrão da Minha Lista.
+- Histórico de assistidos além da Minha Lista (entrada no
+  topo da Minha Lista): episódios/filmes recentes com
+  data/hora, abrir título/continuar, apagar item/limpar com
+  confirmação, respeita perfil infantil/adulto oculto e
+  registro automático privado/adulto; local primeiro, apagar
+  não desmarca nem inventa sincronização.
+- Animes da temporada na Home via AniList público sem login
+  (season/year atual, popularidade, adulto fora, idade do
+  perfil, cache leve 6 h, grade completa pelo carrossel,
+  ativar/desativar no gerenciador de carrosséis).
+- Configuração rápida guiada (após criar perfil e em
+  Configurações pra refazer): interesses anime/série/filme/
+  esporte/canais pré-configuram carrosséis/abas, logins
+  opcionais, permissões só as realmente usadas explicadas e
+  pedidas no momento certo, pular possível, infantil seguro.
+- Botão Continuar do Detalhe (print Leandro 11/12): alvo é
+  progresso real ou próximo regular não assistido mesmo ainda
+  não lançado (T1:E12, nunca volta E1); botão mais largo
+  (212) numa linha sem encolher Fontes (mínimo 112), mobile
+  primário proporcional maior. Teste `continue_target_test`.
+- Validação local 23/12: analyze limpo; bateria completa
+  886 verdes + 7 goldens/rótulos atualizados e reverdes nos
+  arquivos afetados; goldens 400/1280/1920 olhados (Detalhe,
+  filtros, configurações). Sem publicar; prova final é CI +
+  teste do Leandro nos aparelhos.
+- Player TV degrau E (SmartTube): a 0.1.13 reiniciou a TCL
+  antes do vídeo aparecer, então Media3 na TV agora toca numa
+  tela nativa Android (Activity sem Flutter durante a
+  reprodução, SurfaceView direta, controles D-pad mínimos:
+  voltar em camadas, play/pausa, ±10 s, barra de tempo,
+  Áudio/Legendas, Fontes, Pular quando há segmento). O Dart
+  continua dono de fila de fontes, progresso, marcar
+  assistido e próximo episódio pelo mesmo contrato de estado;
+  erro sai da frente e degrada como antes (outra fonte ou
+  tela honesta), pergunta continuar é na própria tela nativa,
+  diagnóstico diz "tela nativa sem Flutter" + decoder que
+  engajou. Celular/PC no caminho atual. Sem SDK Flutter/Kotlin
+  nesta VM: testes da ponte escritos
+  (`native_player_tv_test.dart`), compilação e fluidez
+  aguardam CI + TCL do Leandro — não pedir pra repetir o
+  teste que reiniciou na 0.1.13, é build nova.
+- Botão Continuar só com o rótulo "Continuar" (Leandro,
+  23/12/2026): episódio alvo/minutagem fora do botão como
+  texto secundário ("Próximo: T1:E12" / "Parado em N%"),
+  largura espaçada estável (192) em PC/mobile/TV — episódio
+  de 4 dígitos ou filme de 2h+ não quebra a fileira. Alvo
+  correto mantido (11/12 → E12).

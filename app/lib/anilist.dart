@@ -573,6 +573,51 @@ $_mediaFields
     return _pageOf(data);
   }
 
+  /// Temporada atual (AniList): mês → estação/ano.
+  static (String, int) currentSeason([DateTime? now]) {
+    final d = now ?? DateTime.now();
+    return switch (d.month) {
+      12 => ('WINTER', d.year + 1),
+      1 || 2 => ('WINTER', d.year),
+      3 || 4 || 5 => ('SPRING', d.year),
+      6 || 7 || 8 => ('SUMMER', d.year),
+      _ => ('FALL', d.year),
+    };
+  }
+
+  static String seasonLabel(String season, int year) =>
+      '${switch (season) {
+        'WINTER' => 'Inverno',
+        'SPRING' => 'Primavera',
+        'SUMMER' => 'Verão',
+        _ => 'Outono',
+      }} $year';
+
+  /// Animes da temporada, público sem login; adulto fora.
+  Future<({List<MediaItem> items, bool hasMore, int? total})> seasonPage({
+    String? season,
+    int? year,
+    int page = 1,
+  }) async {
+    final (s, y) = season == null || year == null
+        ? currentSeason()
+        : (season, year);
+    final data = await _post(
+      '''
+query (\$page: Int, \$perPage: Int, \$season: MediaSeason, \$year: Int) {
+  Page(page: \$page, perPage: \$perPage) {
+    pageInfo { total hasNextPage }
+    media(type: ANIME, season: \$season, seasonYear: \$year, sort: [POPULARITY_DESC], isAdult: false) {
+$_mediaFields
+    }
+  }
+}
+''',
+      {'page': page, 'perPage': 50, 'season': s, 'year': y},
+    );
+    return _pageOf(data);
+  }
+
   /// Busca de anime sem login, direto na AniList.
   Future<({List<MediaItem> items, bool hasMore, int? total})> searchAnime(
     String query, {

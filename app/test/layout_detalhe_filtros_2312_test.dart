@@ -103,6 +103,7 @@ void main() {
     ],
     overview: 'Sinopse localizada em português para conferir a ordem.',
     runtime: 24,
+    status: 'releasing',
     trailers: [
       TrailerInfo(name: 'Trailer', youtubeId: 'abc123', type: 'trailer'),
     ],
@@ -145,8 +146,37 @@ void main() {
       final trailer = buttonOf('Trailer');
       for (final rect in [assistir, fontes, trailer]) {
         expect(rect.height, closeTo(48, 0.5));
-        expect(rect.top, closeTo(assistir.top, 0.5));
       }
+      if (w < 600) {
+        // Mobile: empilhados ao lado da capa, mesma largura.
+        expect(fontes.top, greaterThan(assistir.bottom));
+        expect(trailer.top, greaterThan(fontes.bottom));
+        expect(fontes.left, closeTo(assistir.left, 0.5));
+        expect(fontes.width, closeTo(assistir.width, 0.5));
+        expect(assistir.left, greaterThan(112));
+      } else {
+        // 1920 mesma fileira; 1280 pode quebrar pra baixo
+        // sem desalinhar (coluna central estreita).
+        expect(fontes.top, greaterThanOrEqualTo(assistir.top));
+        // Largo: rastreio ao lado, alinhado ao topo da capa.
+        final card = tester.getRect(
+          find.byKey(const ValueKey('detail-tracking-card')),
+        );
+        final poster = tester.getRect(
+          find.byKey(const ValueKey('detail-poster')),
+        );
+        expect(card.left, greaterThan(poster.right));
+        if (w >= 1600) {
+          expect(card.top, closeTo(poster.top, 0.5));
+        } else {
+          // 1280: coluna central ao lado da capa.
+          expect(card.top, greaterThanOrEqualTo(poster.top));
+          expect(card.top, lessThan(poster.bottom + 80));
+        }
+      }
+      // Status traduzido, nunca o cru da fonte.
+      expect(find.textContaining('Em exibição'), findsWidgets);
+      expect(find.textContaining('releasing'), findsNothing);
       final sinopse = tester.getRect(
         find.textContaining('Sinopse localizada'),
       );
@@ -208,8 +238,28 @@ void main() {
       );
       expect(hide.height, closeTo(48, 0.5));
       expect(localized.height, closeTo(48, 0.5));
+      // Switches empilhados na coluna do grupo, mesma largura.
       expect(hide.right, closeTo(localized.right, 0.5));
       expect(hide.left, closeTo(localized.left, 0.5));
+      expect(localized.top, greaterThanOrEqualTo(hide.bottom));
+      final panelRect = tester.getRect(
+        find.byKey(const ValueKey('discover-filters-panel')),
+      );
+      if (w < 600) {
+        // Mobile como aprovado: contido, rolagem visível.
+        expect(panelRect.width, lessThanOrEqualTo(720));
+        expect(
+          find.byKey(const ValueKey('filters-scroll-indicator')),
+          findsOneWidget,
+        );
+      } else {
+        // PC: usa o espaço em colunas, sem barra de rolagem.
+        expect(panelRect.width, greaterThan(720));
+        expect(
+          find.byKey(const ValueKey('filters-scroll-indicator')),
+          findsNothing,
+        );
+      }
 
       // Rodapé fixo sem truncar: estado inteiro acima das
       // ações, Aplicar com 48 de altura dentro do painel.
@@ -218,13 +268,22 @@ void main() {
       );
       final aplicar = tester.getRect(
         find.ancestor(
-          of: find.text('Aplicar filtros'),
+          of: find.text('Aplicar'),
           matching: find.byType(FilledButton),
         ),
       );
-      expect(aplicar.height, closeTo(48, 0.5));
+      expect(aplicar.height, closeTo(40, 0.5));
       expect(aplicar.bottom, lessThanOrEqualTo(panel.bottom));
-      expect(find.textContaining('alterações pendentes'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('filters-footer-status')),
+        findsOneWidget,
+      );
+      if (w < 600) {
+        expect(
+          find.byKey(const ValueKey('filters-scroll-hint')),
+          findsOneWidget,
+        );
+      }
       expect(tester.takeException(), isNull);
       await _expectGolden(tester, 'filtros-layout-2312-${w.toInt()}.png');
     });

@@ -81,7 +81,7 @@ void main() {
     // privacidade, armazenamento e sobre (atualização do
     // aparelho). Abertas só as do próprio perfil: aparência,
     // tela inicial, player e localização.
-    expect('kidAllowed: false'.allMatches(main).length, 8);
+    expect('kidAllowed: false'.allMatches(main).length, 9);
     expect('kidAllowed: true'.allMatches(main).length, 4);
     expect(main, contains('c.kidLocked && profileStore.active.kid'));
     // Resumo de pasta trancada não vaza estado de conta.

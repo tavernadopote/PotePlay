@@ -111,6 +111,11 @@ class PlaybackProgress {
       await p.remove(_durationKeyFor(item, episode));
     } else {
       await p.setInt(keyFor(item, episode), position.inSeconds);
+      // Último assistido de verdade (Continuar assistindo).
+      await p.setInt(
+        '${keyFor(item, episode)}_at',
+        DateTime.now().millisecondsSinceEpoch,
+      );
       if (duration > Duration.zero) {
         await p.setInt(_durationKeyFor(item, episode), duration.inSeconds);
       }
@@ -1633,6 +1638,15 @@ class _PlayerPageState extends State<PlayerPage> {
   Media3PlayerState? _media3Diag;
   PlayerTrackPreference? _fallbackTrackPreference;
   bool get _usingMedia3 => _engine == InternalPlayerEngine.media3;
+
+  /// Tela nativa da TV (degrau E): Media3 na TV toca numa
+  /// Activity Android sem Flutter durante a reprodução. A
+  /// 0.1.13 reiniciou a TCL antes do vídeo aparecer com a
+  /// composição híbrida por cima; celular/PC seguem como estão.
+  bool get _useNativeTvPlayer =>
+      _usingMedia3 && AppSettings.deviceIsTv && !widget.embedded;
+  String? _nativeSkipKey;
+  String? _nativeNoticeSent;
   final List<StreamSubscription<dynamic>> _subs = [];
 
   bool _playing = false;
@@ -2133,6 +2147,10 @@ class _PlayerPageState extends State<PlayerPage> {
       hasSeparateAudio: _source.audioUrl != null,
     );
     if (!_usingMedia3) _ensureLibmpv();
+    if (_useNativeTvPlayer) {
+      _media3.useNativeActivity();
+      _listenNativePlayer();
+    }
     _listenMedia3();
     _applyPlayerOrientation();
     unawaited(_initPairedVolume());
@@ -2436,6 +2454,48 @@ class _PlayerPageState extends State<PlayerPage> {
     return true;
   }
 
+  /// Saídas e escolhas da tela nativa da TV. Voltar lá sai do
+  /// player salvando a posição; Fontes abre o painel daqui;
+  /// erro só sai da frente — quem degrada (outra fonte ou tela
+  /// honesta) é o fluxo de estado que já existia.
+  void _listenNativePlayer() {
+    _subs.addAll([
+      _media3.nativeExits.listen((exit) {
+        if (!mounted) return;
+        if (exit.position > Duration.zero) _position = exit.position;
+        if (exit.duration > Duration.zero) _duration = exit.duration;
+        switch (exit.action) {
+          case 'exit':
+            unawaited(_save(report: true));
+            Navigator.of(context).pop();
+          case 'sources':
+            unawaited(_save(report: true));
+            if (widget.sourcesPanelBuilder != null) {
+              _togglePanel(_PlayerPanel.sources);
+            }
+          default:
+            // error: o estado com erro já disparou o fallback.
+            break;
+        }
+      }),
+      _media3.nativeTrackChoices.listen((choice) {
+        if (!mounted) return;
+        if (choice.isAudio) {
+          _notifyTracksChosen(
+            audioLanguage: choice.language,
+            audioTitle: choice.label,
+          );
+        } else {
+          _notifyTracksChosen(
+            subtitleLanguage: choice.language,
+            subtitleTitle: choice.label,
+            subtitlesOff: choice.off,
+          );
+        }
+      }),
+    ]);
+  }
+
   void _listenMedia3() {
     _subs.add(
       _media3.states.listen((state) {
@@ -2494,6 +2554,26 @@ class _PlayerPageState extends State<PlayerPage> {
         _maybeWatched();
         _maybePrefetchNext();
         _maybeAutoNext();
+        if (_useNativeTvPlayer) {
+          // HUD do Flutter está atrás da tela nativa: botão
+          // Pular (modo botão) e aviso de tentativa vão pra lá.
+          final seg = appSettings.skipMode == SkipMode.button
+              ? _activeSegment
+              : null;
+          final key = seg == null ? null : '${seg.kind.name}:${seg.start}';
+          if (key != _nativeSkipKey) {
+            _nativeSkipKey = key;
+            unawaited(
+              _media3
+                  .setNativeSkip(seg?.end, seg?.kind.skipLabel)
+                  .catchError((_) {}),
+            );
+          }
+          if (_attemptNotice != _nativeNoticeSent) {
+            _nativeNoticeSent = _attemptNotice;
+            unawaited(_media3.nativeNotice(_attemptNotice).catchError((_) {}));
+          }
+        }
         if (appSettings.skipMode == SkipMode.auto) {
           final seg = _activeSegment;
           final key = seg == null ? null : '${seg.kind.name}:${seg.start}';
@@ -3021,6 +3101,7 @@ class _PlayerPageState extends State<PlayerPage> {
               ],
               audioLanguage: appSettings.audioPrimary,
               subtitleLanguage: appSettings.subPrimary,
+              title: widget.displayTitle ?? widget.item.title,
             )
             .timeout(const Duration(seconds: 20));
         if (stale()) return;
@@ -3097,18 +3178,25 @@ class _PlayerPageState extends State<PlayerPage> {
           case ResumeAskMode.alwaysResume:
             break;
           case ResumeAskMode.ask:
-            final choice = Completer<bool>();
-            _resumeChoice = choice;
-            if (mounted) {
-              setState(() {
-                _resumePromptAt = resume;
-                _buffering = false;
-                _controlsVisible = true;
-              });
+            // Na tela nativa da TV a pergunta é lá (o Flutter
+            // está atrás dela); senão, card dentro do player.
+            final bool keep;
+            if (_useNativeTvPlayer) {
+              keep = await _media3.askResumeNative(resume);
+            } else {
+              final choice = Completer<bool>();
+              _resumeChoice = choice;
+              if (mounted) {
+                setState(() {
+                  _resumePromptAt = resume;
+                  _buffering = false;
+                  _controlsVisible = true;
+                });
+              }
+              keep = await choice.future;
+              _resumeChoice = null;
+              if (mounted) setState(() => _resumePromptAt = null);
             }
-            final keep = await choice.future;
-            _resumeChoice = null;
-            if (mounted) setState(() => _resumePromptAt = null);
             if (stale()) return;
             if (!keep) resume = null;
         }
@@ -3666,7 +3754,8 @@ class _PlayerPageState extends State<PlayerPage> {
       String mib(int? bytes) =>
           bytes == null ? '?' : '${(bytes / 1048576).toStringAsFixed(0)}MiB';
       final text =
-          'motor Media3/ExoPlayer · SurfaceView nativa · '
+          'motor Media3/ExoPlayer · '
+          '${d?.nativeActivity == true ? 'tela nativa sem Flutter' : 'SurfaceView composição híbrida'} · '
           'vídeo ${_videoWidth ?? '?'}x${_videoHeight ?? '?'} '
           '${video.codec ?? ''} '
           '${video.bitrate == null ? '' : '${(video.bitrate! / 1000000).toStringAsFixed(1)}Mbps '}'
@@ -4076,6 +4165,9 @@ class _PlayerPageState extends State<PlayerPage> {
       _closePanel();
       return;
     }
+    // Fecha a tela nativa antes de devolver: o próximo
+    // episódio abre outro player e ela não pode cobrir.
+    if (_useNativeTvPlayer) unawaited(_media3.closeNative());
     // Devolve o episódio pra quem abriu o player tocar.
     Navigator.of(context).pop(ep);
   }
@@ -4572,7 +4664,12 @@ class _PlayerPageState extends State<PlayerPage> {
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
-                    if (_usingMedia3)
+                    if (_useNativeTvPlayer)
+                      // Tela nativa da TV por cima: aqui só fundo
+                      // preto, nenhuma PlatformView/composição
+                      // híbrida disputando com o vídeo.
+                      const ColoredBox(color: Colors.black)
+                    else if (_usingMedia3)
                       // SurfaceView nativa (composição híbrida):
                       // frame fora da textura do Flutter. Formato
                       // fixo recorta a caixa; zoom é do PlayerView.
