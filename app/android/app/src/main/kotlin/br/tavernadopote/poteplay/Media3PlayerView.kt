@@ -139,7 +139,14 @@ private class Media3PlayerPlatformView(
             am?.getMemoryInfo(mem)
             totalMemoryMb =
                 if (mem.totalMem > 0) mem.totalMem / (1024 * 1024) else null
-            bufferTargetBytes = if (mem.totalMem > 0) {
+            // TV fraca: teto pelo livre real (diagnóstico TCL
+            // 98 MB livres; 51 MiB de buffer afogava o resto).
+            bufferTargetBytes = if (weakTv && mem.availMem > 0) {
+                (mem.availMem / 4).coerceIn(
+                    8L * 1024 * 1024,
+                    24L * 1024 * 1024
+                ).toInt()
+            } else if (mem.totalMem > 0) {
                 (mem.totalMem / 18).coerceIn(
                     24L * 1024 * 1024,
                     64L * 1024 * 1024
@@ -197,6 +204,7 @@ private class Media3PlayerPlatformView(
                         ) {
                             MediaCodecSelector.PREFER_SOFTWARE
                                 .getDecoderInfos(mimeType, secure, tunneling)
+                                .filter { !it.hardwareAccelerated }
                         } else {
                             MediaCodecSelector.DEFAULT
                                 .getDecoderInfos(mimeType, secure, tunneling)

@@ -1371,3 +1371,5 @@ etária. Pendente do teste dele na 0.1.6, em ordem:
   largura espaçada estável (192) em PC/mobile/TV — episódio
   de 4 dígitos ou filme de 2h+ não quebra a fileira. Alvo
   correto mantido (11/12 → E12).
+
+0.1.15 (23/12 noite, última do dia): otimização máxima RAM abrir vídeo TV — AAC/MP3 software-only, buffer teto pelo livre real 8-24MiB, caches liberados antes player, cache imagens menor, interno nunca cai player TV, diagnóstico QR grande primeiro + código curto + caixa rolável controle. Aguardando CI/TCL.

@@ -67,6 +67,22 @@ void main() {
       }
     });
 
+    test('código curto de reserva abre a mesma página', () async {
+      final server = DiagnosticPhoneServer(diagnostic: 'Motor: Media3');
+      expect(await server.start(hostOverride: '127.0.0.1'), isTrue);
+      final client = HttpClient();
+      try {
+        expect(server.shortCode, hasLength(6));
+        final url = Uri.parse(server.url!)
+            .replace(path: '/${server.shortCode!.toLowerCase()}/');
+        final ok = await (await client.getUrl(url)).close();
+        expect(ok.statusCode, 200);
+        await ok.drain<void>();
+      } finally {
+        client.close(force: true);
+        server.close();
+      }
+    });
     test('sanitização da prévia tira token/URL completa', () {
       // O diálogo serve sanitizeReportText(diagnostic): prévia
       // na TV e página do celular mostram o mesmo texto limpo.

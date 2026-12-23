@@ -311,6 +311,12 @@ class LocalPhonePageServer {
   String _token = '';
   String? url;
 
+  /// Código curto de reserva (6 caracteres): quem não
+  /// consegue ler o QR digita o endereço com este código.
+  /// Vale só enquanto o diálogo estiver aberto, na rede local.
+  String? get shortCode =>
+      _token.isEmpty ? null : _token.substring(0, 6).toUpperCase();
+
   Future<bool> start({String? hostOverride}) async {
     var ip = hostOverride;
     if (ip == null) {
@@ -341,7 +347,9 @@ class LocalPhonePageServer {
     res.headers.set('Cache-Control', 'no-store');
     res.headers.set('Referrer-Policy', 'no-referrer');
     res.headers.set('X-Content-Type-Options', 'nosniff');
-    if (req.method != 'GET' || req.uri.path != '/$_token/') {
+    final path = req.uri.path.toLowerCase();
+    if (req.method != 'GET' ||
+        (path != '/$_token/' && path != '/${shortCode?.toLowerCase()}/')) {
       res.statusCode = HttpStatus.notFound;
       await res.close();
       return;
@@ -530,41 +538,63 @@ Future<void> showDiagnosticQrDialog(
   required String diagnostic,
 }) {
   final text = sanitizeReportText(diagnostic.trim());
+  final scroll = ScrollController();
   return showDialog<void>(
     context: context,
     builder: (context) => AlertDialog(
       title: const Text('Diagnóstico no celular'),
       content: SizedBox(
-        width: 560,
+        width: 620,
         child: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
-                'Aponte a câmera do celular (mesma rede) pro QR: '
-                'abre uma página temporária com este diagnóstico '
-                'pra copiar e colar onde for pedir ajuda. A '
-                'página só existe enquanto este diálogo estiver '
-                'aberto e nada sai da rede da casa. Este é o '
-                'texto exato que o celular recebe:',
-              ),
-              const SizedBox(height: 12),
-              SelectableText(
-                text,
-                style: const TextStyle(fontSize: 11, fontFamily: 'monospace'),
-              ),
-              const SizedBox(height: 16),
+              // QR PRIMEIRO e grande (Leandro, 23/12/2026): antes
+              // ele ficava depois do texto inteiro, fora da tela,
+              // e a caixa não rolava pelo controle.
               Center(
                 child: _LocalPhoneQr(
                   server: DiagnosticPhoneServer(diagnostic: text),
                   localHint:
                       'Aponte a câmera do celular (mesma rede): '
-                      'abre o diagnóstico completo pra copiar.',
+                      'abre o diagnóstico completo pra copiar. '
+                      'Sem câmera, digite o endereço com o código '
+                      'de reserva.',
                   fallbackHint:
                       'Sem rede local pra abrir a página no '
                       'celular — confira o Wi-Fi/cabo da TV. O '
-                      'texto completo está acima.',
+                      'texto completo está abaixo, rolável.',
+                ),
+              ),
+              const SizedBox(height: 16),
+              const Text(
+                'Texto exato que o celular recebe (role com as '
+                'setas do controle):',
+              ),
+              const SizedBox(height: 8),
+              Container(
+                height: 200,
+                decoration: BoxDecoration(
+                  border: Border.all(
+                    color: Theme.of(context).colorScheme.outline,
+                  ),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Scrollbar(
+                  controller: scroll,
+                  thumbVisibility: true,
+                  child: SingleChildScrollView(
+                    controller: scroll,
+                    padding: const EdgeInsets.all(12),
+                    child: SelectableText(
+                      text,
+                      style: const TextStyle(
+                        fontSize: 11,
+                        fontFamily: 'monospace',
+                      ),
+                    ),
+                  ),
                 ),
               ),
             ],
@@ -585,6 +615,7 @@ Future<void> showDiagnosticQrDialog(
           label: const Text('Copiar'),
         ),
         FilledButton(
+          autofocus: true,
           onPressed: () => Navigator.pop(context),
           child: const Text('Fechar'),
         ),
@@ -603,7 +634,7 @@ class _LocalPhoneQr extends StatefulWidget {
     required this.localHint,
     required this.fallbackHint,
     this.fallbackUrl,
-    this.size = 220,
+    this.size = 320,
   });
 
   final LocalPhonePageServer server;
@@ -665,10 +696,20 @@ class _LocalPhoneQrState extends State<_LocalPhoneQr> {
         ),
         if (local != null) ...[
           const SizedBox(height: 6),
+          if (_server.shortCode != null)
+            Text(
+              'Código de reserva: ${_server.shortCode}',
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                fontSize: 22,
+                fontWeight: FontWeight.bold,
+                letterSpacing: 3,
+              ),
+            ),
           SelectableText(
             local,
             textAlign: TextAlign.center,
-            style: const TextStyle(fontSize: 12),
+            style: const TextStyle(fontSize: 13),
           ),
         ],
       ],

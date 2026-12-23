@@ -597,3 +597,6 @@ Mesmo teste: TV não respondia controle, respostas só depois de bom tempo — s
 Feito acumulando pra 0.1.14: degrau E implementado — tela player nativa Android TV sem Flutter/composição híbrida (NativePlayerActivity, controles D-pad mínimos, mesmo contrato de estado pro Dart, diagnóstico motor/decoder), celular/PC caminho atual. Aguardando CI compilar Kotlin/Dart e teste TCL do Leandro na build nova; se ainda reiniciar, próximo passo é diagnóstico QR da tela nativa e comparar mesma fonte no SmartTube/Arvio.
 Repensar player TV após BO 0.1.13 (Leandro 23/12): saturação antes vídeo/controle lento sugere peso processo Flutter residente/cache imagens além composição; avaliar processo separado player, modo TV enxuto, liberar caches antes abrir, comparar mesma fonte SmartTube/Arvio, log diagnóstico QR celular Sobre já existe 0.1.13.
 Regra Leandro 23/12: qualquer link aberto ou recebido pela TV precisa cruzamento via QR pro celular (login, diagnóstico, relatório, páginas externas); auditar todos pontos abertura link TV.
+Princípio Leandro 23/12: erro que aparece vira registro pra não cometer de novo — checklist release e testes menos frágeis.
+
+Teste TCL 0.1.14 (23/12): AAC hardware falhou não engajou, RAM 98MB livres/917, QR diagnóstico não copiava (caixa não rola), interno caiu player TV. Corrigido na 0.1.15 acima; não repetir teste que reiniciou.

@@ -281,15 +281,19 @@ class NativePlayerActivity : Activity(), Player.Listener {
         am?.getMemoryInfo(mem)
         totalMemoryMb =
             if (mem.totalMem > 0) mem.totalMem / (1024 * 1024) else null
-        bufferTargetBytes = if (mem.totalMem > 0) {
-            (mem.totalMem / 18).coerceIn(24L * 1024 * 1024, 64L * 1024 * 1024)
+        // RAM máxima otimizada (23/12, diagnóstico TCL: só
+        // 98 MB livres de 917): teto pelo LIVRE real, não pelo
+        // total — um quarto do livre, entre 8 e 24 MiB na TV
+        // fraca. Buffer de 51 MiB com 98 livres afogava o resto.
+        bufferTargetBytes = if (mem.availMem > 0) {
+            (mem.availMem / 4).coerceIn(8L * 1024 * 1024, 24L * 1024 * 1024)
                 .toInt()
         } else {
-            32 * 1024 * 1024
+            16 * 1024 * 1024
         }
         val loadControl = DefaultLoadControl.Builder()
             .setAllocator(allocator)
-            .setBufferDurationsMs(15_000, 30_000, 2_500, 5_000)
+            .setBufferDurationsMs(10_000, 20_000, 2_500, 5_000)
             .setTargetBufferBytes(bufferTargetBytes)
             .setPrioritizeTimeOverSizeThresholds(false)
             .setBackBuffer(0, false)
@@ -313,6 +317,7 @@ class NativePlayerActivity : Activity(), Player.Listener {
                         ) {
                             MediaCodecSelector.PREFER_SOFTWARE
                                 .getDecoderInfos(mimeType, secure, tunneling)
+                                .filter { !it.hardwareAccelerated }
                         } else {
                             MediaCodecSelector.DEFAULT
                                 .getDecoderInfos(mimeType, secure, tunneling)

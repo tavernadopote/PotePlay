@@ -1240,8 +1240,8 @@ Future<void> main(List<String> args) async {
   MediaKit.ensureInitialized();
   // Leveza extrema: cache de imagens pequeno (TV alvo: 1 GB de RAM).
   PaintingBinding.instance.imageCache
-    ..maximumSize = 60
-    ..maximumSizeBytes = 12 << 20;
+    ..maximumSize = 40
+    ..maximumSizeBytes = 8 << 20;
   final prefs = await SharedPreferences.getInstance();
   // Override antigo de client_id: ignorado e limpo.
   await prefs.remove('simkl_client_id');
@@ -26697,6 +26697,12 @@ Future<EpisodeItem?> _openPlayerInner(
     return null;
   }
   if (!context.mounted) return null;
+  // Otimização máxima de RAM ao abrir vídeo (Leandro,
+  // 23/12/2026): na TV, solta imagens decodificadas e caches
+  // leves de sessão ANTES do player nascer — diagnóstico na
+  // TCL mostrou só 98 MB livres de 917. Interno ligado nunca
+  // cai pro player da TV: erro fica nosso, com trocar fonte.
+  if (AppSettings.deviceIsTv) clearLightSessionCache();
   // Última fonte guardada: próximo episódio prefere a mesma
   // (bingeGroup) e o mesmo episódio pode reusar o link.
   if (!source.isP2p) {
