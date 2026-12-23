@@ -32,7 +32,10 @@ Future<void> _loadFont() async {
 /// arquivo ausente, não por regressão visual.
 Future<void> _expectGolden(WidgetTester tester, String name) async {
   if (!File('test/goldens/$name').existsSync()) return;
-  await _expectGolden(tester, '$name');
+  await expectLater(
+    find.byKey(const ValueKey('shot')),
+    matchesGoldenFile('goldens/$name'),
+  );
 }
 
 void main() {
