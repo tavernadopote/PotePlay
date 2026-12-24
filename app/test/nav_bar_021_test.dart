@@ -1,12 +1,11 @@
 // Barra horizontal TV + foco inicial (Leandro, 24/12/2026):
-// app abre com foco no botão Início; barra minimizada
-// (48 = 3/4 de 64), esticada de ponta a ponta, sem borda
-// lateral cortada/clareando e com cor fraca.
+// app abre com foco no botão Início; destinos em ilha
+// flutuante central (conceito Gemini), perfil e
+// Configurações como bolinhas separadas nas pontas.
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:poteplay/glass.dart';
 import 'package:poteplay/main.dart';
 import 'package:poteplay/settings.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -26,7 +25,7 @@ void main() {
     shellTabNotifier.value = 0;
   });
 
-  testWidgets('barra TV: 48 de altura, ponta a ponta, sem borda, cor fraca', (
+  testWidgets('barra TV: ilha flutuante central, pontas separadas', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(1280, 720);
@@ -52,26 +51,24 @@ void main() {
     await tester.pump();
 
     final bar = find.byType(TvTopNavBar);
-    expect(tester.getSize(bar).height, 48);
+    expect(tester.getSize(bar).height, 64);
     expect(tester.getSize(bar).width, 1280);
-    expect(tester.getTopLeft(bar), Offset.zero);
 
-    // Superfície sem borda em volta e cor fraca (página no
-    // fallback da TV, não o cinza elevado que clareava).
-    final surface = tester.widget<FrostedSurface>(
-      find.descendant(of: bar, matching: find.byType(FrostedSurface)).first,
+    // Ilha central solta: não encosta nas pontas, destinos
+    // dentro dela, Configurações fora à direita.
+    final island = tester.getRect(
+      find.byKey(const ValueKey('top-nav-island')),
     );
-    expect(surface.borderless, isTrue);
-    expect(surface.subtle, isTrue);
-    final decorated = tester.widget<DecoratedBox>(
-      find.descendant(of: bar, matching: find.byType(DecoratedBox)).first,
+    expect(island.left, greaterThan(200));
+    expect(island.right, lessThan(1080));
+    expect(island.height, 52);
+    final settings = tester.getRect(
+      find.byKey(const ValueKey('top-nav-5')),
     );
-    final decoration = decorated.decoration as BoxDecoration;
-    expect(decoration.border, isNull);
-    final tokens = appSettings
-        .theme(Brightness.dark)
-        .extension<PoteThemeTokens>()!;
-    expect(decoration.color, isNot(tokens.glassFallback));
+    expect(settings.left, greaterThan(island.right));
+    final home = tester.getRect(find.byKey(const ValueKey('top-nav-0')));
+    expect(home.left, greaterThan(island.left));
+    expect(home.right, lessThan(island.right));
 
     // Botão sem nome continua círculo perfeito, agora 40.
     final icon = find.byIcon(Icons.explore_outlined);
@@ -90,7 +87,7 @@ void main() {
   });
 
   for (final w in [400.0, 1920.0]) {
-    testWidgets('barra TV ${w.toInt()}: altura 48 sem estourar', (
+    testWidgets('barra TV ${w.toInt()}: altura 64 sem estourar', (
       tester,
     ) async {
       tester.view.physicalSize = Size(w, 800);
@@ -114,7 +111,7 @@ void main() {
         ),
       );
       await tester.pump();
-      expect(tester.getSize(find.byType(TvTopNavBar)).height, 48);
+      expect(tester.getSize(find.byType(TvTopNavBar)).height, 64);
       expect(tester.takeException(), isNull);
     });
   }
@@ -158,7 +155,9 @@ void main() {
     expect(opacity('Início'), 1);
     for (var i = 1; i <= 5; i++) {
       expect(nav(i).width, 40, reason: 'destino $i');
-      expect(nav(i).top, nav(0).top, reason: 'destino $i');
+      if (i < 5) {
+        expect(nav(i).top, nav(0).top, reason: 'destino $i');
+      }
     }
     expect(opacity('Descobrir'), 0);
     expect(opacity('Configurações'), 0);

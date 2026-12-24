@@ -41,7 +41,7 @@ void main() {
   test('navegação nasce horizontal; coluna só explícita', () {
     expect(parseNavPlacement(null), NavPlacement.top);
     expect(parseNavPlacement('top'), NavPlacement.top);
-    expect(parseNavPlacement('side'), NavPlacement.side);
+    expect(parseNavPlacement('side'), NavPlacement.left);
   });
 
   testWidgets('busca TV: sobreposição acende sem texto de dica sobre a seta', (

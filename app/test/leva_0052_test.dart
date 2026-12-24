@@ -71,10 +71,10 @@ void main() {
       final theme = appSettings.theme(Brightness.dark);
       final style = theme.filledButtonTheme.style!;
       final overlay = style.overlayColor!;
-      expect(overlay.resolve({WidgetState.focused})!.a, closeTo(0.42, 0.001));
+      expect(overlay.resolve({WidgetState.focused})!.a, closeTo(PoteAlpha.focusTv, 0.001));
       expect(overlay.resolve({WidgetState.hovered})!.a, closeTo(0.12, 0.001));
       expect(overlay.resolve({}), isNull);
-      expect(style.side!.resolve({WidgetState.focused})!.width, 4);
+      expect(style.side!.resolve({WidgetState.focused})!.width, 2);
       final shape = style.shape!.resolve({});
       expect(shape, isA<RoundedRectangleBorder>());
       appSettings.layout = LayoutMode.auto;

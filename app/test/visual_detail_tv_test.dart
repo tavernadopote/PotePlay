@@ -278,4 +278,44 @@ void main() {
     await tester.pump();
     expect(menus, [2, 2]);
   });
+
+  // Fundo do Detalhe na TV fraca (relato Leandro 24/12/2026:
+  // verde repetido em toda obra): backdrop é a arte da obra
+  // com fade pro tema, mesmo em modo desempenho — nunca o
+  // gradiente accentContainer no lugar da imagem.
+  testWidgets('backdrop TV fraca usa fanart da obra', (tester) async {
+    AppSettings.deviceIsTv = true;
+    AppSettings.deviceTotalMemoryMb = 917;
+    addTearDown(() {
+      AppSettings.deviceIsTv = false;
+      AppSettings.deviceTotalMemoryMb = 0;
+    });
+    expect(AppSettings.weakTv, isTrue);
+    tester.view.physicalSize = const Size(1920, 1080);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: appSettings.theme(Brightness.dark),
+        home: DetailPage(
+          item: const MediaItem(
+            title: 'Obra com Fanart',
+            endpointType: 'tv',
+            externalFanartUrl: 'https://example.invalid/fanart.jpg',
+          ),
+          initialEpisodes: _episodes,
+        ),
+      ),
+    );
+    await tester.pump();
+    final backdrop = find.byKey(const ValueKey('detail-backdrop-image'));
+    final image = tester.widget<Image>(
+      find.descendant(of: backdrop, matching: find.byType(Image)),
+    );
+    expect((image.image as ResizeImage).width, 256);
+    expect(
+      find.descendant(of: backdrop, matching: find.byType(DecoratedBox)),
+      findsOneWidget, // só o fade pro fundo do tema
+    );
+  });
 }

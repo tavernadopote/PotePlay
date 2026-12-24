@@ -226,7 +226,7 @@ void main() {
 
   test('fanart do Detalhe baixa variante pequena', () {
     const item = MediaItem(title: 'X', fanartPath: 'abc');
-    expect(item.fanartThumbUrl, contains('w=160'));
+    expect(item.fanartThumbUrl, contains('w=320'));
     expect(item.fanartUrl, contains('w=960'));
     const external = MediaItem(
       title: 'Y',

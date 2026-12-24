@@ -150,15 +150,11 @@ void main() {
         // 1920 mesma fileira; 1280 pode quebrar pra baixo
         // sem desalinhar (coluna central estreita).
         expect(fontes.top, greaterThanOrEqualTo(assistir.top));
-        // Largo redesenho: pôster centralizado, ações e
-        // rastreio abaixo dele, sem vazio lateral no PC.
-        final card = tester.getRect(
+        // Sem card fixo de rastreio: virou popup pelo status.
+        expect(
           find.byKey(const ValueKey('detail-tracking-card')),
+          findsNothing,
         );
-        final poster = tester.getRect(
-          find.byKey(const ValueKey('detail-poster')),
-        );
-        expect(card.top, greaterThan(poster.bottom));
         expect(find.text('Na minha lista'), findsOneWidget);
       }
       // Status traduzido, nunca o cru da fonte.
@@ -175,7 +171,9 @@ void main() {
         200,
         scrollable: find
             .descendant(
-              of: find.byKey(const ValueKey('detail-scroll')),
+              of: find.byKey(
+                ValueKey(w >= 1100 ? 'detail-pc-center-scroll' : 'detail-scroll'),
+              ),
               matching: find.byType(Scrollable),
             )
             .first,

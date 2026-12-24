@@ -1095,6 +1095,18 @@ bool media3ContainerUnsupported(Object error) =>
     '$error'.contains('PARSING_CONTAINER_UNSUPPORTED') ||
     '$error'.contains('ERROR_CODE_PARSING_CONTAINER');
 
+/// Fonte HTTP barrada pela política cleartext do Android
+/// (ERROR_CODE_IO_CLEARTEXT_NOT_PERMITTED, TCL 24/12/2026).
+/// A config de rede libera mídia/extensão do usuário e força
+/// HTTPS nos domínios de conta; se ainda assim barrar, as
+/// fontes HTTP irmãs são puladas e a saída é trocar de fonte.
+bool media3CleartextBlocked(Object error) =>
+    '$error'.contains('CLEARTEXT_NOT_PERMITTED') ||
+    '$error'.toLowerCase().contains('cleartext http traffic');
+
+bool sourceIsCleartextHttp(StreamSource source) =>
+    (source.url ?? '').toLowerCase().startsWith('http://');
+
 /// Teto automático pra TV fraca: se existe fonte até 1080p,
 /// 1440p/4K saem da fila automática (decode, rede e textura
 /// pesados demais pra TCL de 1 GB). A lista manual de Fontes

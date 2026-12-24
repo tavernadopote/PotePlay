@@ -32,13 +32,13 @@ void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
     appSettings.layout = LayoutMode.auto;
-    appSettings.navPlacement = NavPlacement.side;
+    appSettings.navPlacement = NavPlacement.left;
     shellTabNotifier.value = 0;
     SimklApi.clearCachesForTest();
   });
   tearDown(() {
     appSettings.layout = LayoutMode.auto;
-    appSettings.navPlacement = NavPlacement.side;
+    appSettings.navPlacement = NavPlacement.left;
     shellTabNotifier.value = 0;
   });
 
@@ -92,9 +92,14 @@ void main() {
       final canais = tester.getCenter(find.byTooltip('Canais'));
       expect(calendario.dy, greaterThan(lista.dy));
       expect(canais.dy, greaterThan(calendario.dy));
-      // Configurações separada no fundo da coluna.
+      // Ilha vertical centrada: Configurações é a última
+      // bolinha da ilha, abaixo dos destinos.
       final config = tester.getCenter(find.byTooltip('Configurações'));
-      expect(config.dy, greaterThan(h - 80));
+      expect(config.dy, greaterThan(canais.dy));
+      expect(
+        find.byKey(const ValueKey('side-nav-island')),
+        findsOneWidget,
+      );
       await expectLater(
         find.byKey(const ValueKey('shot-side')),
         matchesGoldenFile('goldens/nav-coluna-${w.toInt()}.png'),
@@ -118,11 +123,32 @@ void main() {
         'Configurações',
       ]) {
         expect(find.byTooltip(label), findsOneWidget, reason: label);
-        if (w >= 1500 || label == 'Início') {
-          expect(find.text(label), findsWidgets, reason: label);
-        } else {
-          expect(find.text(label), findsNothing, reason: label);
-        }
+        // Nome só no selecionado (Início): os outros são
+        // bolinha com nome recolhido (opacidade zero).
+        final inIsland = find.descendant(
+          of: find.byKey(const ValueKey('top-nav-island')),
+          matching: find.text(label),
+        );
+        final opacity = label == 'Configurações'
+            ? tester
+                  .widgetList<AnimatedOpacity>(
+                    find.ancestor(
+                      of: find.text(label).last,
+                      matching: find.byType(AnimatedOpacity),
+                    ),
+                  )
+                  .first
+                  .opacity
+            : tester
+                  .widgetList<AnimatedOpacity>(
+                    find.ancestor(
+                      of: inIsland,
+                      matching: find.byType(AnimatedOpacity),
+                    ),
+                  )
+                  .first
+                  .opacity;
+        expect(opacity, label == 'Início' ? 1 : 0, reason: label);
       }
       final perfil = tester.getCenter(
         find.byTooltip('Perfil: ${profileStore.active.name}'),
@@ -216,11 +242,11 @@ void main() {
       scrollable: find.byType(Scrollable).last,
     );
     await tester.pumpAndSettle();
-    expect(find.text('Coluna à esquerda'), findsOneWidget);
-    expect(find.text('Cabeçalho no topo'), findsOneWidget);
+    expect(find.text('Esquerda'), findsOneWidget);
+    expect(find.text('Topo'), findsOneWidget);
     // Funcional antes do golden: golden velho não pode
     // esconder se aplicar/persistir quebrou.
-    await tester.tap(find.text('Cabeçalho no topo'));
+    await tester.tap(find.text('Topo'));
     await tester.pump();
     expect(appSettings.navPlacement, NavPlacement.top);
     final prefs = await SharedPreferences.getInstance();
@@ -228,9 +254,9 @@ void main() {
     await tester.pump(const Duration(milliseconds: 50));
     expect(prefs.getString('nav_placement'), 'top');
     // Volta pra coluna: o print é da seção como abre.
-    await tester.tap(find.text('Coluna à esquerda'));
+    await tester.tap(find.text('Esquerda'));
     await tester.pump();
-    expect(appSettings.navPlacement, NavPlacement.side);
+    expect(appSettings.navPlacement, NavPlacement.left);
     await expectLater(
       find.byKey(const ValueKey('shot-aparencia-nav')),
       matchesGoldenFile('goldens/aparencia-navegacao-tv.png'),

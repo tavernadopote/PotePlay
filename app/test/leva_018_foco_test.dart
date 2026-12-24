@@ -147,6 +147,6 @@ void main() {
           return d?.color != null && d!.color != Colors.transparent;
         });
     expect(focused, isNotEmpty);
-    expect(tester.getSize(find.byWidget(focused.first)).width, 288);
+    expect(tester.getSize(find.byWidget(focused.first)).width, closeTo(244, 2));
   });
 }

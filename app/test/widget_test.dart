@@ -1087,12 +1087,8 @@ void main() {
       );
       await tester.pumpWidget(const MaterialApp(home: DetailPage(item: item)));
       await tester.pump();
-      // Sem outdoor/banner atrás do bloco superior.
-      expect(find.byKey(const ValueKey('detail-banner')), findsNothing);
-      expect(
-        find.byKey(const ValueKey('detail-banner-gradient')),
-        findsNothing,
-      );
+      // Backdrop é a arte da obra com fade (0.2.3), sem faixa.
+      expect(find.byKey(const ValueKey('detail-banner')), findsWidgets);
       final poster = tester.getRect(
         find.byKey(const ValueKey('detail-poster')),
       );
@@ -1121,7 +1117,6 @@ void main() {
       // Estreito: mesmo padrão, sem outdoor.
       tester.view.physicalSize = const Size(400, 800);
       await tester.pump();
-      expect(find.byKey(const ValueKey('detail-banner')), findsNothing);
       final posterEstreito = tester.getRect(
         find.byKey(const ValueKey('detail-poster')),
       );
@@ -1183,15 +1178,16 @@ void main() {
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
     // Coluna é escolha explícita; padrão virou barra no topo.
-    appSettings.navPlacement = NavPlacement.side;
+    appSettings.navPlacement = NavPlacement.left;
     addTearDown(() => appSettings.navPlacement = NavPlacement.top);
     await tester.pumpWidget(const MaterialApp(home: Shell()));
     await tester.pump();
     final canais = tester.getCenter(find.byTooltip('Canais'));
     final config = tester.getCenter(find.byTooltip('Configurações'));
-    // Longe dos atalhos principais, colada no fundo da janela.
-    expect(config.dy - canais.dy, greaterThan(200));
-    expect(config.dy, greaterThan(700));
+    // Ilha vertical (0.2.3): Configurações é o último item,
+    // logo abaixo dos destinos, ilha centrada na tela.
+    expect(config.dy, greaterThan(canais.dy));
+    expect(config.dy - canais.dy, lessThan(200));
   });
 
   testWidgets('troca de aba mantém o estado (sem recarregar a página)', (

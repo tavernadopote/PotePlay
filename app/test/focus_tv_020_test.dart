@@ -27,25 +27,25 @@ void main() {
   });
   tearDown(() => appSettings.layout = LayoutMode.auto);
 
-  test('preenchimento TV forte, sem anel externo', () {
-    expect(PoteAlpha.focusTv, greaterThanOrEqualTo(0.42));
+  test('preenchimento TV leve + borda 2px, sem anel externo', () {
+    expect(PoteAlpha.focusTv, 0.14);
     final main = File('lib/main.dart').readAsStringSync();
     // Borda pintada por dentro (deflate), nunca inflando.
-    expect(main, contains('rrect.deflate(2)'));
-    expect(main, contains('..strokeWidth = 4'));
+    expect(main, contains('rrect.deflate(1)'));
+    expect(main, contains('..strokeWidth = 2'));
     expect(main, isNot(contains('rrect.inflate')));
   });
 
-  test('tema: todo botão tem borda interna de foco na TV', () {
+  test('tema: todo botão tem borda interna de 2px na TV', () {
     final theme = appSettings.theme(Brightness.dark);
     const focused = {WidgetState.focused};
-    expect(theme.filledButtonTheme.style!.side!.resolve(focused)!.width, 4);
-    expect(theme.textButtonTheme.style!.side!.resolve(focused)!.width, 4);
-    expect(theme.elevatedButtonTheme.style!.side!.resolve(focused)!.width, 4);
-    expect(theme.iconButtonTheme.style!.side!.resolve(focused)!.width, 4);
-    expect(theme.outlinedButtonTheme.style!.side!.resolve(focused)!.width, 4);
-    expect(theme.segmentedButtonTheme.style!.side!.resolve(focused)!.width, 4);
-    // Overlay de foco forte em todos.
+    expect(theme.filledButtonTheme.style!.side!.resolve(focused)!.width, 2);
+    expect(theme.textButtonTheme.style!.side!.resolve(focused)!.width, 2);
+    expect(theme.elevatedButtonTheme.style!.side!.resolve(focused)!.width, 2);
+    expect(theme.iconButtonTheme.style!.side!.resolve(focused)!.width, 2);
+    expect(theme.outlinedButtonTheme.style!.side!.resolve(focused)!.width, 2);
+    expect(theme.segmentedButtonTheme.style!.side!.resolve(focused)!.width, 2);
+    // Overlay de foco leve em todos.
     for (final style in [
       theme.filledButtonTheme.style!,
       theme.textButtonTheme.style!,
@@ -54,7 +54,7 @@ void main() {
     ]) {
       expect(
         style.overlayColor!.resolve(focused)!.a,
-        greaterThanOrEqualTo(0.42),
+        closeTo(PoteAlpha.focusTv, 0.001),
       );
     }
     // Uma pintura só na TV: focusColor transparente, senão
@@ -229,7 +229,7 @@ void main() {
     // onPrimary escuro escurecendo o verde.
     final style = theme.filledButtonTheme.style!;
     final side = style.side!.resolve({WidgetState.focused})!;
-    expect(side.width, 4);
+    expect(side.width, 2);
     expect(side.color, theme.colorScheme.onSurface);
     final overlay = style.overlayColor!.resolve({WidgetState.focused})!;
     expect(overlay.a, closeTo(PoteAlpha.focusTv, 0.001));

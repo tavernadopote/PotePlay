@@ -109,6 +109,9 @@ void main() {
       ),
     );
     await tester.pump();
+    await tester.tap(find.text('Na minha lista').first);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
     expect(find.byKey(const ValueKey('detail-rating-star')), findsOneWidget);
     await expectLater(
       find.byKey(const ValueKey('shot-detalhe-0057')),

@@ -64,16 +64,28 @@ void main() {
     final actions = tester.getRect(
       find.byKey(const ValueKey('detail-tv-actions-tracking')),
     );
-    final tracking = tester.getRect(
-      find.byKey(const ValueKey('detail-tracking-card')),
-    );
     final assistir = tester.getRect(find.text('Continuar'));
     // Descrição à direita da capa, não embaixo dela.
     expect(overview.left, greaterThan(poster.right));
-    // Rastreio na mesma linha das ações, à direita delas.
-    expect(tracking.left, greaterThan(assistir.right));
-    expect(tracking.top, lessThan(actions.bottom));
-    expect(tracking.bottom, greaterThan(actions.top));
+    // Conceito Gemini sem card fixo: rastreio virou popup
+    // pelo botão de status; base de pôster e botões na
+    // mesma linha, título acima dos botões.
+    final title = tester.getRect(find.text('Série de Teste'));
+    expect(find.byKey(const ValueKey('detail-tracking-card')), findsNothing);
+    expect(title.top, greaterThanOrEqualTo(poster.top));
+    expect(title.bottom, lessThan(assistir.top));
+    expect(actions.bottom, closeTo(poster.bottom, 1));
+    // Episódios sobem: título/temporada e fileira na
+    // primeira tela de 1080, sem rolar.
+    final epTitle = tester.getRect(
+      find.byKey(const ValueKey('detail-tv-episodes')),
+    );
+    final epRow = tester.getRect(
+      find.byKey(const ValueKey('detail-tv-episode-row')),
+    );
+    expect(epTitle.top, greaterThan(poster.bottom));
+    expect(epRow.top, lessThan(1080));
+    expect(epRow.bottom, lessThanOrEqualTo(1080));
   });
 
   testWidgets('TV: ↓ das ações cai direto no episódio, sem temporada', (
@@ -196,8 +208,8 @@ void main() {
 
   test('foco TV tem preenchimento + borda interna grossa', () {
     final main = File('lib/main.dart').readAsStringSync();
-    expect(main.contains('rrect.deflate(2)'), isTrue);
-    expect(main.contains('..strokeWidth = 4'), isTrue);
+    expect(main.contains('rrect.deflate(1)'), isTrue);
+    expect(main.contains('..strokeWidth = 2'), isTrue);
     final settings = File('lib/settings.dart').readAsStringSync();
     expect(settings.contains('PoteAlpha.focusTv'), isTrue);
   });

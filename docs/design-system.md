@@ -185,3 +185,11 @@ grupo de destinos: bolinha com tooltip/Semantics.
 Título de tela não repete o destino que a barra já mostra
 expandido (Configurações ao lado da busca removido na TV/
 cabeçalho; fica na coluna lateral e no celular).
+
+Atualização 0.2.3: a coluna lateral também vira ilha
+flutuante expansível quando a barra está em ilha (esquerda/
+direita/topo/inferior, por perfil; fixada ocupa a tela;
+auto-ocultar 3–5s após o foco sair, reaparece ao navegar de
+volta). Foco TV: preenchimento leve (alfa 0,14) + borda
+interna sólida de 2px, uma pintura só. Rastreio não é card
+fixo do Detalhe: popup central pelo botão de status.

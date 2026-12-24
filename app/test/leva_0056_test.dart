@@ -76,6 +76,10 @@ void main() {
       expect(find.text('Assistir'), findsNothing);
       expect(find.text('Fontes'), findsNothing);
       expect(find.text('Trailer'), findsOneWidget);
+      // Rastreio no popup (0.2.3), sem card fixo bloqueando.
+      await tester.tap(find.text('Na minha lista').first);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
       expect(find.textContaining('Salvo neste aparelho'), findsOneWidget);
       expect(find.text('Entrar no Simkl'), findsWidgets);
     });

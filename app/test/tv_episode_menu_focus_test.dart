@@ -43,7 +43,7 @@ void main() {
         matching: find.byType(Material),
       );
       return tester.widgetList<Material>(materials).any(
-        (m) => m.color != null && m.color!.a > 0.2 && m.color!.a < 0.5,
+        (m) => m.color != null && m.color!.a > 0.05 && m.color!.a < 0.5,
       );
     }
 

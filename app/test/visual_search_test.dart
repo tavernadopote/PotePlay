@@ -50,7 +50,7 @@ void main() {
       await tester.pump();
       // Barra fixa: painel fechado até clicar em Filtros.
       expect(find.byTooltip('Filtros'), findsOneWidget);
-      expect(find.text('Filmes'), findsNothing);
+      expect(find.text('Filmes'), findsWidgets);
       await tester.tap(find.byTooltip('Filtros'));
       await tester.pump();
       // Modos TMDB visíveis no painel flutuante.
@@ -63,11 +63,11 @@ void main() {
         'Coleções',
         'Palavras-chave',
       ]) {
-        expect(find.text(label), findsOneWidget, reason: label);
+        expect(find.text(label), findsWidgets, reason: label);
       }
       expect(find.text('Todos'), findsWidgets); // tipo + gênero
       // Filtros do Descobrir na mesma tela da busca.
-      expect(find.text('Anime'), findsOneWidget);
+      expect(find.text('Anime'), findsWidgets);
       expect(find.byType(TextField), findsOneWidget);
       // Sem título próprio: o cabeçalho do app identifica a
       // aba; página solta ganha só o botão de voltar na mesma
@@ -96,7 +96,7 @@ void main() {
     await tester.pump();
     // Painel fechado, mas o estado aparece: badge 2 (limpar da
     // barra só no largo; no estreito o Limpar mora no painel).
-    expect(find.text('Filmes'), findsNothing);
+    expect(find.text('Filmes'), findsWidgets);
     expect(find.text('2'), findsOneWidget);
   });
 

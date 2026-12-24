@@ -334,6 +334,11 @@ void main() {
       ),
     );
     await tester.pump();
+    // Rastreio virou popup (0.2.3): a estrelinha mora nele.
+    expect(find.byKey(const ValueKey('detail-rating-star')), findsNothing);
+    await tester.tap(find.text('Na minha lista').first);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
     expect(find.byKey(const ValueKey('detail-rating-star')), findsOneWidget);
     expect(find.text('Dar nota'), findsNothing);
     // Drena timers de rede/cache do Detalhe.

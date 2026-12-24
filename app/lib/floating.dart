@@ -248,7 +248,7 @@ class _AnchoredOptionTileState<T> extends State<_AnchoredOptionTile<T>> {
                 color: _focused && enabled
                     ? scheme.primary
                     : Colors.transparent,
-                width: 4,
+                width: 2,
               ),
             ),
             child: Row(

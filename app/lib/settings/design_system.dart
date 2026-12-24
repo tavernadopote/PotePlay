@@ -220,11 +220,11 @@ abstract final class PoteAlpha {
   /// Realce de foco/hover fora da TV.
   static const double focus = 0.28;
 
-  /// Realce de foco na TV (de longe precisa aparecer mais).
-  /// 0,42 + borda interna de 4px: 0,34 sumia do sofá em
-  /// Configurações/botão verde (Leandro, 24/12/2026), sem
-  /// anel por fora quebrando a interface.
-  static const double focusTv = 0.42;
+  /// Realce de foco na TV: preenchimento bem transparente
+  /// (0,14) + borda interna sólida de 2px — metade da
+  /// grossura anterior, perceptível sem lavar o conteúdo
+  /// (Leandro, 24/12/2026; antes 0,42 + 4px pesava demais).
+  static const double focusTv = 0.14;
 
   /// Pressionado / trilha de switch focado.
   static const double pressed = 0.36;

@@ -389,13 +389,14 @@ class MediaItem {
           ? null
           : 'https://wsrv.nl/?url=simkl.in/fanart/${fanartPath}_medium.webp&w=960&q=75');
 
-  /// Variante pequena pro fundo borrado do Detalhe: baixar
-  /// 960px pra decodificar 48px era RAM/rede à toa.
+  /// Variante pequena pro fundo do Detalhe: 320px reconhece
+  /// a arte da obra atrás do fade sem baixar os 960px do
+  /// banner (TV fraca inclusa).
   String? get fanartThumbUrl =>
       externalFanartUrl ??
       (fanartPath == null
           ? null
-          : 'https://wsrv.nl/?url=simkl.in/fanart/${fanartPath}_medium.webp&w=160&q=60');
+          : 'https://wsrv.nl/?url=simkl.in/fanart/${fanartPath}_medium.webp&w=320&q=60');
 
   String? get imdbId => ids['imdb'];
   String? get tmdbId => ids['tmdb'];

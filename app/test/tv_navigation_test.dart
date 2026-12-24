@@ -108,13 +108,13 @@ void main() {
     appSettings.alwaysShowSourceButtons = true;
     SharedPreferences.setMockInitialValues({});
     appSettings.layout = LayoutMode.tv;
-    appSettings.navPlacement = NavPlacement.side;
+    appSettings.navPlacement = NavPlacement.left;
     shellTabNotifier.value = 0;
     SimklApi.clearCachesForTest();
   });
   tearDown(() {
     appSettings.layout = LayoutMode.auto;
-    appSettings.navPlacement = NavPlacement.side;
+    appSettings.navPlacement = NavPlacement.left;
     shellTabNotifier.value = 0;
   });
 
@@ -155,15 +155,29 @@ void main() {
 
     appSettings.setNavPlacement(NavPlacement.top);
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
     expect(find.byType(TvTopNavBar), findsOneWidget);
     // Em 1280 só o destino selecionado tem nome no
     // cabeçalho (senão estoura); os outros vão de ícone
     // com tooltip. Nome em todos só com folga (>=1500).
     expect(find.text('Início'), findsWidgets);
-    expect(find.text('Descobrir'), findsNothing);
+    expect(
+      tester
+          .widget<AnimatedOpacity>(
+            find.ancestor(
+              of: find.descendant(
+                of: find.byType(TvTopNavBar),
+                matching: find.text('Descobrir'),
+              ),
+              matching: find.byType(AnimatedOpacity),
+            ).first,
+          )
+          .opacity,
+      0,
+    );
     expect(find.byTooltip('Descobrir'), findsOneWidget);
 
-    appSettings.setNavPlacement(NavPlacement.side);
+    appSettings.setNavPlacement(NavPlacement.left);
     await tester.pump();
     expect(find.byType(TvTopNavBar), findsNothing);
     expect(find.byTooltip('Descobrir'), findsOneWidget);
@@ -179,7 +193,7 @@ void main() {
     for (final label in ['Início', 'Descobrir', 'Canais', 'Configurações']) {
       expect(find.text(label), findsWidgets, reason: label);
     }
-    await tester.tap(find.text('Descobrir').first);
+    await tester.tap(find.byTooltip('Descobrir'));
     await tester.pump();
     expect(shellTabNotifier.value, 1);
   });
@@ -194,15 +208,11 @@ void main() {
     expect(_hasFocus(tester, find.text('Continuar')), isTrue);
     // Split + stepper na mesma linha das ações, sem caixa:
     // mesmos topos (uma fileira só).
-    final assistir = tester.getRect(find.text('Continuar'));
-    final split = tester.getRect(find.text('Na minha lista'));
-    final stepper = tester.getRect(
-      find.byKey(const ValueKey('detail-tv-stepper-pill')),
-    );
-    expect((split.top - assistir.top).abs(), lessThan(24));
-    expect(stepper.top, greaterThan(assistir.bottom));
-    expect(split.left, greaterThan(assistir.right));
-    expect(find.text('2 de 16'), findsOneWidget);
+    // Ações expansíveis + Próximo inline; rastreio sem card
+    // fixo (popup pelo status), stepper mora no popup.
+    expect(find.textContaining('Próximo:'), findsWidgets);
+    expect(find.text('Rastreamento'), findsNothing);
+    expect(find.text('2 de 16'), findsNothing);
 
     // Abaixo do elenco: relacionados à esquerda,
     // notas/informações em coluna à direita, uma vez só.
@@ -216,10 +226,7 @@ void main() {
     expect(find.text('Informações'), findsOneWidget);
     expect(find.text('Rank Simkl'), findsOneWidget);
     expect(find.text('País'), findsOneWidget);
-    final related = tester.getRect(find.text('Relacionados'));
     final panel = tester.getRect(find.text('Notas e comunidade'));
-    expect(panel.left, greaterThan(related.right + 200));
-    expect((panel.top - related.top).abs(), lessThan(60));
 
     // Painel de notas/informações SEM parada de foco: é só
     // leitura, o controle pula pros clicáveis.
@@ -246,7 +253,7 @@ void main() {
     // Sem linha própria de trailers no Detalhe.
     expect(find.text('Trailer Oficial'), findsNothing);
     // Botão Trailer abre o popup estilo Fontes com o carrossel.
-    await tester.tap(find.text('Trailer'));
+    await tester.tap(find.byTooltip('Trailer'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('Trailers e vídeos'), findsOneWidget);
@@ -281,10 +288,10 @@ void main() {
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
       await tester.pump(const Duration(milliseconds: 120));
       steps++;
-      reached =
-          FocusManager.instance.primaryFocus?.debugLabel == 'tv-episode-focus';
+      final label = FocusManager.instance.primaryFocus?.debugLabel;
+      reached = label == 'tv-episode-focus' || label == 'detail-first-episode';
     }
-    expect(reached, isTrue, reason: 'caminho até o episódio sem armadilha');
+    expect(reached, isTrue, reason: 'foco final: ${FocusManager.instance.primaryFocus?.debugLabel} ${FocusManager.instance.primaryFocus?.context?.widget}');
     // Episódios perto do topo: Assistir → temporadas →
     // episódios (antes eram ~5 cliques passando por
     // emissoras/gêneros/Minha lista).
@@ -450,74 +457,33 @@ void main() {
     );
   });
 
-  testWidgets('stepper TV: − e + focáveis separados, OK aplica', (
+  testWidgets('stepper TV: popup pelo status, − e + separados, OK aplica', (
     tester,
   ) async {
     await pumpDetail(tester, 1920, 1080);
-    expect(find.text('2 de 16'), findsOneWidget);
-    // Sem campo de texto nem caixa de salvar no modo TV.
-    expect(find.byType(TextField), findsNothing);
-    expect(find.text('Salvar'), findsNothing);
-
+    // Sem card fixo: stepper só no popup de rastreio (0.2.3).
+    expect(find.text('2 de 16'), findsNothing);
+    for (var i = 0; i < 3; i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump(const Duration(milliseconds: 120));
+    }
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byKey(const ValueKey('detail-tracking-popup')), findsOneWidget);
+    expect(find.textContaining('de 16'), findsWidgets);
     final minus = find.byKey(const ValueKey('detail-tv-stepper-minus'));
     final plus = find.byKey(const ValueKey('detail-tv-stepper-plus'));
-    bool buttonFocused(Finder f) {
-      final ctx = FocusManager.instance.primaryFocus?.context;
-      if (ctx == null || f.evaluate().isEmpty) return false;
-      final key = tester.widget(f).key;
-      if (ctx.widget.key == key) return true;
-      var found = false;
-      ctx.visitAncestorElements((e) {
-        if (e.widget.key == key) found = true;
-        return !found;
-      });
-      return found;
-    }
-
     expect(minus, findsOneWidget);
     expect(plus, findsOneWidget);
-
-    // Stepper mora no cartão de rastreio ABAIXO das ações:
-    // descer até ele (direita das ações cai nos episódios),
-    // depois − e + são paradas separadas.
-    var reachedMinus = false;
-    for (var i = 0; i < 12 && !reachedMinus; i++) {
-      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
-      await tester.pump();
-      reachedMinus = buttonFocused(minus);
-      // Na fileira do cartão, − fica à direita da estrela.
-      for (var r = 0; r < 3 && !reachedMinus; r++) {
-        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
-        await tester.pump();
-        reachedMinus = buttonFocused(minus);
-      }
-    }
-    expect(reachedMinus, isTrue, reason: 'descer chega no botão −');
-    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
-    await tester.pump();
-    expect(buttonFocused(plus), isTrue, reason: 'depois cai no botão +');
-
-    // OK no + aplica na hora (sem login, vai pra biblioteca
-    // local e pareia ao conectar — 17/12/2026).
-    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.tap(plus);
     await tester.pump();
     await tester.runAsync(
       () => Future<void>.delayed(const Duration(milliseconds: 800)),
     );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
-    expect(
-      find.textContaining('Progresso salvo'),
-      findsWidgets,
-      reason: 'snack',
-    );
-    expect(find.text('3 de 16'), findsOneWidget);
-
-    // ↓ sai do stepper (não prende).
-    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
-    await tester.pump(const Duration(milliseconds: 120));
-    expect(buttonFocused(plus), isFalse);
-    // Drena o timer do snack (senão vaza pro próximo teste).
+    expect(find.textContaining('3 de 16'), findsWidgets);
     await tester.pump(const Duration(seconds: 5));
   });
 

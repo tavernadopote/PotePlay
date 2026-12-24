@@ -56,12 +56,48 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
 
       expect(find.byKey(const ValueKey('detail-backdrop')), findsOneWidget);
+      if (w >= 900) {
+        // PC 3 colunas (24/12): backdrop cobre esquerda+
+        // central (~48% da altura) e para nos episódios.
+        final backdrop = tester.getRect(
+          find.byKey(const ValueKey('detail-backdrop-image')),
+        );
+        final episodeColumn = (w * 0.28).clamp(340.0, 380.0);
+        expect(backdrop.right, closeTo(w - episodeColumn - 1, 2));
+        expect(backdrop.height, closeTo(h * 0.48, 2));
+        expect(
+          find.byKey(const ValueKey('detail-pc-three-columns')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('detail-pc-left-column')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('detail-pc-center-scroll')),
+          findsOneWidget,
+        );
+        expect(find.text('Rastreamento'), findsNothing); // popup, sem card fixo
+        expect(find.text('Próximo: T1:E8'), findsOneWidget);
+      }
       expect(find.byTooltip('Voltar'), findsOneWidget);
       expect(find.byTooltip('Compartilhar'), findsOneWidget);
       expect(find.byTooltip('Salvar na minha lista'), findsOneWidget);
       final poster = tester.getRect(
         find.byKey(const ValueKey('detail-poster')),
       );
+      if (w >= 900) {
+        // PC 3 colunas: pôster fixo à esquerda (232),
+        // título/botões na central, episódios à direita.
+        expect(poster.left, closeTo(24, 1));
+        expect(poster.width, 232);
+        final title = tester.getRect(find.text('Série do Hero'));
+        final actions = tester.getRect(find.text('Continuar'));
+        expect(title.left, greaterThan(poster.right));
+        expect(actions.left, greaterThan(poster.right));
+        expect(actions.bottom, lessThan(h));
+        expect(find.byType(DetailEpisodeColumn), findsOneWidget);
+      }
       if (w < 600) {
         expect(poster.center.dx, closeTo(w / 2, 1));
         for (final label in ['Início', 'Explorar', 'Minha Lista', 'Perfil']) {
@@ -76,13 +112,11 @@ void main() {
       ]) {
         expect(find.text(label), findsOneWidget, reason: label);
       }
-      // Rastreio preservado: Disponível/Salva, dropdown de
-      // status, stepper 7 de 12, avaliação e sinopse.
-      expect(find.text('Disponível em:'), findsOneWidget);
+      // Rastreio virou popup pelo botão de status: nada de
+      // Disponível/Salva/stepper/nota fixos no Detalhe.
+      expect(find.text('Disponível em:'), findsNothing);
       expect(find.byIcon(Icons.arrow_drop_down), findsOneWidget);
-      expect(find.text('Episódios:'), findsOneWidget);
-      expect(find.text('de 12'), findsOneWidget);
-      expect(find.byKey(const ValueKey('detail-rating-star')), findsOneWidget);
+      expect(find.byKey(const ValueKey('detail-rating-star')), findsNothing);
       expect(find.textContaining('Sinopse preservada'), findsOneWidget);
       expect(tester.takeException(), isNull);
       await expectPoteGolden(

@@ -1,0 +1,176 @@
+// Barra de navegação configurável (Leandro, 24/12/2026):
+// posição esquerda/direita/topo/inferior, ilha flutuante
+// ou fixada ocupando a tela, sempre visível ou auto-oculta
+// 3–5 s após o foco sair (reaparece ao navegar pra ela),
+// tudo persistido por perfil.
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:poteplay/main.dart';
+import 'package:poteplay/settings.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+Widget _shell() => MaterialApp(
+  theme: appSettings.theme(Brightness.dark),
+  home: const Shell(),
+);
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    appSettings.layout = LayoutMode.tv;
+    appSettings.navPlacement = NavPlacement.top;
+    appSettings.navStyle = NavStyle.island;
+    appSettings.navVisibility = NavVisibility.always;
+    appSettings.navAutoHideSeconds = 4;
+    shellTabNotifier.value = 0;
+  });
+  tearDown(() {
+    appSettings.layout = LayoutMode.auto;
+    appSettings.navPlacement = NavPlacement.top;
+    appSettings.navStyle = NavStyle.island;
+    appSettings.navVisibility = NavVisibility.always;
+    shellTabNotifier.value = 0;
+  });
+
+  test('parse: side antigo vira esquerda, padrões seguros', () {
+    expect(parseNavPlacement('side'), NavPlacement.left);
+    expect(parseNavPlacement('right'), NavPlacement.right);
+    expect(parseNavPlacement('bottom'), NavPlacement.bottom);
+    expect(parseNavPlacement(null), NavPlacement.top);
+    expect(parseNavStyle('fixed'), NavStyle.fixed);
+    expect(parseNavStyle(null), NavStyle.island);
+    expect(parseNavVisibility('autoHide'), NavVisibility.autoHide);
+    expect(parseNavVisibility(null), NavVisibility.always);
+  });
+
+  test('persiste por perfil e transfere sem segredo', () async {
+    appSettings.setNavPlacement(NavPlacement.right);
+    appSettings.setNavStyle(NavStyle.fixed);
+    appSettings.setNavVisibility(NavVisibility.autoHide);
+    appSettings.setNavAutoHideSeconds(9);
+    expect(appSettings.navAutoHideSeconds, 5);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString('nav_placement'), 'right');
+    expect(prefs.getString('nav_style'), 'fixed');
+    expect(prefs.getString('nav_visibility'), 'autoHide');
+    expect(prefs.getInt('nav_auto_hide_seconds'), 5);
+    final json = appSettings.toTransferJson();
+    expect(json['nav_placement'], 'right');
+    expect(json['nav_style'], 'fixed');
+    final clean = AppSettings.sanitizeTransferSettings({
+      'nav_placement': 'bottom',
+      'nav_style': 'island',
+      'nav_visibility': 'autoHide',
+      'nav_auto_hide_seconds': 99,
+    });
+    expect(clean['nav_placement'], 'bottom');
+    expect(clean['nav_auto_hide_seconds'], 5);
+    // Perfil novo não herda: volta ao padrão e lê o dele.
+    await prefs.setString('profile_outro_nav_placement', 'bottom');
+    await appSettings.loadForProfile('outro');
+    expect(appSettings.navPlacement, NavPlacement.bottom);
+    expect(appSettings.navStyle, NavStyle.island);
+    await appSettings.loadForProfile('padrao');
+    expect(appSettings.navPlacement, NavPlacement.right);
+  });
+
+  for (final placement in NavPlacement.values) {
+    testWidgets('posição ${placement.name}: barra no lugar certo', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(1280, 720);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      appSettings.navPlacement = placement;
+      await tester.pumpWidget(_shell());
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      final bar = tester.getRect(find.byKey(const ValueKey('nav-shell-bar')));
+      switch (placement) {
+        case NavPlacement.top:
+          expect(bar.top, lessThan(20));
+          expect(find.byKey(const ValueKey('top-nav-island')), findsOneWidget);
+        case NavPlacement.bottom:
+          expect(bar.bottom, greaterThan(700));
+        case NavPlacement.left:
+          expect(bar.left, lessThan(20));
+          expect(find.byKey(const ValueKey('side-nav-island')), findsOneWidget);
+        case NavPlacement.right:
+          expect(bar.right, greaterThan(1260));
+      }
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('fixada ocupa ponta a ponta, ilha não', (tester) async {
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    appSettings.navStyle = NavStyle.fixed;
+    await tester.pumpWidget(_shell());
+    await tester.pump();
+    final fixed = tester.getRect(find.byKey(const ValueKey('top-nav-fixed')));
+    expect(fixed.width, 1280);
+    expect(fixed.height, 52);
+    expect(find.byKey(const ValueKey('top-nav-island')), findsNothing);
+  });
+
+  testWidgets('auto-oculta após foco sair e reaparece ao navegar pra ela', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    appSettings.navVisibility = NavVisibility.autoHide;
+    appSettings.navAutoHideSeconds = 3;
+    final contentNode = FocusNode();
+    addTearDown(contentNode.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: appSettings.theme(Brightness.dark),
+        home: Scaffold(
+          body: NavShell(
+            placement: NavPlacement.top,
+            nav: TvTopNavBar(
+              selectedIndex: 0,
+              onSelect: (_) {},
+              onProfile: () {},
+              focusNodes: shellNavFocusNodes,
+            ),
+            body: Center(
+              child: FilledButton(
+                focusNode: contentNode,
+                key: const ValueKey('conteudo'),
+                onPressed: () {},
+                child: const Text('Conteúdo'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    double opacity() => tester
+        .widget<AnimatedOpacity>(
+          find.byKey(const ValueKey('nav-shell-opacity')),
+        )
+        .opacity;
+    expect(opacity(), 1);
+    // Foco na barra, depois sai pro conteúdo: conta 3 s e some.
+    shellNavFocusNodes[0].requestFocus();
+    await tester.pump();
+    contentNode.requestFocus();
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 2));
+    expect(opacity(), 1);
+    await tester.pump(const Duration(seconds: 2));
+    expect(opacity(), 0);
+    // Navegar de volta pra ela (↑ do conteúdo) reaparece.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.pump();
+    expect(opacity(), 1);
+  });
+}

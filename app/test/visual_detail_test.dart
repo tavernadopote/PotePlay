@@ -118,45 +118,58 @@ void main() {
         find.byKey(const ValueKey('detail-poster')),
       );
       if (w >= 900) {
-        // Redesenho 0.1.16: pôster centralizado no hero
-        // (coluna de episódios à direita no PC).
-        expect(poster.center.dx, lessThan(w / 2), reason: 'hero em $w');
-        // Coluna de episódios encosta na margem direita de 24:
-        // nada de vazio lateral.
+        // PC 3 colunas: esquerda fixa 272 (pôster 232),
+        // episódios 340–380 encostados na direita.
+        expect(poster.left, closeTo(24, 1), reason: 'esquerda em $w');
+        expect(poster.width, 232);
         final col = tester.getRect(find.byType(DetailEpisodeColumn));
-        expect(col.right, w - 24, reason: 'coluna na margem em $w');
-        expect(col.width, closeTo((w * 0.28).clamp(400.0, 540.0), 0.01));
-        // Pôster proporcional à largura.
-        expect(poster.width, w >= 1600 ? 208 : 184);
+        expect(col.right, w, reason: 'coluna na margem em $w');
+        expect(col.width, closeTo((w * 0.28).clamp(340.0, 380.0), 0.01));
       } else {
         expect(poster.center.dx, closeTo(w / 2, 1));
         expect(find.byType(DetailEpisodeColumn), findsNothing);
       }
       final lista = tester.getRect(find.text('Na minha lista'));
-      final genero = tester.getRect(find.text('Shounen'));
+      // No celular o chip nasce abaixo da dobra (sliver não
+      // construído): conferido depois de rolar, mais abaixo.
+      final genero = w < 600 ? null : tester.getRect(find.text('Shounen'));
       if (w < 600) {
-        // Celular em pé: cartão largura inteira abaixo do
-        // pôster/título, status largo igual à caixa.
-        expect(lista.center.dx, closeTo(w / 2, 30));
+        // Celular em pé: Continuar em destaque e secundários
+        // na linha de baixo; status à direita dela.
+        expect(lista.left, greaterThan(w / 2));
         expect(lista.top, greaterThan(poster.bottom));
       } else {
-        // PC redesenho: ações abaixo do pôster centralizado;
-        // gêneros/tags depois da sinopse.
-        expect(lista.top, greaterThan(poster.bottom));
-        expect(lista.top, lessThan(genero.top));
+        // PC como TV: pôster esquerda, ações à direita na
+        // primeira tela; gêneros/tags depois.
+        expect(lista.left, greaterThan(poster.right));
+        expect(lista.top, lessThan(poster.bottom));
+        expect(lista.top, lessThan(genero!.top));
       }
       // Botão dividido: estado à esquerda, seta à direita.
       expect(find.byIcon(Icons.arrow_drop_down), findsOneWidget);
-      expect(find.text('Episódios:'), findsOneWidget);
+      expect(find.text('Episódios:'), findsNothing); // popup de rastreio
       await expectLater(
         find.byKey(const ValueKey('shot')),
         matchesGoldenFile('goldens/detalhe-${w.toInt()}.png'),
       );
       // Segunda foto rolada: notas/comunidade/informações.
-      await tester.drag(
-        find.byType(CustomScrollView).first,
-        const Offset(0, -900),
-      );
+      // PC rola só a central; esquerda/episódios parados.
+      final scrollFinder = w >= 900
+          ? find.byKey(const ValueKey('detail-pc-center-scroll'))
+          : find.byType(CustomScrollView).first;
+      final posterBefore = poster.top;
+      await tester.drag(scrollFinder, Offset(0, w >= 900 ? -900 : -500));
+      await tester.pump();
+      if (w >= 900) {
+        expect(
+          tester.getRect(find.byKey(const ValueKey('detail-poster'))).top,
+          posterBefore,
+          reason: 'esquerda fixa em $w',
+        );
+      } else {
+        expect(find.text('Shounen'), findsOneWidget);
+        await tester.drag(scrollFinder, const Offset(0, -400));
+      }
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
       await expectLater(
@@ -164,10 +177,7 @@ void main() {
         matchesGoldenFile('goldens/detalhe-${w.toInt()}-baixo.png'),
       );
       // Seta abre as opções de escolha única, com Não adicionado.
-      await tester.drag(
-        find.byType(CustomScrollView).first,
-        const Offset(0, 900),
-      );
+      await tester.drag(scrollFinder, const Offset(0, 900));
       await tester.pump();
       await tester.tap(find.byIcon(Icons.arrow_drop_down));
       await tester.pumpAndSettle();

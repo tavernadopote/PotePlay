@@ -1915,6 +1915,10 @@ class _PlayerPageState extends State<PlayerPage> {
   /// gastando RAM da TV fraca (diagnóstico TCL 23/12/2026).
   final Set<String> _deadFormatSignatures = {};
 
+  /// Cleartext barrado nesta abertura: fontes HTTP são
+  /// puladas na fila em vez de repetir o mesmo erro.
+  bool _cleartextDead = false;
+
   Duration? get _resumePosition => fallbackResumePosition(
     position: _position,
     lastPosition: _lastPosition,
@@ -1927,6 +1931,9 @@ class _PlayerPageState extends State<PlayerPage> {
   Future<bool> _handleSourceFailure({Duration? resumeAt, Object? error}) async {
     if (error != null && media3ContainerUnsupported(error)) {
       _deadFormatSignatures.add(sourceFormatSignature(_source));
+    }
+    if (error != null && media3CleartextBlocked(error)) {
+      _cleartextDead = true;
     }
     if (widget.ephemeral || _handlingFailure) return false;
     final at = fallbackResumePosition(
@@ -1958,6 +1965,7 @@ class _PlayerPageState extends State<PlayerPage> {
               !sameSourceIdentity(src, _source) &&
               !deadSourceKeys.contains(sourceAttemptKey(src)) &&
               !_deadFormatSignatures.contains(sourceFormatSignature(src)) &&
+              !(_cleartextDead && sourceIsCleartextHttp(src)) &&
               !(AppSettings.deviceIsTv && media3LikelyUnsupported(src)),
         ),
       );
@@ -1981,6 +1989,7 @@ class _PlayerPageState extends State<PlayerPage> {
       if (_deadFormatSignatures.contains(sourceFormatSignature(next))) {
         continue;
       }
+      if (_cleartextDead && sourceIsCleartextHttp(next)) continue;
       if (AppSettings.deviceIsTv && media3LikelyUnsupported(next)) continue;
       _liveRetries = 0;
       setState(() {
@@ -3322,7 +3331,12 @@ class _PlayerPageState extends State<PlayerPage> {
     final raw = '$e';
     final lower = raw.toLowerCase();
     String msg;
-    if (media3ContainerUnsupported(e)) {
+    if (media3CleartextBlocked(e)) {
+      msg =
+          'Esta fonte é HTTP sem criptografia e o Android '
+          'barrou a conexão. Fontes HTTP já foram puladas — '
+          'troque de fonte, de preferência uma HTTPS.';
+    } else if (media3ContainerUnsupported(e)) {
       msg =
           'Formato não suportado pelo player da TV nesta fonte. '
           'Troque de fonte ou de qualidade — fontes do mesmo '
@@ -6415,8 +6429,8 @@ class _PlayerPageState extends State<PlayerPage> {
         ),
         side: WidgetStateProperty.resolveWith(
           (states) => states.contains(WidgetState.focused)
-              ? const BorderSide(color: Colors.white, width: 4)
-              : const BorderSide(color: Colors.transparent, width: 4),
+              ? const BorderSide(color: Colors.white, width: 2)
+              : const BorderSide(color: Colors.transparent, width: 2),
         ),
       );
 
@@ -6460,7 +6474,7 @@ class _PlayerPageState extends State<PlayerPage> {
               ).copyWith(
                 side: WidgetStateProperty.resolveWith(
                   (states) => states.contains(WidgetState.focused)
-                      ? const BorderSide(color: Colors.white, width: 4)
+                      ? const BorderSide(color: Colors.white, width: 2)
                       : null,
                 ),
                 overlayColor: WidgetStateProperty.resolveWith(
@@ -6667,11 +6681,11 @@ class _PlayerPageState extends State<PlayerPage> {
                             (states) => states.contains(WidgetState.focused)
                                 ? const BorderSide(
                                     color: Colors.white,
-                                    width: 4,
+                                    width: 2,
                                   )
                                 : const BorderSide(
                                     color: Colors.transparent,
-                                    width: 4,
+                                    width: 2,
                                   ),
                           ),
                         ),
@@ -6801,8 +6815,8 @@ class _PlayerPageState extends State<PlayerPage> {
             ),
             side: WidgetStateProperty.resolveWith(
               (states) => states.contains(WidgetState.focused)
-                  ? const BorderSide(color: Colors.white, width: 4)
-                  : const BorderSide(color: Colors.transparent, width: 4),
+                  ? const BorderSide(color: Colors.white, width: 2)
+                  : const BorderSide(color: Colors.transparent, width: 2),
             ),
           ),
       tooltip: tooltip,

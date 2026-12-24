@@ -24,7 +24,7 @@ void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
     appSettings.layout = LayoutMode.auto;
-    appSettings.navPlacement = NavPlacement.side;
+    appSettings.navPlacement = NavPlacement.left;
     shellTabNotifier.value = 0;
     SimklApi.clearCachesForTest();
   });

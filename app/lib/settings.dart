@@ -22,12 +22,30 @@ enum LayoutMode { auto, pc, phone, tv }
 /// TV (Leandro, 16 e 17/12/2026): coluna estreita à esquerda
 /// ou cabeçalho horizontal no topo. Celular mantém a barra
 /// inferior.
-enum NavPlacement { side, top }
+enum NavPlacement { left, right, top, bottom }
 
 /// Sem escolha salva, a navegação nasce horizontal no topo
-/// (Leandro, 21/12/2026); coluna só com escolha explícita.
-NavPlacement parseNavPlacement(String? saved) =>
-    saved == 'side' ? NavPlacement.side : NavPlacement.top;
+/// (Leandro, 21/12/2026); 'side' antigo = coluna à esquerda.
+NavPlacement parseNavPlacement(String? saved) => switch (saved) {
+  'side' || 'left' => NavPlacement.left,
+  'right' => NavPlacement.right,
+  'bottom' => NavPlacement.bottom,
+  _ => NavPlacement.top,
+};
+
+/// Ilha flutuante solta do fundo ou barra fixada ocupando
+/// a tela de ponta a ponta (Leandro, 24/12/2026).
+enum NavStyle { island, fixed }
+
+NavStyle parseNavStyle(String? saved) =>
+    saved == 'fixed' ? NavStyle.fixed : NavStyle.island;
+
+/// Sempre visível ou auto-oculta poucos segundos depois que
+/// o foco sai dela; navegar de volta pra ela reaparece.
+enum NavVisibility { always, autoHide }
+
+NavVisibility parseNavVisibility(String? saved) =>
+    saved == 'autoHide' ? NavVisibility.autoHide : NavVisibility.always;
 
 /// Orientação do player no celular (Leandro, 20/12/2026):
 /// horizontal fixo é o padrão; automático acompanha o aparelho.
@@ -42,8 +60,26 @@ extension PlayerOrientationX on PlayerOrientation {
 
 extension NavPlacementX on NavPlacement {
   String get label => switch (this) {
-    NavPlacement.side => 'Coluna à esquerda',
-    NavPlacement.top => 'Cabeçalho no topo',
+    NavPlacement.left => 'Esquerda',
+    NavPlacement.right => 'Direita',
+    NavPlacement.top => 'Topo',
+    NavPlacement.bottom => 'Inferior',
+  };
+  bool get horizontal =>
+      this == NavPlacement.top || this == NavPlacement.bottom;
+}
+
+extension NavStyleX on NavStyle {
+  String get label => switch (this) {
+    NavStyle.island => 'Ilha flutuante',
+    NavStyle.fixed => 'Fixada na tela',
+  };
+}
+
+extension NavVisibilityX on NavVisibility {
+  String get label => switch (this) {
+    NavVisibility.always => 'Sempre visível',
+    NavVisibility.autoHide => 'Auto-ocultar',
   };
 }
 
@@ -605,6 +641,11 @@ class AppSettings extends ChangeNotifier {
 
   /// Posição da barra de navegação no PC e na TV (coluna ou cabeçalho).
   NavPlacement navPlacement = NavPlacement.top;
+  NavStyle navStyle = NavStyle.island;
+  NavVisibility navVisibility = NavVisibility.always;
+
+  /// Segundos até auto-ocultar depois que o foco sai (3–5).
+  int navAutoHideSeconds = 4;
 
   /// Abas visíveis deste perfil (Configurações sempre visível,
   /// fora do conjunto). Nunca vazio — ver [sanitizeVisibleTabs].
@@ -1099,6 +1140,9 @@ class AppSettings extends ChangeNotifier {
     uiScale = 1.0;
     layout = LayoutMode.auto;
     navPlacement = NavPlacement.top;
+    navStyle = NavStyle.island;
+    navVisibility = NavVisibility.always;
+    navAutoHideSeconds = 4;
     visibleTabs = {...AppTab.values};
     _seriesTracks.clear();
     sourceMode = SourceSearchMode.sequential;
@@ -1478,6 +1522,14 @@ class AppSettings extends ChangeNotifier {
     // Padrão horizontal (Leandro, 21/12/2026): só fica na
     // coluna quem escolheu a coluna explicitamente.
     navPlacement = parseNavPlacement(p.getString('${keyPrefix}nav_placement'));
+    navStyle = parseNavStyle(p.getString('${keyPrefix}nav_style'));
+    navVisibility = parseNavVisibility(
+      p.getString('${keyPrefix}nav_visibility'),
+    );
+    // Transferência pode gravar double via JSON: ler como num.
+    navAutoHideSeconds =
+        ((p.get('${keyPrefix}nav_auto_hide_seconds') as num?)?.round() ?? 4)
+            .clamp(3, 5);
     visibleTabs = sanitizeVisibleTabs(
       p.getStringList('${keyPrefix}visible_tabs') ?? const [],
     );
@@ -2268,6 +2320,24 @@ class AppSettings extends ChangeNotifier {
     notifyListeners();
   }
 
+  void setNavStyle(NavStyle v) {
+    navStyle = v;
+    _save('nav_style', v.name);
+    notifyListeners();
+  }
+
+  void setNavVisibility(NavVisibility v) {
+    navVisibility = v;
+    _save('nav_visibility', v.name);
+    notifyListeners();
+  }
+
+  void setNavAutoHideSeconds(int v) {
+    navAutoHideSeconds = v.clamp(3, 5);
+    _save('nav_auto_hide_seconds', navAutoHideSeconds);
+    notifyListeners();
+  }
+
   // --- Abas visíveis por perfil ---
 
   bool isTabVisible(AppTab tab) =>
@@ -2436,6 +2506,9 @@ class AppSettings extends ChangeNotifier {
     'ui_scale',
     'layout_mode',
     'nav_placement',
+    'nav_style',
+    'nav_visibility',
+    'nav_auto_hide_seconds',
     'visible_tabs',
     'source_mode',
     'auto_play_episode',
@@ -2517,6 +2590,9 @@ class AppSettings extends ChangeNotifier {
     'ui_scale': uiScale,
     'layout_mode': layout.name,
     'nav_placement': navPlacement.name,
+    'nav_style': navStyle.name,
+    'nav_visibility': navVisibility.name,
+    'nav_auto_hide_seconds': navAutoHideSeconds,
     'visible_tabs': [for (final t in visibleTabsOrdered) t.name],
     'source_mode': sourceMode.name,
     'auto_play_episode': autoPlayEpisode,
@@ -2643,7 +2719,13 @@ class AppSettings extends ChangeNotifier {
     numKey('font_scale', PoteType.fontScaleMin, PoteType.fontScaleMax);
     numKey('ui_scale', PoteType.uiScaleMin, PoteType.uiScaleMax);
     enumKey('layout_mode', {for (final l in LayoutMode.values) l.name});
-    enumKey('nav_placement', {for (final n in NavPlacement.values) n.name});
+    enumKey('nav_placement', {
+      for (final n in NavPlacement.values) n.name,
+      'side',
+    });
+    enumKey('nav_style', {for (final n in NavStyle.values) n.name});
+    enumKey('nav_visibility', {for (final n in NavVisibility.values) n.name});
+    numKey('nav_auto_hide_seconds', 3, 5);
     if (input.containsKey('visible_tabs')) {
       final raw = input['visible_tabs'];
       out['visible_tabs'] = [
@@ -2989,8 +3071,8 @@ class AppSettings extends ChangeNotifier {
     WidgetStateProperty<BorderSide?> filledSide() =>
         WidgetStateProperty.resolveWith(
           (states) => states.contains(WidgetState.focused) && isTvLayout
-              ? BorderSide(color: scheme.onSurface, width: 4)
-              : const BorderSide(color: Colors.transparent, width: 4),
+              ? BorderSide(color: scheme.onSurface, width: 2)
+              : const BorderSide(color: Colors.transparent, width: 2),
         );
     // Texto/elevado não tinham borda nenhuma: só o véu, que
     // sumia do sofá. Borda interna onSurface 4px na TV,
@@ -2998,13 +3080,13 @@ class AppSettings extends ChangeNotifier {
     WidgetStateProperty<BorderSide?> plainSide() =>
         WidgetStateProperty.resolveWith(
           (states) => states.contains(WidgetState.focused) && isTvLayout
-              ? BorderSide(color: scheme.onSurface, width: 4)
-              : const BorderSide(color: Colors.transparent, width: 4),
+              ? BorderSide(color: scheme.onSurface, width: 2)
+              : const BorderSide(color: Colors.transparent, width: 2),
         );
     WidgetStateProperty<BorderSide?> outlinedSide(Color idle) =>
         WidgetStateProperty.resolveWith(
           (states) => states.contains(WidgetState.focused)
-              ? BorderSide(color: scheme.primary, width: isTvLayout ? 4 : 1)
+              ? BorderSide(color: scheme.primary, width: isTvLayout ? 2 : 1)
               : BorderSide(color: idle),
         );
     final tokens = PoteThemeTokens.fromScheme(scheme, page: bg, dark: dark);
@@ -3106,8 +3188,8 @@ class AppSettings extends ChangeNotifier {
               overlayColor: strongOverlay(),
               side: WidgetStateProperty.resolveWith(
                 (states) => states.contains(WidgetState.focused) && isTvLayout
-                    ? BorderSide(color: scheme.onSurface, width: 4)
-                    : const BorderSide(color: Colors.transparent, width: 4),
+                    ? BorderSide(color: scheme.onSurface, width: 2)
+                    : const BorderSide(color: Colors.transparent, width: 2),
               ),
             ),
       ),

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Fontes de mídia e extensões são escolhidas pelo usuário e
+     muitas só existem em HTTP (inclusive servidor na rede
+     local): sem cleartext o Media3 morre com
+     ERROR_CODE_IO_CLEARTEXT_NOT_PERMITTED (TCL, 24/12/2026).
+     O que carrega conta/token continua HTTPS forçado por
+     domínio abaixo, mesmo se algum código errar a URL. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">simkl.com</domain>
+        <domain includeSubdomains="true">anilist.co</domain>
+        <domain includeSubdomains="true">themoviedb.org</domain>
+        <domain includeSubdomains="true">trakt.tv</domain>
+        <domain includeSubdomains="true">myanimelist.net</domain>
+        <domain includeSubdomains="true">github.com</domain>
+        <domain includeSubdomains="true">githubusercontent.com</domain>
+        <domain includeSubdomains="true">real-debrid.com</domain>
+        <domain includeSubdomains="true">alldebrid.com</domain>
+        <domain includeSubdomains="true">premiumize.me</domain>
+        <domain includeSubdomains="true">torbox.app</domain>
+    </domain-config>
+</network-security-config>
