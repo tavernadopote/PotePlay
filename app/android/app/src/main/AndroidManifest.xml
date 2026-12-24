@@ -50,16 +50,9 @@
                 <data android:scheme="stremio"/>
             </intent-filter>
         </activity>
-        <!-- Tela de player nativa da TV (degrau E): sem Flutter
-             durante a reprodução, controles D-pad mínimos. Só
-             abre pelo app, nunca por link externo. -->
-        <activity
-            android:name=".NativePlayerActivity"
-            android:exported="false"
-            android:launchMode="singleTop"
-            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|screenLayout|density|uiMode"
-            android:hardwareAccelerated="true"
-            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen"/>
+        <!-- Sem Activity de player separada: Leandro rejeitou a
+             tela que parecia outro player; o interno mora na
+             própria tela do PotePlay (Media3 PlatformView). -->
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

@@ -29,18 +29,9 @@ class MainActivity : FlutterActivity() {
             "poteplay/media3-player",
             Media3PlayerViewFactory(flutterEngine.dartExecutor.binaryMessenger)
         )
-        // Tela de player nativa da TV (degrau E): Activity sem
-        // Flutter durante a reprodução. O Dart manda comandos
-        // e recebe estado/saída pelo mesmo contrato da
-        // PlatformView; celular/PC não usam este canal.
-        val nativePlayerChannel = MethodChannel(
-            flutterEngine.dartExecutor.binaryMessenger,
-            "poteplay/native-player"
-        )
-        NativePlayerBridge.register(nativePlayerChannel)
-        nativePlayerChannel.setMethodCallHandler { call, result ->
-            NativePlayerBridge.handle(call, result, this)
-        }
+        // Sem ponte pra Activity de player separada: o player
+        // interno fica na tela do próprio PotePlay (decisão do
+        // Leandro; a tela separada parecia player da TV).
         // Chromecast: celular envia pra TV (Default Media
         // Receiver, sem registro). Preguiçoso por dentro:
         // CastContext só nasce quando o Dart pergunta.
@@ -104,6 +95,7 @@ class MainActivity : FlutterActivity() {
                     "supportedAbis" -> result.success(Build.SUPPORTED_ABIS.toList())
                     "isTv" -> result.success(isTvDevice())
                     "deviceInfo" -> result.success(deviceInfo())
+                    "memoryInfo" -> result.success(memoryInfo())
                     "systemVolume" -> result.success(systemVolumePercent())
                     "setSystemVolume" -> {
                         val percent = (call.arguments as? Number)?.toDouble() ?: 100.0
@@ -212,6 +204,20 @@ class MainActivity : FlutterActivity() {
         return "${Build.MANUFACTURER} ${Build.MODEL} ($kind) · " +
             "Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT}) · " +
             "$abi · RAM ${ramMb} MB"
+    }
+
+    // RAM real pra gerenciar (não capar tudo): total/livre/
+    // lowMemory decidem o quanto apertar em cada momento.
+    private fun memoryInfo(): Map<String, Any> {
+        val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val mem = ActivityManager.MemoryInfo()
+        am?.getMemoryInfo(mem)
+        return mapOf(
+            "totalMb" to (mem.totalMem / (1024 * 1024)).toInt(),
+            "availableMb" to (mem.availMem / (1024 * 1024)).toInt(),
+            "lowMemory" to mem.lowMemory,
+            "lowRamDevice" to (am?.isLowRamDevice ?: false)
+        )
     }
 
     private fun audioManager(): AudioManager? =

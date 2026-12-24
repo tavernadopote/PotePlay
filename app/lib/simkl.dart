@@ -389,6 +389,14 @@ class MediaItem {
           ? null
           : 'https://wsrv.nl/?url=simkl.in/fanart/${fanartPath}_medium.webp&w=960&q=75');
 
+  /// Variante pequena pro fundo borrado do Detalhe: baixar
+  /// 960px pra decodificar 48px era RAM/rede à toa.
+  String? get fanartThumbUrl =>
+      externalFanartUrl ??
+      (fanartPath == null
+          ? null
+          : 'https://wsrv.nl/?url=simkl.in/fanart/${fanartPath}_medium.webp&w=160&q=60');
+
   String? get imdbId => ids['imdb'];
   String? get tmdbId => ids['tmdb'];
   String? get malId => ids['mal'];
@@ -795,7 +803,8 @@ class MediaItem {
     genres: {...genres, ...other.genres}.toList(),
     epCount: other.epCount ?? epCount,
     status: other.status ?? status,
-    lastWatchedAt: (other.lastWatchedAt?.isAfter(
+    lastWatchedAt:
+        (other.lastWatchedAt?.isAfter(
               lastWatchedAt ?? DateTime.fromMillisecondsSinceEpoch(0),
             ) ??
             false)
@@ -811,8 +820,7 @@ class MediaItem {
     // Classificação: a mais restritiva vence — fusão nunca
     // afrouxa Rx/18 conhecido pra faixa menor (AniList
     // isAdult entrando/saindo da base local).
-    certification: (other.certificationAge ?? -1) >=
-            (certificationAge ?? -1)
+    certification: (other.certificationAge ?? -1) >= (certificationAge ?? -1)
         ? (other.certification ?? certification)
         : certification,
     airDate: other.airDate ?? airDate,
@@ -1718,8 +1726,7 @@ class LocalLibraryEntry {
     'updatedAt': updatedAt.millisecondsSinceEpoch,
     'lastWatchedAt': lastWatchedAt?.millisecondsSinceEpoch,
     'history': [
-      for (final h in history)
-        {'ep': h.$1, 'at': h.$2.millisecondsSinceEpoch},
+      for (final h in history) {'ep': h.$1, 'at': h.$2.millisecondsSinceEpoch},
     ],
     'pairedScope': pairedScope,
     'userRating': userRating,
@@ -2175,6 +2182,9 @@ class SimklApi {
     _quotaScope = null;
     rateLimitNotifier.value = (null, null, null);
     _inflightGet.clear();
+    // Fila de ritmo de teste anterior não vaza pro próximo
+    // (golden do Descobrir saía com/sem Erro conforme a suíte).
+    _queue = Future.value();
     _lastStart = null;
     _cooldownUntil = null;
     lastSearchWarning = null;
@@ -4146,9 +4156,7 @@ class SimklApi {
     final seenTitles = <String>{};
     for (final e in local.values) {
       for (final h in e.history) {
-        out.add(
-          WatchHistoryEntry(item: e.item, episodeKey: h.$1, at: h.$2),
-        );
+        out.add(WatchHistoryEntry(item: e.item, episodeKey: h.$1, at: h.$2));
         seenTitles.add(e.key);
       }
     }
@@ -4521,8 +4529,7 @@ class SimklApi {
       clearWatched: clearWatched,
       userRating: userRating,
       updateUserRating: updateUserRating,
-      watchedNow:
-          (watchedAdd?.isNotEmpty ?? false) || status == 'completed',
+      watchedNow: (watchedAdd?.isNotEmpty ?? false) || status == 'completed',
     );
     await _applyLocalWrite(
       item,

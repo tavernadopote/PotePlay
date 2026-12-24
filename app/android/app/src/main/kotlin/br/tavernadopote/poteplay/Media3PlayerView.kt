@@ -67,6 +67,7 @@ class Media3PlayerViewFactory(
             bufferMaxMs = (params["bufferMaxMs"] as? Number)?.toInt() ?: 30_000,
             bufferStartMs = (params["bufferStartMs"] as? Number)?.toInt() ?: 2_500,
             bufferResumeMs = (params["bufferResumeMs"] as? Number)?.toInt() ?: 5_000,
+            bufferTargetBytesPlan = (params["bufferTargetBytes"] as? Number)?.toInt() ?: 0,
             forceHardwareAudio = params["forceHardwareAudio"] == true
         )
     }
@@ -83,6 +84,7 @@ private class Media3PlayerPlatformView(
     private val bufferMaxMs: Int,
     private val bufferStartMs: Int,
     private val bufferResumeMs: Int,
+    private val bufferTargetBytesPlan: Int,
     private val forceHardwareAudio: Boolean
 ) : PlatformView, MethodChannel.MethodCallHandler, EventChannel.StreamHandler,
     Player.Listener {
@@ -141,7 +143,14 @@ private class Media3PlayerPlatformView(
                 if (mem.totalMem > 0) mem.totalMem / (1024 * 1024) else null
             // TV fraca: teto pelo livre real (diagnóstico TCL
             // 98 MB livres; 51 MiB de buffer afogava o resto).
-            bufferTargetBytes = if (weakTv && mem.availMem > 0) {
+            // Teto do RamPlan (Dart) manda; recálculo local
+            // só sem plano (0), senão diagnóstico divergia.
+            bufferTargetBytes = if (bufferTargetBytesPlan > 0) {
+                bufferTargetBytesPlan.coerceIn(
+                    8 * 1024 * 1024,
+                    64 * 1024 * 1024
+                )
+            } else if (weakTv && mem.availMem > 0) {
                 (mem.availMem / 4).coerceIn(
                     8L * 1024 * 1024,
                     24L * 1024 * 1024
@@ -182,7 +191,7 @@ private class Media3PlayerPlatformView(
             .setRenderersFactory(
                 DefaultRenderersFactory(context)
                     .setExtensionRendererMode(
-                        DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF
+                        DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
                     )
                     .setEnableDecoderFallback(true)
                     // Áudio: hardware primeiro é a regra (modelo
@@ -373,13 +382,15 @@ private class Media3PlayerPlatformView(
         // bitrate nem de fps decidindo a mesma coisa por cima e
         // rejeitando a faixa boa. "Leve" é 720p; na TV nem
         // "alta" libera 4K (decoder da TCL não aguenta).
+        val preferredMaxHeight =
+            (args["preferredMaxHeight"] as? Number)?.toInt() ?: 0
         val maxWidth: Int
         val maxHeight: Int
         when {
-            quality == "leve" -> {
+            quality == "leve" || preferredMaxHeight in 1..720 -> {
                 maxWidth = 1280; maxHeight = 720
             }
-            weakTv -> {
+            weakTv || preferredMaxHeight in 721..1080 -> {
                 maxWidth = 1920; maxHeight = 1080
             }
             else -> {
@@ -673,6 +684,8 @@ private class Media3PlayerPlatformView(
                 },
                 "bufferBytes" to allocator.totalBytesAllocated,
                 "bufferTargetBytes" to bufferTargetBytes,
+                "bufferMinMs" to bufferMinMs,
+                "bufferMaxMs" to bufferMaxMs,
                 "totalMemoryMb" to totalMemoryMb,
                 "availableMemoryMb" to
                     if (mem.availMem > 0) mem.availMem / (1024 * 1024) else null,

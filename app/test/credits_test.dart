@@ -21,6 +21,8 @@ void main() {
       'Stremio',
       'Kototoro',
       'SmartTube',
+      'Just Player',
+      'FFmpeg',
       'MALSync',
     ]) {
       expect(names, contains(expected), reason: expected);

@@ -25,8 +25,15 @@ void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
     appSettings.geometry = GeometryPreset.arredondado;
+    // Determinístico: paleta/tema não vazam de outro teste.
+    appSettings.paletteId = 'verde';
+    appSettings.themeMode = ThemeMode.dark;
+    appSettings.amoledBlack = false;
   });
-  tearDown(() => appSettings.geometry = GeometryPreset.arredondado);
+  tearDown(() {
+    appSettings.geometry = GeometryPreset.arredondado;
+    appSettings.paletteId = 'verde';
+  });
 
   test('raios por pré-configuração e escala dos raios fixos', () {
     expect(GeometryPreset.quadrado.radii.card, 0);

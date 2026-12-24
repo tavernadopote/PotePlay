@@ -118,8 +118,9 @@ void main() {
         find.byKey(const ValueKey('detail-poster')),
       );
       if (w >= 900) {
-        // Margem profissional de 24 dos dois lados.
-        expect(poster.left, 24, reason: 'margem esquerda em $w');
+        // Redesenho 0.1.16: pôster centralizado no hero
+        // (coluna de episódios à direita no PC).
+        expect(poster.center.dx, lessThan(w / 2), reason: 'hero em $w');
         // Coluna de episódios encosta na margem direita de 24:
         // nada de vazio lateral.
         final col = tester.getRect(find.byType(DetailEpisodeColumn));
@@ -128,10 +129,10 @@ void main() {
         // Pôster proporcional à largura.
         expect(poster.width, w >= 1600 ? 208 : 184);
       } else {
-        expect(poster.left, 16);
+        expect(poster.center.dx, closeTo(w / 2, 1));
         expect(find.byType(DetailEpisodeColumn), findsNothing);
       }
-      final lista = tester.getRect(find.text('Não adicionado'));
+      final lista = tester.getRect(find.text('Na minha lista'));
       final genero = tester.getRect(find.text('Shounen'));
       if (w < 600) {
         // Celular em pé: cartão largura inteira abaixo do
@@ -139,9 +140,9 @@ void main() {
         expect(lista.center.dx, closeTo(w / 2, 30));
         expect(lista.top, greaterThan(poster.bottom));
       } else {
-        // PC (23/12/2026): rastreio ao lado da capa no
-        // cabeçalho; gêneros/tags depois da sinopse.
-        expect(lista.left, greaterThan(poster.right));
+        // PC redesenho: ações abaixo do pôster centralizado;
+        // gêneros/tags depois da sinopse.
+        expect(lista.top, greaterThan(poster.bottom));
         expect(lista.top, lessThan(genero.top));
       }
       // Botão dividido: estado à esquerda, seta à direita.

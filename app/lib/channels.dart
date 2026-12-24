@@ -13,7 +13,9 @@ import 'extensions.dart';
 import 'floating.dart';
 import 'external_player.dart';
 import 'player.dart';
+import 'ram_brain.dart';
 import 'settings.dart';
+import 'settings/design_system.dart';
 import 'simkl.dart';
 import 'smart_logo.dart';
 
@@ -135,7 +137,9 @@ class Channel {
   /// Identidade estável do canal: a URL NÃO serve — listas
   /// geradas (Pluto e afins) trocam o token da URL a cada
   /// atualização, e favorito/numeração sumiriam junto.
-  String get key {
+  String get key => _channelKeyCache[this] ??= _computeKey();
+
+  String _computeKey() {
     // Id do canal no caminho da URL (Pluto: /channel/<id>/)
     // desambigua tvg-id repetido na mesma lista.
     final pathId = RegExp(r'/channel/([^/]+)/').firstMatch(url)?.group(1);
@@ -190,11 +194,19 @@ class Channel {
   );
 }
 
+/// Chave/esporte cacheados por identidade: rebuild da lista
+/// não remonta regex nem renormaliza nome de milhares de canais.
+final _channelKeyCache = Expando<String>('channelKey');
+final _channelSportsCache = Expando<bool>('channelSports');
+
 /// Esportes é categoria agregadora automática (além de Todos/
 /// Favoritos): junta canais de esporte espalhados pelas pastas
 /// da lista, reconhecidos pelo grupo ou pelo nome — a lista do
 /// usuário nem sempre tem uma pasta "Esportes" arrumada.
-bool channelLooksSports(Channel c) {
+bool channelLooksSports(Channel c) =>
+    _channelSportsCache[c] ??= _channelLooksSports(c);
+
+bool _channelLooksSports(Channel c) {
   if (c.isSports) return true;
   String norm(String v) {
     const accents = {
@@ -1087,9 +1099,66 @@ class ChannelStore extends ChangeNotifier {
   DateTime? _extensionChannelsAt;
   Future<void>? _extensionChannelsLoad;
 
+  // Derivados cacheados: digitar na busca reconstrói a tela,
+  // não a lista inteira (dedupe/contagem/esporte). Qualquer
+  // mutação da loja notifica e invalida; busca não notifica.
+  List<Channel>? _allChannelsCache;
+  List<({String key, String label, int count})>? _channelSourcesCache;
+  Map<String, int>? _indexByKeyCache;
+  int? _sportsCountCache;
+  Map<String, int>? _groupCountsCache;
+
+  @override
+  void notifyListeners() {
+    _allChannelsCache = null;
+    _channelSourcesCache = null;
+    _indexByKeyCache = null;
+    _sportsCountCache = null;
+    _groupCountsCache = null;
+    super.notifyListeners();
+  }
+
+  Map<String, int> get indexByKey => _indexByKeyCache ??= {
+    for (var i = 0; i < allChannels.length; i++) allChannels[i].key: i,
+  };
+
+  int get sportsCount =>
+      _sportsCountCache ??= allChannels.where(channelLooksSports).length;
+
+  Map<String, int> groupCountsOf(List<Channel> channels) {
+    if (identical(channels, allChannels)) {
+      return _groupCountsCache ??= _countGroups(channels);
+    }
+    return _countGroups(channels);
+  }
+
+  Map<String, int> _countGroups(List<Channel> channels) {
+    final counts = <String, int>{};
+    for (final c in channels) {
+      if (c.group != null && c.group!.isNotEmpty) {
+        counts[c.group!] = (counts[c.group!] ?? 0) + 1;
+      }
+    }
+    return counts;
+  }
+
+  /// Casa de 1 GB: EPG/derivados residentes saem durante o
+  /// vídeo na TV fraca; listas/favoritos/recentes ficam (são o
+  /// estado de retorno) e a grade recarrega sob demanda.
+  void releaseResidentCaches() {
+    epg = null;
+    shortEpg.clear();
+    _shortEpgAt.clear();
+    _allChannelsCache = null;
+    _channelSourcesCache = null;
+    _indexByKeyCache = null;
+    _sportsCountCache = null;
+    _groupCountsCache = null;
+  }
+
   /// Todos os canais: listas próprias + extensões, sem duplicar
   /// (mesma chave estável fica a primeira).
-  List<Channel> get allChannels {
+  List<Channel> get allChannels => _allChannelsCache ??= () {
     final seen = <String>{};
     return [
       for (final ch in [
@@ -1098,12 +1167,15 @@ class ChannelStore extends ChangeNotifier {
       ])
         if (seen.add(ch.key)) ch,
     ];
-  }
+  }();
 
   /// Fontes disponíveis pro filtro: cada lista própria e cada
   /// extensão com canais, com contagem. Ordem: listas na ordem
   /// do usuário, extensões depois.
-  List<({String key, String label, int count})> get channelSources {
+  List<({String key, String label, int count})> get channelSources =>
+      _channelSourcesCache ??= _computeChannelSources();
+
+  List<({String key, String label, int count})> _computeChannelSources() {
     final out = <({String key, String label, int count})>[];
     for (final p in playlists) {
       out.add((
@@ -2079,7 +2151,11 @@ class ChannelStore extends ChangeNotifier {
           );
           return orderSourceAttempts(
             AppSettings.deviceIsTv
-                ? capSourcesForWeakTv(ordered.visible)
+                ? capSourcesForWeakTv(
+                    ordered.visible,
+                    availableMemoryMb: AppSettings.deviceAvailableMemoryMb,
+                    preferredMaxHeight: ramBrain.plan?.preferredMaxHeight,
+                  )
                 : ordered.visible,
             hierarchy: appSettings.sourceHierarchy,
             languagePrimary: appSettings.audioPrimary,
@@ -2373,7 +2449,7 @@ Future<void> showPlaylistForm(
                   selected: {kind},
                   onSelectionChanged: (v) => setLocal(() => kind = v.first),
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: PoteSpace.sm),
                 TextField(
                   controller: name,
                   decoration: const InputDecoration(
@@ -2381,7 +2457,7 @@ Future<void> showPlaylistForm(
                     isDense: true,
                   ),
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: PoteSpace.sm),
                 if (kind == 'm3u') ...[
                   SegmentedButton<String>(
                     segments: const [
@@ -2392,7 +2468,7 @@ Future<void> showPlaylistForm(
                     selected: {mode},
                     onSelectionChanged: (v) => setLocal(() => mode = v.first),
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: PoteSpace.sm),
                   TextField(
                     controller: source,
                     minLines: mode == 'text' ? 5 : 1,
@@ -2414,7 +2490,7 @@ Future<void> showPlaylistForm(
                       isDense: true,
                     ),
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: PoteSpace.sm),
                   TextField(
                     controller: user,
                     decoration: const InputDecoration(
@@ -2422,7 +2498,7 @@ Future<void> showPlaylistForm(
                       isDense: true,
                     ),
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: PoteSpace.sm),
                   TextField(
                     controller: pass,
                     obscureText: true,
@@ -2439,7 +2515,7 @@ Future<void> showPlaylistForm(
                       isDense: true,
                     ),
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: PoteSpace.sm),
                   TextField(
                     controller: user,
                     decoration: const InputDecoration(
@@ -2449,11 +2525,11 @@ Future<void> showPlaylistForm(
                   ),
                 ],
                 if (kind != 'm3u') ...[
-                  const SizedBox(height: 8),
+                  const SizedBox(height: PoteSpace.xs),
                   Text(
                     'As credenciais ficam só neste aparelho.',
                     style: TextStyle(
-                      fontSize: 11,
+                      fontSize: 12,
                       color: Theme.of(context).colorScheme.onSurface
                           .withValues(alpha: 0.62),
                     ),
@@ -2676,10 +2752,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
           // Índice de cada chave na lista inteira, só pros
           // recentes (a chave monta regex: nada de indexWhere
           // por canal numa lista grande de TV fraca).
-          final indexByKey = <String, int>{};
-          for (var i = 0; i < all.length; i++) {
-            indexByKey.putIfAbsent(all[i].key, () => i);
-          }
+          final indexByKey = store.indexByKey;
           final filtered = _onlyRecents
               ? [
                   // Recentes na ordem assistida (mais novo
@@ -2757,19 +2830,29 @@ class _ChannelsPageState extends State<ChannelsPage> {
   /// quadradinhos, lista compacta — item 7, lembrado por perfil).
   Widget _searchBar() {
     final mode = widget.settings.channelsViewMode;
+    final margin = PoteSpace.pageMargin(
+      width: MediaQuery.sizeOf(context).width,
+      tv: widget.settings.isTvLayout,
+    );
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 10, 8, 6),
+      padding: EdgeInsets.fromLTRB(margin, 10, margin, 6),
       child: Row(
         children: [
           Expanded(
-            child: TextField(
-              controller: _searchController,
-              decoration: const InputDecoration(
-                labelText: 'Buscar canal',
-                prefixIcon: Icon(Icons.search, size: 18),
-                isDense: true,
+            child: FakeGlassSurface(
+              radius: PoteRadius.field(context.geometry.radii),
+              child: TextField(
+                controller: _searchController,
+                decoration: const InputDecoration(
+                  labelText: 'Buscar canal',
+                  prefixIcon: Icon(Icons.search, size: 18),
+                  isDense: true,
+                  border: InputBorder.none,
+                  enabledBorder: InputBorder.none,
+                  focusedBorder: InputBorder.none,
+                ),
+                onChanged: (v) => setState(() => _query = v),
               ),
-              onChanged: (v) => setState(() => _query = v),
             ),
           ),
           PopupMenuButton<ChannelsViewMode>(
@@ -2792,10 +2875,10 @@ class _ChannelsPageState extends State<ChannelsPage> {
                         ChannelsViewMode.compact => Icons.view_list_outlined,
                         ChannelsViewMode.list => Icons.view_agenda_outlined,
                       }, size: 18),
-                      const SizedBox(width: 12),
+                      const SizedBox(width: PoteSpace.sm),
                       Text(m.label),
                       if (m == mode) ...[
-                        const SizedBox(width: 8),
+                        const SizedBox(width: PoteSpace.xs),
                         const Icon(Icons.check, size: 16),
                       ],
                     ],
@@ -2837,11 +2920,11 @@ class _ChannelsPageState extends State<ChannelsPage> {
     final mobileChannels = [for (final f in filtered) f.channel];
     return switch (widget.settings.channelsViewMode) {
       ChannelsViewMode.grid => GridView.builder(
-        padding: const EdgeInsets.all(12),
+        padding: const EdgeInsets.all(PoteSpace.md),
         gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
           maxCrossAxisExtent: 156,
-          mainAxisSpacing: 10,
-          crossAxisSpacing: 10,
+          mainAxisSpacing: PoteSpace.sm,
+          crossAxisSpacing: PoteSpace.sm,
           childAspectRatio: 0.86,
         ),
         itemCount: filtered.length,
@@ -2902,7 +2985,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
     final scheme = Theme.of(context).colorScheme;
     return Material(
       color: _selected?.key == channel.key
-          ? scheme.primaryContainer.withValues(alpha: 0.4)
+          ? scheme.primaryContainer
           : scheme.surfaceContainerHighest.withValues(alpha: 0.45),
       borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
       clipBehavior: Clip.antiAlias,
@@ -2931,15 +3014,19 @@ class _ChannelsPageState extends State<ChannelsPage> {
                       ),
                     ),
                     if (favorite)
-                      const Positioned(
+                      Positioned(
                         right: 0,
                         top: 0,
-                        child: Icon(Icons.star, size: 16, color: Colors.amber),
+                        child: Icon(
+                          Icons.star,
+                          size: 16,
+                          color: scheme.tertiary,
+                        ),
                       ),
                   ],
                 ),
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: PoteSpace.xs),
               Text(
                 '${store.numberOf(channel, index)} · ${channel.name}',
                 maxLines: 2,
@@ -2988,7 +3075,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
               ),
             ),
           ),
-          const SizedBox(width: 8),
+          const SizedBox(width: PoteSpace.xs),
           SmartLogo(
             url: channel.logo,
             width: 38,
@@ -3006,13 +3093,13 @@ class _ChannelsPageState extends State<ChannelsPage> {
               nowLabel,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 11),
+              style: const TextStyle(fontSize: 12),
             ),
       trailing: IconButton(
         icon: Icon(
           favorite ? Icons.star : Icons.star_border,
           size: 18,
-          color: favorite ? Colors.amber : null,
+          color: favorite ? Theme.of(context).colorScheme.tertiary : null,
         ),
         tooltip: favorite ? 'Desfavoritar' : 'Favoritar',
         onPressed: () => store.toggleFavorite(channel),
@@ -3032,12 +3119,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
     List<Channel> all,
     List<({int index, Channel channel})> filtered,
   ) {
-    final counts = <String, int>{};
-    for (final c in all) {
-      if (c.group != null && c.group!.isNotEmpty) {
-        counts[c.group!] = (counts[c.group!] ?? 0) + 1;
-      }
-    }
+    final counts = widget.store.groupCountsOf(all);
     void openCategory(String title, List<Channel> channels) {
       if (channels.isEmpty) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -3053,7 +3135,10 @@ class _ChannelsPageState extends State<ChannelsPage> {
           leading: Icon(icon),
           title: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
           subtitle: Text(count == 1 ? '1 canal' : '$count canais'),
-          trailing: const Icon(Icons.play_circle_outline),
+          trailing: Icon(
+            Icons.play_circle_fill,
+            color: Theme.of(context).colorScheme.primary,
+          ),
           onTap: onTap,
         );
     final sources = widget.store.channelSources;
@@ -3062,10 +3147,15 @@ class _ChannelsPageState extends State<ChannelsPage> {
         _searchBar(),
         if (sources.length > 1)
           SizedBox(
-            height: 40,
+            height: PoteSpace.controlHeight,
             child: ListView(
               scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 12),
+              padding: EdgeInsets.symmetric(
+                horizontal: PoteSpace.pageMargin(
+                  width: MediaQuery.sizeOf(context).width,
+                  tv: widget.settings.isTvLayout,
+                ),
+              ),
               children: [
                 ChoiceChip(
                   label: const Text('Todas as fontes'),
@@ -3074,7 +3164,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
                       widget.settings.setChannelsSourceFilter(null),
                 ),
                 for (final src in sources) ...[
-                  const SizedBox(width: 8),
+                  const SizedBox(width: PoteSpace.xs),
                   ChoiceChip(
                     label: Text('${src.label} (${src.count})'),
                     selected: widget.settings.channelsSourceFilter == src.key,
@@ -3090,7 +3180,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
           child: _query.isNotEmpty
               ? _channelList(filtered, mobile: true, mobileTitle: 'Busca')
               : ListView(
-                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  padding: const EdgeInsets.symmetric(vertical: PoteSpace.xs),
                   children: [
                     row(
                       'Todos',
@@ -3119,10 +3209,10 @@ class _ChannelsPageState extends State<ChannelsPage> {
                           if (widget.store.favorites.contains(c.key)) c,
                       ]),
                     ),
-                    if (all.any(channelLooksSports))
+                    if (widget.store.sportsCount > 0)
                       row(
                         'Esportes',
-                        all.where(channelLooksSports).length,
+                        widget.store.sportsCount,
                         Icons.sports_soccer_outlined,
                         () => openCategory('Esportes', [
                           for (final c in all)
@@ -3148,12 +3238,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
   }
 
   Widget _categoryColumn(List<String> groups, List<Channel> all) {
-    final counts = <String, int>{};
-    for (final c in all) {
-      if (c.group != null && c.group!.isNotEmpty) {
-        counts[c.group!] = (counts[c.group!] ?? 0) + 1;
-      }
-    }
+    final counts = widget.store.groupCountsOf(all);
     Widget row(
       String label,
       int count,
@@ -3168,17 +3253,22 @@ class _ChannelsPageState extends State<ChannelsPage> {
       trailing: Text(
         '$count',
         style: TextStyle(
-          fontSize: 11,
+          fontSize: 12,
           color: Theme.of(context).colorScheme.onSurfaceVariant,
         ),
       ),
       onTap: onTap,
     );
     return ListView(
-      padding: const EdgeInsets.symmetric(vertical: 8),
+      padding: const EdgeInsets.symmetric(vertical: PoteSpace.xs),
       children: [
         const Padding(
-          padding: EdgeInsets.fromLTRB(16, 4, 16, 8),
+          padding: EdgeInsets.fromLTRB(
+            PoteSpace.md,
+            PoteSpace.xxs,
+            PoteSpace.md,
+            PoteSpace.xs,
+          ),
           child: Text(
             'Categorias',
             style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
@@ -3212,10 +3302,10 @@ class _ChannelsPageState extends State<ChannelsPage> {
               : _selectCategory(favorites: true),
           icon: Icons.star_border,
         ),
-        if (all.any(channelLooksSports))
+        if (widget.store.sportsCount > 0)
           row(
             'Esportes',
-            all.where(channelLooksSports).length,
+            widget.store.sportsCount,
             _onlySports,
             () =>
                 _onlySports ? _selectCategory() : _selectCategory(sports: true),
@@ -3224,7 +3314,12 @@ class _ChannelsPageState extends State<ChannelsPage> {
         if (widget.store.channelSources.length > 1) ...[
           const Divider(height: 16),
           const Padding(
-            padding: EdgeInsets.fromLTRB(16, 4, 16, 8),
+            padding: EdgeInsets.fromLTRB(
+              PoteSpace.md,
+              PoteSpace.xxs,
+              PoteSpace.md,
+              PoteSpace.xs,
+            ),
             child: Text(
               'Fontes',
               style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
@@ -3348,7 +3443,12 @@ class _ChannelsPageState extends State<ChannelsPage> {
     final scheme = Theme.of(context).colorScheme;
     const rulerHeight = 26.0;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(8, 4, 8, 0),
+      padding: const EdgeInsets.fromLTRB(
+        PoteSpace.xs,
+        PoteSpace.xxs,
+        PoteSpace.xs,
+        0,
+      ),
       child: LayoutBuilder(
         builder: (context, constraints) {
           final width = constraints.maxWidth;
@@ -3377,7 +3477,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
                           ? TextAlign.right
                           : TextAlign.center,
                       style: TextStyle(
-                        fontSize: 11,
+                        fontSize: 12,
                         fontWeight: FontWeight.w700,
                         color: scheme.onSurfaceVariant,
                       ),
@@ -3413,7 +3513,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
                       hhmm(now),
                       textAlign: TextAlign.center,
                       style: TextStyle(
-                        fontSize: 11,
+                        fontSize: 12,
                         fontWeight: FontWeight.w700,
                         color: scheme.onPrimary,
                       ),
@@ -3451,7 +3551,12 @@ class _ChannelsPageState extends State<ChannelsPage> {
         if (short?.next != null) 'A seguir · ${short!.next}',
       ].join('   ');
       return Padding(
-        padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+        padding: const EdgeInsets.fromLTRB(
+          PoteSpace.sm,
+          PoteSpace.xs,
+          PoteSpace.sm,
+          PoteSpace.xs,
+        ),
         child: Align(
           alignment: Alignment.centerLeft,
           child: Text(
@@ -3464,7 +3569,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
       );
     }
     return Padding(
-      padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
+      padding: const EdgeInsets.fromLTRB(PoteSpace.xs, 6, PoteSpace.xs, 6),
       child: LayoutBuilder(
         builder: (context, constraints) {
           final width = constraints.maxWidth;
@@ -3515,7 +3620,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
         ? widget.store.catchupUrlForChannel(channel, p, now: now)
         : null;
     final block = Container(
-      padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
+      padding: const EdgeInsets.fromLTRB(PoteSpace.xs, 6, PoteSpace.xs, 6),
       decoration: BoxDecoration(
         color: isNow
             ? scheme.primaryContainer
@@ -3534,14 +3639,14 @@ class _ChannelsPageState extends State<ChannelsPage> {
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
-              fontSize: 11,
+              fontSize: 12,
               fontWeight: isNow ? FontWeight.w700 : FontWeight.w400,
               color: isNow
                   ? scheme.onPrimaryContainer
                   : scheme.onSurfaceVariant,
             ),
           ),
-          const SizedBox(height: 4),
+          const SizedBox(height: PoteSpace.xxs),
           Expanded(
             child: Text(
               p.title.isEmpty ? 'Sem título' : p.title,
@@ -3558,7 +3663,9 @@ class _ChannelsPageState extends State<ChannelsPage> {
             LinearProgressIndicator(
               value: progress.clamp(0, 1),
               minHeight: 3,
-              backgroundColor: scheme.primary.withValues(alpha: 0.25),
+              backgroundColor: scheme.primary.withValues(
+                alpha: PoteAlpha.selected,
+              ),
             ),
           if (catchupUrl != null)
             Text(
@@ -3566,7 +3673,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                fontSize: 11,
+                fontSize: 12,
                 fontWeight: FontWeight.w600,
                 color: scheme.primary,
               ),
@@ -3590,25 +3697,23 @@ class _ChannelsPageState extends State<ChannelsPage> {
     );
   }
 
-  Widget _empty(String text, Widget? action) => Center(
-    child: Padding(
-      padding: const EdgeInsets.all(24),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(
-            Icons.live_tv_outlined,
-            size: 44,
-            color: Theme.of(context).colorScheme.onSurface
-                .withValues(alpha: 0.38),
+  Widget _empty(String text, Widget? action) => action == null
+      ? PoteStateView.empty(message: text, icon: Icons.live_tv_outlined)
+      : Center(
+          child: Padding(
+            padding: const EdgeInsets.all(PoteSpace.lg),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                PoteStateView.empty(
+                  message: text,
+                  icon: Icons.live_tv_outlined,
+                ),
+                action,
+              ],
+            ),
           ),
-          const SizedBox(height: 12),
-          Text(text, textAlign: TextAlign.center),
-          if (action != null) ...[const SizedBox(height: 16), action],
-        ],
-      ),
-    ),
-  );
+        );
 
   Widget _tile(
     Channel channel,
@@ -3642,7 +3747,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
               ),
             ),
           ),
-          const SizedBox(width: 12),
+          const SizedBox(width: PoteSpace.sm),
           SmartLogo(
             url: channel.logo,
             width: 46,
@@ -3673,7 +3778,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
               ].join('\n'),
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 11),
+              style: const TextStyle(fontSize: 12),
             ),
       // Botão do canal é 1/4 da tela: estrela + opções
       // compactas; tocar/OK abre o player.
@@ -3684,7 +3789,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
             icon: Icon(
               favorite ? Icons.star : Icons.star_border,
               size: 19,
-              color: favorite ? Colors.amber : null,
+              color: favorite ? Theme.of(context).colorScheme.tertiary : null,
             ),
             tooltip: favorite ? 'Desfavoritar' : 'Favoritar',
             onPressed: () => store.toggleFavorite(channel),
@@ -3752,29 +3857,32 @@ class _ChannelsPageState extends State<ChannelsPage> {
       if (!mounted || resolvedAll == null) return;
       final resolved = resolvedAll.channel;
       unawaited(widget.store.recordRecentChannel(channel));
-      await Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (_) => ChannelWatchPage(
-            store: widget.store,
-            initial: resolved,
-            channels: channels,
-            title: title,
-            playerBuilder:
-                widget.embeddedPlayerBuilder ??
-                (context, ch) => _livePlayer(
-                  ch,
-                  embedded: true,
-                  store: widget.store,
-                  fallbackSources: ch.key == resolved.key
-                      ? resolvedAll.sources.skip(1).toList()
-                      : const [],
-                ),
-            onEditNumber: (ch) => _editNumber(
-              ch,
-              widget.store.allChannels.indexWhere((c) => c.key == ch.key),
+      await playerHouseCoordinator.run(
+        () => Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => ChannelWatchPage(
+              store: widget.store,
+              initial: resolved,
+              channels: channels,
+              title: title,
+              playerBuilder:
+                  widget.embeddedPlayerBuilder ??
+                  (context, ch) => _livePlayer(
+                    ch,
+                    embedded: true,
+                    store: widget.store,
+                    fallbackSources: ch.key == resolved.key
+                        ? resolvedAll.sources.skip(1).toList()
+                        : const [],
+                  ),
+              onEditNumber: (ch) =>
+                  _editNumber(ch, widget.store.indexByKey[ch.key] ?? 0),
             ),
           ),
         ),
+        weakTv: AppSettings.weakTv,
+        performanceMode: appSettings.performanceMode,
+        embedded: true,
       );
     } finally {
       _openingChannel = false;
@@ -3829,7 +3937,12 @@ class _ChannelsPageState extends State<ChannelsPage> {
         builder: (context, _) => SafeArea(
           child: ListView(
             shrinkWrap: true,
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 20),
+            padding: const EdgeInsets.fromLTRB(
+              PoteSpace.md,
+              PoteSpace.md,
+              PoteSpace.md,
+              20,
+            ),
             children: [
               const Text(
                 'Listas e EPG',
@@ -3845,7 +3958,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
                     '${playlist.originLabel}',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 11),
+                    style: const TextStyle(fontSize: 12),
                   ),
                   trailing: Row(
                     mainAxisSize: MainAxisSize.min,
@@ -3886,7 +3999,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
                 ),
               const Divider(),
               const Text('Guia de programação (EPG XMLTV, opcional)'),
-              const SizedBox(height: 8),
+              const SizedBox(height: PoteSpace.xs),
               TextField(
                 controller: epgController,
                 decoration: const InputDecoration(
@@ -3894,7 +4007,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
                   isDense: true,
                 ),
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: PoteSpace.xs),
               Align(
                 alignment: Alignment.centerLeft,
                 child: FilledButton.tonal(
@@ -3919,19 +4032,18 @@ class _ChannelsPageState extends State<ChannelsPage> {
               ),
               const Divider(height: 28),
               const Text('Limite de conexões'),
-              const SizedBox(height: 4),
+              const SizedBox(height: PoteSpace.xxs),
               Text(
                 'Quantas sessões de canal o PotePlay deixa abertas '
                 'ao mesmo tempo neste aparelho. É um limite local '
                 'do app: não muda o plano do provedor nem conta '
                 'outros aparelhos. Conta comum é de 1 conexão.',
                 style: TextStyle(
-                  fontSize: 11,
-                  color: Theme.of(context).colorScheme.onSurface
-                      .withValues(alpha: 0.62),
+                  fontSize: 12,
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
                 ),
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: PoteSpace.xs),
               SegmentedButton<int>(
                 segments: const [
                   ButtonSegment(value: 1, label: Text('1')),
@@ -3944,11 +4056,11 @@ class _ChannelsPageState extends State<ChannelsPage> {
                     widget.store.setConnectionLimit(v.first),
               ),
               if (widget.store.activeChannelSessions > 0) ...[
-                const SizedBox(height: 8),
+                const SizedBox(height: PoteSpace.xs),
                 Text(
                   'Sessões de canal abertas agora: '
                   '${widget.store.activeChannelSessions}',
-                  style: const TextStyle(fontSize: 11),
+                  style: const TextStyle(fontSize: 12),
                 ),
               ],
             ],
@@ -4088,23 +4200,25 @@ class _ChannelWatchPageState extends State<ChannelWatchPage> {
                   left: 4,
                   top: 4,
                   child: IconButton(
-                    icon: const Icon(
+                    icon: Icon(
                       Icons.arrow_back,
-                      color: Colors.white,
+                      color: context.tokens.onScrim,
                       size: 20,
                     ),
                     style: IconButton.styleFrom(
-                      backgroundColor: Colors.black38,
+                      backgroundColor: context.tokens.scrim.withValues(
+                        alpha: 0.58,
+                      ),
                     ),
                     tooltip: 'Voltar',
                     onPressed: () => Navigator.of(context).pop(),
                   ),
                 ),
                 if (_switching)
-                  const Positioned.fill(
+                  Positioned.fill(
                     child: ColoredBox(
-                      color: Colors.black45,
-                      child: Center(child: CircularProgressIndicator()),
+                      color: context.tokens.scrim.withValues(alpha: 0.45),
+                      child: const PoteStateView.loading(),
                     ),
                   ),
               ],
@@ -4116,7 +4230,12 @@ class _ChannelWatchPageState extends State<ChannelWatchPage> {
                 final epg = widget.store.epg?.nowNext(_current);
                 final short = widget.store.shortEpg[_current.key];
                 return Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 10, 4, 6),
+                  padding: const EdgeInsets.fromLTRB(
+                    PoteSpace.md,
+                    10,
+                    PoteSpace.xxs,
+                    6,
+                  ),
                   child: Row(
                     children: [
                       Expanded(
@@ -4152,7 +4271,9 @@ class _ChannelWatchPageState extends State<ChannelWatchPage> {
                       IconButton(
                         icon: Icon(
                           favorite ? Icons.star : Icons.star_border,
-                          color: favorite ? Colors.amber : null,
+                          color: favorite
+                              ? Theme.of(context).colorScheme.tertiary
+                              : null,
                         ),
                         tooltip: favorite ? 'Desfavoritar' : 'Favoritar',
                         onPressed: () => widget.store.toggleFavorite(_current),
@@ -4179,7 +4300,12 @@ class _ChannelWatchPageState extends State<ChannelWatchPage> {
             ),
             const Divider(height: 1),
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+              padding: const EdgeInsets.fromLTRB(
+                PoteSpace.md,
+                10,
+                PoteSpace.md,
+                PoteSpace.xxs,
+              ),
               child: Text(
                 '${widget.title} · ${widget.channels.length} canais',
                 style: const TextStyle(
@@ -4240,7 +4366,7 @@ class _ChannelWatchPageState extends State<ChannelWatchPage> {
               ),
             ),
           ),
-          const SizedBox(width: 12),
+          const SizedBox(width: PoteSpace.sm),
           SmartLogo(
             url: channel.logo,
             width: 52,
@@ -4270,10 +4396,10 @@ class _ChannelWatchPageState extends State<ChannelWatchPage> {
             ].join('\n'),
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
-            style: const TextStyle(fontSize: 11),
+            style: const TextStyle(fontSize: 12),
           ),
           if (progress != null) ...[
-            const SizedBox(height: 4),
+            const SizedBox(height: PoteSpace.xxs),
             LinearProgressIndicator(value: progress, minHeight: 3),
           ],
         ],
@@ -4442,14 +4568,18 @@ Future<void> _openChannelPlayerInner(
     return;
   }
   if (!context.mounted) return;
-  await Navigator.of(context).push(
-    MaterialPageRoute<void>(
-      builder: (_) => _livePlayer(
-        channel,
-        store: store,
-        fallbackSources: sources.skip(1).toList(),
+  await playerHouseCoordinator.run(
+    () => Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => _livePlayer(
+          channel,
+          store: store,
+          fallbackSources: sources.skip(1).toList(),
+        ),
       ),
     ),
+    weakTv: AppSettings.weakTv,
+    performanceMode: appSettings.performanceMode,
   );
 }
 
@@ -4489,7 +4619,7 @@ class _OpenTvPageState extends State<OpenTvPage> {
       appBar: AppBar(title: const Text('TV aberta')),
       body: Center(
         child: Padding(
-          padding: const EdgeInsets.all(24),
+          padding: const EdgeInsets.all(PoteSpace.lg),
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 520),
             child: Column(
@@ -4501,14 +4631,14 @@ class _OpenTvPageState extends State<OpenTvPage> {
                   color: Theme.of(context).colorScheme.onSurface
                       .withValues(alpha: 0.38),
                 ),
-                const SizedBox(height: 16),
+                const SizedBox(height: PoteSpace.md),
                 const Text(
                   'Os canais abertos da antena vivem no app de TV do '
                   'sistema: o Android não permite que outro app use o '
                   'sintonizador embutido nem leia a grade dele.',
                   textAlign: TextAlign.center,
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: PoteSpace.sm),
                 Text(
                   isAndroid
                       ? 'Toque abaixo pra abrir o app de TV daqui. '
@@ -4523,15 +4653,17 @@ class _OpenTvPageState extends State<OpenTvPage> {
                   ),
                 ),
                 if (_error != null) ...[
-                  const SizedBox(height: 12),
+                  const SizedBox(height: PoteSpace.sm),
                   Text(
                     _error!,
                     textAlign: TextAlign.center,
-                    style: const TextStyle(color: Colors.redAccent),
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
                   ),
                 ],
                 if (isAndroid) ...[
-                  const SizedBox(height: 16),
+                  const SizedBox(height: PoteSpace.md),
                   FilledButton.icon(
                     onPressed: _openSystemTv,
                     icon: const Icon(Icons.live_tv_outlined, size: 18),

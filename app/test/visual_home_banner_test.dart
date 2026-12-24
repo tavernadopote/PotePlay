@@ -75,9 +75,9 @@ void main() {
       );
       final gradient =
           (box.decoration as BoxDecoration).gradient! as LinearGradient;
-      expect(gradient.stops, [0, 0.55, 1]);
-      expect(gradient.colors.length, 3);
-      expect(gradient.colors.first.a, 0);
+      expect(gradient.stops, [0, 0.25, 0.62, 1]);
+      expect(gradient.colors.length, 4);
+      expect(gradient.colors.last.a, closeTo(0.95, 0.01));
       // Título dentro do banner, sobre a parte escurecida.
       final banner = tester.getRect(find.byType(HomeBanner));
       final title = tester.getRect(find.textContaining('Laid-Off'));

@@ -7,7 +7,6 @@
 // o arquivo não existe — as asserções funcionais rodam sempre.
 import 'dart:io';
 
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:poteplay/main.dart';
@@ -15,17 +14,9 @@ import 'package:poteplay/settings.dart';
 import 'package:poteplay/simkl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-Future<void> _loadFont() async {
-  for (final path in [
-    '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
-    '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',
-  ]) {
-    final bytes = File(path).readAsBytesSync();
-    final loader = FontLoader('Roboto')
-      ..addFont(Future.value(ByteData.view(Uint8List.fromList(bytes).buffer)));
-    await loader.load();
-  }
-}
+import 'visual_fonts.dart';
+
+Future<void> _loadFont() => loadPoteVisualFonts();
 
 /// Compara com o golden só quando o PNG existe (local). No CI os
 /// goldens não estão no repo e matchesGoldenFile falharia por
@@ -128,7 +119,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
 
       // Título uma vez só (sem duplicar na barra superior).
-            expect(find.text('THE GHOST IN THE SHELL'), findsOneWidget);
+      expect(find.text('THE GHOST IN THE SHELL'), findsOneWidget);
 
       // Ações logo após o cabeçalho, mesma altura de 48 e
       // alinhadas no topo; rastreio depois; gêneros/tags
@@ -148,45 +139,54 @@ void main() {
         expect(rect.height, closeTo(48, 0.5));
       }
       if (w < 600) {
-        // Mobile: empilhados ao lado da capa, mesma largura.
+        // Mobile redesenho: Continuar/Assistir em destaque e
+        // secundários horizontais na linha de baixo.
         expect(fontes.top, greaterThan(assistir.bottom));
-        expect(trailer.top, greaterThan(fontes.bottom));
-        expect(fontes.left, closeTo(assistir.left, 0.5));
-        expect(fontes.width, closeTo(assistir.width, 0.5));
-        expect(assistir.left, greaterThan(112));
+        expect(trailer.top, closeTo(fontes.top, 0.5));
+        expect(trailer.left, greaterThan(fontes.right));
+        expect(find.text('Na minha lista'), findsOneWidget);
+        expect(find.byKey(const ValueKey('detail-bottom-bar')), findsOneWidget);
       } else {
         // 1920 mesma fileira; 1280 pode quebrar pra baixo
         // sem desalinhar (coluna central estreita).
         expect(fontes.top, greaterThanOrEqualTo(assistir.top));
-        // Largo: rastreio ao lado, alinhado ao topo da capa.
+        // Largo redesenho: pôster centralizado, ações e
+        // rastreio abaixo dele, sem vazio lateral no PC.
         final card = tester.getRect(
           find.byKey(const ValueKey('detail-tracking-card')),
         );
         final poster = tester.getRect(
           find.byKey(const ValueKey('detail-poster')),
         );
-        expect(card.left, greaterThan(poster.right));
-        if (w >= 1600) {
-          expect(card.top, closeTo(poster.top, 0.5));
-        } else {
-          // 1280: coluna central ao lado da capa.
-          expect(card.top, greaterThanOrEqualTo(poster.top));
-          expect(card.top, lessThan(poster.bottom + 80));
-        }
+        expect(card.top, greaterThan(poster.bottom));
+        expect(find.text('Na minha lista'), findsOneWidget);
       }
       // Status traduzido, nunca o cru da fonte.
       expect(find.textContaining('Em exibição'), findsWidgets);
       expect(find.textContaining('releasing'), findsNothing);
-      final sinopse = tester.getRect(
-        find.textContaining('Sinopse localizada'),
-      );
+      final sinopse = tester.getRect(find.textContaining('Sinopse localizada'));
       expect(assistir.bottom, lessThan(sinopse.top));
-      final generos = tester.getRect(find.text('Gêneros e tags'));
-      expect(generos.top, greaterThan(sinopse.bottom));
-      // Um "Mais N" só pra gêneros+tags juntos.
-      expect(find.byKey(const ValueKey('collapsible-chips-more')), findsOneWidget);
       expect(tester.takeException(), isNull);
       await _expectGolden(tester, 'detalhe-layout-2312-${w.toInt()}.png');
+      // Gêneros moram abaixo da dobra no redesenho: rola até
+      // eles em vez de exigir tudo montado na primeira tela.
+      await tester.scrollUntilVisible(
+        find.text('Gêneros e tags'),
+        200,
+        scrollable: find
+            .descendant(
+              of: find.byKey(const ValueKey('detail-scroll')),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
+      await tester.pump();
+      expect(find.text('Gêneros e tags'), findsOneWidget);
+      // Um "Mais N" só pra gêneros+tags juntos.
+      expect(
+        find.byKey(const ValueKey('collapsible-chips-more')),
+        findsOneWidget,
+      );
     });
 
     testWidgets('painel de filtros alinhado ${w.toInt()}', (tester) async {
@@ -272,7 +272,7 @@ void main() {
           matching: find.byType(FilledButton),
         ),
       );
-      expect(aplicar.height, closeTo(40, 0.5));
+      expect(aplicar.height, closeTo(48, 0.5));
       expect(aplicar.bottom, lessThanOrEqualTo(panel.bottom));
       expect(
         find.byKey(const ValueKey('filters-footer-status')),

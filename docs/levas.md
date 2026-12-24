@@ -1373,3 +1373,138 @@ etária. Pendente do teste dele na 0.1.6, em ordem:
   correto mantido (11/12 → E12).
 
 0.1.15 (23/12 noite, última do dia): otimização máxima RAM abrir vídeo TV — AAC/MP3 software-only, buffer teto pelo livre real 8-24MiB, caches liberados antes player, cache imagens menor, interno nunca cai player TV, diagnóstico QR grande primeiro + código curto + caixa rolável controle. Aguardando CI/TCL.
+
+0.2.0 (sem publicar): volta player próprio app na TV — Activity nativa separada rejeitada por parecer outro player; interno sempre Media3 PlatformView + HUD PotePlay, externo só escolha explícita MPV/VLC/aparelho, erro na nossa tela com trocar fonte. Teste regressão chooseUseNativeTvPlayer.
+
+0.2.0 (sem publicar): modo desempenho adaptativo
+(Leandro 23/12 noite: não capar tudo, gerenciar/redirecionar
+conforme necessário). RAM real medida pelo canal nativo
+(total/livre/lowMemory/lowRam): desempenho força só em TV
+fraca de verdade (<=1280 MB/lowRam, TCL 917), TV forte mantém
+escolha; pôster decodifica no tamanho exibido (teto 256
+desempenho/342 normal, banner 720), listas/carrosséis só
+visível (cacheExtent 0), animações/transições desligadas,
+sem pré-carga/próximo episódio adiantado, extensões uma por
+vez só quando chamadas (teto 200 fontes/extensão), caches
+liberados antes do vídeo só com RAM apertada e restaurados
+do disco ao voltar (cache de imagens volta ao tamanho com
+folga). Fonte incompatível Media3 (contêiner avi/wmv/flv/rm/
+vob/iso/divx/mpg, codec xvid/divx/wmv/vc-1 declarado) sai da
+fila automática antes de abrir, manual continua mostrando;
+erro PARSING_CONTAINER marca assinatura extensão+formato e
+pula irmãs sem repetir 3x; qualidade adaptativa por RAM
+livre (<180 MB prefere 720p se existir, folga mantém 1080p).
+Player próprio do app e diagnóstico mantidos. Teste novo
+performance_mode_test; sem SDK nesta VM, CI + TCL confirmam.
+
+0.2.0 (sem publicar): extensão FFmpeg de áudio do
+Media3 (modelo Just Player, Leandro 23/12 noite) — artefato
+`org.jellyfin.media3:media3-ffmpeg-decoder:1.9.0+1` (GPL-3.0,
+compatível com o app; Google não publica o módulo, construído
+contra Media3 1.9.0 e compatível em binário com 1.11.x),
+`EXTENSION_RENDERER_MODE_ON` (depois do hardware, nunca na
+frente): AC3/EAC3/DTS/TrueHD por software só quando a TV não
+tem decoder; AAC/MP3 seguem software-first provado na TCL.
+Crédito Just Player + FFmpeg em Créditos/README e teste.
+Tamanho: lib nativa de áudio só (sem vídeo), APK armeabi-v7a
+cresce o tamanho dela — medir no CI comparando asset 0.1.15
+(36,6 MB) e registrar; RAM residente não muda (só carrega
+quando faixa precisa), CPU de áudio é o custo, igual AAC.
+Auditoria leveza residente conferida: imagens cache 24/4MiB
+apertado × 40/8MiB normal e pôster no tamanho exibido,
+listas só visível no desempenho, animações off, extensões
+sob demanda uma por vez, caches liberam/restauram por RAM
+real — gerenciar adaptativo, sem capar função. Fonte
+compatível antes de abrir e um caminho só na TV já em curso
+nesta leva. Sem SDK nesta VM: CI + TCL confirmam som AC3/DTS.
+
+0.2.0 (sem publicar): casa de 1 GB (Leandro,
+23/12 noite — "se tá no player não tem pq tá na memória
+outras coisas"). Auditoria: antes só soltava cache leve se
+fraca/apertada; catálogo seguia vivo no IndexedStack
+(todas as abas), banner/timers/pré-carga sem suspensão e
+diagnóstico só durante. Agora `memory_house.dart` decide
+adaptativo (TV fraca=full, apertado/desempenho=light,
+folga=none, sem capar função): entrar no player interno
+solta imagens/caches leves, suspende catálogo via
+TickerMode nas abas (animações/tickers param; estado,
+rolagem e dados carregados ficam — suspender não é matar),
+banner não gira, pré-carga da base não roda e teto de
+imagens cai pra 8/2MiB durante o vídeo; sair restaura
+teto/suspensão sem recarregar nada (caches voltam do disco
+sob demanda). Foto de RAM antes/durante(5s)/depois no
+diagnóstico copiável ("Memória: casa 1GB (full): antes
+98/917MB → durante … → depois …"). Idempotente em troca
+de fonte/episódio. Teste memory_house_test; sem SDK nesta
+VM, CI + TCL confirmam números reais.
+
+- Cérebro central de RAM (0.2.0, Leandro 23/12 noite): `ram_brain.dart` decide num lugar só buffer (janela/teto pelo livre real), qualidade preferida (720 apertado/1080 folga), cache/imagens, pôster, animações, pré-carga e concorrência de extensões conforme RAM livre/total/lowMemory; histerese anti-oscilação (piorar imediato, recuperar com margem), durante o vídeo degrada suave em degraus sem matar nada e recupera com folga; decisões no diagnóstico copiável. Integra casa de 1 GB e modo desempenho; sem capar função.
+
+- Redesenho Detalhe (0.2.0, Leandro 23/12 noite):
+  celular e PC com mesmo cuidado, TV mantém funcionando sem
+  piorar (sem travar por TCL/blur). Fundo capa expandida com
+  blur suave e fade pro fundo do tema em 3/4 da altura (TV fraca/
+  desempenho: gradiente de opacidade, sem imagem/blur), top bar
+  transparente voltar/compartilhar (copia título)/salvar com
+  scrim de contraste, pôster centralizado raio 16–20dp com
+  sombra, título/meta centralizados com respiro, ações
+  horizontais Continuar accent do preset em destaque + Fontes/
+  Trailer/Na minha lista secundários (celular: destaque numa
+  linha, secundários na de baixo), Material 3 nos tokens do tema. Preservados Disponível em/Salva em,
+  dropdown Assistindo e demais status, stepper de episódios
+  (ex. 7 de 12), avaliação, sinopse e episódios. Barra
+  inferior no celular: Início/Explorar/Minha Lista/Perfil.
+  Teste detail_redesign_0116 (400/1280/1920, golden quando
+  PNG existir); sem SDK nesta VM, goldens/screenshots a
+  regenerar e olhar no CI/local antes de publicar.
+
+Padronização telas 0.2.0 (capturas Leandro 23/12, lotes A/B/C): M3 nos tokens do tema ativo, bottom nav 6 destinos pill ativo com rótulo do selecionado, pôster título único com scrim forte e badges discretos, Início herói imersivo fade 3/4 Em alta Assistir/Detalhes indicadores (TV mantém margem/altura/foco), Descobrir busca/filtros sheet preservando fontes/opções, Minha Lista cabeçalho contador histórico atualizar busca grid3 modal com superfície visível, Calendário Semana/Mês hoje destacado semana sem coluna infinita no celular mês com indicadores e painel do dia, Canais busca chips categorias play à direita, Configurações busca avançadas grids badges ícones. Dados/fontes/contadores/sync/filtros preservados. Goldens banner 400/1280/1920 a regenerar/olhar no CI (sem SDK nesta VM).
+
+- Temas/tokens 0.2.0: `PoteThemeTokens` no tema ativo governa fade/fundos/bordas/botões/pills/nav/diálogos; #0B0E0C só como fundo do preset Verde, nunca fixo em tela. AMOLED preto puro, escuro suave fundo da paleta, claro scrim leve com texto escuro; scrims top bar/banner/pôster com contraste WCAG; accent primary/primaryContainer do preset. Blur adulto/detalhe em aparelho fraco/desempenho cai pra opacidade+scrim. Teste theme_tokens_0116 (claro/escuro/AMOLED 400/1280/1920, golden quando PNG existir); sem SDK nesta VM, regenerar/olhar screenshots no CI/local antes publicar.
+
+- Vidro fosco de verdade 0.2.0 (Leandro escolheu
+  vidro real 23/12, conceitos Início/Explorar): `glass.dart`
+  FrostedSurface com BackdropFilter sigma 16, superfície
+  translúcida/borda fina dos tokens do tema (claro/escuro/
+  AMOLED/preset). Aplicado busca (TvTextField fora da TV),
+  chips translúcidos no tema (sem blur por chip), painel de
+  filtros/histórico, janelas flutuantes/menus, navegação
+  inferior/lateral/topo, hero Em alta/Detalhes, botões do
+  topo e barra do Detalhe; diálogos/sheets/menu no tema
+  glassStrong. Explorar conceito: filtro verde sólido,
+  chips Todos/Filmes/Séries/Anime aplicados na hora, pill
+  da nav accent com ícone onAccent. Fallback opacidade
+  0.96 sem blur em TV, TV fraca, modo desempenho ou RAM
+  apertada. Custo medido por construção/teste: 1
+  BackdropFilter por superfície (cena busca+selo+nav = 3;
+  tela típica 2–4, sheet aberta +1), RepaintBoundary por
+  superfície, sigma fixo 16 — FPS/RAM reais só CI/aparelho
+  confirmam (sem SDK nesta VM). Teste glass_0116
+  (decisão/tokens/cena 400/1280/1920 golden quando PNG
+  existir/fallback/flutuante).
+
+- Remaquiagem swarm ondas 1–2 (0.2.0, Leandro
+  23/12 noite, validadores em hierarquia): design system
+  único em `app/lib/settings/design_system.dart` +
+  `docs/design-system.md` — tokens espaço/margem/raio/tipo
+  (piso 12 com clamp e PoteTextScaler único)/alfa, componentes
+  PageHeader/SearchFilterBar/ChipRow/SectionHeader/PoteButton/
+  PotePanel/PoteStateView, vidro fingido em superfície pequena
+  e blur real com orçamento executado de no máximo 2 por tela
+  (prioridade nav/flutuante; supersede a contagem 2–4 da
+  entrada do vidro acima), backdrop Detalhe/capa adulta por
+  decode minúsculo sem shader, foco TV preenchido visível
+  (onPrimary + fio na forma exata), geometria nos defaults,
+  botão/chip 48 linha única, SmartLogo decode 64px/cache LRU,
+  RamPlan consumido de verdade (animações/pôster/altura/
+  janela+bytes nativo com diagnóstico do aplicado), foco
+  inicial Shell TV. Testes design_system_onda1 (6) e onda2
+  (10). Verificação de integração 24/12: balanceamento de
+  chaves/parênteses conferido nos arquivos centrais, nenhum
+  fontSize literal abaixo de 12, BackdropFilter só em
+  glass.dart. Sem SDK Flutter/Dart nesta VM: analyze, testes,
+  goldens/screenshots 400/1280/1920 regenerados e olhados e
+  prova em aparelho aguardam CI/local — nada publicado,
+  versão segue 0.1.15. Próximas ondas: migrar literais
+  restantes tela a tela e adotar componentes nas telas
+  grandes (Home/Descobrir/Configurações).

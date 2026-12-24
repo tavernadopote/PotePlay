@@ -1037,16 +1037,117 @@ class StreamSource {
   return (visible: [for (final e in kept) e.$2], hidden: hidden);
 }
 
+/// Contêiner declarado da fonte (extensão do arquivo/URL),
+/// minúsculo e sem ponto; null quando a extensão não diz.
+/// Query nunca entra: token não é formato.
+String? sourceContainerOf(StreamSource source) {
+  String? extOf(String? raw) {
+    if (raw == null) return null;
+    final clean = raw.split('?').first.split('#').first.trim();
+    final base = clean.split(RegExp(r'[/\\]')).last;
+    final dot = base.lastIndexOf('.');
+    if (dot <= 0 || dot == base.length - 1) return null;
+    final ext = base.substring(dot + 1).toLowerCase();
+    return RegExp(r'^[a-z0-9]{2,5}$').hasMatch(ext) ? ext : null;
+  }
+
+  return extOf(source.filename) ?? extOf(source.url);
+}
+
+/// Formato que o Media3 da TV comprovadamente não abre
+/// (diagnóstico TCL 23/12/2026: ERROR_CODE_PARSING_CONTAINER_
+/// UNSUPPORTED repetido 3x gastando RAM/tempo). Só o certo:
+/// contêiner sem extractor no ExoPlayer (avi/wmv/flv/rm/vob/
+/// iso/divx/mpg) e codec de vídeo sem decoder Android comum
+/// declarado no texto (xvid/divx/wmv/vc-1). MKV/MP4/WebM/TS/
+/// HLS e desconhecido NÃO são cortados — quem decide é a
+/// tentativa, e o erro marca a assinatura pra não repetir.
+bool media3LikelyUnsupported(StreamSource source) {
+  const badContainers = {
+    'avi',
+    'wmv',
+    'flv',
+    'rm',
+    'rmvb',
+    'vob',
+    'iso',
+    'divx',
+    'mpg',
+    'mpeg',
+    'asf',
+    'f4v',
+    '3gp',
+  };
+  if (badContainers.contains(sourceContainerOf(source))) return true;
+  final text = source.fullText.toLowerCase();
+  return RegExp(r'\b(xvid|divx|wmv3?|vc-?1)\b').hasMatch(text);
+}
+
+/// Assinatura de formato pra não repetir o mesmo erro: mesma
+/// extensão + mesmo contêiner declarado (ou 'sem-formato').
+/// Fonte de outra extensão/contêiner continua tentável.
+String sourceFormatSignature(StreamSource source) =>
+    '${source.addonId}|${sourceContainerOf(source) ?? 'sem-formato'}';
+
+/// Erro de contêiner do Media3 (formato não suportado), pra
+/// pular as fontes irmãs do mesmo formato sem tentar de novo.
+bool media3ContainerUnsupported(Object error) =>
+    '$error'.contains('PARSING_CONTAINER_UNSUPPORTED') ||
+    '$error'.contains('ERROR_CODE_PARSING_CONTAINER');
+
 /// Teto automático pra TV fraca: se existe fonte até 1080p,
 /// 1440p/4K saem da fila automática (decode, rede e textura
 /// pesados demais pra TCL de 1 GB). A lista manual de Fontes
 /// continua mostrando tudo — quem escolhe na mão manda. Sem
 /// alternativa até 1080p, devolve a lista como veio.
-List<StreamSource> capSourcesForWeakTv(List<StreamSource> sources) {
-  final light = sources
-      .where((s) => s.quality.rank <= SourceQuality.q1080.rank)
-      .toList();
-  return light.isEmpty ? sources : light;
+List<StreamSource> capSourcesForWeakTv(
+  List<StreamSource> sources, {
+  int availableMemoryMb = 0,
+  int? preferredMaxHeight,
+}) {
+  // Formato que o Media3 não abre sai da fila automática antes
+  // de gastar RAM tentando (a lista manual de Fontes continua
+  // mostrando tudo). Só sobrou incompatível: fila vazia e o
+  // automático avisa com honestidade em vez de repetir o erro.
+  final compatible = sources.where((s) => !media3LikelyUnsupported(s)).toList();
+  if (compatible.isEmpty) return const [];
+  // Adaptativo por RAM livre: apertado agora (<180 MB, TCL
+  // mediu 98) prefere até 720p se existir; com folga, 1080p
+  // segue normal. Gerenciar, não capar tudo.
+  // Consumidor do RamPlan.preferredMaxHeight (onda 1): o
+  // cérebro de RAM decide 720/1080; sem plano, vale a
+  // leitura crua de memória livre como antes.
+  final ceiling = preferredMaxHeight != null
+      ? (preferredMaxHeight <= 720 ? SourceQuality.q720 : SourceQuality.q1080)
+      : (availableMemoryMb > 0 && availableMemoryMb < 180)
+      ? SourceQuality.q720
+      : SourceQuality.q1080;
+  bool known(StreamSource s) => s.quality != SourceQuality.unknown;
+  // Qualidade desconhecida não finge ser leve: pode ser 4K
+  // disfarçado. Conhecida até o teto primeiro, conhecida até
+  // 1080 depois, desconhecida atrás das conhecidas e acima de
+  // 1080 só se não houver mais nada. Ordem interna preservada.
+  final tiers = <List<StreamSource>>[
+    compatible
+        .where((s) => known(s) && s.quality.rank <= ceiling.rank)
+        .toList(),
+    compatible
+        .where(
+          (s) =>
+              known(s) &&
+              s.quality.rank > ceiling.rank &&
+              s.quality.rank <= SourceQuality.q1080.rank,
+        )
+        .toList(),
+    compatible.where((s) => !known(s)).toList(),
+    compatible
+        .where((s) => known(s) && s.quality.rank > SourceQuality.q1080.rank)
+        .toList(),
+  ];
+  for (final tier in tiers) {
+    if (tier.isNotEmpty) return tier;
+  }
+  return compatible;
 }
 
 /// Pontos de uma fonte na hierarquia da pessoa (Leandro,
@@ -1110,6 +1211,7 @@ List<StreamSource> orderSourceAttempts(
   String? languageSecondary,
   int maxAttempts = 5,
   Set<String>? deadKeys,
+  Set<String>? skipFormatSignatures,
   bool includeP2p = false,
 }) {
   final dead = deadKeys ?? deadSourceKeys;
@@ -1118,7 +1220,9 @@ List<StreamSource> orderSourceAttempts(
         (e) =>
             e.$2.playable &&
             (includeP2p || !e.$2.isP2p) &&
-            !dead.contains(sourceAttemptKey(e.$2)),
+            !dead.contains(sourceAttemptKey(e.$2)) &&
+            !(skipFormatSignatures?.contains(sourceFormatSignature(e.$2)) ??
+                false),
       )
       .toList();
   indexed.sort((x, y) {
@@ -1680,8 +1784,7 @@ class StremioClient {
       if (res.statusCode != 200) {
         throw Exception('Extensão respondeu ${res.statusCode} (${uri.host}).');
       }
-      if (res.contentLength != null &&
-          res.contentLength! > maxResponseBytes) {
+      if (res.contentLength != null && res.contentLength! > maxResponseBytes) {
         throw const FormatException('Resposta da extensão grande demais.');
       }
       final bytes = <int>[];
@@ -1765,6 +1868,10 @@ class StremioClient {
           addonLogo: addon.manifest.logo,
         );
         if (source.playable) out.add(source);
+        // Teto de fontes retidas por extensão: lista legítima
+        // fica bem abaixo; acima é resposta quebrada enchendo
+        // a RAM da TV fraca. Fontes manuais seguem fartas.
+        if (out.length >= 200) break;
       } catch (_) {
         continue;
       }

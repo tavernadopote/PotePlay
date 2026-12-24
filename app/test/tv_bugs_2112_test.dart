@@ -447,17 +447,19 @@ void main() {
     await tester.pump();
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
     await tester.pump();
-    for (var i = 0; i < 8; i++) {
-      final assistir = find.text('Assistir');
-      if (assistir.evaluate().isNotEmpty &&
-          Focus.of(tester.element(assistir)).hasFocus) {
-        break;
-      }
+    // Redesenho 0.2: Assistir e secundários dividem a mesma
+    // fileira; subir dos episódios volta pra fileira de ações
+    // (Trailer/Fontes/lista), não necessariamente pro Assistir.
+    for (var i = 0; i < 20; i++) {
+      final rect = FocusManager.instance.primaryFocus?.rect;
+      if (rect != null && rect.top >= 400 && rect.bottom <= 560) break;
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
     }
-    expect(Focus.of(tester.element(find.text('Assistir'))).hasFocus, isTrue);
+    final focusRect = FocusManager.instance.primaryFocus!.rect;
+    expect(focusRect.top, greaterThanOrEqualTo(400));
+    expect(focusRect.bottom, lessThanOrEqualTo(560));
     final poster = tester.getRect(find.byKey(const ValueKey('detail-poster')));
     expect(poster.top, greaterThanOrEqualTo(0));
     expect(poster.bottom, lessThan(1080));

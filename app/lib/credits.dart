@@ -93,6 +93,19 @@ const creditGroups = <CreditGroup>[
       'https://github.com/yuliskov/SmartTube',
     ),
     CreditEntry(
+      'Just Player',
+      'Modelo da extensão FFmpeg de áudio do Media3: '
+          'AC3/EAC3/DTS/TrueHD por software quando o aparelho '
+          'não tem decoder de hardware.',
+      'https://github.com/moneytoo/Player',
+    ),
+    CreditEntry(
+      'FFmpeg',
+      'Decodificação de áudio por software na extensão do '
+          'Media3 (artefato Jellyfin, GPL-3.0).',
+      'https://ffmpeg.org',
+    ),
+    CreditEntry(
       'Seanime',
       'Modelo do servidor da casa: servidor forte servindo '
           'página leve, aparelho fraco só exibindo e tocando.',
@@ -103,6 +116,13 @@ const creditGroups = <CreditGroup>[
       'Referência de servidor/cliente fino e da escada de '
           'reprodução direct play até transcode.',
       'https://jellyfin.org',
+    ),
+    CreditEntry(
+      'Material Design 3 UI Skill (skydashnet)',
+      'Referência MIT de tokens, hierarquia, layout '
+          'adaptativo e acessibilidade usada na revisão da '
+          'remaquiagem 0.2.',
+      'https://github.com/skydashnet/material-design-3-ui-skill',
     ),
     CreditEntry(
       'MALSync',

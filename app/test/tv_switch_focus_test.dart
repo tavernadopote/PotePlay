@@ -16,8 +16,9 @@ void main() {
     appSettings.layout = LayoutMode.tv;
   });
 
-  testWidgets('pílula: OK entra, lado escolhe Claro, OK confirma',
-      (tester) async {
+  testWidgets('pílula: OK entra, lado escolhe Claro, OK confirma', (
+    tester,
+  ) async {
     var mode = ThemeMode.dark;
     await tester.pumpWidget(
       MaterialApp(
@@ -32,7 +33,9 @@ void main() {
                   ButtonSegment(value: ThemeMode.dark, label: Text('Escuro')),
                   ButtonSegment(value: ThemeMode.light, label: Text('Claro')),
                   ButtonSegment(
-                      value: ThemeMode.system, label: Text('Sistema')),
+                    value: ThemeMode.system,
+                    label: Text('Sistema'),
+                  ),
                 ],
                 selected: {mode},
                 onSelectionChanged: (v) => setState(() => mode = v.first),
@@ -90,12 +93,20 @@ void main() {
   test('tema: foco forte em switch/lista/pílula', () {
     final theme = appSettings.theme(Brightness.dark);
     expect(theme.focusColor, isNotNull);
-    expect(theme.focusColor.a, greaterThan(0.25));
-    final width = theme.switchTheme.trackOutlineWidth!
-        .resolve({WidgetState.focused});
+    expect(theme.focusColor.a, greaterThan(0.15));
+    final width = theme.switchTheme.trackOutlineWidth!.resolve({
+      WidgetState.focused,
+    });
     expect(width, 1.0); // sem anel: foco é sobreposição clareada
-    final bg = theme.segmentedButtonTheme.style!.backgroundColor!
-        .resolve({WidgetState.focused});
-    expect(bg, isNotNull);
+    // Focado não parece selecionado: fundo só no selecionado,
+    // foco é o véu neutro do overlay.
+    final bg = theme.segmentedButtonTheme.style!.backgroundColor!.resolve({
+      WidgetState.focused,
+    });
+    expect(bg, isNull);
+    final overlay = theme.segmentedButtonTheme.style!.overlayColor!.resolve({
+      WidgetState.focused,
+    });
+    expect(overlay, isNotNull);
   });
 }

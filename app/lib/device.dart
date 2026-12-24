@@ -34,6 +34,22 @@ class DeviceBridge {
     return 'Android ${Platform.operatingSystemVersion}';
   }
 
+  static Future<DeviceMemory> memoryInfo() async {
+    if (!Platform.isAndroid) return const DeviceMemory();
+    try {
+      final m = await _channel.invokeMapMethod<String, dynamic>('memoryInfo');
+      if (m != null) {
+        return DeviceMemory(
+          totalMb: (m['totalMb'] as num?)?.toInt() ?? 0,
+          availableMb: (m['availableMb'] as num?)?.toInt() ?? 0,
+          lowMemory: m['lowMemory'] == true,
+          lowRamDevice: m['lowRamDevice'] == true,
+        );
+      }
+    } catch (_) {}
+    return const DeviceMemory();
+  }
+
   /// Volume de mídia do aparelho, 0–100. Null fora do Android
   /// ou se o canal falhar (player usa o volume próprio).
   static Future<double?> systemVolume() async {
@@ -60,4 +76,28 @@ class DeviceBridge {
       return null;
     }
   }
+}
+
+/// RAM real do aparelho (total/livre) pra gerenciar conforme
+/// a capacidade: apertar só onde precisa, liberar antes do
+/// vídeo e restaurar depois — sem capar função nenhuma.
+class DeviceMemory {
+  const DeviceMemory({
+    this.totalMb = 0,
+    this.availableMb = 0,
+    this.lowMemory = false,
+    this.lowRamDevice = false,
+  });
+  final int totalMb;
+  final int availableMb;
+  final bool lowMemory;
+  final bool lowRamDevice;
+
+  /// TV fraca de verdade (TCL do Leandro: 917 MB). Desconhecido
+  /// (0) não condena: quem chama decide pelo contexto.
+  bool get weak => lowRamDevice || (totalMb > 0 && totalMb <= 1280);
+
+  /// Livre apertado agora: hora de liberar cache e preferir
+  /// fonte mais leve; com folga, nada é cortado.
+  bool get tight => lowMemory || (availableMb > 0 && availableMb < 180);
 }

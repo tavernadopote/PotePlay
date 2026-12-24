@@ -44,6 +44,7 @@ class LocalBase {
   bool _loaded = false;
   Future<void>? _loading;
   Timer? _saveTimer;
+  Future<void> _saveChain = Future.value();
   DateTime? _preloadedAt;
 
   int get size => _entries.length;
@@ -217,48 +218,78 @@ class LocalBase {
   void _scheduleSave() {
     _saveTimer?.cancel();
     // Agrupa gravações: lembrar 60 itens de uma página = 1 escrita.
-    _saveTimer = Timer(const Duration(seconds: 2), () async {
-      final entries = _entries.values.toList()
-        ..sort((a, b) => b.$1.compareTo(a.$1));
-      final kept = entries.take(_maxEntries).toList();
-      _entries
-        ..clear()
-        ..addEntries(kept.map((e) => MapEntry(_entryKey(e.$2), e)));
-      _rebuildIndexes();
-      // Pedaços do mais recente pro mais antigo, prioridade
-      // alta: capa não expulsa texto; limite apertado perde
-      // só os pedaços velhos, nunca a base inteira.
-      final chunkKeys = <String>[];
-      for (var i = 0; i < kept.length; i += _chunkSize) {
-        final slice = kept.sublist(
-          i,
-          i + _chunkSize > kept.length ? kept.length : i + _chunkSize,
-        );
-        final key = 'local-base-chunk-${i ~/ _chunkSize}';
-        chunkKeys.add(key);
-        await diskCache.put(
-          key,
-          jsonEncode({
-            'entries': [
-              for (final e in slice)
-                {'seen': e.$1.millisecondsSinceEpoch, 'item': _compact(e.$2)},
-            ],
-          }),
-          storedAt: DateTime.now(),
-          priority: 1,
-        );
-      }
+    _saveTimer = Timer(const Duration(seconds: 2), _saveNow);
+  }
+
+  /// Gravações serializadas: o timer de 2 s e o
+  /// releaseResident podem pedir gravação ao mesmo tempo;
+  /// duas escritas concorrentes podiam deixar manifesto
+  /// vazio por cima do cheio e a base sumia na releitura.
+  Future<void> _saveNow() {
+    final run = _saveChain.then((_) => _saveNowInner());
+    _saveChain = run.then((_) {}, onError: (_) {});
+    return run;
+  }
+
+  Future<void> _saveNowInner() async {
+    final entries = _entries.values.toList()
+      ..sort((a, b) => b.$1.compareTo(a.$1));
+    final kept = entries.take(_maxEntries).toList();
+    _entries
+      ..clear()
+      ..addEntries(kept.map((e) => MapEntry(_entryKey(e.$2), e)));
+    _rebuildIndexes();
+    // Pedaços do mais recente pro mais antigo, prioridade
+    // alta: capa não expulsa texto; limite apertado perde
+    // só os pedaços velhos, nunca a base inteira.
+    final chunkKeys = <String>[];
+    for (var i = 0; i < kept.length; i += _chunkSize) {
+      final slice = kept.sublist(
+        i,
+        i + _chunkSize > kept.length ? kept.length : i + _chunkSize,
+      );
+      final key = 'local-base-chunk-${i ~/ _chunkSize}';
+      chunkKeys.add(key);
       await diskCache.put(
-        _manifestKey,
+        key,
         jsonEncode({
-          'preloadedAt': _preloadedAt?.millisecondsSinceEpoch,
-          'chunks': chunkKeys,
-          'count': kept.length,
+          'entries': [
+            for (final e in slice)
+              {'seen': e.$1.millisecondsSinceEpoch, 'item': _compact(e.$2)},
+          ],
         }),
         storedAt: DateTime.now(),
         priority: 1,
       );
-    });
+    }
+    await diskCache.put(
+      _manifestKey,
+      jsonEncode({
+        'preloadedAt': _preloadedAt?.millisecondsSinceEpoch,
+        'chunks': chunkKeys,
+        'count': kept.length,
+      }),
+      storedAt: DateTime.now(),
+      priority: 1,
+    );
+  }
+
+  /// Casa de 1 GB: tocando vídeo na TV fraca, a base residente
+  /// (até 12 mil títulos + índices) sai da RAM depois de gravar
+  /// o pendente; voltar relê do disco em [ensureLoaded]. Nada
+  /// se perde: disco é a fonte, memória é só cache de leitura.
+  Future<void> releaseResident() async {
+    if (!_loaded && _entries.isEmpty) return;
+    _saveTimer?.cancel();
+    _saveTimer = null;
+    await _saveNow();
+    _entries.clear();
+    _bySimkl.clear();
+    _byTmdb.clear();
+    _byMal.clear();
+    _byName.clear();
+    _loaded = false;
+    _loading = null;
   }
 
   /// Guarda/atualiza itens vistos. Item mais completo (detalhe)

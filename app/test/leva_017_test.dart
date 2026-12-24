@@ -52,7 +52,10 @@ void main() {
     // Título uma vez só (dentro da capa, sem bloco embaixo).
     expect(find.text('Titulo Modelo Card'), findsOneWidget);
     final size = tester.getSize(find.byType(PosterCard));
-    expect(size.height, posterCardHeight(150, CardImageFormat.poster, compact: true));
+    expect(
+      size.height,
+      posterCardHeight(150, CardImageFormat.poster, compact: true),
+    );
     expect(tester.takeException(), isNull);
   });
 
@@ -72,12 +75,14 @@ void main() {
     await tester.pump();
     expect(find.text('Titulo Modelo Card'), findsOneWidget);
     final size = tester.getSize(find.byType(PosterCard));
-    expect(size.height, posterCardHeight(150, CardImageFormat.poster, compact: false));
+    expect(
+      size.height,
+      posterCardHeight(150, CardImageFormat.poster, compact: false),
+    );
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('grade compacta: célula na altura exata do card',
-      (tester) async {
+  testWidgets('grade compacta: célula na altura exata do card', (tester) async {
     appSettings.contentViewMode = ContentViewMode.compacta;
     await tester.pumpWidget(
       const MaterialApp(
@@ -109,12 +114,11 @@ void main() {
     await tester.pump();
     final pills = find.byKey(const ValueKey('poster-source-pill'));
     expect(pills, findsNWidgets(2));
-    expect(tester.getSize(pills.first).height, 22);
-    expect(tester.getSize(pills.last).height, 18);
+    expect(tester.getSize(pills.first).height, 26);
+    expect(tester.getSize(pills.last).height, 24);
   });
 
-  testWidgets('altura reservada da fileira acompanha o modelo',
-      (tester) async {
+  testWidgets('altura reservada da fileira acompanha o modelo', (tester) async {
     late BuildContext ctx;
     await tester.pumpWidget(
       MaterialApp(

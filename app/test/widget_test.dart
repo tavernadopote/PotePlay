@@ -248,9 +248,13 @@ void main() {
     await tester.pump(const Duration(seconds: 6));
     await tester.pump(const Duration(milliseconds: 600));
     expect(find.text('Entrar no Simkl'), findsOneWidget);
-    // Barra inferior só com ícones (texto comprimia com 6 destinos).
+    // Barra inferior: só o destino ativo ganha rótulo
+    // (remaquiagem 0.2; 6 rótulos comprimiam).
     final bar = tester.widget<NavigationBar>(find.byType(NavigationBar));
-    expect(bar.labelBehavior, NavigationDestinationLabelBehavior.alwaysHide);
+    expect(
+      bar.labelBehavior,
+      NavigationDestinationLabelBehavior.onlyShowSelected,
+    );
     // Calendário virou destino: 6 no total.
     expect(bar.destinations.length, 6);
     // Dispara o timer de salvamento da base local (2 s).
@@ -1052,13 +1056,13 @@ void main() {
     // PC Automático: framedrop só no vo, sem skiploopfilter.
     expect(
       src.contains(
-        "if (!AppSettings.deviceIsTv || alta)\n        'framedrop': leve ? 'decoder+vo' : 'vo'",
+        "if (!AppSettings.weakDevice || alta)\n        'framedrop': leve ? 'decoder+vo' : 'vo'",
       ),
       isTrue,
     );
     // TV fraca (0.1.6): descarte decoder+vo e skiploopfilter nonkey
     // só dentro do bloco da TV; Leve usa 'all'.
-    expect(src.contains('if (AppSettings.deviceIsTv && !alta)'), isTrue);
+    expect(src.contains('if (AppSettings.weakDevice && !alta)'), isTrue);
     expect(src.contains("'vd-lavc-skiploopfilter': 'nonkey'"), isTrue);
     expect(src.contains("'vd-lavc-skiploopfilter': 'all'"), isTrue);
     expect(src.contains("'video-sync': appSettings.videoSync"), isTrue);
@@ -1094,13 +1098,23 @@ void main() {
       // 23/12/2026) — não mais ao lado do pôster. Emissora
       // na seção unificada Onde assistir, fora do pôster.
       final sinopse = tester.getRect(find.text('Sinopse.'));
-      for (final label in ['Comedy']) {
-        final r = tester.getRect(find.text(label));
-        expect(r.top, greaterThan(sinopse.bottom), reason: label);
-        expect(r.left, lessThan(poster.right), reason: label);
-      }
       // Assistir visível sem rolar numa janela 1280x800.
       expect(tester.getRect(find.text('Assistir')).bottom, lessThan(800));
+      // Gênero abaixo da dobra no redesenho: rola até ele.
+      await tester.scrollUntilVisible(
+        find.text('Comedy'),
+        200,
+        scrollable: find
+            .descendant(
+              of: find.byKey(const ValueKey('detail-scroll')),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
+      await tester.pump();
+      final comedyWide = tester.getRect(find.text('Comedy'));
+      expect(comedyWide.left, lessThan(poster.right));
+      expect(sinopse.top, greaterThan(poster.top));
 
       // Estreito: mesmo padrão, sem outdoor.
       tester.view.physicalSize = const Size(400, 800);
@@ -1109,14 +1123,19 @@ void main() {
       final posterEstreito = tester.getRect(
         find.byKey(const ValueKey('detail-poster')),
       );
-      final comedy = tester.getRect(find.text('Comedy'));
-      // Estreito idem: gênero embaixo da sinopse, não ao
-      // lado do pôster.
-      expect(comedy.left, lessThan(posterEstreito.right));
-      expect(
-        comedy.top,
-        greaterThan(tester.getRect(find.text('Sinopse.')).bottom),
+      await tester.scrollUntilVisible(
+        find.text('Comedy'),
+        200,
+        scrollable: find
+            .descendant(
+              of: find.byKey(const ValueKey('detail-scroll')),
+              matching: find.byType(Scrollable),
+            )
+            .first,
       );
+      await tester.pump();
+      final comedy = tester.getRect(find.text('Comedy'));
+      expect(comedy.left, lessThan(posterEstreito.right));
     },
   );
 
@@ -1224,23 +1243,15 @@ void _regressaoVo() {
   // Regressão FPS picotando embutido (0.0.17): zero-copy
   // (auto-safe/auto) não presta com a textura do media_kit no
   // Linux; o padrão tem que ser copy-back.
-  test('decodificador: TV fraca mediacodec-copy, forte zero-copy', () {
+  test('decodificador: aparelho fraco limita threads, sem cópia forçada', () {
     final src = File('lib/settings.dart').readAsStringSync();
     expect(src.contains("DecoderMode.gpuSafe => 'auto-copy'"), isTrue);
-    final playerSrc = File('lib/player.dart').readAsStringSync();
-    // 0.1.8: zero-copy derrubou a TCL ao abrir episódio; TV fraca
-    // fica só no caminho seguro com cópia, em qualquer modo.
-    expect(playerSrc.contains("weakTv\n        ? 'mediacodec-copy'"), isTrue);
-    expect(
-      playerSrc.contains(
-        "android && weakTv ? 'mediacodec-copy' : 'auto'",
-      ),
-      isTrue,
-    );
-    expect(playerSrc.contains("'mediacodec,mediacodec-copy'"), isTrue);
     final player = File('lib/player.dart').readAsStringSync();
+    // 0.2: capacidade é weakDevice (TV fraca ou celular fraco),
+    // não qualquer TV; Media3 é o caminho da TV e libmpv não
+    // volta pra mediacodec-copy como reserva automática.
     expect(
-      player.contains("'vd-lavc-threads': AppSettings.deviceIsTv ? '2' : '0'"),
+      player.contains("'vd-lavc-threads': AppSettings.weakDevice ? '2' : '0'"),
       isTrue,
     );
     expect(player.contains("'framedrop': leve ? 'decoder+vo' : 'vo'"), isTrue);

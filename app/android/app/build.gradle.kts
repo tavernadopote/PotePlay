@@ -123,6 +123,15 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer-hls:$media3Version")
     implementation("androidx.media3:media3-exoplayer-dash:$media3Version")
     implementation("androidx.media3:media3-ui:$media3Version")
+    // Extensao FFmpeg de audio do Media3 (modelo Just Player):
+    // AC3/EAC3/DTS/TrueHD por software quando a TV nao tem
+    // decoder de hardware. Artefato Jellyfin GPL-3.0 (compativel
+    // com o GPL-3.0 do PotePlay), construido contra Media3 1.9.0
+    // e compativel em binario com 1.11.x; Google nao publica
+    // esse modulo. So audio, entra depois do hardware
+    // (EXTENSION_RENDERER_MODE_ON), nao pesa residente: a lib
+    // nativa so carrega quando uma faixa precisa dela.
+    implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.9.0+1")
     // Chromecast sender (Default Media Receiver do Google:
     // sem registro/validação/taxa). Descoberta pelo
     // MediaRouter, lista própria no Dart — sem AppCompat.

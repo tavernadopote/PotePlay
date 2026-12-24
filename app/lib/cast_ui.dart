@@ -19,6 +19,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'cast.dart';
 import 'extensions.dart';
+import 'settings/design_system.dart';
 
 /// Sender Cast só existe no Android (celular/tablet). Quem
 /// chama ainda esconde na TV (lá quem recebe é ela) e no PC
@@ -318,14 +319,22 @@ class _CastDirectPageState extends State<CastDirectPage> {
       body: SafeArea(
         child: Center(
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 520),
+            constraints: const BoxConstraints(
+              maxWidth: PoteSpace.dialogMaxWidth,
+            ),
             child: SingleChildScrollView(
-              padding: const EdgeInsets.all(20),
+              padding: EdgeInsets.symmetric(
+                horizontal: PoteSpace.pageMargin(
+                  width: MediaQuery.sizeOf(context).width,
+                  tv: false,
+                ),
+                vertical: PoteSpace.md,
+              ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   _header(context),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: PoteSpace.md),
                   switch (_phase) {
                     _CastPhase.checking => const _CastBusy(
                       'Conferindo o Chromecast neste aparelho…',
@@ -354,16 +363,17 @@ class _CastDirectPageState extends State<CastDirectPage> {
         if (widget.item.posterUrl != null &&
             widget.item.posterUrl!.isNotEmpty) ...[
           ClipRRect(
-            borderRadius: BorderRadius.circular(8),
+            borderRadius: PoteRadius.card(context.geometry.radii),
             child: Image.network(
               widget.item.posterUrl!,
               width: 56,
               height: 84,
               fit: BoxFit.cover,
+              cacheWidth: 112,
               errorBuilder: (_, _, _) => const SizedBox(width: 56, height: 84),
             ),
           ),
-          const SizedBox(width: 12),
+          const SizedBox(width: PoteSpace.sm),
         ],
         Expanded(
           child: Column(
@@ -376,7 +386,7 @@ class _CastDirectPageState extends State<CastDirectPage> {
                 overflow: TextOverflow.ellipsis,
               ),
               if (widget.item.subtitle != null) ...[
-                const SizedBox(height: 4),
+                const SizedBox(height: PoteSpace.xxs),
                 Text(
                   widget.item.subtitle!,
                   style: theme.textTheme.bodySmall,
@@ -385,7 +395,7 @@ class _CastDirectPageState extends State<CastDirectPage> {
                 ),
               ],
               if (widget.startPositionMs >= 30000) ...[
-                const SizedBox(height: 4),
+                const SizedBox(height: PoteSpace.xxs),
                 Text(
                   'Continua de ${castClockLabel(widget.startPositionMs)}',
                   style: theme.textTheme.bodySmall,
@@ -411,7 +421,7 @@ class _CastDirectPageState extends State<CastDirectPage> {
               'no celular — sem ele, não há como procurar a TV. '
               'Assistir aqui no aparelho continua normal.',
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: PoteSpace.sm),
         FilledButton.tonalIcon(
           onPressed: () => unawaited(_checkAvailable()),
           icon: const Icon(Icons.refresh, size: 18),
@@ -428,11 +438,11 @@ class _CastDirectPageState extends State<CastDirectPage> {
       children: [
         for (final warning in widget.warnings) ...[
           _CastNotice(icon: Icons.info_outline, text: warning),
-          const SizedBox(height: 8),
+          const SizedBox(height: PoteSpace.xs),
         ],
         if (_failure != null) ...[
           _CastNotice(icon: Icons.error_outline, text: _failure!),
-          const SizedBox(height: 8),
+          const SizedBox(height: PoteSpace.xs),
         ],
         if (_state.connected) ...[
           _CastNotice(
@@ -443,7 +453,7 @@ class _CastDirectPageState extends State<CastDirectPage> {
                 'abaixo troca o vídeo pra este título; ou só abra '
                 'os controles do que já está tocando.',
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: PoteSpace.xs),
           FilledButton.tonalIcon(
             onPressed: () {
               _stopPolling();
@@ -452,13 +462,13 @@ class _CastDirectPageState extends State<CastDirectPage> {
             icon: const Icon(Icons.settings_remote_outlined, size: 18),
             label: const Text('Só abrir os controles'),
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: PoteSpace.sm),
         ],
         Text(
           'Escolha o aparelho',
           style: Theme.of(context).textTheme.titleSmall,
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: PoteSpace.xs),
         if (_devices.isEmpty) ...[
           const _CastBusy(
             'Procurando aparelhos na rede… Chromecast ou TV com '
@@ -468,7 +478,7 @@ class _CastDirectPageState extends State<CastDirectPage> {
             deviceCount: _devices.length,
             searchingFor: searchingFor,
           )) ...[
-            const SizedBox(height: 12),
+            const SizedBox(height: PoteSpace.sm),
             const _CastNotice(
               icon: Icons.checklist_outlined,
               text:
@@ -486,6 +496,9 @@ class _CastDirectPageState extends State<CastDirectPage> {
           for (final device in _devices)
             Card(
               child: ListTile(
+                selected: device.selected,
+                selectedTileColor: Theme.of(context).colorScheme.primary
+                    .withValues(alpha: PoteAlpha.selected),
                 leading: Icon(
                   device.selected ? Icons.cast_connected : Icons.cast,
                 ),
@@ -522,10 +535,10 @@ class _CastDirectPageState extends State<CastDirectPage> {
                     'rede. O progresso ficou salvo onde parou.',
         ),
         if (state.error != null && state.error!.trim().isNotEmpty) ...[
-          const SizedBox(height: 8),
+          const SizedBox(height: PoteSpace.xs),
           _CastNotice(icon: Icons.error_outline, text: state.error!.trim()),
         ],
-        const SizedBox(height: 16),
+        const SizedBox(height: PoteSpace.md),
         if (durationMs > 0) ...[
           Slider(
             value: (_seekDrag ?? positionMs / durationMs).clamp(0.0, 1.0),
@@ -555,7 +568,7 @@ class _CastDirectPageState extends State<CastDirectPage> {
                 : castClockLabel(positionMs),
             textAlign: TextAlign.center,
           ),
-        const SizedBox(height: 8),
+        const SizedBox(height: PoteSpace.xs),
         Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
@@ -595,7 +608,9 @@ class _CastDirectPageState extends State<CastDirectPage> {
                       CastService.instance.seek(
                         (state.positionMs + 10000).clamp(
                           0,
-                          durationMs > 0 ? durationMs : state.positionMs + 10000,
+                          durationMs > 0
+                              ? durationMs
+                              : state.positionMs + 10000,
                         ),
                       ),
                     )
@@ -613,9 +628,7 @@ class _CastDirectPageState extends State<CastDirectPage> {
               ),
               tooltip: 'Mudo',
               onPressed: state.connected
-                  ? () => unawaited(
-                      CastService.instance.setMuted(!state.muted),
-                    )
+                  ? () => unawaited(CastService.instance.setMuted(!state.muted))
                   : null,
             ),
             Expanded(
@@ -633,10 +646,10 @@ class _CastDirectPageState extends State<CastDirectPage> {
           ],
         ),
         if (subs.isNotEmpty) ...[
-          const SizedBox(height: 8),
+          const SizedBox(height: PoteSpace.xs),
           Wrap(
-            spacing: 8,
-            runSpacing: 8,
+            spacing: PoteSpace.xs,
+            runSpacing: PoteSpace.xs,
             children: [
               ChoiceChip(
                 label: const Text('Sem legenda'),
@@ -656,14 +669,14 @@ class _CastDirectPageState extends State<CastDirectPage> {
             ],
           ),
         ],
-        const SizedBox(height: 20),
+        const SizedBox(height: PoteSpace.lg),
         if (state.connected) ...[
           FilledButton.tonalIcon(
             onPressed: () => Navigator.of(context).pop(),
             icon: const Icon(Icons.close, size: 18),
             label: const Text('Fechar (continua transmitindo)'),
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: PoteSpace.xs),
           OutlinedButton.icon(
             onPressed: () => unawaited(_disconnectAndLeave()),
             icon: const Icon(Icons.cast_outlined, size: 18),
@@ -688,7 +701,7 @@ class _CastBusy extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 16),
+      padding: const EdgeInsets.symmetric(vertical: PoteSpace.md),
       child: Row(
         children: [
           const SizedBox(
@@ -696,7 +709,7 @@ class _CastBusy extends StatelessWidget {
             height: 20,
             child: CircularProgressIndicator(strokeWidth: 2),
           ),
-          const SizedBox(width: 12),
+          const SizedBox(width: PoteSpace.sm),
           Expanded(child: Text(text)),
         ],
       ),
@@ -714,16 +727,16 @@ class _CastNotice extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return Container(
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.all(PoteSpace.sm),
       decoration: BoxDecoration(
         color: theme.colorScheme.surfaceContainerHighest,
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: PoteRadius.panel(context.geometry.radii),
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Icon(icon, size: 18),
-          const SizedBox(width: 10),
+          const SizedBox(width: PoteSpace.sm),
           Expanded(child: Text(text, style: theme.textTheme.bodyMedium)),
         ],
       ),

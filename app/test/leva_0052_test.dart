@@ -53,26 +53,27 @@ void main() {
     test('sobreposição clareada visível nos dois layouts', () {
       appSettings.layout = LayoutMode.tv;
       final tv = appSettings.theme(Brightness.dark);
-      // 0.1.7: foco é sobreposição clareada no botão inteiro,
-      // sem anel; alfa moderado pra texto seguir legível.
-      expect(tv.focusColor.a, closeTo(0.34, 0.001));
-      expect(tv.hoverColor.a, closeTo(0.28, 0.001));
+      // 0.2: foco neutro (onSurface) — tingir de primary
+      // derrubava o contraste do próprio texto. TV 0,28,
+      // fora da TV 0,16, hover véu 0,12.
+      expect(tv.focusColor.a, closeTo(0.28, 0.001));
+      expect(tv.hoverColor.a, closeTo(0.12, 0.001));
       appSettings.layout = LayoutMode.pc;
       final pc = appSettings.theme(Brightness.light);
-      expect(pc.focusColor.a, closeTo(0.28, 0.001));
-      expect(pc.hoverColor.a, closeTo(0.18, 0.001));
+      expect(pc.focusColor.a, closeTo(0.16, 0.001));
+      expect(pc.hoverColor.a, closeTo(0.12, 0.001));
       appSettings.layout = LayoutMode.auto;
     });
 
-    test('overlay dos botões resolve por estado, sem borda de foco', () {
+    test('overlay dos botões resolve por estado, fio exato na TV', () {
       appSettings.layout = LayoutMode.tv;
       final theme = appSettings.theme(Brightness.dark);
       final style = theme.filledButtonTheme.style!;
       final overlay = style.overlayColor!;
-      expect(overlay.resolve({WidgetState.focused})!.a, closeTo(0.34, 0.001));
-      expect(overlay.resolve({WidgetState.hovered})!.a, closeTo(0.20, 0.001));
+      expect(overlay.resolve({WidgetState.focused})!.a, closeTo(0.16, 0.001));
+      expect(overlay.resolve({WidgetState.hovered})!.a, closeTo(0.12, 0.001));
       expect(overlay.resolve({}), isNull);
-      expect(style.side!.resolve({WidgetState.focused}), isNull);
+      expect(style.side!.resolve({WidgetState.focused})!.width, 2);
       final shape = style.shape!.resolve({});
       expect(shape, isA<RoundedRectangleBorder>());
       appSettings.layout = LayoutMode.auto;
@@ -153,10 +154,7 @@ void main() {
       // Rola até o fim pra montar as seções de baixo
       // (Detalhe novo é mais alto: 6 arrastos não chegam).
       for (var i = 0; i < 14; i++) {
-        await tester.drag(
-          find.byType(CustomScrollView),
-          const Offset(0, -600),
-        );
+        await tester.drag(find.byType(CustomScrollView), const Offset(0, -600));
         await tester.pump(const Duration(milliseconds: 200));
       }
       expect(find.text('Títulos alternativos'), findsOneWidget);
@@ -180,10 +178,7 @@ void main() {
     testWidgets('subir de Similares passa por Relacionados', (tester) async {
       await pumpDetail(tester);
       for (var i = 0; i < 6; i++) {
-        await tester.drag(
-          find.byType(CustomScrollView),
-          const Offset(0, -600),
-        );
+        await tester.drag(find.byType(CustomScrollView), const Offset(0, -600));
         await tester.pump(const Duration(milliseconds: 200));
       }
       final far = find.byKey(const ValueKey('detail-similares-5'));

@@ -1,0 +1,904 @@
+import 'dart:math' as math;
+
+import 'package:material_ui/material_ui.dart';
+
+/// Design system do PotePlay — onda 1 da remaquiagem
+/// (23/12/2026, auditorias de layout/vidro/RAM).
+///
+/// Fonte única dos tokens que antes nasciam soltos em cada
+/// tela: espaçamento (margens 12/16/24 misturadas), raio
+/// (`geoRadius(n)` inventado × `geometry.radii` semântico),
+/// tipo (fontSize literal abaixo de 12) e alfa (cada tela um
+/// valor). Regra da onda: código novo lê daqui; código velho
+/// migra quando a tela é tocada, sem reescrever o app inteiro
+/// de uma vez (risco de quebrar foco/layout validado).
+///
+/// Vidro: superfície pequena (campo, chip, botão) usa vidro
+/// FINGIDO — cor translúcida + borda fina, zero shader.
+/// Blur de verdade (BackdropFilter) é orçamento de no máximo
+/// [PoteBlur.maxPerScreen] por tela, reservado pra superfície
+/// grande (navegação, painel de filtros, histórico, janela
+/// flutuante). Campo de texto repetido 27× com blur era o
+/// custo multiplicado que a auditoria apontou.
+
+/// Geometria da interface: o quanto o app é quadrado ou
+/// arredondado (Leandro, 15/12/2026). Mora na fundação
+/// (onda 2): componente nenhum inventa raio default fora
+/// do preset — pill/painel/vidro/nav leem daqui via tema.
+enum GeometryPreset { quadrado, suave, arredondado, redondo }
+
+extension GeometryPresetX on GeometryPreset {
+  String get label => switch (this) {
+    GeometryPreset.quadrado => 'Quadrado',
+    GeometryPreset.suave => 'Suave',
+    GeometryPreset.arredondado => 'Arredondado',
+    GeometryPreset.redondo => 'Bem redondo',
+  };
+
+  /// Raios por componente: botão, chip, card, campo, painel.
+  ({double button, double chip, double card, double field, double panel})
+  get radii => switch (this) {
+    GeometryPreset.quadrado => (
+      button: 0,
+      chip: 0,
+      card: 0,
+      field: 0,
+      panel: 0,
+    ),
+    GeometryPreset.suave => (
+      button: 10,
+      chip: 8,
+      card: 10,
+      field: 8,
+      panel: 16,
+    ),
+    GeometryPreset.arredondado => (
+      button: 999,
+      chip: 999,
+      card: 16,
+      field: 12,
+      panel: 28,
+    ),
+    GeometryPreset.redondo => (
+      button: 999,
+      chip: 999,
+      card: 24,
+      field: 20,
+      panel: 32,
+    ),
+  };
+
+  /// Escala um raio fixo do código (pôster, miniatura...).
+  /// Teto de 32; pílula (999) continua pílula, menos no
+  /// Quadrado, onde vira canto reto como todo o resto.
+  double scale(double current) {
+    if (current >= 999) return this == GeometryPreset.quadrado ? 0 : 999;
+    final scaled = switch (this) {
+      GeometryPreset.quadrado => 0.0,
+      GeometryPreset.suave => current * 0.6,
+      GeometryPreset.arredondado => current,
+      GeometryPreset.redondo => current * 1.8,
+    };
+    return scaled.clamp(0.0, 32.0);
+  }
+}
+
+/// Geometria ativa no tema: quem monta superfície sem
+/// receber raio (vidro fingido/real, painel, pill) lê o
+/// preset daqui em vez de default fixo que ignorava o
+/// Quadrado/Suave da pessoa.
+class PoteGeometry extends ThemeExtension<PoteGeometry> {
+  const PoteGeometry(this.preset);
+  final GeometryPreset preset;
+  ({double button, double chip, double card, double field, double panel})
+  get radii => preset.radii;
+  @override
+  PoteGeometry copyWith({GeometryPreset? preset}) =>
+      PoteGeometry(preset ?? this.preset);
+  @override
+  PoteGeometry lerp(PoteGeometry? other, double t) =>
+      t < 0.5 ? this : (other ?? this);
+}
+
+extension PoteGeometryX on BuildContext {
+  /// Sem extensão no tema (teste/cena solta): padrão de
+  /// fábrica Bem redondo, igual ao perfil novo.
+  GeometryPreset get geometry =>
+      Theme.of(this).extension<PoteGeometry>()?.preset ??
+      GeometryPreset.redondo;
+}
+
+/// Espaçamento em grade de 4. Margem de página é uma só:
+/// 16 no estreito, 24 no largo e na TV (overscan/respiro).
+abstract final class PoteSpace {
+  static const double xxs = 4;
+  static const double xs = 8;
+  static const double sm = 12;
+  static const double md = 16;
+  static const double lg = 24;
+  static const double xl = 32;
+
+  /// Margem lateral da página. TV sempre 24, mesmo se a
+  /// janela lógica for estreita (escala da TCL).
+  static double pageMargin({required double width, required bool tv}) =>
+      tv || width >= 720 ? lg : md;
+
+  static EdgeInsets pagePadding({required double width, required bool tv}) {
+    final m = pageMargin(width: width, tv: tv);
+    return EdgeInsets.symmetric(horizontal: m);
+  }
+
+  /// Respiro interno padrão de painel/card.
+  static const EdgeInsets panel = EdgeInsets.all(md);
+  static const EdgeInsets panelLarge = EdgeInsets.all(lg);
+
+  /// Padding de botão (o tema já aplica; aqui pra quem monta
+  /// botão próprio não inventar outro).
+  /// Botão/chip: padding na grade 4/8/12/16 e altura
+  /// mínima de 48 (alvo do controle/dedo), linha única.
+  static const EdgeInsets button = EdgeInsets.symmetric(
+    horizontal: md,
+    vertical: sm,
+  );
+  static const EdgeInsets chip = EdgeInsets.symmetric(
+    horizontal: sm,
+    vertical: md,
+  );
+  static const double controlHeight = 48;
+
+  /// Largura máxima única de diálogo/painel centralizado.
+  /// Antes cast usava 520, loading 480 e retomar 440.
+  static const double dialogMaxWidth = 520;
+}
+
+/// Raios semânticos. Quem manda continua sendo a Geometria
+/// escolhida pela pessoa (`GeometryPreset.radii` em
+/// settings.dart: button/chip/card/field/panel) — este token
+/// só nomeia o uso e oferece o caminho único a partir do
+/// registro de raios, pra tela nova não chamar
+/// `geoRadius(12)` com número inventado. `geoRadius` fica
+/// só pra forma que não é componente (pôster, miniatura).
+abstract final class PoteRadius {
+  static BorderRadius button(
+    ({double button, double chip, double card, double field, double panel})
+    radii,
+  ) => BorderRadius.circular(radii.button);
+  static BorderRadius chip(
+    ({double button, double chip, double card, double field, double panel})
+    radii,
+  ) => BorderRadius.circular(radii.chip);
+  static BorderRadius card(
+    ({double button, double chip, double card, double field, double panel})
+    radii,
+  ) => BorderRadius.circular(radii.card);
+  static BorderRadius field(
+    ({double button, double chip, double card, double field, double panel})
+    radii,
+  ) => BorderRadius.circular(radii.field);
+  static BorderRadius panel(
+    ({double button, double chip, double card, double field, double panel})
+    radii,
+  ) => BorderRadius.circular(radii.panel);
+
+  /// Pílula (selo, botão redondo, indicador da nav): segue
+  /// a geometria — Quadrado é canto reto, Suave é o raio de
+  /// botão do preset, redondos viram pílula de verdade.
+  /// Antes era 999 fixo e furava o preset escolhido.
+  static BorderRadius pill(
+    ({double button, double chip, double card, double field, double panel})
+    radii,
+  ) => BorderRadius.circular(radii.button);
+}
+
+/// Escala de alfa única. Antes: 0.62, 0.54, 0.45, 0.38…
+/// cada tela um. Agora o uso escolhe o degrau pelo nome:
+/// véu leve, preenchimento, foco, scrim.
+abstract final class PoteAlpha {
+  /// Véu quase invisível (hover leve, fundo de selo).
+  static const double veil = 0.12;
+
+  /// Preenchimento translúcido (selecionado, chip).
+  static const double fill = 0.16;
+
+  /// Fundo de item selecionado em lista/grade. Um degrau
+  /// só: antes variava 0,16/0,20/0,35/0,40 por tela.
+  static const double selected = 0.20;
+
+  /// Borda fina sobre vidro/imagem.
+  static const double border = 0.20;
+
+  /// Realce de foco/hover fora da TV.
+  static const double focus = 0.28;
+
+  /// Realce de foco na TV (de longe precisa aparecer mais).
+  static const double focusTv = 0.34;
+
+  /// Pressionado / trilha de switch focado.
+  static const double pressed = 0.36;
+
+  /// Texto secundário sobre imagem, sombra suave.
+  static const double muted = 0.62;
+
+  /// Vidro real sobre blur (o blur faz a leitura).
+  /// Fonte única do vidro (tema, fingido e real): 0.72.
+  /// Antes o tema usava 0.52 sem blur em chip/campo e o
+  /// fingido 0.72 — duas superfícies, dois vidros.
+  static const double glass = 0.72;
+
+  /// Vidro fingido: translúcido mas legível sem blur.
+  static const double fakeGlass = glass;
+
+  /// Vidro fingido forte (sobre imagem movimentada).
+  static const double fakeGlassStrong = 0.85;
+  static const double glassStrong = fakeGlassStrong;
+
+  /// Scrim/fade quase fechado.
+  static const double scrim = 0.92;
+
+  /// Fallback opaco (TV fraca): sem blur, sem vazamento.
+  static const double opaque = 0.96;
+}
+
+/// Cores semânticas que não nascem da paleta: AO VIVO é
+/// vermelho em qualquer tema, com texto branco legível.
+abstract final class PoteSemantic {
+  static const Color liveBackground = Color(0xFFB71C1C);
+  static const Color liveForeground = Colors.white;
+}
+
+/// Orçamento de blur por tela. Blur real só em superfície
+/// grande e única; o resto é vidro fingido.
+abstract final class PoteBlur {
+  static const int maxPerScreen = 2;
+  static const double sigma = 16;
+
+  /// Decodificação minúscula pra fundo borrado/capa adulta:
+  /// esticar 48px borra de graça, sem shader e sem RAM.
+  static const int tinyDecodeWidth = 48;
+  static const int adultDecodeWidth = 24;
+}
+
+/// Escala tipográfica completa, toda multiplicada pelo
+/// `fontScale` da pessoa. Piso de 12: nada de fontSize
+/// 9/10/11 literal (ilegível na TV e fora da escala).
+/// Tamanhos base preservam o visual atual (título 20,
+/// corpo 13/12) e completam os degraus que faltavam, pra
+/// tela nova usar `Theme.textTheme` em vez de literal.
+abstract final class PoteType {
+  static const double minSize = 12;
+  static const double caption = 12;
+  static const double bodySmall = 12;
+  static const double body = 13;
+  static const double bodyLarge = 15;
+  static const double titleSmall = 15;
+  static const double title = 20;
+  static const double titleLarge = 24;
+  static const double headline = 28;
+  static const double display = 40;
+
+  static const double fontScaleMin = 0.8;
+  static const double fontScaleMax = 1.4;
+  static const double uiScaleMin = 0.8;
+  static const double uiScaleMax = 1.3;
+
+  static double clampFontScale(double v) =>
+      v.isFinite ? v.clamp(fontScaleMin, fontScaleMax) : 1.0;
+  static double clampUiScale(double v) =>
+      v.isFinite ? v.clamp(uiScaleMin, uiScaleMax) : 1.0;
+
+  /// Tamanho já escalado com piso de 12: fonte 80% não
+  /// derruba legenda/corpo pra 9,6/10,4 ilegível na TV.
+  static double scaledSize(double size, double fontScale) =>
+      math.max(minSize, size * clampFontScale(fontScale));
+
+  static TextTheme textTheme(double fontScale) {
+    TextStyle s(double size, [FontWeight? w]) => TextStyle(
+      fontFamily: 'Roboto',
+      fontSize: scaledSize(size, fontScale),
+      fontWeight: w,
+    );
+    return TextTheme(
+      displayLarge: s(display, FontWeight.w700),
+      displayMedium: s(36, FontWeight.w700),
+      displaySmall: s(32, FontWeight.w700),
+      headlineLarge: s(headline, FontWeight.w700),
+      headlineMedium: s(titleLarge, FontWeight.w700),
+      headlineSmall: s(22, FontWeight.w600),
+      titleLarge: s(title, FontWeight.w600),
+      titleMedium: s(titleSmall, FontWeight.w600),
+      titleSmall: s(14, FontWeight.w600),
+      bodyLarge: s(bodyLarge),
+      bodyMedium: s(body),
+      bodySmall: s(bodySmall),
+      labelLarge: s(14, FontWeight.w600),
+      labelMedium: s(caption, FontWeight.w600),
+      labelSmall: s(caption, FontWeight.w500),
+    );
+  }
+}
+
+/// Escala de texto única da raiz: fontScale × uiScale
+/// com piso de 12. Antes o tema multiplicava fontScale,
+/// a raiz multiplicava só uiScale e o fontSize literal
+/// das telas ignorava a fonte escolhida (e 0,8×0,8
+/// derrubava legenda pra ~7,7). Agora tema nasce na base
+/// e TODA fonte — tema ou literal — passa por aqui.
+class PoteTextScaler extends TextScaler {
+  PoteTextScaler({
+    required double fontScale,
+    required double uiScale,
+    double systemScale = 1,
+  }) : factor =
+           PoteType.clampFontScale(fontScale) *
+           PoteType.clampUiScale(uiScale) *
+           (systemScale.isFinite ? systemScale.clamp(0.8, 2.0) : 1.0);
+  final double factor;
+  @override
+  double scale(double fontSize) =>
+      math.max(PoteType.minSize, fontSize * factor);
+  @override
+  // ignore: deprecated_member_use
+  double get textScaleFactor => factor;
+  @override
+  bool operator ==(Object other) =>
+      other is PoteTextScaler && other.factor == factor;
+  @override
+  int get hashCode => factor.hashCode;
+}
+
+/// Decoração de vidro fingido a partir do esquema do tema:
+/// translúcida + borda fina, sem BackdropFilter. Campo,
+/// chip e botão pequeno usam isto (ou o tema, que já pinta
+/// assim); blur de verdade fica pras superfícies grandes.
+BoxDecoration fakeGlassDecoration(
+  BuildContext context, {
+  required BorderRadius radius,
+  bool strong = false,
+  bool shadow = false,
+}) {
+  final scheme = Theme.of(context).colorScheme;
+  final dark = Theme.of(context).brightness == Brightness.dark;
+  final base = dark ? scheme.surfaceContainerHigh : Colors.white;
+  return BoxDecoration(
+    color: base.withValues(
+      alpha: strong ? PoteAlpha.fakeGlassStrong : PoteAlpha.fakeGlass,
+    ),
+    borderRadius: radius,
+    border: Border.all(
+      color: (dark ? Colors.white : scheme.onSurface).withValues(
+        alpha: PoteAlpha.border,
+      ),
+    ),
+    boxShadow: shadow
+        ? [
+            BoxShadow(
+              color: scheme.shadow.withValues(alpha: PoteAlpha.pressed),
+              blurRadius: PoteSpace.lg,
+              offset: const Offset(0, PoteSpace.xs),
+            ),
+          ]
+        : null,
+  );
+}
+
+/// Superfície de vidro fingido reutilizável (campo, chip
+/// grande, botão sobre imagem): mesmo desenho do vidro
+/// real, custo zero de shader, repetível sem multiplicar
+/// blur. Foco continua sendo do filho focável.
+class FakeGlassSurface extends StatelessWidget {
+  const FakeGlassSurface({
+    super.key,
+    required this.child,
+    this.radius,
+    this.strong = false,
+    this.shadow = false,
+  });
+
+  final Widget child;
+
+  /// Sem raio: card da geometria ativa (nunca 16 fixo).
+  final BorderRadius? radius;
+  final bool strong;
+  final bool shadow;
+
+  @override
+  Widget build(BuildContext context) {
+    final r = radius ?? PoteRadius.card(context.geometry.radii);
+    return DecoratedBox(
+      key: const ValueKey('fake-glass'),
+      decoration: fakeGlassDecoration(
+        context,
+        radius: r,
+        strong: strong,
+        shadow: shadow,
+      ),
+      child: ClipRRect(borderRadius: r, child: child),
+    );
+  }
+}
+
+/// Cabeçalho de página: título (+ subtítulo) e ações na
+/// mesma linha, margem de página única. Substitui os
+/// cabeçalhos montados à mão com margem 12/16/24 variando.
+class PageHeader extends StatelessWidget {
+  const PageHeader({
+    super.key,
+    required this.title,
+    this.subtitle,
+    this.leading,
+    this.actions = const [],
+    this.tv = false,
+  });
+
+  final String title;
+  final String? subtitle;
+  final Widget? leading;
+  final List<Widget> actions;
+  final bool tv;
+
+  @override
+  Widget build(BuildContext context) {
+    final width = MediaQuery.sizeOf(context).width;
+    final theme = Theme.of(context);
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        PoteSpace.pageMargin(width: width, tv: tv),
+        PoteSpace.md,
+        PoteSpace.pageMargin(width: width, tv: tv),
+        PoteSpace.sm,
+      ),
+      child: Row(
+        children: [
+          if (leading != null) ...[
+            leading!,
+            const SizedBox(width: PoteSpace.sm),
+          ],
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: theme.textTheme.titleLarge,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                if (subtitle != null)
+                  Text(
+                    subtitle!,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+              ],
+            ),
+          ),
+          ...actions,
+        ],
+      ),
+    );
+  }
+}
+
+/// Barra busca + filtros numa linha só (molde Descobrir/
+/// PaginaDeConteudo): o campo ocupa o espaço, o botão de
+/// filtros fica ao lado com badge de ativos. O campo em si
+/// vem de quem chama (TvTextField preserva o foco da TV);
+/// aqui só o arranjo e o respiro são padronizados.
+class SearchFilterBar extends StatelessWidget {
+  const SearchFilterBar({
+    super.key,
+    required this.searchField,
+    this.onFilters,
+    this.activeFilters = 0,
+    this.filtersLabel = 'Filtros',
+    this.filtersKey,
+    this.trailing,
+    this.tv = false,
+    this.padding,
+  });
+
+  final Widget searchField;
+  final VoidCallback? onFilters;
+  final int activeFilters;
+  final String filtersLabel;
+  final Key? filtersKey;
+  final Widget? trailing;
+  final bool tv;
+
+  /// Dentro de cabeçalho que já tem margem de página, quem
+  /// chama passa zero; solta na página, nasce com a margem.
+  final EdgeInsets? padding;
+
+  @override
+  Widget build(BuildContext context) {
+    final width = MediaQuery.sizeOf(context).width;
+    return Padding(
+      padding:
+          padding ??
+          EdgeInsets.symmetric(
+            horizontal: PoteSpace.pageMargin(width: width, tv: tv),
+            vertical: PoteSpace.xs,
+          ),
+      child: Row(
+        children: [
+          Expanded(child: searchField),
+          if (onFilters != null) ...[
+            const SizedBox(width: PoteSpace.xs),
+            Badge(
+              isLabelVisible: activeFilters > 0,
+              // Badge nasce pra dentro: na borda da margem
+              // ele era cortado em 400/1280/1920.
+              offset: const Offset(-6, 6),
+              label: Text('$activeFilters'),
+              child: OutlinedButton.icon(
+                key: filtersKey,
+                onPressed: onFilters,
+                icon: const Icon(Icons.tune, size: 18),
+                label: Text(filtersLabel),
+              ),
+            ),
+          ],
+          if (trailing != null) ...[
+            const SizedBox(width: PoteSpace.xs),
+            trailing!,
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// Fileira de chips rolável (tipo, gênero, temporada):
+/// respiro único, foco nativo do ChoiceChip preservado.
+class ChipRow extends StatelessWidget {
+  const ChipRow({
+    super.key,
+    required this.children,
+    this.padding,
+    this.tv = false,
+  });
+
+  final List<Widget> children;
+  final EdgeInsets? padding;
+  final bool tv;
+
+  @override
+  Widget build(BuildContext context) => SingleChildScrollView(
+    scrollDirection: Axis.horizontal,
+    // Convenção única: componente de página nasce com margem
+    // de página; quem já está dentro de painel passa padding.
+    padding:
+        padding ??
+        EdgeInsets.symmetric(
+          horizontal: PoteSpace.pageMargin(
+            width: MediaQuery.sizeOf(context).width,
+            tv: tv,
+          ),
+        ),
+    child: Row(
+      children: [
+        for (var i = 0; i < children.length; i++) ...[
+          if (i > 0) const SizedBox(width: PoteSpace.xs),
+          children[i],
+        ],
+      ],
+    ),
+  );
+}
+
+/// Título de seção (carrossel, grupo de ajustes) com ação
+/// opcional à direita ("Ver tudo").
+class SectionHeader extends StatelessWidget {
+  const SectionHeader({
+    super.key,
+    required this.title,
+    this.actionLabel,
+    this.onAction,
+    this.padding,
+    this.tv = false,
+  });
+
+  final String title;
+  final String? actionLabel;
+  final VoidCallback? onAction;
+  final EdgeInsets? padding;
+  final bool tv;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding:
+        padding ??
+        EdgeInsets.fromLTRB(
+          PoteSpace.pageMargin(width: MediaQuery.sizeOf(context).width, tv: tv),
+          PoteSpace.md,
+          PoteSpace.pageMargin(width: MediaQuery.sizeOf(context).width, tv: tv),
+          PoteSpace.xs,
+        ),
+    child: Row(
+      children: [
+        Expanded(
+          child: Text(
+            title,
+            style: Theme.of(context).textTheme.titleMedium,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+        if (actionLabel != null && onAction != null)
+          TextButton(onPressed: onAction, child: Text(actionLabel!)),
+      ],
+    ),
+  );
+}
+
+enum PoteButtonVariant { primary, tonal, secondary, text }
+
+/// Botão padrão do app: uma ação principal por bloco,
+/// secundário em vidro fingido de verdade (superfície +
+/// borda, sem blur), tonal e texto pros demais degraus.
+/// Raio, padding, altura 48 e foco vêm do tema/geometria.
+class PoteButton extends StatelessWidget {
+  const PoteButton({
+    super.key,
+    required this.label,
+    required this.onPressed,
+    this.icon,
+    this.primary = true,
+    this.variant,
+    this.focusNode,
+    this.autofocus = false,
+  });
+
+  final String label;
+  final VoidCallback? onPressed;
+  final IconData? icon;
+  final bool primary;
+  final PoteButtonVariant? variant;
+  final FocusNode? focusNode;
+  final bool autofocus;
+
+  @override
+  Widget build(BuildContext context) {
+    final v =
+        variant ??
+        (primary ? PoteButtonVariant.primary : PoteButtonVariant.secondary);
+    final text = Text(label, maxLines: 1, overflow: TextOverflow.ellipsis);
+    final style = ButtonStyle(
+      minimumSize: const WidgetStatePropertyAll(
+        Size(0, PoteSpace.controlHeight),
+      ),
+      padding: const WidgetStatePropertyAll(PoteSpace.button),
+    );
+    switch (v) {
+      case PoteButtonVariant.primary:
+        return icon == null
+            ? FilledButton(
+                onPressed: onPressed,
+                focusNode: focusNode,
+                autofocus: autofocus,
+                style: style,
+                child: text,
+              )
+            : FilledButton.icon(
+                onPressed: onPressed,
+                focusNode: focusNode,
+                autofocus: autofocus,
+                style: style,
+                icon: Icon(icon, size: 18),
+                label: text,
+              );
+      case PoteButtonVariant.tonal:
+        return icon == null
+            ? FilledButton.tonal(
+                onPressed: onPressed,
+                focusNode: focusNode,
+                autofocus: autofocus,
+                style: style,
+                child: text,
+              )
+            : FilledButton.tonalIcon(
+                onPressed: onPressed,
+                focusNode: focusNode,
+                autofocus: autofocus,
+                style: style,
+                icon: Icon(icon, size: 18),
+                label: text,
+              );
+      case PoteButtonVariant.text:
+        return icon == null
+            ? TextButton(
+                onPressed: onPressed,
+                focusNode: focusNode,
+                autofocus: autofocus,
+                style: style,
+                child: text,
+              )
+            : TextButton.icon(
+                onPressed: onPressed,
+                focusNode: focusNode,
+                autofocus: autofocus,
+                style: style,
+                icon: Icon(icon, size: 18),
+                label: text,
+              );
+      case PoteButtonVariant.secondary:
+        return FakeGlassSurface(
+          radius: PoteRadius.button(context.geometry.radii),
+          child: icon == null
+              ? TextButton(
+                  onPressed: onPressed,
+                  focusNode: focusNode,
+                  autofocus: autofocus,
+                  style: style.copyWith(
+                    foregroundColor: WidgetStatePropertyAll(
+                      Theme.of(context).colorScheme.onSurface,
+                    ),
+                  ),
+                  child: text,
+                )
+              : TextButton.icon(
+                  onPressed: onPressed,
+                  focusNode: focusNode,
+                  autofocus: autofocus,
+                  style: style.copyWith(
+                    foregroundColor: WidgetStatePropertyAll(
+                      Theme.of(context).colorScheme.onSurface,
+                    ),
+                  ),
+                  icon: Icon(icon, size: 18),
+                  label: text,
+                ),
+        );
+    }
+  }
+}
+
+/// Painel padrão (grupo de ajustes, caixa de rastreio):
+/// vidro fingido forte + respiro interno único. Painel
+/// flutuante grande continua no FrostedSurface (blur real
+/// dentro do orçamento); painel dentro da página, não.
+class PotePanel extends StatelessWidget {
+  const PotePanel({
+    super.key,
+    required this.child,
+    this.radius,
+    this.padding = PoteSpace.panel,
+  });
+
+  final Widget child;
+
+  /// Raio do painel; sem passar, `radii.panel` da
+  /// geometria ativa (antes 24 fixo furava o preset).
+  final BorderRadius? radius;
+  final EdgeInsets padding;
+
+  @override
+  Widget build(BuildContext context) => FakeGlassSurface(
+    strong: true,
+    radius: radius ?? PoteRadius.panel(context.geometry.radii),
+    child: Padding(padding: padding, child: child),
+  );
+}
+
+/// Estado vazio/carregando/erro num molde só: ícone,
+/// mensagem curta e ação opcional. Antes cada tela montava
+/// o seu com tamanho de fonte e respiro próprios.
+class PoteStateView extends StatelessWidget {
+  const PoteStateView({
+    super.key,
+    required this.message,
+    this.icon,
+    this.loading = false,
+    this.actionLabel,
+    this.onAction,
+  });
+
+  final String message;
+  final IconData? icon;
+  final bool loading;
+  final String? actionLabel;
+  final VoidCallback? onAction;
+
+  const PoteStateView.empty({super.key, required this.message, this.icon})
+    : loading = false,
+      actionLabel = null,
+      onAction = null;
+
+  const PoteStateView.loading({super.key, this.message = 'Carregando…'})
+    : icon = null,
+      loading = true,
+      actionLabel = null,
+      onAction = null;
+
+  const PoteStateView.error({
+    super.key,
+    required this.message,
+    this.actionLabel = 'Tentar de novo',
+    this.onAction,
+  }) : icon = Icons.error_outline,
+       loading = false;
+
+  Widget _skeleton(
+    BuildContext context, {
+    required double width,
+    required double aspectRatio,
+  }) => SizedBox(
+    width: width,
+    child: AspectRatio(
+      aspectRatio: aspectRatio,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: Theme.of(context).colorScheme.surfaceContainerLow,
+          borderRadius: PoteRadius.card(context.geometry.radii),
+          border: Border.all(
+            color: Theme.of(context).colorScheme.outlineVariant,
+          ),
+        ),
+      ),
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final content = Center(
+      child: Padding(
+        padding: const EdgeInsets.all(PoteSpace.lg),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (loading)
+              Semantics(
+                liveRegion: true,
+                label: message,
+                child: ExcludeSemantics(
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      _skeleton(context, width: 72, aspectRatio: 2 / 3),
+                      const SizedBox(width: PoteSpace.sm),
+                      _skeleton(context, width: 128, aspectRatio: 16 / 9),
+                    ],
+                  ),
+                ),
+              )
+            else if (icon != null)
+              Icon(icon, size: 40, color: theme.colorScheme.onSurfaceVariant),
+            const SizedBox(height: PoteSpace.sm),
+            Text(
+              message,
+              textAlign: TextAlign.center,
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+            if (actionLabel != null && onAction != null) ...[
+              const SizedBox(height: PoteSpace.md),
+              PoteButton(label: actionLabel!, onPressed: onAction),
+            ],
+          ],
+        ),
+      ),
+    );
+    // Fonte grande em caixa baixa: rola em vez de estourar
+    // (validador acessibilidade, 400 com escala máxima).
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (!constraints.hasBoundedHeight) return content;
+        return SingleChildScrollView(
+          // Estado dentro de página/painel que já rola não
+          // pode disputar o PrimaryScrollController.
+          primary: false,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: constraints.maxHeight),
+            child: content,
+          ),
+        );
+      },
+    );
+  }
+}

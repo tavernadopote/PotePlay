@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 
+import 'ram_brain.dart';
 import 'settings.dart';
 
 /// Motor interno realmente usado numa abertura do player.
@@ -35,6 +36,18 @@ InternalPlayerEngine chooseInternalPlayerEngine({
   };
 }
 
+/// A Activity nativa separada foi rejeitada pelo Leandro em
+/// 23/12/2026: parecia outro player/player da TV. Com o motor
+/// interno, a reprodução fica sempre na tela do próprio app
+/// (PlatformView Media3 + HUD do PotePlay); erro fica nessa
+/// tela, com trocar de fonte. Player externo só existe quando
+/// a pessoa escolhe MPV/VLC/aparelho nas Configurações.
+bool chooseUseNativeTvPlayer({
+  required bool usingMedia3,
+  required bool tv,
+  required bool embedded,
+}) => false;
+
 /// Buffer da TV fraca no modelo SmartTube (23/12/2026): janela
 /// folgada de até 30 s em vez dos 10–15 s apertados da contenção
 /// — buffer curto rebufferizava e descartava frame. O piso de
@@ -51,6 +64,22 @@ const weakTvBufferResumeMs = 5000;
 /// nível do SmartTube; ≈51 MiB na TCL de 917 MB), preso entre
 /// 24 e 64 MiB pra aparelho fora da curva não ficar sem buffer
 /// nem guardar demais. RAM desconhecida (0) cai no meio-termo.
+/// Argumentos de buffer do RamPlan pra PlatformView do
+/// próprio app: janela E teto em bytes
+/// vêm do cérebro de RAM — antes só a janela ia, o nativo
+/// recalculava os bytes e o diagnóstico do plano mentia.
+Map<String, int> ramPlanBufferArgs() {
+  final plan = ramBrain.plan;
+  return {
+    'bufferMinMs': plan?.bufferMinMs ?? weakTvBufferMinMs,
+    'bufferMaxMs': plan?.bufferMaxMs ?? weakTvBufferMaxMs,
+    'bufferTargetBytes': plan?.bufferTargetBytes ?? 0,
+    // TrackSelector segue o mesmo plano da fila de fontes:
+    // apertado segura variante adaptativa em 720p, folga 1080p.
+    'preferredMaxHeight': plan?.preferredMaxHeight ?? 1080,
+  };
+}
+
 int weakTvBufferTargetBytes(int totalMemoryBytes) {
   if (totalMemoryBytes <= 0) return 32 * 1024 * 1024;
   return (totalMemoryBytes ~/ 18).clamp(24 * 1024 * 1024, 64 * 1024 * 1024);
@@ -145,6 +174,8 @@ class Media3PlayerState {
     this.audioPolicy,
     this.bufferBytes,
     this.bufferTargetBytes,
+    this.bufferMinMs,
+    this.bufferMaxMs,
     this.totalMemoryMb,
     this.availableMemoryMb,
     this.lowMemory = false,
@@ -182,6 +213,11 @@ class Media3PlayerState {
   /// aparelho: prova no diagnóstico se o buffer folgado
   /// (RAM/18) entrou de verdade nesta TV.
   final int? bufferTargetBytes;
+
+  /// Janela de buffer que o nativo realmente aplicou
+  /// (prova contra o RamPlan no diagnóstico).
+  final int? bufferMinMs;
+  final int? bufferMaxMs;
   final int? totalMemoryMb;
   final int? availableMemoryMb;
   final bool lowMemory;
@@ -250,6 +286,8 @@ class Media3PlayerState {
       audioPolicy: map['audioPolicy'] as String?,
       bufferBytes: (map['bufferBytes'] as num?)?.toInt(),
       bufferTargetBytes: (map['bufferTargetBytes'] as num?)?.toInt(),
+      bufferMinMs: (map['bufferMinMs'] as num?)?.toInt(),
+      bufferMaxMs: (map['bufferMaxMs'] as num?)?.toInt(),
       totalMemoryMb: (map['totalMemoryMb'] as num?)?.toInt(),
       availableMemoryMb: (map['availableMemoryMb'] as num?)?.toInt(),
       lowMemory: map['lowMemory'] == true,
@@ -375,8 +413,7 @@ class Media3PlayerController {
   final Completer<void> _ready = Completer<void>();
   final _states = StreamController<Media3PlayerState>.broadcast();
   final _nativeExits = StreamController<NativePlayerExit>.broadcast();
-  final _nativeTrackChoices =
-      StreamController<NativeTrackChoice>.broadcast();
+  final _nativeTrackChoices = StreamController<NativeTrackChoice>.broadcast();
   Completer<bool>? _resumeChoice;
   Media3PlayerState _state = const Media3PlayerState();
   bool _disposed = false;
@@ -485,8 +522,8 @@ class Media3PlayerController {
     'subtitleLanguage': subtitleLanguage,
     // Título só pra HUD da tela nativa; PlatformView ignora.
     'title': title,
-    'forceHardwareAudio':
-        currentTvPlayerAdvancedTweaks().forceHardwareAudio,
+    'forceHardwareAudio': currentTvPlayerAdvancedTweaks().forceHardwareAudio,
+    ...ramPlanBufferArgs(),
   });
 
   Future<void> play() => _call('play');
@@ -524,10 +561,7 @@ class Media3PlayerController {
   /// encerramento ativo no modo botão). Null esconde.
   Future<void> setNativeSkip(Duration? end, String? label) async {
     if (!_nativeActivity) return;
-    await _call('setSkip', {
-      'endMs': end?.inMilliseconds,
-      'label': label,
-    });
+    await _call('setSkip', {'endMs': end?.inMilliseconds, 'label': label});
   }
 
   /// Aviso curto na tela nativa (tentando outra fonte etc.).
@@ -535,6 +569,7 @@ class Media3PlayerController {
     if (!_nativeActivity) return;
     await _call('notice', text);
   }
+
   Future<void> seek(Duration position) =>
       _call('seek', position.inMilliseconds);
   Future<void> setRate(double speed) => _call('setRate', speed);
@@ -569,9 +604,7 @@ class Media3PlayerController {
     if (_disposed) return;
     _disposed = true;
     try {
-      await _methods?.invokeMethod<void>(
-        _nativeActivity ? 'close' : 'dispose',
-      );
+      await _methods?.invokeMethod<void>(_nativeActivity ? 'close' : 'dispose');
     } catch (_) {}
     _methods?.setMethodCallHandler(null);
     await _events?.cancel();
@@ -617,8 +650,9 @@ class Media3PlayerView extends StatelessWidget {
               // Política de buffer da TV fraca nasce aqui (uma
               // fonte só, testável); o nativo só aplica e
               // calcula o teto em bytes pela RAM do aparelho.
-              'bufferMinMs': weakTvBufferMinMs,
-              'bufferMaxMs': weakTvBufferMaxMs,
+              // Cérebro de RAM manda na janela; sem leitura,
+              // padrão SmartTube da TV fraca.
+              ...ramPlanBufferArgs(),
               'bufferStartMs': weakTvBufferStartMs,
               'bufferResumeMs': weakTvBufferResumeMs,
               'forceHardwareAudio':

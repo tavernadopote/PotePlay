@@ -600,3 +600,13 @@ Regra Leandro 23/12: qualquer link aberto ou recebido pela TV precisa cruzamento
 Princípio Leandro 23/12: erro que aparece vira registro pra não cometer de novo — checklist release e testes menos frágeis.
 
 Teste TCL 0.1.14 (23/12): AAC hardware falhou não engajou, RAM 98MB livres/917, QR diagnóstico não copiava (caixa não rola), interno caiu player TV. Corrigido na 0.1.15 acima; não repetir teste que reiniciou.
+Diagnóstico QR 0.1.15 Leandro: Media3 ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED repetido 3x, reserva recusada. Próxima leva: escolher fonte por container/codec suportado Media3 antes abrir, pular incompatível sem repetir, mensagem formato não suportado trocar fonte; investigar formato fonte FenixFlix.
+Correção urgente 0.2.0 (Leandro 23/12 noite): 0.1.15 ainda abria outro player nada a ver; era NativePlayerActivity separada parecendo player da TV, não intent externo com interno (diagnóstico Interno Automático; externo só playerEngine != internal em filme/série/canal). Activity separada desligada no caminho interno via chooseUseNativeTvPlayer=false + teste regressão; volta Media3 PlatformView dentro tela próprio app com HUD PotePlay, erro fica nossa tela trocar fonte. Publicado como 0.2.0-instavel por decisão do Leandro.
+Princípio Leandro 23/12 noite: não capar tudo — gerenciar/redirecionar conforme necessário, adaptativo por RAM livre/capacidade, liberar e restaurar, qualidade/fonte compatível, sem remover função. Aplicado no modo desempenho 0.2.0.
+Casa 1GB 0.2.0: player manda na memória, catálogo suspende sem destruir estado, foto RAM antes/durante/depois no diagnóstico; conferir no teste TCL se durante sobe livre e voltar não recarrega/trava.
+Redesenho Detalhe 0.2.0: celular+PC mesmo cuidado, TV sem piorar nem travar por blur/TCL; hero capa blur/fade #0B0E0C, pôster centralizado, ações horizontais, rastreio preservado, barra inferior celular. Goldens 400/1280/1920 regenerar/olhar antes publicar.
+Padronização visual 0.1.16 lotes A Descoberta/B Biblioteca-Agenda/C TV-Sistema implementada a partir das capturas 1000312302–1000312310; regenerar/olhar goldens 400/1280/1920 antes publicar, TV sem piorar.
+
+Temas 0.2.0: tokens semânticos tema ativo, nada #0B0E0C fixo onde tema manda; regenerar/olhar goldens temas 400/1280/1920 antes publicar.
+Referência conceito Minha Lista vidro fosco Leandro 23/12: workspace/user/files/1000312313_18_u862.jpg cabeçalho contador busca Filtros grid3 nav vidro rótulos.
+Decisão Leandro 23/12 noite: remaquiagem inteira é 0.2, não 0.1.16. Publicar 0.2.0-instavel, versionCode 2000, changelog-0.2.0.md.

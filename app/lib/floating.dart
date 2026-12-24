@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'glass.dart';
 import 'settings.dart';
 
 /// Janelas flutuantes no lugar de bottom sheet (Leandro,
@@ -48,7 +49,7 @@ Future<T?> showCenteredFloating<T>(
     context: context,
     barrierDismissible: barrierDismissible,
     barrierLabel: 'Fechar',
-    barrierColor: Colors.black54,
+    barrierColor: context.tokens.scrim.withValues(alpha: 0.54),
     transitionDuration: const Duration(milliseconds: 160),
     pageBuilder: (context, _, _) {
       final size = MediaQuery.sizeOf(context);
@@ -56,18 +57,20 @@ Future<T?> showCenteredFloating<T>(
         child: Padding(
           padding: const EdgeInsets.all(16),
           child: Material(
-            color: Theme.of(context).colorScheme.surface,
-            elevation: 8,
-            borderRadius: BorderRadius.circular(
-              appSettings.geometry.radii.panel,
-            ),
-            clipBehavior: Clip.antiAlias,
-            child: ConstrainedBox(
-              constraints: BoxConstraints(
-                maxWidth: maxWidth,
-                maxHeight: size.height * 0.86,
+            color: Colors.transparent,
+            elevation: 0,
+            child: FrostedSurface(
+              blurPriority: 10,
+              strong: true,
+              shadow: true,
+              radius: BorderRadius.circular(appSettings.geometry.radii.panel),
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth: maxWidth,
+                  maxHeight: size.height * 0.86,
+                ),
+                child: _FloatingInitialFocus(child: builder(context)),
               ),
-              child: _FloatingInitialFocus(child: builder(context)),
             ),
           ),
         ),
@@ -134,7 +137,7 @@ Future<T?> showAnchoredOptions<T>(
     context: context,
     barrierDismissible: true,
     barrierLabel: 'Fechar',
-    barrierColor: Colors.black54,
+    barrierColor: context.tokens.scrim.withValues(alpha: 0.54),
     transitionDuration: const Duration(milliseconds: 120),
     pageBuilder: (context, _, _) {
       final size = MediaQuery.sizeOf(context);
@@ -156,27 +159,30 @@ Future<T?> showAnchoredOptions<T>(
             top: top,
             width: width,
             child: Material(
-              color: Theme.of(context).colorScheme.surface,
-              elevation: 8,
-              borderRadius: BorderRadius.circular(
-                appSettings.geometry.radii.card,
-              ),
-              clipBehavior: Clip.antiAlias,
-              child: ConstrainedBox(
-                constraints: BoxConstraints(maxHeight: size.height - 24),
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.all(12),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      for (var i = 0; i < options.length; i++)
-                        _AnchoredOptionTile<T>(
-                          option: options[i],
-                          autofocus: i == firstEnabled,
-                          onChosen: (value) => Navigator.of(context).pop(value),
-                        ),
-                    ],
+              color: Colors.transparent,
+              elevation: 0,
+              child: FrostedSurface(
+                blurPriority: 10,
+                strong: true,
+                shadow: true,
+                radius: BorderRadius.circular(appSettings.geometry.radii.card),
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(maxHeight: size.height - 24),
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.all(12),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        for (var i = 0; i < options.length; i++)
+                          _AnchoredOptionTile<T>(
+                            option: options[i],
+                            autofocus: i == firstEnabled,
+                            onChosen: (value) =>
+                                Navigator.of(context).pop(value),
+                          ),
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -274,8 +280,7 @@ class _FloatingInitialFocus extends StatefulWidget {
   const _FloatingInitialFocus({required this.child});
   final Widget child;
   @override
-  State<_FloatingInitialFocus> createState() =>
-      _FloatingInitialFocusState();
+  State<_FloatingInitialFocus> createState() => _FloatingInitialFocusState();
 }
 
 class _FloatingInitialFocusState extends State<_FloatingInitialFocus> {
@@ -351,8 +356,7 @@ class _FloatingInitialFocusState extends State<_FloatingInitialFocus> {
     final onScreen = candidates.where(
       (c) => c.$2.overlaps(Offset.zero & screen),
     );
-    final chosen = (onScreen.isNotEmpty ? onScreen.first : candidates.first)
-        .$1;
+    final chosen = (onScreen.isNotEmpty ? onScreen.first : candidates.first).$1;
     chosen.requestFocus();
     final ctx = chosen.context;
     if (ctx != null) {

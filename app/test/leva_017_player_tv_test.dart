@@ -102,9 +102,7 @@ void main() {
       );
       // Sem botões centrais na TV.
       expect(
-        src.contains(
-          'appSettings.effectiveLayout != LayoutMode.tv &&',
-        ),
+        src.contains('appSettings.effectiveLayout != LayoutMode.tv &&'),
         isTrue,
       );
       // Seta acorda focando a barra de baixo.
@@ -122,9 +120,9 @@ void main() {
       final main = File('lib/main.dart').readAsStringSync();
       expect(main.contains('TvFocusOverlayPainter'), isTrue);
       expect(main.contains('TvFocusRingPainter'), isFalse);
-      expect(main.contains('alpha: 0.34'), isTrue);
+      expect(main.contains('PoteAlpha.focusTv'), isTrue);
       final settings = File('lib/settings.dart').readAsStringSync();
-      expect(settings.contains('const WidgetStatePropertyAll(null)'), isTrue);
+      expect(settings.contains('overlayColor: strongOverlay()'), isTrue);
       // Segurar OK no episódio também espera soltar.
       expect(main.contains('o menu abre ao'), isTrue);
     });

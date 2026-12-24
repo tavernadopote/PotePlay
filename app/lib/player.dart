@@ -16,7 +16,9 @@ import 'extensions.dart';
 import 'languages.dart';
 import 'media3_player.dart';
 import 'privacy.dart';
+import 'ram_brain.dart';
 import 'settings.dart';
+import 'settings/design_system.dart';
 import 'simkl.dart';
 import 'skip_segments.dart';
 import 'torrent.dart';
@@ -1639,12 +1641,14 @@ class _PlayerPageState extends State<PlayerPage> {
   PlayerTrackPreference? _fallbackTrackPreference;
   bool get _usingMedia3 => _engine == InternalPlayerEngine.media3;
 
-  /// Tela nativa da TV (degrau E): Media3 na TV toca numa
-  /// Activity Android sem Flutter durante a reprodução. A
-  /// 0.1.13 reiniciou a TCL antes do vídeo aparecer com a
-  /// composição híbrida por cima; celular/PC seguem como estão.
-  bool get _useNativeTvPlayer =>
-      _usingMedia3 && AppSettings.deviceIsTv && !widget.embedded;
+  /// Leandro rejeitou a Activity separada (23/12/2026): parecia
+  /// outro player. Interno toca sempre na tela do próprio app,
+  /// Media3 em PlatformView com o HUD reconhecível do PotePlay.
+  bool get _useNativeTvPlayer => chooseUseNativeTvPlayer(
+    usingMedia3: _usingMedia3,
+    tv: AppSettings.deviceIsTv,
+    embedded: widget.embedded,
+  );
   String? _nativeSkipKey;
   String? _nativeNoticeSent;
   final List<StreamSubscription<dynamic>> _subs = [];
@@ -1794,6 +1798,12 @@ class _PlayerPageState extends State<PlayerPage> {
   bool _fallbackLoadTried = false;
   bool _handlingFailure = false;
 
+  /// Formatos que o Media3 já recusou nesta abertura
+  /// (contêiner não suportado): fontes irmãs da mesma
+  /// extensão/formato são puladas sem repetir o erro 3x
+  /// gastando RAM da TV fraca (diagnóstico TCL 23/12/2026).
+  final Set<String> _deadFormatSignatures = {};
+
   Duration? get _resumePosition => fallbackResumePosition(
     position: _position,
     lastPosition: _lastPosition,
@@ -1803,7 +1813,10 @@ class _PlayerPageState extends State<PlayerPage> {
   /// Fonte caiu (erro, travamento ou fim prematuro): desce a
   /// fila da hierarquia; fila vazia busca alternativas uma vez
   /// pelo [PlayerPage.fallbackLoader]. True se tentou outra.
-  Future<bool> _handleSourceFailure({Duration? resumeAt}) async {
+  Future<bool> _handleSourceFailure({Duration? resumeAt, Object? error}) async {
+    if (error != null && media3ContainerUnsupported(error)) {
+      _deadFormatSignatures.add(sourceFormatSignature(_source));
+    }
     if (widget.ephemeral || _handlingFailure) return false;
     final at = fallbackResumePosition(
       explicit: resumeAt,
@@ -1832,7 +1845,9 @@ class _PlayerPageState extends State<PlayerPage> {
           (src) =>
               !src.isP2p &&
               !sameSourceIdentity(src, _source) &&
-              !deadSourceKeys.contains(sourceAttemptKey(src)),
+              !deadSourceKeys.contains(sourceAttemptKey(src)) &&
+              !_deadFormatSignatures.contains(sourceFormatSignature(src)) &&
+              !(AppSettings.deviceIsTv && media3LikelyUnsupported(src)),
         ),
       );
     } catch (_) {
@@ -1852,6 +1867,10 @@ class _PlayerPageState extends State<PlayerPage> {
       final next = _attemptQueue.removeAt(0);
       if (sameSourceIdentity(next, _source)) continue;
       if (deadSourceKeys.contains(sourceAttemptKey(next))) continue;
+      if (_deadFormatSignatures.contains(sourceFormatSignature(next))) {
+        continue;
+      }
+      if (AppSettings.deviceIsTv && media3LikelyUnsupported(next)) continue;
       _liveRetries = 0;
       setState(() {
         _error = null;
@@ -2006,7 +2025,7 @@ class _PlayerPageState extends State<PlayerPage> {
     final dw = params.dw ?? 0;
     final dh = params.dh ?? 0;
     if (dw <= 0 || dh <= 0) return;
-    final weakTv = AppSettings.deviceIsTv;
+    final weakTv = AppSettings.weakDevice;
     if (appSettings.videoQuality == VideoQuality.alta && !weakTv) return;
     final physical = View.of(context).physicalSize;
     if (physical.width <= 0 || physical.height <= 0) return;
@@ -2059,7 +2078,7 @@ class _PlayerPageState extends State<PlayerPage> {
         hwdec: playerHwdecValue(
           appSettings.decoder,
           android: Platform.isAndroid,
-          weakTv: AppSettings.deviceIsTv,
+          weakTv: AppSettings.weakDevice,
         ),
         enableHardwareAcceleration: true,
         // Escala da textura é só pelo teto de tamanho
@@ -2081,10 +2100,11 @@ class _PlayerPageState extends State<PlayerPage> {
     // 18/12/2026). Handler global só pras setas, fora do
     // modo TV (controle navega) e sem painel/pergunta abertos.
     HardwareKeyboard.instance.addHandler(_arrowKeyHandler);
+    ramLighterSourceSuggestion.addListener(_onRamSuggestion);
     // TV fraca: capas decodificadas da Home/Detalhe disputam
     // RAM com o vídeo (~1 GB no total). Solta antes de abrir;
     // elas recarregam do cache em disco ao voltar.
-    if (AppSettings.deviceIsTv) {
+    if (AppSettings.weakDevice) {
       PaintingBinding.instance.imageCache
         ..clear()
         ..clearLiveImages();
@@ -2095,7 +2115,8 @@ class _PlayerPageState extends State<PlayerPage> {
         (s) =>
             !s.isP2p &&
             !sameSourceIdentity(s, widget.source) &&
-            !deadSourceKeys.contains(sourceAttemptKey(s)),
+            !deadSourceKeys.contains(sourceAttemptKey(s)) &&
+            !(AppSettings.deviceIsTv && media3LikelyUnsupported(s)),
       ),
     );
     if (widget.initialSpeed != null) {
@@ -2312,8 +2333,8 @@ class _PlayerPageState extends State<PlayerPage> {
       'af',
       playerNormalizeAf(
         enabled: _normalizeVolume,
-        economicMode: appSettings.economicMode,
-        weakTv: AppSettings.deviceIsTv,
+        economicMode: appSettings.performanceMode,
+        weakTv: AppSettings.weakDevice,
       ),
     );
   }
@@ -2591,7 +2612,7 @@ class _PlayerPageState extends State<PlayerPage> {
           final at = _resumePosition;
           unawaited(() async {
             if (await _fallbackToLibmpv(error, resumeAt: at)) return;
-            if (await _handleSourceFailure(resumeAt: at)) return;
+            if (await _handleSourceFailure(resumeAt: at, error: error)) return;
             if (!mounted || _error != null) return;
             _errorResumeAt = at;
             _saveEngineLogDiagnostic('Erro Media3: $error');
@@ -2919,7 +2940,12 @@ class _PlayerPageState extends State<PlayerPage> {
     final raw = '$e';
     final lower = raw.toLowerCase();
     String msg;
-    if (lower.contains('403') || lower.contains('401')) {
+    if (media3ContainerUnsupported(e)) {
+      msg =
+          'Formato não suportado pelo player da TV nesta fonte. '
+          'Troque de fonte ou de qualidade — fontes do mesmo '
+          'formato já foram puladas sem repetir a tentativa.';
+    } else if (lower.contains('403') || lower.contains('401')) {
       msg =
           'A fonte recusou o acesso (pode exigir login ou ter '
           'bloqueado o aparelho).';
@@ -3087,7 +3113,7 @@ class _PlayerPageState extends State<PlayerPage> {
                 if (identity.referrer != null) 'Referer': identity.referrer!,
               },
               live: widget.item.isLive,
-              weakTv: AppSettings.deviceIsTv,
+              weakTv: AppSettings.weakDevice,
               quality: appSettings.videoQuality.name,
               speed: _speed,
               volume: _pairedVolume ? 100 : _volume,
@@ -3348,7 +3374,7 @@ class _PlayerPageState extends State<PlayerPage> {
           : playerHwdecValue(
               appSettings.decoder,
               android: Platform.isAndroid,
-              weakTv: AppSettings.deviceIsTv,
+              weakTv: AppSettings.weakDevice,
             ),
       // Sem direct rendering na TV: mediacodec-copy com DR
       // pedia surface (native_window NULL no ffmpeg).
@@ -3361,28 +3387,28 @@ class _PlayerPageState extends State<PlayerPage> {
       // descontinuidade do Pluto com hwdec agressivo é suspeito
       // de crash nativo. VOD mantém todos.
       if (appSettings.decoder != DecoderMode.cpu && !live)
-        'hwdec-codecs': AppSettings.deviceIsTv
+        'hwdec-codecs': AppSettings.weakDevice
             ? 'h264,hevc,mpeg4,mpeg2video,vp8,vp9'
             : 'all',
       // Decode por CPU usando todos os núcleos (0 = automático,
       // igual ao padrão; explícito pra garantir).
-      'vd-lavc-threads': AppSettings.deviceIsTv ? '2' : '0',
+      'vd-lavc-threads': AppSettings.weakDevice ? '2' : '0',
       // framedrop padrão do mpv é só no vo; descartar também no
       // decoder picota. Só o Leve (compatibilidade) usa os dois.
-      if (!AppSettings.deviceIsTv || alta)
+      if (!AppSettings.weakDevice || alta)
         'framedrop': leve ? 'decoder+vo' : 'vo',
       'video-sync': appSettings.videoSync,
       ...playerNetworkTuning(
-        weakTv: AppSettings.deviceIsTv,
+        weakTv: AppSettings.weakDevice,
         live: live,
         leve: leve,
         alta: alta,
         cacheSecs: appSettings.cacheSecs,
       ),
-      // TV fraca: escala barata mesmo no Automático e descarte
+      // Aparelho fraco: escala barata mesmo no Automático e descarte
       // no decoder+vo — manter sincronia importa mais que
       // segurar frame atrasado até virar congelamento.
-      if (AppSettings.deviceIsTv && !alta) ...{
+      if (AppSettings.weakDevice && !alta) ...{
         'framedrop': 'decoder+vo',
         'scale': 'bilinear',
         'cscale': 'bilinear',
@@ -3439,8 +3465,8 @@ class _PlayerPageState extends State<PlayerPage> {
       // velocidade/downmix; desligada limpa a cadeia.
       'af': playerNormalizeAf(
         enabled: _normalizeVolume,
-        economicMode: appSettings.economicMode,
-        weakTv: AppSettings.deviceIsTv,
+        economicMode: appSettings.performanceMode,
+        weakTv: AppSettings.weakDevice,
       ),
     };
     for (final e in props.entries) {
@@ -3755,7 +3781,7 @@ class _PlayerPageState extends State<PlayerPage> {
           bytes == null ? '?' : '${(bytes / 1048576).toStringAsFixed(0)}MiB';
       final text =
           'motor Media3/ExoPlayer · '
-          '${d?.nativeActivity == true ? 'tela nativa sem Flutter' : 'SurfaceView composição híbrida'} · '
+          '${d?.nativeActivity == true ? 'Activity separada (desligada)' : 'player do app · SurfaceView'} · '
           'vídeo ${_videoWidth ?? '?'}x${_videoHeight ?? '?'} '
           '${video.codec ?? ''} '
           '${video.bitrate == null ? '' : '${(video.bitrate! / 1000000).toStringAsFixed(1)}Mbps '}'
@@ -3763,7 +3789,8 @@ class _PlayerPageState extends State<PlayerPage> {
           'áudio ${d?.audioDecoderName ?? 'não engajou'}'
           '${d?.audioPolicy == null ? '' : ' (${d!.audioPolicy})'} · '
           'buffer ${_buffer.inSeconds}s/${mib(d?.bufferBytes)}'
-          ' de teto ${mib(d?.bufferTargetBytes)} · '
+          ' de teto ${mib(d?.bufferTargetBytes)}'
+          ' janela ${(d?.bufferMinMs ?? 0) ~/ 1000}–${(d?.bufferMaxMs ?? 0) ~/ 1000}s · '
           'RAM ${d?.availableMemoryMb ?? '?'}MB livres de '
           '${d?.totalMemoryMb ?? '?'}MB'
           '${d?.lowMemory == true ? ' (lowMemory)' : ''} · '
@@ -3806,8 +3833,13 @@ class _PlayerPageState extends State<PlayerPage> {
     }
   }
 
+  void _onRamSuggestion() {
+    if (mounted) setState(() {});
+  }
+
   @override
   void dispose() {
+    ramLighterSourceSuggestion.removeListener(_onRamSuggestion);
     _castSub?.cancel();
     unawaited(CastService.instance.stopDiscovery());
     _systemVolumeTimer?.cancel();
@@ -4150,7 +4182,7 @@ class _PlayerPageState extends State<PlayerPage> {
                       : 'Episódio ${next.number}',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(color: Colors.white70, fontSize: 11),
+                  style: const TextStyle(color: Colors.white70, fontSize: 12),
                 ),
               ],
             ),
@@ -4606,7 +4638,7 @@ class _PlayerPageState extends State<PlayerPage> {
 
   @override
   Widget build(BuildContext context) {
-    final accent = Theme.of(context).colorScheme.primary;
+    final accent = appSettings.playerAccent;
     final compact = playerCompactLayout(MediaQuery.sizeOf(context));
     // Duplo toque desligado no compacto: nem registra o
     // reconhecedor, e o toque simples alterna o HUD na hora
@@ -4679,7 +4711,7 @@ class _PlayerPageState extends State<PlayerPage> {
                             aspectRatio: _aspectMode.aspectRatio!,
                             child: Media3PlayerView(
                               controller: _media3,
-                              weakTv: AppSettings.deviceIsTv,
+                              weakTv: AppSettings.weakDevice,
                               live: widget.item.isLive,
                             ),
                           ),
@@ -4687,7 +4719,7 @@ class _PlayerPageState extends State<PlayerPage> {
                       else
                         Media3PlayerView(
                           controller: _media3,
-                          weakTv: AppSettings.deviceIsTv,
+                          weakTv: AppSettings.weakDevice,
                           live: widget.item.isLive,
                         )
                     else
@@ -4723,16 +4755,21 @@ class _PlayerPageState extends State<PlayerPage> {
                           ),
                         ),
                       ),
-                    if (_attemptNotice != null && _error == null)
+                    if ((_attemptNotice != null ||
+                            ramLighterSourceSuggestion.value) &&
+                        _error == null)
                       Positioned(
                         top: 64,
                         left: 0,
                         right: 0,
                         child: Center(
                           child: Container(
+                            margin: const EdgeInsets.symmetric(
+                              horizontal: PoteSpace.md,
+                            ),
                             padding: const EdgeInsets.symmetric(
-                              horizontal: 14,
-                              vertical: 8,
+                              horizontal: PoteSpace.md,
+                              vertical: PoteSpace.xs,
                             ),
                             decoration: BoxDecoration(
                               color: Colors.black87,
@@ -4741,17 +4778,30 @@ class _PlayerPageState extends State<PlayerPage> {
                             child: Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                const SizedBox(
-                                  width: 14,
-                                  height: 14,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    color: Colors.white,
+                                if (_attemptNotice != null) ...[
+                                  const SizedBox(
+                                    width: 14,
+                                    height: 14,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: Colors.white,
+                                    ),
                                   ),
-                                ),
-                                const SizedBox(width: 8),
+                                  const SizedBox(width: PoteSpace.xs),
+                                ] else ...[
+                                  const Icon(
+                                    Icons.memory_outlined,
+                                    color: Colors.white,
+                                    size: 16,
+                                  ),
+                                  const SizedBox(width: PoteSpace.xs),
+                                ],
                                 Text(
-                                  _attemptNotice!,
+                                  _attemptNotice ??
+                                      'RAM apertada: uma fonte mais leve '
+                                          'pode tocar melhor',
+                                  maxLines: 2,
+                                  textAlign: TextAlign.center,
                                   style: const TextStyle(color: Colors.white),
                                 ),
                               ],
@@ -4826,7 +4876,7 @@ class _PlayerPageState extends State<PlayerPage> {
                               _diagnostic!,
                               style: const TextStyle(
                                 color: Colors.white,
-                                fontSize: 11,
+                                fontSize: 12,
                               ),
                             ),
                           ),
@@ -4931,9 +4981,17 @@ class _PlayerPageState extends State<PlayerPage> {
     final hasEpisodes = previous != null || next != null;
     Widget side(IconData icon, String tooltip, VoidCallback? onPressed) {
       return IconButton(
-        icon: Icon(icon, color: Colors.white, size: 34),
+        icon: Icon(
+          icon,
+          color: onPressed == null
+              ? Colors.white.withValues(alpha: PoteAlpha.focus)
+              : Colors.white,
+          size: 34,
+        ),
         style: IconButton.styleFrom(
-          backgroundColor: Colors.black45,
+          backgroundColor: onPressed == null
+              ? Colors.black.withValues(alpha: PoteAlpha.selected)
+              : Colors.black.withValues(alpha: PoteAlpha.pressed),
           fixedSize: const Size(64, 64),
         ),
         tooltip: tooltip,
@@ -5119,7 +5177,9 @@ class _PlayerPageState extends State<PlayerPage> {
         color: Colors.black54,
         child: Center(
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 440),
+            constraints: const BoxConstraints(
+              maxWidth: PoteSpace.dialogMaxWidth,
+            ),
             child: Card(
               margin: const EdgeInsets.all(20),
               child: Padding(
@@ -5183,7 +5243,7 @@ class _PlayerPageState extends State<PlayerPage> {
   Widget _errorBox() {
     return Center(
       child: Padding(
-        padding: const EdgeInsets.all(24),
+        padding: const EdgeInsets.all(PoteSpace.lg),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -5198,13 +5258,14 @@ class _PlayerPageState extends State<PlayerPage> {
             Text(
               (_error ?? '').split('\n').skip(1).join('\n'),
               textAlign: TextAlign.center,
-              style: const TextStyle(color: Colors.white54, fontSize: 11),
+              style: const TextStyle(color: Colors.white54, fontSize: 12),
               maxLines: 3,
               overflow: TextOverflow.ellipsis,
             ),
             const SizedBox(height: 16),
             Wrap(
-              spacing: 12,
+              spacing: PoteSpace.sm,
+              runSpacing: PoteSpace.sm,
               alignment: WrapAlignment.center,
               children: [
                 FilledButton.icon(
@@ -5314,59 +5375,61 @@ class _PlayerPageState extends State<PlayerPage> {
           return AlertDialog(
             title: const Text('Transmitir para'),
             content: SizedBox(
-              width: 360,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  for (final warning in warnings)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 8),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Icon(Icons.info_outline, size: 16),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              warning,
-                              style: const TextStyle(fontSize: 12),
+              width: PoteSpace.dialogMaxWidth,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    for (final warning in warnings)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Icon(Icons.info_outline, size: 16),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                warning,
+                                style: const TextStyle(fontSize: 12),
+                              ),
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
-                    ),
-                  if (devices.isEmpty)
-                    const Padding(
-                      padding: EdgeInsets.symmetric(vertical: 16),
-                      child: Row(
-                        children: [
-                          SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          ),
-                          SizedBox(width: 12),
-                          Expanded(
-                            child: Text(
-                              'Procurando aparelhos na rede… '
-                              'Chromecast ou TV com Cast, no mesmo Wi-Fi.',
+                    if (devices.isEmpty)
+                      const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 16),
+                        child: Row(
+                          children: [
+                            SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
                             ),
-                          ),
-                        ],
-                      ),
-                    )
-                  else
-                    for (final device in devices)
-                      ListTile(
-                        leading: const Icon(Icons.cast),
-                        title: Text(device.name),
-                        subtitle: device.description == null
-                            ? null
-                            : Text(device.description!),
-                        onTap: () => Navigator.of(dialogContext).pop(device),
-                      ),
-                ],
+                            SizedBox(width: 12),
+                            Expanded(
+                              child: Text(
+                                'Procurando aparelhos na rede… '
+                                'Chromecast ou TV com Cast, no mesmo Wi-Fi.',
+                              ),
+                            ),
+                          ],
+                        ),
+                      )
+                    else
+                      for (final device in devices)
+                        ListTile(
+                          leading: const Icon(Icons.cast),
+                          title: Text(device.name),
+                          subtitle: device.description == null
+                              ? null
+                              : Text(device.description!),
+                          onTap: () => Navigator.of(dialogContext).pop(device),
+                        ),
+                  ],
+                ),
               ),
             ),
             actions: [
@@ -5421,118 +5484,121 @@ class _PlayerPageState extends State<PlayerPage> {
               overflow: TextOverflow.ellipsis,
             ),
             content: SizedBox(
-              width: 360,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    _title,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 13),
-                  ),
-                  const SizedBox(height: 8),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      if (state.queueLength > 1)
+              width: PoteSpace.dialogMaxWidth,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      _title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 13),
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        if (state.queueLength > 1)
+                          IconButton(
+                            icon: const Icon(Icons.skip_previous),
+                            tooltip: 'Anterior na fila',
+                            onPressed: () =>
+                                unawaited(CastService.instance.queuePrevious()),
+                          ),
                         IconButton(
-                          icon: const Icon(Icons.skip_previous),
-                          tooltip: 'Anterior na fila',
-                          onPressed: () =>
-                              unawaited(CastService.instance.queuePrevious()),
-                        ),
-                      IconButton(
-                        icon: const Icon(Icons.replay_10),
-                        tooltip: 'Voltar 10s',
-                        onPressed: () => unawaited(
-                          CastService.instance.seek(
-                            (state.positionMs - 10000).clamp(
-                              0,
-                              state.durationMs,
-                            ),
-                          ),
-                        ),
-                      ),
-                      IconButton(
-                        icon: Icon(
-                          state.playing ? Icons.pause : Icons.play_arrow,
-                          size: 32,
-                        ),
-                        tooltip: state.playing ? 'Pausar' : 'Tocar',
-                        onPressed: () => unawaited(
-                          state.playing
-                              ? CastService.instance.pause()
-                              : CastService.instance.play(),
-                        ),
-                      ),
-                      IconButton(
-                        icon: const Icon(Icons.forward_10),
-                        tooltip: 'Avançar 10s',
-                        onPressed: () => unawaited(
-                          CastService.instance.seek(
-                            (state.positionMs + 10000).clamp(
-                              0,
-                              state.durationMs,
-                            ),
-                          ),
-                        ),
-                      ),
-                      if (state.queueLength > 1)
-                        IconButton(
-                          icon: const Icon(Icons.skip_next),
-                          tooltip: 'Próximo na fila',
-                          onPressed: () =>
-                              unawaited(CastService.instance.queueNext()),
-                        ),
-                    ],
-                  ),
-                  Row(
-                    children: [
-                      IconButton(
-                        icon: Icon(
-                          state.muted || state.volume == 0
-                              ? Icons.volume_off
-                              : Icons.volume_up,
-                        ),
-                        tooltip: 'Mudo',
-                        onPressed: () => unawaited(
-                          CastService.instance.setMuted(!state.muted),
-                        ),
-                      ),
-                      Expanded(
-                        child: Slider(
-                          value: state.volume.clamp(0.0, 1.0),
-                          onChanged: (v) =>
-                              unawaited(CastService.instance.setVolume(v)),
-                        ),
-                      ),
-                    ],
-                  ),
-                  if (subs.isNotEmpty)
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: Wrap(
-                        spacing: 8,
-                        children: [
-                          ChoiceChip(
-                            label: const Text('Sem legenda'),
-                            selected: state.activeSubtitleIndex < 0,
-                            onSelected: (_) =>
-                                unawaited(CastService.instance.setSubtitle(-1)),
-                          ),
-                          for (var i = 0; i < subs.length; i++)
-                            ChoiceChip(
-                              label: Text(subs[i].label ?? subs[i].lang),
-                              selected: state.activeSubtitleIndex == i,
-                              onSelected: (_) => unawaited(
-                                CastService.instance.setSubtitle(i),
+                          icon: const Icon(Icons.replay_10),
+                          tooltip: 'Voltar 10s',
+                          onPressed: () => unawaited(
+                            CastService.instance.seek(
+                              (state.positionMs - 10000).clamp(
+                                0,
+                                state.durationMs,
                               ),
                             ),
-                        ],
-                      ),
+                          ),
+                        ),
+                        IconButton(
+                          icon: Icon(
+                            state.playing ? Icons.pause : Icons.play_arrow,
+                            size: 32,
+                          ),
+                          tooltip: state.playing ? 'Pausar' : 'Tocar',
+                          onPressed: () => unawaited(
+                            state.playing
+                                ? CastService.instance.pause()
+                                : CastService.instance.play(),
+                          ),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.forward_10),
+                          tooltip: 'Avançar 10s',
+                          onPressed: () => unawaited(
+                            CastService.instance.seek(
+                              (state.positionMs + 10000).clamp(
+                                0,
+                                state.durationMs,
+                              ),
+                            ),
+                          ),
+                        ),
+                        if (state.queueLength > 1)
+                          IconButton(
+                            icon: const Icon(Icons.skip_next),
+                            tooltip: 'Próximo na fila',
+                            onPressed: () =>
+                                unawaited(CastService.instance.queueNext()),
+                          ),
+                      ],
                     ),
-                ],
+                    Row(
+                      children: [
+                        IconButton(
+                          icon: Icon(
+                            state.muted || state.volume == 0
+                                ? Icons.volume_off
+                                : Icons.volume_up,
+                          ),
+                          tooltip: 'Mudo',
+                          onPressed: () => unawaited(
+                            CastService.instance.setMuted(!state.muted),
+                          ),
+                        ),
+                        Expanded(
+                          child: Slider(
+                            value: state.volume.clamp(0.0, 1.0),
+                            onChanged: (v) =>
+                                unawaited(CastService.instance.setVolume(v)),
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (subs.isNotEmpty)
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: Wrap(
+                          spacing: 8,
+                          children: [
+                            ChoiceChip(
+                              label: const Text('Sem legenda'),
+                              selected: state.activeSubtitleIndex < 0,
+                              onSelected: (_) => unawaited(
+                                CastService.instance.setSubtitle(-1),
+                              ),
+                            ),
+                            for (var i = 0; i < subs.length; i++)
+                              ChoiceChip(
+                                label: Text(subs[i].label ?? subs[i].lang),
+                                selected: state.activeSubtitleIndex == i,
+                                onSelected: (_) => unawaited(
+                                  CastService.instance.setSubtitle(i),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                  ],
+                ),
               ),
             ),
             actions: [
@@ -5600,7 +5666,7 @@ class _PlayerPageState extends State<PlayerPage> {
           if (widget.item.isLive)
             DecoratedBox(
               decoration: BoxDecoration(
-                color: Colors.red.shade700,
+                color: PoteSemantic.liveBackground,
                 borderRadius: BorderRadius.circular(appSettings.geoRadius(4)),
               ),
               child: const Padding(
@@ -5609,7 +5675,7 @@ class _PlayerPageState extends State<PlayerPage> {
                   'AO VIVO',
                   style: TextStyle(
                     color: Colors.white,
-                    fontSize: 10,
+                    fontSize: 12,
                     fontWeight: FontWeight.w800,
                   ),
                 ),
@@ -5618,7 +5684,7 @@ class _PlayerPageState extends State<PlayerPage> {
           const SizedBox(width: 8),
           Text(
             _source.addonName,
-            style: const TextStyle(color: Colors.white54, fontSize: 11),
+            style: const TextStyle(color: Colors.white54, fontSize: 12),
           ),
           const SizedBox(width: 12),
           // Relógio atual + hora que termina (na velocidade
@@ -5627,7 +5693,7 @@ class _PlayerPageState extends State<PlayerPage> {
             _clockLabel(),
             style: const TextStyle(
               color: Colors.white70,
-              fontSize: 11,
+              fontSize: 12,
               shadows: [Shadow(blurRadius: 6, color: Colors.black)],
             ),
           ),
@@ -5855,8 +5921,8 @@ class _PlayerPageState extends State<PlayerPage> {
                           ? Colors.white12
                           : null,
                       padding: const EdgeInsets.symmetric(horizontal: 6),
-                      minimumSize: Size.zero,
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      minimumSize: const Size(0, PoteSpace.controlHeight),
+                      tapTargetSize: MaterialTapTargetSize.padded,
                     ),
                     child: Text(
                       playerSpeedLabel(_speed),
@@ -5922,8 +5988,8 @@ class _PlayerPageState extends State<PlayerPage> {
                         style: TextButton.styleFrom(
                           foregroundColor: Colors.white70,
                           padding: const EdgeInsets.symmetric(horizontal: 4),
-                          minimumSize: Size.zero,
-                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          minimumSize: const Size(0, PoteSpace.controlHeight),
+                          tapTargetSize: MaterialTapTargetSize.padded,
                         ),
                         child: Text(
                           _fmt(
@@ -5931,7 +5997,7 @@ class _PlayerPageState extends State<PlayerPage> {
                                 ? Duration(milliseconds: _seekValue.round())
                                 : _position,
                           ),
-                          style: const TextStyle(fontSize: 11),
+                          style: const TextStyle(fontSize: 12),
                         ),
                       ),
                     ),
@@ -5944,7 +6010,7 @@ class _PlayerPageState extends State<PlayerPage> {
                   ),
                   Text(
                     '-${_fmt(remaining < Duration.zero ? Duration.zero : remaining)}',
-                    style: const TextStyle(color: Colors.white70, fontSize: 11),
+                    style: const TextStyle(color: Colors.white70, fontSize: 12),
                   ),
                 ],
               ),
@@ -5961,7 +6027,7 @@ class _PlayerPageState extends State<PlayerPage> {
     bool active = false,
     FocusNode? focusNode,
   }) {
-    final primary = Theme.of(context).colorScheme.primary;
+    final primary = appSettings.playerAccent;
     return IconButton(
       focusNode: focusNode ?? _nextBottomNode(),
       icon: Icon(icon, color: active ? primary : Colors.white, size: 20),
@@ -6100,7 +6166,7 @@ class _PlayerPageState extends State<PlayerPage> {
         isSources ||
         _panel == _PlayerPanel.episodes ||
         _panel == _PlayerPanel.chapters;
-    final width = (isListPanel ? (compact ? 520.0 : 440.0) : 380.0).clamp(
+    final width = (isListPanel ? PoteSpace.dialogMaxWidth : 440.0).clamp(
       0.0,
       size.width - 16,
     );
@@ -6125,14 +6191,9 @@ class _PlayerPageState extends State<PlayerPage> {
       _PlayerPanel.none => const SizedBox.shrink(),
     };
     final theme = Theme(
-      data: appSettings
-          .theme(Brightness.dark)
-          .copyWith(
-            colorScheme: ColorScheme.fromSeed(
-              seedColor: accent,
-              brightness: Brightness.dark,
-            ),
-          ),
+      // Painel do player é sempre escuro e coerente com a
+      // paleta/geometria, mesmo com o app no tema claro.
+      data: appSettings.theme(Brightness.dark),
       child: isListPanel ? content : SingleChildScrollView(child: content),
     );
     if (_fullScreenPanels) {
@@ -6143,7 +6204,7 @@ class _PlayerPageState extends State<PlayerPage> {
         child: Container(
           width: size.width,
           height: size.height,
-          color: const Color(0xE60A0A0A),
+          color: Colors.black.withValues(alpha: PoteAlpha.opaque),
           child: SafeArea(child: FocusTraversalGroup(child: theme)),
         ),
       );
@@ -6157,13 +6218,18 @@ class _PlayerPageState extends State<PlayerPage> {
           width: width,
           height: isListPanel ? maxHeight : null,
           constraints: BoxConstraints(maxHeight: maxHeight),
-          margin: const EdgeInsets.only(right: 8),
+          margin: EdgeInsets.only(
+            right: PoteSpace.pageMargin(
+              width: size.width,
+              tv: appSettings.isTvLayout,
+            ),
+          ),
           decoration: BoxDecoration(
             // Mesmo fundo da barra do player (um tiquinho mais
             // opaco pra ler por cima de cena clara).
-            color: const Color(0xE60A0A0A),
+            color: Colors.black.withValues(alpha: PoteAlpha.opaque),
             borderRadius: BorderRadius.vertical(
-              top: Radius.circular(appSettings.geoRadius(12)),
+              top: Radius.circular(appSettings.geometry.radii.panel),
             ),
           ),
           child: theme,
@@ -6258,7 +6324,7 @@ class _PlayerPageState extends State<PlayerPage> {
       key: current ? _currentEpisodeKey : null,
       dense: true,
       selected: current,
-      selectedTileColor: accent.withValues(alpha: 0.16),
+      selectedTileColor: accent.withValues(alpha: PoteAlpha.selected),
       leading: SizedBox(
         width: 36,
         child: Text(
@@ -6275,17 +6341,22 @@ class _PlayerPageState extends State<PlayerPage> {
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
         style: TextStyle(
-          color: ep.aired ? Colors.white : Colors.white38,
+          color: ep.aired
+              ? Colors.white
+              : Colors.white.withValues(alpha: PoteAlpha.muted),
           fontSize: 13,
           fontWeight: current ? FontWeight.w700 : FontWeight.w400,
         ),
       ),
       subtitle: current
-          ? Text('tocando agora', style: TextStyle(color: accent, fontSize: 11))
+          ? Text('tocando agora', style: TextStyle(color: accent, fontSize: 12))
           : (ep.runtime != null
                 ? Text(
                     '${ep.runtime} min',
-                    style: const TextStyle(color: Colors.white38, fontSize: 11),
+                    style: TextStyle(
+                      color: Colors.white.withValues(alpha: PoteAlpha.muted),
+                      fontSize: 12,
+                    ),
                   )
                 : null),
       trailing: watched
@@ -6445,9 +6516,12 @@ class _PlayerPageState extends State<PlayerPage> {
               onChangeEnd: _setSpeed,
             ),
           ),
-          const Text(
+          Text(
             'A hora que termina, no topo, já conta a velocidade.',
-            style: TextStyle(color: Colors.white38, fontSize: 11),
+            style: TextStyle(
+              color: Colors.white.withValues(alpha: PoteAlpha.muted),
+              fontSize: 12,
+            ),
           ),
         ],
       ),
@@ -6491,7 +6565,7 @@ class _PlayerPageState extends State<PlayerPage> {
           ),
           Text(
             label,
-            style: const TextStyle(color: Colors.white54, fontSize: 11),
+            style: const TextStyle(color: Colors.white54, fontSize: 12),
           ),
         ],
       );
@@ -6584,37 +6658,46 @@ class _PlayerPageState extends State<PlayerPage> {
           ),
           if (!tvLayout) ...[
             const SizedBox(height: 12),
-            TextField(
-              controller: _gotoController,
-              keyboardType: TextInputType.text,
-              style: const TextStyle(color: Colors.white),
-              decoration: InputDecoration(
-                labelText: showHours ? 'hh:mm:ss' : 'mm:ss',
-                hintText: showHours ? '1:02:03' : '23:14',
-                errorText: _gotoError,
-                border: const OutlineInputBorder(),
+            FakeGlassSurface(
+              radius: PoteRadius.field(appSettings.geometry.radii),
+              child: TextField(
+                controller: _gotoController,
+                keyboardType: TextInputType.text,
+                style: const TextStyle(color: Colors.white),
+                decoration: InputDecoration(
+                  labelText: showHours ? 'hh:mm:ss' : 'mm:ss',
+                  hintText: showHours ? '1:02:03' : '23:14',
+                  errorText: _gotoError,
+                  border: InputBorder.none,
+                  enabledBorder: InputBorder.none,
+                  focusedBorder: InputBorder.none,
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: PoteSpace.md,
+                    vertical: PoteSpace.sm,
+                  ),
+                ),
+                onChanged: (value) {
+                  final parsed = parsePlayerTimeInput(value);
+                  if (parsed != null) {
+                    setState(() {
+                      _gotoDraft = clampPlayerSeekTarget(parsed, _duration);
+                      _gotoError = null;
+                    });
+                  }
+                },
+                onSubmitted: (value) {
+                  final parsed = parsePlayerTimeInput(value);
+                  if (parsed == null) {
+                    setState(
+                      () => _gotoError =
+                          'Use ${showHours ? 'hh:mm:ss' : 'mm:ss'}, ex. '
+                          '${showHours ? '1:02:03' : '23:14'}',
+                    );
+                  } else {
+                    _confirmGoto(parsed);
+                  }
+                },
               ),
-              onChanged: (value) {
-                final parsed = parsePlayerTimeInput(value);
-                if (parsed != null) {
-                  setState(() {
-                    _gotoDraft = clampPlayerSeekTarget(parsed, _duration);
-                    _gotoError = null;
-                  });
-                }
-              },
-              onSubmitted: (value) {
-                final parsed = parsePlayerTimeInput(value);
-                if (parsed == null) {
-                  setState(
-                    () => _gotoError =
-                        'Use ${showHours ? 'hh:mm:ss' : 'mm:ss'}, ex. '
-                        '${showHours ? '1:02:03' : '23:14'}',
-                  );
-                } else {
-                  _confirmGoto(parsed);
-                }
-              },
             ),
           ],
           const SizedBox(height: 12),
@@ -6631,9 +6714,12 @@ class _PlayerPageState extends State<PlayerPage> {
             ],
           ),
           const SizedBox(height: 4),
-          const Text(
+          Text(
             'Nada muda até confirmar. Voltar cancela.',
-            style: TextStyle(color: Colors.white38, fontSize: 11),
+            style: TextStyle(
+              color: Colors.white.withValues(alpha: PoteAlpha.muted),
+              fontSize: 12,
+            ),
           ),
         ],
       ),
@@ -6700,7 +6786,9 @@ class _PlayerPageState extends State<PlayerPage> {
                 ListTile(
                   dense: true,
                   selected: i == current,
-                  selectedTileColor: accent.withValues(alpha: 0.16),
+                  selectedTileColor: accent.withValues(
+                    alpha: PoteAlpha.selected,
+                  ),
                   leading: SizedBox(
                     width: 56,
                     child: Text(
@@ -6728,7 +6816,7 @@ class _PlayerPageState extends State<PlayerPage> {
                   subtitle: i == current
                       ? Text(
                           'tocando agora',
-                          style: TextStyle(color: accent, fontSize: 11),
+                          style: TextStyle(color: accent, fontSize: 12),
                         )
                       : null,
                   trailing: i == current
@@ -6822,18 +6910,25 @@ class _PlayerPageState extends State<PlayerPage> {
                 '${(_aspectZoom * 100).round()}%',
                 style: const TextStyle(color: Colors.white70, fontSize: 13),
               ),
-              if (_aspectZoom > 1.0)
-                TextButton(
-                  onPressed: () => _setAspectZoom(1.0),
-                  child: const Text('Zerar'),
-                ),
+              SizedBox(
+                width: 80,
+                child: _aspectZoom <= 1.0
+                    ? null
+                    : TextButton(
+                        onPressed: () => _setAspectZoom(1.0),
+                        child: const Text('Zerar'),
+                      ),
+              ),
             ],
           ),
-          const Text(
+          Text(
             'Caber mantém a proporção original; preencher corta '
             'as bordas; esticar deforma. Fica lembrado neste '
             'título e como padrão do perfil. Atalho: R.',
-            style: TextStyle(color: Colors.white38, fontSize: 11),
+            style: TextStyle(
+              color: Colors.white.withValues(alpha: PoteAlpha.muted),
+              fontSize: 12,
+            ),
           ),
         ],
       ),
@@ -6969,9 +7064,12 @@ class _PlayerPageState extends State<PlayerPage> {
       style: OutlinedButton.styleFrom(
         foregroundColor: Colors.white,
         side: const BorderSide(color: Colors.white24),
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-        minimumSize: Size.zero,
-        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        padding: const EdgeInsets.symmetric(
+          horizontal: PoteSpace.sm,
+          vertical: PoteSpace.xs,
+        ),
+        minimumSize: const Size(0, PoteSpace.controlHeight),
+        tapTargetSize: MaterialTapTargetSize.padded,
       ),
       child: Text(label, style: const TextStyle(fontSize: 12)),
     );
@@ -6998,17 +7096,24 @@ class _PlayerPageState extends State<PlayerPage> {
               ),
               btn('+0,1', () => bump(0.1)),
               btn('+0,5', () => bump(0.5)),
-              if (value != 0)
-                TextButton(
-                  onPressed: () => bump(-value),
-                  child: const Text('Zerar'),
-                ),
+              SizedBox(
+                width: 80,
+                child: value == 0
+                    ? null
+                    : TextButton(
+                        onPressed: () => bump(-value),
+                        child: const Text('Zerar'),
+                      ),
+              ),
             ],
           ),
-          const Text(
+          Text(
             'Positivo atrasa, negativo adianta — pra corrigir '
             'quando sai do tempo.',
-            style: TextStyle(color: Colors.white38, fontSize: 11),
+            style: TextStyle(
+              color: Colors.white.withValues(alpha: PoteAlpha.muted),
+              fontSize: 12,
+            ),
           ),
         ],
       ),
@@ -7055,7 +7160,7 @@ class _PlayerPageState extends State<PlayerPage> {
             ? null
             : Text(
                 subtitle,
-                style: const TextStyle(color: Colors.white54, fontSize: 11),
+                style: const TextStyle(color: Colors.white54, fontSize: 12),
               ),
         trailing: selected ? Icon(Icons.check, color: accent, size: 20) : null,
         onTap: () {
@@ -7178,7 +7283,7 @@ class _PlayerPageState extends State<PlayerPage> {
               subtitle: const Text(
                 'Em TV ou caixa estéreo, mistura os canais pra '
                 'voz do centro não sumir.',
-                style: TextStyle(color: Colors.white54, fontSize: 11),
+                style: TextStyle(color: Colors.white54, fontSize: 12),
               ),
               value: _downmixStereo,
               onChanged: (v) => panelSetState(() => _setDownmix(v)),
@@ -7191,12 +7296,12 @@ class _PlayerPageState extends State<PlayerPage> {
                 style: TextStyle(color: Colors.white, fontSize: 13),
               ),
               subtitle: Text(
-                appSettings.economicMode
+                appSettings.performanceMode
                     ? 'Iguala diálogos baixos e explosões altas. '
                           'Modo econômico: filtro leve (dynaudnorm).'
                     : 'Iguala diálogos baixos e explosões altas '
                           '(loudnorm). Pode atrasar um pouco o áudio.',
-                style: const TextStyle(color: Colors.white54, fontSize: 11),
+                style: const TextStyle(color: Colors.white54, fontSize: 12),
               ),
               value: _normalizeVolume,
               onChanged: (v) => panelSetState(() => _setNormalize(v)),
@@ -7209,7 +7314,7 @@ class _PlayerPageState extends State<PlayerPage> {
                 'Motor Media3: atraso fino, redução pra estéreo e '
                 'normalização são ajustes do libmpv e ficam fora '
                 'neste motor.',
-                style: TextStyle(color: Colors.white54, fontSize: 11),
+                style: TextStyle(color: Colors.white54, fontSize: 12),
               ),
             )
           else ...[
@@ -7396,9 +7501,12 @@ class _PlayerPageState extends State<PlayerPage> {
             style: OutlinedButton.styleFrom(
               foregroundColor: Colors.white,
               side: const BorderSide(color: Colors.white24),
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-              minimumSize: Size.zero,
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              padding: const EdgeInsets.symmetric(
+                horizontal: PoteSpace.sm,
+                vertical: PoteSpace.xs,
+              ),
+              minimumSize: const Size(0, PoteSpace.controlHeight),
+              tapTargetSize: MaterialTapTargetSize.padded,
             ),
             icon: _extSubsLoading
                 ? const SizedBox(
@@ -7420,14 +7528,14 @@ class _PlayerPageState extends State<PlayerPage> {
             const SizedBox(height: 8),
             Text(
               _extSubsError!,
-              style: const TextStyle(color: Colors.white54, fontSize: 11),
+              style: const TextStyle(color: Colors.white54, fontSize: 12),
             ),
           ],
           if (result != null && found.isEmpty && !_extSubsLoading) ...[
             const SizedBox(height: 8),
             const Text(
               'Nenhuma legenda encontrada nas extensões.',
-              style: TextStyle(color: Colors.white54, fontSize: 11),
+              style: TextStyle(color: Colors.white54, fontSize: 12),
             ),
           ],
           for (final sub in found.take(cap))
@@ -7450,7 +7558,7 @@ class _PlayerPageState extends State<PlayerPage> {
                     sub.addonName!,
                   if (_addedExtSubUrls.contains(sub.url)) 'adicionada',
                 ].join(' · '),
-                style: const TextStyle(color: Colors.white54, fontSize: 11),
+                style: const TextStyle(color: Colors.white54, fontSize: 12),
               ),
               trailing: sub.url == _selectedExtSubUrl
                   ? Icon(Icons.check, color: accent, size: 18)
@@ -7461,14 +7569,20 @@ class _PlayerPageState extends State<PlayerPage> {
             Text(
               'Mostrando $cap de ${found.length}, ordenadas pelo '
               'seu idioma preferido.',
-              style: const TextStyle(color: Colors.white38, fontSize: 11),
+              style: TextStyle(
+                color: Colors.white.withValues(alpha: PoteAlpha.muted),
+                fontSize: 12,
+              ),
             ),
           if (result != null && result.errors.isNotEmpty) ...[
             const SizedBox(height: 8),
             for (final e in result.errors.entries)
               Text(
                 '${e.key}: ${sanitizePlayerLog(e.value)}',
-                style: const TextStyle(color: Colors.white38, fontSize: 11),
+                style: TextStyle(
+                  color: Colors.white.withValues(alpha: PoteAlpha.muted),
+                  fontSize: 12,
+                ),
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
               ),
@@ -7494,9 +7608,12 @@ class _PlayerPageState extends State<PlayerPage> {
             style: OutlinedButton.styleFrom(
               foregroundColor: Colors.white,
               side: const BorderSide(color: Colors.white24),
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-              minimumSize: Size.zero,
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              padding: const EdgeInsets.symmetric(
+                horizontal: PoteSpace.sm,
+                vertical: PoteSpace.xs,
+              ),
+              minimumSize: const Size(0, PoteSpace.controlHeight),
+              tapTargetSize: MaterialTapTargetSize.padded,
             ),
             icon: const Icon(Icons.sync, size: 14),
             label: const Text(
@@ -7509,7 +7626,10 @@ class _PlayerPageState extends State<PlayerPage> {
             _subSyncMessage ??
                 'Toque no botão no momento em que ouvir a fala '
                     'que está escrita na legenda.',
-            style: const TextStyle(color: Colors.white38, fontSize: 11),
+            style: TextStyle(
+              color: Colors.white.withValues(alpha: PoteAlpha.muted),
+              fontSize: 12,
+            ),
           ),
         ],
       ),

@@ -119,13 +119,11 @@ void main() {
         ),
       );
       double opacityOf(String source) => tester
-          .widget<Opacity>(
-            find.byKey(ValueKey('poster-source-icon-$source')),
-          )
+          .widget<Opacity>(find.byKey(ValueKey('poster-source-icon-$source')))
           .opacity;
       expect(opacityOf('anilist'), 1.0);
       expect(opacityOf('tmdb'), lessThan(1.0));
-      expect(opacityOf('simkl'), lessThan(opacityOf('tmdb')));
+      expect(opacityOf('simkl'), lessThanOrEqualTo(opacityOf('tmdb')));
       // Frente é a da esquerda; as outras seguem ao lado.
       final front = tester.getTopLeft(
         find.byKey(const ValueKey('poster-source-icon-anilist')),

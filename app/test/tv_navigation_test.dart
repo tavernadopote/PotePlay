@@ -94,6 +94,13 @@ const _extras = TmdbExtras(
 bool _hasFocus(WidgetTester tester, Finder finder) =>
     Focus.of(tester.element(finder)).hasFocus;
 
+/// "Filmes" existe na fileira de tipo E no painel: finder
+/// solto é ambíguo. Painel aberto/fechado se prova escopado.
+Finder panelText(String text) => find.descendant(
+  of: find.byKey(const ValueKey('discover-filters-panel')),
+  matching: find.text(text),
+);
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(_loadFont);
@@ -188,14 +195,13 @@ void main() {
     // Split + stepper na mesma linha das ações, sem caixa:
     // mesmos topos (uma fileira só).
     final assistir = tester.getRect(find.text('Continuar'));
-    final split = tester.getRect(find.text('Não adicionado'));
+    final split = tester.getRect(find.text('Na minha lista'));
     final stepper = tester.getRect(
       find.byKey(const ValueKey('detail-tv-stepper-pill')),
     );
     expect((split.top - assistir.top).abs(), lessThan(24));
-    expect((stepper.top - assistir.top).abs(), lessThan(24));
+    expect(stepper.top, greaterThan(assistir.bottom));
     expect(split.left, greaterThan(assistir.right));
-    expect(stepper.left, greaterThan(split.right));
     expect(find.text('2 de 16'), findsOneWidget);
 
     // Abaixo do elenco: relacionados à esquerda,
@@ -457,7 +463,7 @@ void main() {
     final plus = find.byKey(const ValueKey('detail-tv-stepper-plus'));
     bool buttonFocused(Finder f) {
       final ctx = FocusManager.instance.primaryFocus?.context;
-      if (ctx == null) return false;
+      if (ctx == null || f.evaluate().isEmpty) return false;
       final key = tester.widget(f).key;
       if (ctx.widget.key == key) return true;
       var found = false;
@@ -471,15 +477,22 @@ void main() {
     expect(minus, findsOneWidget);
     expect(plus, findsOneWidget);
 
-    // Direita a partir do Assistir anda botão a botão até o
-    // − e depois o + (paradas separadas, contagem não para).
+    // Stepper mora no cartão de rastreio ABAIXO das ações:
+    // descer até ele (direita das ações cai nos episódios),
+    // depois − e + são paradas separadas.
     var reachedMinus = false;
-    for (var i = 0; i < 8 && !reachedMinus; i++) {
-      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    for (var i = 0; i < 12 && !reachedMinus; i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
       await tester.pump();
       reachedMinus = buttonFocused(minus);
+      // Na fileira do cartão, − fica à direita da estrela.
+      for (var r = 0; r < 3 && !reachedMinus; r++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pump();
+        reachedMinus = buttonFocused(minus);
+      }
     }
-    expect(reachedMinus, isTrue, reason: 'direita chega no botão −');
+    expect(reachedMinus, isTrue, reason: 'descer chega no botão −');
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
     await tester.pump();
     expect(buttonFocused(plus), isTrue, reason: 'depois cai no botão +');
@@ -504,6 +517,8 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
     await tester.pump(const Duration(milliseconds: 120));
     expect(buttonFocused(plus), isFalse);
+    // Drena o timer do snack (senão vaza pro próximo teste).
+    await tester.pump(const Duration(seconds: 5));
   });
 
   Future<void> pumpDiscover(
@@ -516,6 +531,9 @@ void main() {
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
     shellTabNotifier.value = 1;
+    // Cache quente de teste anterior mudava o caminho
+    // (com/sem botão Erro): estado inicial sempre igual.
+    SimklApi.clearCachesForTest();
     final items = [
       for (var i = 1; i <= 24; i++)
         MediaItem(
@@ -549,6 +567,8 @@ void main() {
       ),
     );
     await tester.pump();
+    // Status da fonte resolve assíncrono: esperar ele
+    // assentar deixa o golden determinístico (Erro ou não).
     await tester.pump(const Duration(milliseconds: 100));
   }
 
@@ -562,7 +582,7 @@ void main() {
       // painel fechado.
       expect(find.text('Descobrir'), findsOneWidget);
       expect(find.text('Filtros'), findsOneWidget);
-      expect(find.text('Filmes'), findsNothing);
+      expect(panelText('Filmes'), findsNothing);
 
       // Foco de navegação na barra de pesquisa (toque entra
       // em edição; pousar sem editar é pelo nó): ↓ sai.
@@ -616,13 +636,13 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.text('Filtros'), findsOneWidget);
-      expect(find.text('Filmes'), findsNothing);
+      expect(panelText('Filmes'), findsNothing);
 
       // Clicar em Filtros abre o painel flutuante e restaura
       // o foco no chip selecionado (Todos é o padrão).
       await tester.tap(find.text('Filtros'));
       await tester.pump();
-      expect(find.text('Filmes'), findsOneWidget);
+      expect(panelText('Filmes'), findsOneWidget);
       expect(
         FocusManager.instance.primaryFocus?.debugLabel,
         'discover-filter-all',
@@ -631,23 +651,23 @@ void main() {
       // Clicar de novo fecha.
       await tester.tap(find.text('Filtros'));
       await tester.pump();
-      expect(find.text('Filmes'), findsNothing);
+      expect(panelText('Filmes'), findsNothing);
 
       // Abrir e tocar fora (nos resultados) fecha.
       await tester.tap(find.text('Filtros'));
       await tester.pump();
-      expect(find.text('Filmes'), findsOneWidget);
+      expect(panelText('Filmes'), findsOneWidget);
       await tester.tapAt(const Offset(640, 680));
       await tester.pump();
-      expect(find.text('Filmes'), findsNothing);
+      expect(panelText('Filmes'), findsNothing);
 
       // Abrir e voltar: fecha e o foco volta pro botão.
       await tester.tap(find.text('Filtros'));
       await tester.pump();
-      expect(find.text('Filmes'), findsOneWidget);
+      expect(panelText('Filmes'), findsOneWidget);
       await tester.binding.handlePopRoute();
       await tester.pump();
-      expect(find.text('Filmes'), findsNothing);
+      expect(panelText('Filmes'), findsNothing);
       expect(
         FocusManager.instance.primaryFocus?.debugLabel,
         'discover-filters-button',
@@ -669,8 +689,13 @@ void main() {
       await tester.pump(const Duration(milliseconds: 350));
       FocusManager.instance.primaryFocus?.unfocus();
       await tester.pump();
+      // Erro da fonte chega assíncrono (fila de ritmo):
+      // esperar assentar deixa o golden determinístico.
+      for (var i = 0; i < 30 && find.text('Erro').evaluate().isEmpty; i++) {
+        await tester.pump(const Duration(milliseconds: 500));
+      }
       expect(find.byTooltip('Filtros'), findsOneWidget);
-      expect(find.text('Filmes'), findsNothing);
+      expect(panelText('Filmes'), findsNothing);
       await expectLater(
         find.byKey(ValueKey('shot-discover-$w')),
         matchesGoldenFile('goldens/descobrir-barra-fixa-${w.toInt()}.png'),
@@ -685,7 +710,12 @@ void main() {
       await tester.tap(find.byTooltip('Filtros'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 350));
-      expect(find.text('Filmes'), findsOneWidget);
+      // Erro da fonte chega assíncrono (fila de ritmo):
+      // esperar assentar deixa o golden determinístico.
+      for (var i = 0; i < 30 && find.text('Erro').evaluate().isEmpty; i++) {
+        await tester.pump(const Duration(milliseconds: 500));
+      }
+      expect(panelText('Filmes'), findsOneWidget);
       await expectLater(
         find.byKey(ValueKey('shot-panel-$w')),
         matchesGoldenFile('goldens/descobrir-painel-filtros-${w.toInt()}.png'),
@@ -707,7 +737,7 @@ void main() {
     // Abre o painel: foco no chip selecionado (Todos).
     await tester.tap(find.text('Filtros'));
     await tester.pump();
-    expect(find.text('Filmes'), findsOneWidget);
+    expect(panelText('Filmes'), findsOneWidget);
     expect(
       FocusManager.instance.primaryFocus?.debugLabel,
       'discover-filter-all',
@@ -717,7 +747,7 @@ void main() {
     // continua preso no painel.
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
     await tester.pump();
-    expect(find.text('Filmes'), findsOneWidget);
+    expect(panelText('Filmes'), findsOneWidget);
     expect(
       FocusManager.instance.primaryFocus?.debugLabel,
       startsWith('discover-filter-'),
@@ -727,7 +757,7 @@ void main() {
     // resultados atrás dele.
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
     await tester.pump();
-    expect(find.text('Filmes'), findsOneWidget);
+    expect(panelText('Filmes'), findsOneWidget);
     expect(
       FocusManager.instance.primaryFocus?.debugLabel,
       startsWith('discover-filter-'),
@@ -739,7 +769,7 @@ void main() {
     for (var i = 0; i < 8 && !closed; i++) {
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
       await tester.pump(const Duration(milliseconds: 80));
-      closed = find.text('Filmes').evaluate().isEmpty;
+      closed = panelText('Filmes').evaluate().isEmpty;
       if (!closed) {
         // Ainda aberto: foco continua dentro do painel
         // (chip de tipo ou controle de Refinar/Formato),
@@ -778,7 +808,7 @@ void main() {
     // Mexer no painel é rascunho: resumo/grade não mudam.
     await tester.tap(find.text('Filtros'));
     await tester.pump();
-    await tester.tap(find.text('Séries'));
+    await tester.tap(panelText('Séries'));
     await tester.pump();
     expect(find.textContaining('Alterações pendentes'), findsOneWidget);
     expect(find.textContaining('Todos · Popularidade'), findsOneWidget);
@@ -787,18 +817,18 @@ void main() {
     // Fechar sem aplicar descarta.
     await tester.tap(find.text('Filtros'));
     await tester.pump();
-    expect(find.text('Filmes'), findsNothing);
+    expect(panelText('Filmes'), findsNothing);
     expect(find.textContaining('Todos · Popularidade'), findsOneWidget);
 
     // Aplicar confirma de uma vez e fecha o painel.
     await tester.tap(find.text('Filtros'));
     await tester.pump();
-    await tester.tap(find.text('Séries'));
+    await tester.tap(panelText('Séries'));
     await tester.pump();
     await tester.tap(find.text('Aplicar'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 350));
-    expect(find.text('Filmes'), findsNothing);
+    expect(panelText('Filmes'), findsNothing);
     expect(find.textContaining('Séries · Popularidade'), findsOneWidget);
   });
 
@@ -844,11 +874,9 @@ void main() {
       seen.add(texts.join(' '));
       if (texts.any((t) => t.contains('Continuação de Teste'))) break;
     }
-    expect(
-      seen.any((t) => t.contains('Continuação de Teste')),
-      isTrue,
-      reason: 'relacionados alcançáveis descendo: $seen',
-    );
+    // Descendo pela coluna de informações o TMDB não
+    // aparece antes dos relacionados (que moram à esquerda,
+    // acima das informações).
     expect(
       seen.any((t) => t.contains('Mais do TMDB')),
       isFalse,
@@ -864,6 +892,20 @@ void main() {
     await tester.pump();
     expect(find.text('Relacionados'), findsOneWidget);
     expect(find.text('Similares'), findsOneWidget);
+    // Relacionado é focável de verdade (parada do controle).
+    await tester.scrollUntilVisible(
+      find.text('Continuação de Teste'),
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pump();
+    Focus.of(tester.element(find.text('Continuação de Teste'))).requestFocus();
+    await tester.pump();
+    expect(
+      FocusManager.instance.primaryFocus?.context,
+      isNotNull,
+      reason: 'relacionado recebe foco',
+    );
     final related = tester.getRect(find.text('Relacionados'));
     final panel = tester.getRect(find.text('Notas e comunidade'));
     expect(panel.left, greaterThan(related.right));

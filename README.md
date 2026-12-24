@@ -21,18 +21,20 @@ verificação visual antes de cada entrega.
 
 ## Estado
 
-Beta `0.0.xxx` em desenvolvimento ativo. Hoje roda como AppImage no Linux
-(PC); o APK para celular e TV (incluindo aparelhos fracos armeabi-v7a) é a
-próxima fase. O documento vivo do projeto está em
+Beta `0.2.0-instavel` em desenvolvimento ativo, com APK para celular
+(arm64-v8a) e TV fraca (armeabi-v7a), AppImage para Linux e ZIP para
+Windows a cada versão publicada. O documento vivo do projeto está em
 [`docs/roadmap.md`](docs/roadmap.md), o passo a passo em
 [`docs/passos.md`](docs/passos.md) e o mapa do projeto em
 [`MAPA.md`](MAPA.md).
 
-Já funciona: catálogo/busca/descoberta pelo Simkl, rastreamento completo
-(estados e episódios assistidos), extensões no protocolo do Stremio com
-loja via catálogo instalado, canais ao vivo das listas do usuário
-(M3U/Xtream/Stalker) com EPG, perfis de família, temas Material 3 com
-geometria configurável e player interno libmpv.
+Já funciona: catálogo/busca/descoberta pelo Simkl, TMDB, AniList e
+Trakt, rastreamento completo (estados e episódios assistidos) com cópia
+local primeiro, extensões no protocolo do Stremio instaladas pelo
+usuário, canais ao vivo das listas do usuário (M3U/Xtream/Stalker) com
+EPG, perfis de família, temas Material 3 com geometria configurável,
+vidro fosco com fallback para aparelho fraco e player interno Media3
+na TV com libmpv de reserva.
 
 ## Princípios
 
@@ -84,6 +86,10 @@ Configurações → Sobre → Créditos.
 - [SmartTube](https://github.com/yuliskov/SmartTube) — referência do
   player simples na TV fraca: um motor só, buffer folgado, resolução
   escolhida na origem e ajuste fino desligado por padrão.
+- [Just Player](https://github.com/moneytoo/Player) — modelo da extensão
+  FFmpeg de áudio do Media3 (AC3/EAC3/DTS/TrueHD por software quando o
+  aparelho não tem decoder de hardware; artefato
+  `org.jellyfin.media3:media3-ffmpeg-decoder`, GPL-3.0, FFmpeg creditado).
 - [Seanime](https://github.com/5rahim/seanime) — modelo do servidor da
   casa: servidor forte servindo página leve, aparelho fraco só exibindo e
   tocando.
@@ -92,6 +98,9 @@ Configurações → Sobre → Créditos.
 - [MALSync](https://github.com/MALSync/MALSync) — referência do método de
   parear anime entre trackers pelos IDs oficiais (AniList idMal, Simkl
   ids), sem depender da API dele.
+- [Material Design 3 UI Skill (skydashnet)](https://github.com/skydashnet/material-design-3-ui-skill)
+  — referência MIT de tokens, hierarquia, layout adaptativo e
+  acessibilidade usada na revisão da remaquiagem 0.2.
 
 ## Licença
 

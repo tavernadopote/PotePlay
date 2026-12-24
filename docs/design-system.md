@@ -1,0 +1,150 @@
+# Design system — onda 1 da remaquiagem (23/12/2026)
+
+Fonte única: `app/lib/settings/design_system.dart`. Código novo lê
+daqui; tela velha migra quando é tocada (sem reescrever o app de
+uma vez e quebrar foco/layout validado).
+
+## Tokens
+
+- **Espaçamento** `PoteSpace`: grade 4/8/12/16/24/32. Margem de
+  página única: 16 estreito, 24 largo e TV (`pageMargin`).
+- **Raio** `PoteRadius`: semântico pela Geometria da pessoa
+  (`geometry.radii.button/chip/card/field/panel`). `geoRadius(n)`
+  fica só pra forma que não é componente (pôster, miniatura).
+- **Tipo** `PoteType`: escala completa (display→label) toda
+  multiplicada pelo `fontScale`; piso 12 — nenhum `fontSize`
+  literal abaixo de 12 no app.
+- **Alfa** `PoteAlpha`: degraus nomeados (véu, preenchimento,
+  borda, foco, foco TV, pressionado, vidro, vidro fingido, scrim,
+  opaco). Nada de alfa inventado por tela.
+
+## Vidro e orçamento de blur
+
+- Superfície pequena (campo, chip, botão) = **vidro fingido**
+  (`FakeGlassSurface`): translúcido + borda fina, zero shader.
+  O `TvTextField` repetido dezenas de vezes era blur multiplicado.
+- Blur de verdade (`FrostedSurface`/BackdropFilter) é orçamento
+  de **no máximo 2 por tela** (`PoteBlur.maxPerScreen`), só
+  superfície grande e única: navegação, painel de filtros,
+  histórico flutuante, janela flutuante, barra inferior do Detalhe.
+- Detalhe: backdrop barato — decode minúsculo (48px) esticado +
+  fade, sem `ImageFiltered` de tela cheia; botões do topo em
+  vidro fingido. Banner da Home idem (selo/botão fingidos).
+- Capa adulta: decode minúsculo (24px card, 48px banner) +
+  scrim/ícone, sem shader por capa.
+
+## Componentes
+
+`PageHeader`, `SearchFilterBar` (campo vem de quem chama, foco
+da TV preservado), `ChipRow`, `SectionHeader`, `PoteButton`,
+`PotePanel`, `PoteStateView` (vazio/carregando/erro). Foco é
+sempre do controle nativo (botão/chip/campo), nunca inventado.
+
+## RamPlan com consumidor
+
+- `animations` → `AppSettings.effectiveAnimations` →
+  transição de rota (`fadeSlideRoute`) corta em pressão crítica.
+- `posterDecodeWidth` → teto do `posterDecodeWidth()` do card.
+- `preferredMaxHeight` → `capSourcesForWeakTv(preferredMaxHeight:)`
+  em todos os pontos de fila automática (Detalhe, episódio,
+  canal). Lista manual de Fontes continua mostrando tudo.
+
+## Próximas ondas (não feito aqui)
+
+Migrar literais restantes tela a tela quando uma tela for
+mexida, sem reabrir a remaquiagem inteira.
+
+## Onda 2 — bloqueios dos validadores (23/12/2026)
+
+- **Foco do preenchido na TV**: overlay `onPrimary` (primary
+  sobre primary era invisível) + fio de 2px na forma exata
+  do controle (anel duplo discreto, sem anel solto);
+  contornado/segmentado recuperam a borda que `side: null`
+  apagava.
+- **Piso 12 de verdade**: `fontScale`/`uiScale` com clamp
+  (0,8–1,4 / 0,8–1,3) em setter, carga e importação; raiz
+  usa `PoteTextScaler` (font × ui, piso 12) e o tema nasce
+  na base — literal de tela segue a mesma escala.
+- **Geometria nos defaults**: `GeometryPreset` mora na
+  fundação e viaja no tema (`PoteGeometry`); pill, painel,
+  vidro fingido, vidro real e indicador da nav leem o
+  preset (antes 999/24/16 fixos furavam o Quadrado).
+- **Botão/chip 48**: altura mínima 48, padding na grade
+  (16/12 botão, 12/12 chip), rótulo de linha única.
+- **Vidro 0,72 único**: tema, fingido e real na mesma fonte
+  (`PoteAlpha.glass`); forte 0,85.
+- **Blur com orçamento executado**: no máximo 2
+  BackdropFilter vivos; nav/flutuante têm prioridade,
+  painel/histórico caem pro fallback e voltam sozinhos.
+- **SmartLogo**: amostragem decodifica 64px, exibição no
+  tamanho real (largura ou altura), cache LRU 128, brilho
+  do tema do app.
+- **RamPlan verdade**: janela + teto em bytes vão pros dois
+  transportes nativos e o estado devolve o aplicado pro
+  diagnóstico; animações cortam na pressão crítica
+  (`disableAnimations`) e pré-carga da base local respeita
+  `plan.prefetch`.
+- **Shell TV** nasce com foco na navegação (sem roubar dos
+  perfis); `redAccent`/`white38` viraram `scheme.error` /
+  branco 0,62; borda AMOLED neutra; `_tvTrackingControls`
+  morto removido (rastreio TV = ações + cartão).
+
+## Referência externa M3 (23/12/2026)
+
+Leandro enviou `skydashnet/material-design-3-ui-skill`
+(MIT). Inspecionados `SKILL.md` e referências de
+acessibilidade, adaptativo, seleção de componentes,
+espaçamento/layout e anti-padrões, sem instalar script.
+Critério incorporado à revisão: tarefa/hierarquia antes de
+estilo, tokens semânticos antes de literal, componente pelo
+comportamento, janela disponível (não aparelho presumido),
+acessibilidade como requisito de release e autoauditoria
+0/1/2 (semântica, estados e acessibilidade sem zero).
+
+Guia mestre streaming do Leandro (PDF 23/12/2026) aplicado
+como régua: cromo silencioso sem disputar com a arte, uma
+ação primária por bloco, proporções semânticas 2:3 obra /
+16:9 episódio-continuar-live / 1:1 perfil-elenco, estado e
+progresso na superfície, metadados numa linha ordenada,
+máximo 2 selos por capa, scrim sempre sob texto em imagem,
+skeleton geométrico em vez de spinner bloqueante
+(`PoteStateView.loading`), sem autoplay com som, player
+OSD some e painéis mantêm vídeo visível, TV safe zone e
+foco visível. Skill M3 instalada em
+`~/workspace/custom-skills/material-design-3-ui` (MIT,
+origem registrada), sem rodar instalador.
+
+
+## Onda 3 — validadores e adoção (0.2.0, 23/12/2026)
+
+Quatro validadores independentes (consistência/simetria,
+acessibilidade, performance/RAM e QA visual) revisaram a
+remaquiagem; os bloqueios viraram correção e teste de regressão
+(`validator_fixes_020_test.dart`):
+
+- Convenção única de margem: componente de página nasce com a
+  margem de página; painel/superfície recebe a margem de quem
+  chama; `SearchFilterBar` aceita padding zero dentro de
+  cabeçalho que já tem margem. Adotados em tela real:
+  `SearchFilterBar` na barra de listas, `ChipRow` nos tipos do
+  Descobrir, `PotePanel`/`PoteButton` no convite Simkl da Minha
+  Lista e `PoteStateView` nos estados de carregando/vazio/erro.
+- Acessibilidade: indicador da navegação em accentContainer com
+  ícone legível, destaque do player sempre da paleta escura,
+  foco neutro sem baixar o contraste do texto, selo de fonte com
+  letra escura e no máximo dois selos por capa, texto secundário
+  em onSurfaceVariant, bordas AMOLED legíveis, fonte do sistema
+  multiplicando a escala do app, alvos de 48 e semântica sem
+  rótulo duplicado.
+- Performance: casa de 1 GB por um coordenador único para todo
+  caminho de player (episódio, trailer, canal e embutido),
+  RamPlan com blur, abas preguiçosas, caches derivados de canais,
+  pôster com teto de bytes e deduplicação, fanart pequena para
+  backdrop, qualidade desconhecida atrás da conhecida e
+  TrackSelector seguindo o plano. Blur só conta superfície
+  visível na rota/aba atual, no máximo 2 por tela.
+- QA visual: helper único de fontes reais (Roboto +
+  MaterialIcons) para goldens, golden ausente falha local com
+  `POTE_REQUIRE_GOLDENS=1` e continua tolerado no CI sem PNG no
+  repo. Goldens de Detalhe, temas, vidro, componentes e filtros
+  regenerados e olhados em 400/1280/1920.

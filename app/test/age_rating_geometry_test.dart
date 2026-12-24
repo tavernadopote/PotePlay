@@ -121,7 +121,9 @@ void main() {
     await tester.ensureVisible(find.text('Qualquer faixa'));
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.text('Qualquer faixa'));
-    await tester.pumpAndSettle();
+    // Menu do dropdown: pump curto; pumpAndSettle avança
+    // timers da página e fecha o menu antes da asserção.
+    await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('Livre'), findsWidgets);
     expect(find.text('12 anos'), findsWidgets);
     expect(find.text('14 anos'), findsNothing);

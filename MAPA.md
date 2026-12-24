@@ -1,20 +1,19 @@
 # PotePlay — mapa do projeto (leia isto em vez do código inteiro)
 
 Documento enxuto para qualquer IA/pessoa pegar o projeto sem reler tudo.
-Atualizar a cada mudança estrutural. Última atualização: 22/12/2026,
-versão **0.1.14** (+1140, instável) (`app/pubspec.yaml`).
-Leva **0.1.14 publicada instável** (23/12/2026, detalhe em
-`docs/levas.md`): layout Detalhe (rastreio ao lado da capa no
-PC, botões empilhados ao lado da capa no mobile), contagem de
-episódios única + status pt-BR, filtros PC em colunas sem
-rolagem/mobile rolagem clara/rodapé compacto/TV mantido,
-Continuar assistindo por último assistido, Histórico,
-carrossel Animes da temporada (AniList público), configuração
-rápida guiada e player TV em tela nativa sem Flutter (degrau
-E SmartTube, `NativePlayerActivity.kt` + ponte no
-`media3_player.dart`; a 0.1.13 reiniciou a TCL antes do vídeo
-com a composição híbrida). Aguardando CI/teste do Leandro na
-publicação.
+Atualizar a cada mudança estrutural. Última atualização: 23/12/2026,
+versão **0.2.0** (+2000, instável) (`app/pubspec.yaml`).
+Leva **0.2.0-instavel** (remaquiagem inteira decidida pelo Leandro em
+23/12/2026, detalhe em `docs/levas.md` e `docs/changelog-0.2.0.md`):
+design system único com tokens/componentes, vidro fosco real com
+orçamento de blur e fallback, Detalhe redesenhado, telas padronizadas,
+acessibilidade e performance revisadas por validadores independentes,
+casa de 1 GB e cérebro central de RAM valendo para todo caminho de
+player, e player da TV de volta dentro da tela do próprio app
+(Media3 PlatformView + HUD PotePlay; a tela nativa separada foi
+rejeitada por parecer outro player e saiu do caminho interno).
+Fluidez na TCL, Cast e captura automática AniList ainda pedem prova
+em aparelho.
 
 ## O que é
 
@@ -114,6 +113,38 @@ cache enxuto.
   avançado (mecanismo, padrão já certo, errar quebra,
   diagnóstico) e lista classificada por grupo; configuração
   nova se classifica por ele ao nascer.
+- Extensão FFmpeg de áudio Media3 (0.2.0):
+  artefato Jellyfin GPL-3.0, `EXTENSION_RENDERER_MODE_ON`
+  depois do hardware, AC3/EAC3/DTS/TrueHD por software só
+  sem decoder no aparelho (modelo Just Player, creditado).
+- Casa de 1 GB (0.2.0, Leandro 23/12 noite):
+  `memory_house.dart` — tocando vídeo, catálogo suspende
+  (TickerMode nas abas, estado/rolagem intactos), caches
+  leves soltam, teto de imagens 8/2MiB, banner/pré-carga
+  param; sair restaura sem recarregar. Adaptativo
+  full/light/none por RAM real; foto antes/durante/depois
+  no diagnóstico.
+- Vidro fosco (0.2.0, Leandro escolheu vidro real 23/12): `glass.dart` FrostedSurface BackdropFilter sigma 16 + tokens glass/glassStrong/glassBorder/glassFallback; busca/chips translúcidos/painel filtros/histórico/flutuantes/nav/hero Detalhe; fallback opacidade sem blur TV/fraca/desempenho/RAM apertada; 1 blur por superfície, nunca por chip.
+- Redesenho Detalhe (0.2.0): hero celular/PC capa expandida blur/fade pro fundo do tema 3/4 (TV fraca/desempenho gradiente de opacidade), top bar transparente voltar/compartilhar/salvar, pôster centralizado 16–20dp sombra, ações horizontais Continuar/Fontes/Trailer/Na minha lista, rastreio/sinopse/episódios preservados, barra inferior celular Início/Explorar/Minha Lista/Perfil, tokens semânticos do tema ativo (AMOLED preto, escuro suave da paleta, claro scrim leve; accent primary/primaryContainer do preset).
+- Cérebro central de RAM (0.2.0): `ram_brain.dart` — uma decisão só (buffer/qualidade/cache/imagens/animações/pré-carga/extensões) por RAM real, histerese, degradação suave durante o vídeo e decisões no diagnóstico.
+- Modo desempenho adaptativo (0.2.0, Leandro
+  23/12/2026): não capar tudo — RAM real medida
+  (`DeviceBridge.memoryInfo`/`AppSettings.weakTv/memoryTight`)
+  decide apertar/liberar/restaurar; desempenho força só em
+  TV fraca (<=1280 MB/lowRam), pôster no tamanho exibido,
+  listas só visível, animações off, extensões sob demanda
+  uma por vez, fonte incompatível Media3 fora da fila
+  automática (manual intacta) e qualidade por RAM livre.
+- `docs/design-system.md` — onda 1 da remaquiagem
+  (23/12/2026): tokens em `app/lib/settings/design_system.dart`
+  (espaço/margem página 16-24/TV 24, raio semântico da
+  geometria, tipo completo com fontScale e piso 12, alfa
+  nomeado), componentes PageHeader/SearchFilterBar/ChipRow/
+  SectionHeader/PoteButton/PotePanel/PoteStateView, vidro
+  fingido em campo/chip/botão pequeno e blur real no máximo
+  2 por tela (nav/painel/histórico/flutuante), backdrop do
+  Detalhe e capa adulta por decode minúsculo sem shader,
+  RamPlan consumido (animações/pôster/altura preferida). Onda 2 (23/12/2026, bloqueios validadores): foco preenchido TV overlay onPrimary+fio exato, piso 12 com clamp e PoteTextScaler único (literal segue escala), geometria nos defaults pill/painel/vidro/nav via PoteGeometry no tema, botão/chip 48 linha única, vidro 0,72 fonte única, orçamento de blur executado (máx. 2, prioridade nav/flutuante), SmartLogo decode 64px/cache LRU, RamPlan janela+bytes no nativo com diagnóstico do aplicado, foco inicial Shell TV, error/branco 0,62/borda AMOLED.
 - `docs/checklist-release.md` — checklist de release com os
   erros repetidos de CI (teste de versão fixo, golden, lint,
   rótulo/tamanho frágil); conferir antes de publicar.
@@ -133,9 +164,9 @@ layout é seção de Aparência, não categoria; Contas reúne
 Conta do app/Simkl/TMDB em seções; Localização reúne sinopse,
 títulos filmes/séries × animes, áudio/legendas e país/idioma;
 hierarquia de fontes ordenável; Home com cabeçalho lateral
-opcional e pins em qualquer posição) — o tema Vidro foi
-descartado na 0.0.19 (nunca virou vidro de verdade; Material é
-mais leve, sem blur).
+opcional e pins em qualquer posição) — o tema Vidro antigo foi
+descartado na 0.0.19; em 23/12/2026 Leandro escolheu vidro
+fosco de verdade nas superfícies (celular/PC, fallback TV).
 
 ## Código — `app/lib/`
 
@@ -156,7 +187,7 @@ mais leve, sem blur).
 | `mal_rating.dart` | — | Faixa fina de anime pelo MyAnimeList via idMal (AniList só diz adulto/não): G→Livre, PG→10, PG-13→14, R 17+→18, R+/Rx→18, sempre pra cima. API oficial v2 lê público só com Client ID do app (sem login); oficial pendente de registro do Leandro, campo pra ID próprio em Contas → MyAnimeList, segredo nunca no app. Detalhe completa e guarda na base local; fusão mantém a classificação mais restritiva. Trava adulta: isAdult/tag adulta/Hentai da AniList viram Rx e o corte do perfil vale em grade, carrossel, relacionados do Detalhe, listas AniList e abertura direta no infantil. |
 | `anilist_phone_login.dart` | — | Entrar com AniList na TV pelo celular: AniList não tem device flow, então QR abre página local temporária (token 128 bits, 10 min, mesma rede), celular aprova na página oficial, copia o token da página PIN e envia de volta; TV valida no Viewer e conecta, erro volta pro celular sem fechar a espera. Link de aprovação com `noreferrer` (não vaza endereço local). PC também tem o botão; celular abre a aprovação direto. |
 | `extensions.dart` | — | Protocolo Stremio: manifesto, catálogos, busca de fontes em streaming (sequencial por hierarquia padrão, simultânea opcional), repositórios instaláveis, loja via catálogo tipo addon. `AddonStore` persiste instaladas/hierarquia. `StreamSource` guarda todos os campos da fonte (filename/videoSize/notWebReady/bingeGroup/trackers/legendas/logo da extensão); qualidade (4K…CAM/sem info) e dublado/legendado são detectados do texto completo, e `filterAndSortSources` aplica filtro+prioridade e esconde P2P quando Torrent está desligado. Recurso `subtitles` manda `videoHash`/`videoSize`/`filename` reais da fonte atual; URL de legenda só HTTP/HTTPS sem credencial. `infoHash` válido (hex/base32 v1) vira fonte P2P manual, nunca automática. |
-| `media3_player.dart` | — | Ponte Dart do Media3/ExoPlayer Android: escolha do motor interno, estado/faixas do ExoPlayer nativo; na TV tela nativa sem Flutter (`NativePlayerActivity.kt`, degrau E 23/12/2026, aguardando TCL), fora dela PlatformView híbrida com SurfaceView. Simplificação modelo SmartTube 23/12/2026 (aguardando teste na TCL, não provado): na TV Media3 é caminho único, erro NÃO cai pra reserva libmpv/`mediacodec-copy` (degrada fonte/qualidade na mesma posição, motivo no diagnóstico); buffer folgado janela até 30 s (piso 15 s), arranque 2,5 s, retomada 5 s, teto RAM/18 entre 24–64 MiB, sem back buffer; um limitador só (resolução na fonte; TrackSelector sem teto bitrate/fps, tamanho 1080p TV/720p Leve); áudio hardware primeiro com exceção AAC/MP3 software primeiro (hardware AAC falhou na TCL); ajustes finos nomeados pra subcategoria Avançado (`TvPlayerAdvancedTweaks`, desligados por padrão, sem UI ainda); ticker 1/s estado leve, diagnóstico motor/decoder que engajou/política de áudio/teto de buffer/RAM/descartados; libmpv preguiçoso (não nasce no Media3), vd-lavc-dr=no, osc=no. |
+| `media3_player.dart` | — | Ponte Dart do Media3/ExoPlayer Android: escolha do motor interno, estado/faixas do ExoPlayer nativo; na TV PlatformView híbrida com SurfaceView dentro da tela do próprio app (tela nativa separada rejeitada em 23/12/2026 por parecer outro player). Simplificação modelo SmartTube 23/12/2026 (aguardando teste na TCL, não provado): na TV Media3 é caminho único, erro NÃO cai pra reserva libmpv/`mediacodec-copy` (degrada fonte/qualidade na mesma posição, motivo no diagnóstico); buffer folgado janela até 30 s (piso 15 s), arranque 2,5 s, retomada 5 s, teto RAM/18 entre 24–64 MiB, sem back buffer; um limitador só (resolução na fonte; TrackSelector sem teto bitrate/fps, tamanho 1080p TV/720p Leve); áudio hardware primeiro com exceção AAC/MP3 software primeiro (hardware AAC falhou na TCL); ajustes finos nomeados pra subcategoria Avançado (`TvPlayerAdvancedTweaks`, desligados por padrão, sem UI ainda); ticker 1/s estado leve, diagnóstico motor/decoder que engajou/política de áudio/teto de buffer/RAM/descartados; libmpv preguiçoso (não nasce no Media3), vd-lavc-dr=no, osc=no. |
 | `player.dart` | — | Player interno (Media3 caminho único na TV Android sem reserva libmpv, libmpv fora dela e de reserva fora da TV; media_kit) na interface minimalista aprovada: controles pequenos, pular abertura/encerramento (capítulos), progresso salvo (`PlaybackProgress`), erro vira tela amigável com tentar de novo/trocar de fonte. Fontes/Áudio/Legendas são painel compacto subindo do canto da barra (extensão do fundo dela, sem folha modal); Fontes troca sem sair do vídeo (mesma posição, painel `SourcesPanel` de `main.dart` via `sourcesPanelBuilder`, com cache por título/episódio + botão Recarregar — reabrir reutiliza o já buscado). Botão de áudio sempre visível (atraso de áudio mora no painel); faixas com idioma por extenso/codec/canais (pseudo auto/no fora), atraso de áudio/legenda e estilo de legenda rápidos ao vivo. |
 | `torrent.dart` | — | Resolve fonte P2P manual para HTTP: debrid com chave do usuário (Real-Debrid/AllDebrid/TorBox/Premiumize), servidor de streaming configurado na rede, ou motor local sequencial em aparelho forte com Range loopback+token e pasta temporária apagada ao sair. Sem conteúdo/extensão/chave embutidos; TV não roda motor local. |
 | `settings.dart` | — | `AppSettings` (shared_preferences, prefixo por perfil): paletas Material, fonte/tamanho, layout manual, qualidade/decodificador/cache do player, legendas, idiomas, pular abertura, qualidades de fonte ligadas (cada uma liga/desliga; padrão tudo ligado, sem teto imposto) + prioridade (melhor qualidade × melhor sinal), texto do diagnóstico copiável. Configurações avançadas (23/12/2026): interruptor geral por perfil desligado de fábrica, subcategoria Avançado por grupo só aparece com ele ligado (busca idem), perfil infantil nunca vê nem vale; ajustes TV `tvAllowLibmpvFallback`/`tvForceHardwareAudio` só valem com o interruptor ligado e não exportam. Pasta Torrent/P2P por perfil, padrão desligado: modos debrid (chave do usuário), servidor na rede e local (bloqueado em TV); chave/servidor nunca exportam. |

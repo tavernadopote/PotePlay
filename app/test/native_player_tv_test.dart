@@ -23,6 +23,17 @@ void main() {
   }
 
   group('tela nativa da TV', () {
+    test('interno nunca usa Activity separada que parece outro player', () {
+      expect(
+        chooseUseNativeTvPlayer(usingMedia3: true, tv: true, embedded: false),
+        isFalse,
+      );
+      expect(
+        chooseUseNativeTvPlayer(usingMedia3: true, tv: false, embedded: false),
+        isFalse,
+      );
+    });
+
     test('estado nativo marca nativeActivity pro diagnóstico', () {
       final state = Media3PlayerState.fromMap({
         'nativeActivity': true,

@@ -438,7 +438,7 @@ Future<void> showErrorReportDialog(
               const SizedBox(height: 12),
               SelectableText(
                 body,
-                style: const TextStyle(fontSize: 11, fontFamily: 'monospace'),
+                style: const TextStyle(fontSize: 12, fontFamily: 'monospace'),
               ),
               if (preferQr) ...[
                 const SizedBox(height: 16),
@@ -590,7 +590,7 @@ Future<void> showDiagnosticQrDialog(
                     child: SelectableText(
                       text,
                       style: const TextStyle(
-                        fontSize: 11,
+                        fontSize: 12,
                         fontFamily: 'monospace',
                       ),
                     ),

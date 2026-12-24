@@ -103,6 +103,10 @@ class DiskCache {
 
   /// Teste: a fila serial é global; operação pendente de um teste
   /// (zona fake descartada) travaria os próximos.
+  /// Teste: pasta temporária no lugar do cache real, pra
+  /// provar gravar/relêr sem tocar no aparelho da pessoa.
+  static Directory? testDirectoryOverride;
+
   void resetForTest() {
     _chain = Future.value();
     _index = null;
@@ -298,7 +302,14 @@ class DiskCache {
     try {
       final dir = await _ensureDir();
       if (dir == null) return;
-      final limit = await _limit(dir);
+      final configuredLimit = await _limit(dir);
+      // Base local de texto (prioridade) não é cache
+      // descartável: com pouco espaço livre a reserva zerava
+      // o limite, a gravação sumia e liberar a residente no
+      // player perdia a base. Piso pequeno só pra prioridade.
+      final limit = configuredLimit > 0
+          ? configuredLimit
+          : (priority > 0 ? 10 * 1024 * 1024 : 0);
       if (limit <= 0) return;
       final bytes = utf8.encode(value);
       if (bytes.length > limit) return; // entrada maior que o teto
@@ -375,6 +386,7 @@ class DiskCache {
   static const _channel = MethodChannel('poteplay/storage');
 
   static Future<Directory?> _defaultDirectory() async {
+    if (testDirectoryOverride != null) return testDirectoryOverride;
     // Teste não escreve no cache real do aparelho.
     if (Platform.environment['FLUTTER_TEST'] == 'true') return null;
     if (Platform.isAndroid) {

@@ -6,7 +6,13 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'app_version.dart';
 import 'extensions.dart';
 import 'languages.dart';
+import 'memory_house.dart';
 import 'privacy.dart';
+import 'ram_brain.dart';
+import 'settings/design_system.dart';
+
+export 'settings/design_system.dart'
+    show GeometryPreset, GeometryPresetX, PoteAlpha;
 import 'system_colors.dart';
 
 /// Layout forçado ou automático pela largura da janela.
@@ -308,68 +314,6 @@ extension DebridProviderX on DebridProvider {
   };
 }
 
-/// Geometria da interface: o quanto o app é quadrado ou
-/// arredondado (Leandro, 15/12/2026). Padrão = arredondado
-/// atual do Material 3.
-enum GeometryPreset { quadrado, suave, arredondado, redondo }
-
-extension GeometryPresetX on GeometryPreset {
-  String get label => switch (this) {
-    GeometryPreset.quadrado => 'Quadrado',
-    GeometryPreset.suave => 'Suave',
-    GeometryPreset.arredondado => 'Arredondado',
-    GeometryPreset.redondo => 'Bem redondo',
-  };
-
-  /// Raios por componente: botão, chip, card, campo, painel.
-  ({double button, double chip, double card, double field, double panel})
-  get radii => switch (this) {
-    GeometryPreset.quadrado => (
-      button: 0,
-      chip: 0,
-      card: 0,
-      field: 0,
-      panel: 0,
-    ),
-    GeometryPreset.suave => (
-      button: 10,
-      chip: 8,
-      card: 10,
-      field: 8,
-      panel: 16,
-    ),
-    GeometryPreset.arredondado => (
-      button: 999,
-      chip: 999,
-      card: 16,
-      field: 12,
-      panel: 28,
-    ),
-    GeometryPreset.redondo => (
-      button: 999,
-      chip: 999,
-      card: 24,
-      field: 20,
-      panel: 32,
-    ),
-  };
-
-  /// Escala um raio fixo do código (pôster, miniatura...).
-  /// Teto de 32: sem ele, painel de raio 24 no Bem redondo
-  /// virava 43 e o padding interno encostava na curva.
-  /// Pílula (999) continua pílula.
-  double scale(double current) {
-    if (current >= 999) return this == GeometryPreset.quadrado ? 0 : 999;
-    final scaled = switch (this) {
-      GeometryPreset.quadrado => 0.0,
-      GeometryPreset.suave => current * 0.6,
-      GeometryPreset.arredondado => current,
-      GeometryPreset.redondo => current * 1.8,
-    };
-    return scaled.clamp(0.0, 32.0);
-  }
-}
-
 class Palette {
   const Palette(this.id, this.name, this.seed, {this.darkBg, this.lightBg});
   final String id;
@@ -381,7 +325,12 @@ class Palette {
 
 /// Verde padrão + paletas nomeadas (cores de destaque oficiais de cada tema).
 const palettes = <Palette>[
-  Palette('verde', 'Verde PotePlay', Color(0xFF2ECC71)),
+  Palette(
+    'verde',
+    'Verde PotePlay',
+    Color(0xFF7FB069),
+    darkBg: Color(0xFF0B0E0C),
+  ),
   // Seed real vem de SystemColors (arquivo Noctalia/pywal ou
   // pacote dynamic_system_colors); verde é só reserva.
   Palette('sistema', 'Sistema', Color(0xFF2ECC71)),
@@ -436,6 +385,172 @@ const palettes = <Palette>[
   ),
 ];
 
+/// Tokens semânticos do tema ativo (0.2): fade, fundos,
+/// bordas, botões e pills leem daqui em vez de cor fixa.
+/// AMOLED = preto puro; escuro suave = fundo da paleta;
+/// claro = scrim leve com texto escuro (WCAG nos heróis).
+class PoteThemeTokens extends ThemeExtension<PoteThemeTokens> {
+  const PoteThemeTokens({
+    required this.page,
+    required this.raised,
+    required this.border,
+    required this.accent,
+    required this.accentContainer,
+    required this.onAccent,
+    required this.onAccentContainer,
+    required this.scrim,
+    required this.onScrim,
+    required this.onScrimMuted,
+    required this.shadow,
+    required this.fadeStartAlpha,
+    required this.fadeMidAlpha,
+    required this.glass,
+    required this.glassStrong,
+    required this.glassBorder,
+    required this.glassFallback,
+    required this.glassBlur,
+  });
+  final Color page;
+  final Color raised;
+  final Color border;
+  final Color accent;
+  final Color accentContainer;
+  final Color onAccent;
+  final Color onAccentContainer;
+  final Color scrim;
+  final Color onScrim;
+  final Color onScrimMuted;
+  final Color shadow;
+  final double fadeStartAlpha;
+  final double fadeMidAlpha;
+
+  /// Vidro fosco (23/12/2026): superfície translúcida +
+  /// borda fina sobre BackdropFilter; fallback é a mesma
+  /// superfície quase opaca, sem blur (TV fraca/desempenho).
+  final Color glass;
+  final Color glassStrong;
+  final Color glassBorder;
+  final Color glassFallback;
+  final double glassBlur;
+
+  factory PoteThemeTokens.fromScheme(
+    ColorScheme scheme, {
+    required Color page,
+    required bool dark,
+  }) => PoteThemeTokens(
+    page: page,
+    raised: scheme.surfaceContainerHigh,
+    border: scheme.outlineVariant,
+    accent: scheme.primary,
+    accentContainer: scheme.primaryContainer,
+    onAccent: scheme.onPrimary,
+    onAccentContainer: scheme.onPrimaryContainer,
+    // Sobre imagem: escuro usa scrim preto/texto branco;
+    // claro usa scrim leve/texto do tema, sem faixa preta.
+    scrim: dark ? Colors.black : Colors.white,
+    onScrim: dark ? Colors.white : scheme.onSurface,
+    onScrimMuted: dark
+        ? Colors.white.withValues(alpha: 0.78)
+        : scheme.onSurfaceVariant,
+    shadow: dark ? Colors.black : scheme.shadow,
+    fadeStartAlpha: dark ? 0.40 : 0.18,
+    fadeMidAlpha: dark ? 0.70 : 0.58,
+    glass: (dark ? scheme.surfaceContainerHigh : Colors.white).withValues(
+      alpha: PoteAlpha.glass,
+    ),
+    glassStrong: (dark ? scheme.surfaceContainerHigh : Colors.white).withValues(
+      alpha: PoteAlpha.glassStrong,
+    ),
+    glassBorder: (dark ? Colors.white : scheme.onSurface).withValues(
+      alpha: PoteAlpha.border,
+    ),
+    glassFallback: scheme.surfaceContainerHigh.withValues(
+      alpha: PoteAlpha.opaque,
+    ),
+    glassBlur: PoteBlur.sigma,
+  );
+
+  @override
+  PoteThemeTokens copyWith({
+    Color? page,
+    Color? raised,
+    Color? border,
+    Color? accent,
+    Color? accentContainer,
+    Color? onAccent,
+    Color? onAccentContainer,
+    Color? scrim,
+    Color? onScrim,
+    Color? onScrimMuted,
+    Color? shadow,
+    double? fadeStartAlpha,
+    double? fadeMidAlpha,
+    Color? glass,
+    Color? glassStrong,
+    Color? glassBorder,
+    Color? glassFallback,
+    double? glassBlur,
+  }) => PoteThemeTokens(
+    page: page ?? this.page,
+    raised: raised ?? this.raised,
+    border: border ?? this.border,
+    accent: accent ?? this.accent,
+    accentContainer: accentContainer ?? this.accentContainer,
+    onAccent: onAccent ?? this.onAccent,
+    onAccentContainer: onAccentContainer ?? this.onAccentContainer,
+    scrim: scrim ?? this.scrim,
+    onScrim: onScrim ?? this.onScrim,
+    onScrimMuted: onScrimMuted ?? this.onScrimMuted,
+    shadow: shadow ?? this.shadow,
+    fadeStartAlpha: fadeStartAlpha ?? this.fadeStartAlpha,
+    fadeMidAlpha: fadeMidAlpha ?? this.fadeMidAlpha,
+    glass: glass ?? this.glass,
+    glassStrong: glassStrong ?? this.glassStrong,
+    glassBorder: glassBorder ?? this.glassBorder,
+    glassFallback: glassFallback ?? this.glassFallback,
+    glassBlur: glassBlur ?? this.glassBlur,
+  );
+
+  @override
+  PoteThemeTokens lerp(PoteThemeTokens? other, double t) {
+    if (other == null) return this;
+    Color c(Color a, Color b) => Color.lerp(a, b, t)!;
+    double d(double a, double b) => a + (b - a) * t;
+    return PoteThemeTokens(
+      page: c(page, other.page),
+      raised: c(raised, other.raised),
+      border: c(border, other.border),
+      accent: c(accent, other.accent),
+      accentContainer: c(accentContainer, other.accentContainer),
+      onAccent: c(onAccent, other.onAccent),
+      onAccentContainer: c(onAccentContainer, other.onAccentContainer),
+      scrim: c(scrim, other.scrim),
+      onScrim: c(onScrim, other.onScrim),
+      onScrimMuted: c(onScrimMuted, other.onScrimMuted),
+      shadow: c(shadow, other.shadow),
+      fadeStartAlpha: d(fadeStartAlpha, other.fadeStartAlpha),
+      fadeMidAlpha: d(fadeMidAlpha, other.fadeMidAlpha),
+      glass: c(glass, other.glass),
+      glassStrong: c(glassStrong, other.glassStrong),
+      glassBorder: c(glassBorder, other.glassBorder),
+      glassFallback: c(glassFallback, other.glassFallback),
+      glassBlur: d(glassBlur, other.glassBlur),
+    );
+  }
+}
+
+extension PoteThemeTokensX on BuildContext {
+  PoteThemeTokens get tokens {
+    final theme = Theme.of(this);
+    return theme.extension<PoteThemeTokens>() ??
+        PoteThemeTokens.fromScheme(
+          theme.colorScheme,
+          page: theme.scaffoldBackgroundColor,
+          dark: theme.brightness == Brightness.dark,
+        );
+  }
+}
+
 /// Configurações do app, persistidas localmente e aplicadas na hora.
 class AppSettings extends ChangeNotifier {
   /// Prefixo das chaves do perfil ativo ('' = perfil padrão, legado).
@@ -458,6 +573,29 @@ class AppSettings extends ChangeNotifier {
   /// de PC — sem isso a TCL caía no modo PC (setas de
   /// carrossel, foco fraco, login no navegador).
   static bool deviceIsTv = false;
+  static int deviceTotalMemoryMb = 0;
+  static int deviceAvailableMemoryMb = 0;
+  static bool deviceLowMemory = false;
+  static bool deviceLowRam = false;
+
+  /// Capacidade real: TV fraca é RAM total pequena/lowRam
+  /// (TCL 917 MB), não qualquer TV. Desconhecido não condena.
+  static bool get weakTv =>
+      deviceIsTv &&
+      (deviceLowRam ||
+          (deviceTotalMemoryMb > 0 && deviceTotalMemoryMb <= 1280));
+
+  /// Aparelho fraco em qualquer formato (celular lowRam/2 GB
+  /// incluso): buffer, vidro e ticker seguem a capacidade,
+  /// não só o fato de ser TV.
+  static bool get weakDevice =>
+      deviceLowRam || (deviceTotalMemoryMb > 0 && deviceTotalMemoryMb <= 2048);
+
+  /// Livre apertado agora (liberar cache/preferir leve);
+  /// com folga, gerencia sem cortar nada.
+  static bool get memoryTight =>
+      deviceLowMemory ||
+      (deviceAvailableMemoryMb > 0 && deviceAvailableMemoryMb < 180);
 
   /// Layout que vale de verdade: Automático + TV = TV.
   LayoutMode get effectiveLayout =>
@@ -523,7 +661,10 @@ class AppSettings extends ChangeNotifier {
   int posterRowsTv = 2;
   bool prefetchNextEpisode = true;
   bool get effectivePrefetchNextEpisode =>
-      prefetchNextEpisode && !economicMode && !deviceIsTv;
+      prefetchNextEpisode &&
+      !performanceMode &&
+      !memoryTight &&
+      (ramBrain.plan?.prefetch ?? true);
 
   /// Orientação do player no celular: horizontal fixo padrão.
   PlayerOrientation playerOrientation = PlayerOrientation.landscape;
@@ -556,7 +697,8 @@ class AppSettings extends ChangeNotifier {
   /// Normalização de volume no player (0.1.4): equilibra
   /// diálogo baixo e explosão alta. Desligada padrão.
   bool volumeNormalization = false;
-  bool get effectiveVolumeNormalization => volumeNormalization && !economicMode;
+  bool get effectiveVolumeNormalization =>
+      volumeNormalization && !performanceMode;
 
   /// Qualidades de fonte que aparecem (cada uma liga/desliga
   /// sozinha; padrão tudo ligado — teto de resolução é só
@@ -656,9 +798,25 @@ class AppSettings extends ChangeNotifier {
   /// fontes sequencial. Não apaga a escolha individual de
   /// cada ajuste: desligar o modo devolve tudo como estava.
   bool economicMode = false;
-  bool get effectiveSmoothScroll => smoothScroll && !economicMode;
+
+  /// Modo desempenho (Leandro, 23/12/2026): o pacote econômico
+  /// acima, sempre ligado numa TV fraca de verdade (RAM medida,
+  /// TCL 917 MB/98 MB livres ao abrir vídeo). TV forte e
+  /// fora da TV vale o
+  /// interruptor do perfil. A chave salva continua
+  /// `economic_mode` (perfis antigos não perdem a escolha).
+  bool get performanceMode => economicMode || weakTv;
+  bool get effectiveSmoothScroll => smoothScroll && !performanceMode;
+
+  /// Animações pelo plano de RAM (onda 1): pressão crítica
+  /// ou desempenho desligam transição/realce animado; com
+  /// folga volta sozinho. Consumidor do RamPlan.animations.
+  bool get effectiveAnimations =>
+      !performanceMode && (ramBrain.plan?.animations ?? true);
   SourceSearchMode get effectiveSourceMode =>
-      economicMode ? SourceSearchMode.sequential : sourceMode;
+      performanceMode || (ramBrain.plan?.extensionConcurrency ?? 4) <= 1
+      ? SourceSearchMode.sequential
+      : sourceMode;
 
   /// Serviços de streaming favoritos (provider_id do TMDB):
   /// lideram o carrossel da Home e ganham estrela.
@@ -1051,8 +1209,10 @@ class AppSettings extends ChangeNotifier {
       // Sem escolha salva = padrão de fábrica Bem redondo.
       _ => GeometryPreset.redondo,
     };
-    fontScale = p.getDouble('${keyPrefix}font_scale') ?? 1.0;
-    uiScale = p.getDouble('${keyPrefix}ui_scale') ?? 1.0;
+    fontScale = PoteType.clampFontScale(
+      p.getDouble('${keyPrefix}font_scale') ?? 1.0,
+    );
+    uiScale = PoteType.clampUiScale(p.getDouble('${keyPrefix}ui_scale') ?? 1.0);
     sourceMode = p.getString('${keyPrefix}source_mode') == 'simultaneous'
         ? SourceSearchMode.simultaneous
         : SourceSearchMode.sequential;
@@ -1304,8 +1464,7 @@ class AppSettings extends ChangeNotifier {
     errorReportsEnabled =
         p.getBool('${keyPrefix}error_reports_enabled') ?? false;
     blurAdultCovers = p.getBool('${keyPrefix}blur_adult_covers') ?? false;
-    neverRegisterAdult =
-        p.getBool('${keyPrefix}never_register_adult') ?? true;
+    neverRegisterAdult = p.getBool('${keyPrefix}never_register_adult') ?? true;
     PrivacyGuard.privateMode = privateMode;
     PrivacyGuard.neverRegisterAdult = neverRegisterAdult;
     lastPlaybackDiagnostic = p.getString('${keyPrefix}last_diagnostic');
@@ -1375,14 +1534,14 @@ class AppSettings extends ChangeNotifier {
   }
 
   void setFontScale(double v) {
-    fontScale = v;
-    _save('font_scale', v);
+    fontScale = PoteType.clampFontScale(v);
+    _save('font_scale', fontScale);
     notifyListeners();
   }
 
   void setUiScale(double v) {
-    uiScale = v;
-    _save('ui_scale', v);
+    uiScale = PoteType.clampUiScale(v);
+    _save('ui_scale', uiScale);
     notifyListeners();
   }
 
@@ -2481,8 +2640,8 @@ class AppSettings extends ChangeNotifier {
     enumKey('palette', {for (final p in palettes) p.id});
     boolKey('amoled_black');
     enumKey('geometry', {for (final g in GeometryPreset.values) g.name});
-    numKey('font_scale', 0.8, 1.4);
-    numKey('ui_scale', 0.8, 1.3);
+    numKey('font_scale', PoteType.fontScaleMin, PoteType.fontScaleMax);
+    numKey('ui_scale', PoteType.uiScaleMin, PoteType.uiScaleMax);
     enumKey('layout_mode', {for (final l in LayoutMode.values) l.name});
     enumKey('nav_placement', {for (final n in NavPlacement.values) n.name});
     if (input.containsKey('visible_tabs')) {
@@ -2749,10 +2908,20 @@ class AppSettings extends ChangeNotifier {
       'Fontes: qualidades ligadas [$qualities] · hierarquia '
           '${sourceHierarchy.map((c) => c.label).join(' > ')}',
       'Última reprodução: ${lastPlaybackDiagnostic ?? 'nenhuma ainda'}',
+      'Memória: ${lastMemoryHouseReport ?? 'sem foto ainda'}',
+      'RAM: ${lastRamBrainReport ?? 'cérebro sem leitura ainda'}',
     ].join('\n');
   }
 
   /// Tema para um brilho, já com paleta, fundo e escala de texto.
+  /// Destaque do player sempre derivado do esquema escuro:
+  /// HUD e painéis moram sobre vídeo/barra quase preta mesmo
+  /// quando o app está no tema claro.
+  Color get playerAccent => ColorScheme.fromSeed(
+    seedColor: palette.seed,
+    brightness: Brightness.dark,
+  ).primary;
+
   ThemeData theme(Brightness brightness) {
     final dark = brightness == Brightness.dark;
     final seedScheme = ColorScheme.fromSeed(
@@ -2773,104 +2942,194 @@ class AppSettings extends ChangeNotifier {
             surfaceContainer: const Color(0xFF0A0A0A),
             surfaceContainerHigh: const Color(0xFF111111),
             surfaceContainerHighest: const Color(0xFF181818),
+            // Borda AMOLED: cinza neutro visível sobre o
+            // preto puro (outline da paleta sumia/tingia).
+            outline: const Color(0xFF737373),
+            outlineVariant: const Color(0xFF595959),
           )
         : seedScheme;
     final bg = dark
-        ? (amoled ? Colors.black : (palette.darkBg ?? Colors.black))
+        ? (amoled ? Colors.black : (palette.darkBg ?? scheme.surfaceDim))
         : (palette.lightBg ?? scheme.surface);
-    TextStyle s(double size, [FontWeight? w]) =>
-        TextStyle(fontSize: size * fontScale, fontWeight: w);
-    // Foco = sobreposição clareada do tamanho/formato exato
-    // do botão, sem anel (Leandro, 21/12/2026): o realce
-    // preenche o botão inteiro no raio da geometria e o
-    // texto/ícone segue legível por cima (alfa moderado).
-    // Nenhuma borda de foco no tema.
-    WidgetStateProperty<BorderSide?> focusSide() =>
-        const WidgetStatePropertyAll(null);
-    WidgetStateProperty<Color?> strongOverlay() =>
+    // Foco visível sem anel feio (onda 2): sobreposição no
+    // formato exato do controle +, na TV, fio discreto na
+    // mesma forma (anel duplo: véu + borda). Botão
+    // PREENCHIDO usa overlay onPrimary — primary sobre
+    // primary era invisível, o foco sumia no Assistir.
+    WidgetStateProperty<Color?> strongOverlay({bool onFilled = false}) =>
         WidgetStateProperty.resolveWith((states) {
+          // Foco neutro (onSurface/onPrimary): tingir de
+          // primary derrubava o contraste do próprio texto
+          // primary de botão contornado/texto/chip.
+          final base = onFilled ? scheme.onPrimary : scheme.onSurface;
           if (states.contains(WidgetState.pressed)) {
-            return scheme.primary.withValues(alpha: 0.36);
+            return base.withValues(
+              alpha: onFilled ? PoteAlpha.focus : PoteAlpha.pressed,
+            );
           }
           if (states.contains(WidgetState.focused)) {
-            return scheme.primary.withValues(alpha: isTvLayout ? 0.34 : 0.28);
+            return base.withValues(
+              alpha: onFilled
+                  ? PoteAlpha.fill
+                  : (isTvLayout ? PoteAlpha.focus : PoteAlpha.fill),
+            );
           }
           if (states.contains(WidgetState.hovered)) {
-            return scheme.primary.withValues(alpha: 0.20);
+            return base.withValues(alpha: PoteAlpha.veil);
           }
           return null;
         });
+    // Borda por estado: preenchido ganha fio onPrimary só
+    // focado na TV; contornado mantém a borda de vidro e
+    // acende primary no foco (antes side:null apagava a
+    // borda do OutlinedButton/SegmentedButton sempre).
+    WidgetStateProperty<BorderSide?> filledSide() =>
+        WidgetStateProperty.resolveWith(
+          (states) => states.contains(WidgetState.focused) && isTvLayout
+              ? BorderSide(color: scheme.onPrimary, width: 2)
+              : const BorderSide(color: Colors.transparent, width: 2),
+        );
+    WidgetStateProperty<BorderSide?> outlinedSide(Color idle) =>
+        WidgetStateProperty.resolveWith(
+          (states) => states.contains(WidgetState.focused)
+              ? BorderSide(color: scheme.primary, width: isTvLayout ? 2 : 1)
+              : BorderSide(color: idle),
+        );
+    final tokens = PoteThemeTokens.fromScheme(scheme, page: bg, dark: dark);
     return ThemeData(
       useMaterial3: true,
+      fontFamily: 'Roboto',
+      extensions: [tokens, PoteGeometry(geometry)],
       colorScheme: scheme,
       scaffoldBackgroundColor: bg,
       visualDensity: VisualDensity.compact,
       // Destaque forte (Leandro, 18/12/2026): o realce era
       // sutil demais — quem tem problema de visão ou navega
       // na TV de longe precisa ver onde o foco/mouse está.
-      focusColor: scheme.primary.withValues(alpha: isTvLayout ? 0.34 : 0.28),
-      hoverColor: scheme.primary.withValues(alpha: isTvLayout ? 0.28 : 0.18),
+      focusColor: scheme.onSurface.withValues(
+        alpha: isTvLayout ? PoteAlpha.focus : PoteAlpha.fill,
+      ),
+      hoverColor: scheme.onSurface.withValues(alpha: PoteAlpha.veil),
       appBarTheme: AppBarTheme(
         backgroundColor: bg,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
       ),
       filledButtonTheme: FilledButtonThemeData(
-        style: FilledButton.styleFrom(
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(geometry.radii.button),
-          ),
-        ).copyWith(overlayColor: strongOverlay(), side: focusSide()),
+        style:
+            FilledButton.styleFrom(
+              backgroundColor: tokens.accent,
+              foregroundColor: tokens.onAccent,
+              padding: PoteSpace.button,
+              minimumSize: const Size(0, PoteSpace.controlHeight),
+              tapTargetSize: MaterialTapTargetSize.padded,
+              visualDensity: VisualDensity.standard,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(geometry.radii.button),
+              ),
+            ).copyWith(
+              overlayColor: strongOverlay(onFilled: true),
+              side: filledSide(),
+            ),
       ),
       elevatedButtonTheme: ElevatedButtonThemeData(
         style: ElevatedButton.styleFrom(
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+          padding: PoteSpace.button,
+          minimumSize: const Size(0, PoteSpace.controlHeight),
+          tapTargetSize: MaterialTapTargetSize.padded,
+          visualDensity: VisualDensity.standard,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(geometry.radii.button),
           ),
-        ).copyWith(overlayColor: strongOverlay(), side: focusSide()),
+        ).copyWith(overlayColor: strongOverlay()),
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
-        style: OutlinedButton.styleFrom(
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(geometry.radii.button),
-          ),
-        ).copyWith(overlayColor: strongOverlay(), side: focusSide()),
+        style:
+            OutlinedButton.styleFrom(
+              foregroundColor: tokens.accent,
+              backgroundColor: tokens.glass,
+              side: BorderSide(color: tokens.glassBorder),
+              padding: PoteSpace.button,
+              minimumSize: const Size(0, PoteSpace.controlHeight),
+              tapTargetSize: MaterialTapTargetSize.padded,
+              visualDensity: VisualDensity.standard,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(geometry.radii.button),
+              ),
+            ).copyWith(
+              overlayColor: strongOverlay(),
+              side: outlinedSide(tokens.glassBorder),
+            ),
       ),
       textButtonTheme: TextButtonThemeData(
         style: TextButton.styleFrom(
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+          foregroundColor: tokens.accent,
+          padding: PoteSpace.button,
+          minimumSize: const Size(0, PoteSpace.controlHeight),
+          tapTargetSize: MaterialTapTargetSize.padded,
+          visualDensity: VisualDensity.standard,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(geometry.radii.button),
           ),
-        ).copyWith(overlayColor: strongOverlay(), side: focusSide()),
+        ).copyWith(overlayColor: strongOverlay()),
       ),
       iconButtonTheme: IconButtonThemeData(
         style: IconButton.styleFrom(
+          minimumSize: const Size(
+            PoteSpace.controlHeight,
+            PoteSpace.controlHeight,
+          ),
           padding: const EdgeInsets.all(10),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(geometry.radii.button),
           ),
-        ).copyWith(overlayColor: strongOverlay(), side: focusSide()),
+        ).copyWith(overlayColor: strongOverlay()),
       ),
       listTileTheme: ListTileThemeData(
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(geometry.radii.card),
         ),
-        selectedTileColor: scheme.primary.withValues(alpha: 0.22),
+        contentPadding: const EdgeInsets.symmetric(horizontal: PoteSpace.md),
+        minTileHeight: PoteSpace.controlHeight,
+        selectedColor: scheme.primary,
+        selectedTileColor: scheme.primary.withValues(alpha: PoteAlpha.selected),
         // SwitchListTile focado: ListTileThemeData não tem
         // focusColor; quem cobre é o ThemeData.focusColor
         // (sobreposição clareada) + overlay global de foco.
       ),
       chipTheme: ChipThemeData(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-        labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+        // Altura 48: padding 12 horizontal / 16 vertical.
+        padding: PoteSpace.chip,
+        labelPadding: const EdgeInsets.symmetric(horizontal: PoteSpace.xxs),
+        // Sem checkmark: ele aparecia/sumia e deslocava o
+        // rótulo; seleção é cor + semântica de selecionado.
+        showCheckmark: false,
+        // Família explícita: estilo solto sem família cai
+        // na fonte de teste (barra) e pode divergir do resto
+        // do tema em aparelho sem Roboto padrão.
+        labelStyle: TextStyle(
+          fontFamily: 'Roboto',
+          fontSize: 14,
+          height: 1.3,
+          fontWeight: FontWeight.w600,
+          color: scheme.onSurface,
+        ),
+        secondaryLabelStyle: TextStyle(
+          fontFamily: 'Roboto',
+          fontSize: 14,
+          height: 1.3,
+          fontWeight: FontWeight.w600,
+          color: tokens.onAccentContainer,
+        ),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(geometry.radii.chip),
         ),
-        side: BorderSide(color: scheme.outline),
+        side: BorderSide(color: tokens.glassBorder),
+        backgroundColor: tokens.glass,
+        selectedColor: tokens.accentContainer.withValues(
+          alpha: PoteAlpha.fakeGlassStrong,
+        ),
+        checkmarkColor: tokens.onAccentContainer,
       ),
       switchTheme: SwitchThemeData(
         overlayColor: strongOverlay(),
@@ -2886,28 +3145,32 @@ class AppSettings extends ChangeNotifier {
         ),
         trackColor: WidgetStateProperty.resolveWith(
           (states) => states.contains(WidgetState.focused)
-              ? scheme.primary.withValues(alpha: 0.45)
+              ? scheme.primary.withValues(alpha: PoteAlpha.pressed)
               : null,
         ),
       ),
       sliderTheme: SliderThemeData(
-        overlayColor: scheme.primary.withValues(alpha: 0.32),
+        overlayColor: scheme.primary.withValues(alpha: PoteAlpha.focus),
         thumbColor: scheme.primary,
         activeTrackColor: scheme.primary,
       ),
       cardTheme: CardThemeData(
+        color: scheme.surfaceContainerLow,
+        surfaceTintColor: Colors.transparent,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(geometry.radii.card),
         ),
       ),
       inputDecorationTheme: InputDecorationTheme(
+        filled: true,
+        fillColor: tokens.glass,
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(geometry.radii.field),
-          borderSide: BorderSide(color: scheme.outline),
+          borderSide: BorderSide(color: tokens.glassBorder),
         ),
         enabledBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(geometry.radii.field),
-          borderSide: BorderSide(color: scheme.outline),
+          borderSide: BorderSide(color: tokens.glassBorder),
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(geometry.radii.field),
@@ -2915,40 +3178,71 @@ class AppSettings extends ChangeNotifier {
         ),
       ),
       dialogTheme: DialogThemeData(
+        backgroundColor: tokens.glassStrong,
+        surfaceTintColor: Colors.transparent,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(geometry.radii.panel),
+          side: BorderSide(color: tokens.glassBorder),
         ),
       ),
       bottomSheetTheme: BottomSheetThemeData(
+        backgroundColor: tokens.glassStrong,
+        surfaceTintColor: Colors.transparent,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(
             top: Radius.circular(geometry.radii.panel),
           ),
+          side: BorderSide(color: tokens.glassBorder),
         ),
       ),
       popupMenuTheme: PopupMenuThemeData(
+        color: tokens.glassStrong,
+        surfaceTintColor: Colors.transparent,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(geometry.radii.card),
+          side: BorderSide(color: tokens.glassBorder),
         ),
+      ),
+      snackBarTheme: SnackBarThemeData(
+        backgroundColor: scheme.inverseSurface,
+        contentTextStyle: TextStyle(color: scheme.onInverseSurface),
+        actionTextColor: scheme.inversePrimary,
+        behavior: SnackBarBehavior.floating,
+        insetPadding: const EdgeInsets.all(PoteSpace.md),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(geometry.radii.panel),
+          side: BorderSide(color: tokens.glassBorder),
+        ),
+      ),
+      progressIndicatorTheme: ProgressIndicatorThemeData(
+        color: scheme.primary,
+        linearTrackColor: scheme.surfaceContainerHighest,
+        circularTrackColor: scheme.surfaceContainerHighest,
       ),
       segmentedButtonTheme: SegmentedButtonThemeData(
         style:
             SegmentedButton.styleFrom(
+              minimumSize: const Size(0, PoteSpace.controlHeight),
+              padding: PoteSpace.button,
+              tapTargetSize: MaterialTapTargetSize.padded,
+              visualDensity: VisualDensity.standard,
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(geometry.radii.button),
               ),
             ).copyWith(
               overlayColor: strongOverlay(),
-              side: focusSide(),
+              side: outlinedSide(scheme.outline),
+              // Selecionado é accentContainer; foco é só o
+              // véu neutro — focado não parece selecionado.
               backgroundColor: WidgetStateProperty.resolveWith(
-                (states) => states.contains(WidgetState.focused)
-                    ? scheme.primary.withValues(alpha: 0.55)
+                (states) => states.contains(WidgetState.selected)
+                    ? tokens.accentContainer
                     : null,
               ),
               foregroundColor: WidgetStateProperty.resolveWith(
-                (states) => states.contains(WidgetState.focused)
-                    ? scheme.onPrimary
-                    : null,
+                (states) => states.contains(WidgetState.selected)
+                    ? tokens.onAccentContainer
+                    : scheme.onSurface,
               ),
             ),
       ),
@@ -2957,13 +3251,36 @@ class AppSettings extends ChangeNotifier {
           borderRadius: BorderRadius.circular(geometry.radii.card),
         ),
       ),
-      textTheme: TextTheme(
-        titleLarge: s(20, FontWeight.w600),
-        titleMedium: s(15, FontWeight.w600),
-        bodyMedium: s(13),
-        bodySmall: s(12),
-        labelSmall: s(11),
+      navigationBarTheme: NavigationBarThemeData(
+        backgroundColor: Colors.transparent,
+        surfaceTintColor: Colors.transparent,
+        indicatorColor: tokens.accentContainer,
+        indicatorShape: RoundedRectangleBorder(
+          borderRadius: PoteRadius.pill(geometry.radii),
+        ),
+        labelTextStyle: WidgetStateProperty.resolveWith(
+          (states) => TextStyle(
+            fontSize: PoteType.caption,
+            fontWeight: states.contains(WidgetState.selected)
+                ? FontWeight.w700
+                : FontWeight.w500,
+            color: states.contains(WidgetState.selected)
+                ? scheme.primary
+                : scheme.onSurfaceVariant,
+          ),
+        ),
+        iconTheme: WidgetStateProperty.resolveWith(
+          (states) => IconThemeData(
+            color: states.contains(WidgetState.selected)
+                ? scheme.onPrimaryContainer
+                : scheme.onSurfaceVariant,
+          ),
+        ),
       ),
+      // Base sem escala: quem escala é o PoteTextScaler da
+      // raiz (fontScale × uiScale, piso 12), pra literal de
+      // tela seguir a mesma fonte que o tema.
+      textTheme: PoteType.textTheme(1),
     );
   }
 }
