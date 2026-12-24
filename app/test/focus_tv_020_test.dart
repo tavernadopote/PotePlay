@@ -184,8 +184,6 @@ void main() {
       );
       await tester.sendKeyEvent(LogicalKeyboardKey.tab);
       await tester.pump();
-      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
-      await tester.pump();
       await tester.pump();
       expect(_focusPaints(tester), hasLength(1));
       final golden = File('test/goldens/foco-tv-${w.toInt()}.png');

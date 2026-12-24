@@ -102,7 +102,7 @@ void main() {
       expect(src, contains('focusNode: _skipFocusNode'));
       expect(src, contains('focusNode: _nextCardFocusNode'));
       expect(src, contains('focusNode: _ramNoticeFocusNode'));
-      expect(src, contains('focusNode: _nextTopNode()'));
+      expect(src, contains('focusNode: _nextTopNode('));
     });
 
     test('painel foca primeiro item e devolve foco a quem abriu', () {

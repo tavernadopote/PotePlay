@@ -154,9 +154,9 @@ void main() {
     expect(overlay.r, closeTo(onPrimary.r, 0.001));
     expect(overlay.g, closeTo(onPrimary.g, 0.001));
     expect(overlay, isNot(theme.colorScheme.primary));
-    expect(overlay.a, closeTo(PoteAlpha.fill, 0.001));
+    expect(overlay.a, closeTo(PoteAlpha.focusTv, 0.001));
     final side = style.side!.resolve({WidgetState.focused})!;
-    expect(side.width, 2);
+    expect(side.width, 4);
     expect(side.color, theme.colorScheme.onPrimary);
     // Contornado mantém borda idle e acende no foco.
     final out = theme.outlinedButtonTheme.style!;

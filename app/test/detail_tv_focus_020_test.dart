@@ -103,7 +103,7 @@ void main() {
     expect(src.contains('LogicalKeyboardKey.goBack'), isTrue);
     expect(src.contains('_hideControls();'), isTrue);
     // HUD visível esconde antes de sair da mídia.
-    final back = src.indexOf('LogicalKeyboardKey.goBack');
+    final back = src.lastIndexOf('LogicalKeyboardKey.goBack');
     final hide = src.indexOf('_hideControls();', back);
     final pop = src.indexOf('maybePop', back);
     expect(hide, greaterThan(back));

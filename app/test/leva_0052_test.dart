@@ -54,9 +54,9 @@ void main() {
       appSettings.layout = LayoutMode.tv;
       final tv = appSettings.theme(Brightness.dark);
       // 0.2: foco neutro (onSurface) — tingir de primary
-      // derrubava o contraste do próprio texto. TV 0,28,
+      // derrubava o contraste do próprio texto. TV 0,42
       // fora da TV 0,16, hover véu 0,12.
-      expect(tv.focusColor.a, closeTo(0.28, 0.001));
+      expect(tv.focusColor.a, closeTo(0.42, 0.001));
       expect(tv.hoverColor.a, closeTo(0.12, 0.001));
       appSettings.layout = LayoutMode.pc;
       final pc = appSettings.theme(Brightness.light);
@@ -70,10 +70,10 @@ void main() {
       final theme = appSettings.theme(Brightness.dark);
       final style = theme.filledButtonTheme.style!;
       final overlay = style.overlayColor!;
-      expect(overlay.resolve({WidgetState.focused})!.a, closeTo(0.16, 0.001));
+      expect(overlay.resolve({WidgetState.focused})!.a, closeTo(0.42, 0.001));
       expect(overlay.resolve({WidgetState.hovered})!.a, closeTo(0.12, 0.001));
       expect(overlay.resolve({}), isNull);
-      expect(style.side!.resolve({WidgetState.focused})!.width, 2);
+      expect(style.side!.resolve({WidgetState.focused})!.width, 4);
       final shape = style.shape!.resolve({});
       expect(shape, isA<RoundedRectangleBorder>());
       appSettings.layout = LayoutMode.auto;

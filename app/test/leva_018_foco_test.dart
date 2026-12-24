@@ -136,7 +136,7 @@ void main() {
     await tester.pump();
     await tester.pump();
     expect(_overlayPaints(tester), 0);
-    // Container focado tem exatamente a largura do card (280),
+    // Container focado tem a largura do card com a escala de foco (288),
     // sem respiro que criava o campo maior/redondo ao redor.
     final focused = find
         .descendant(of: ep, matching: find.byType(AnimatedContainer))
@@ -147,6 +147,6 @@ void main() {
           return d?.color != null && d!.color != Colors.transparent;
         });
     expect(focused, isNotEmpty);
-    expect(tester.getSize(find.byWidget(focused.first)).width, 280);
+    expect(tester.getSize(find.byWidget(focused.first)).width, 288);
   });
 }

@@ -3621,8 +3621,8 @@ class _TvGlobalFocusRingState extends State<TvGlobalFocusRing> {
         }
         // Escopo/raiz (quase a tela toda) não é controle.
         if (!framed &&
-            rect.width < size.width * 0.92 &&
-            rect.height < size.height * 0.92 &&
+            !(rect.width >= size.width * 0.92 &&
+                rect.height >= size.height * 0.92) &&
             rect.width > 8 &&
             rect.height > 8) {
           next = rect;

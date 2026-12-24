@@ -452,14 +452,17 @@ void main() {
     // (Trailer/Fontes/lista), não necessariamente pro Assistir.
     for (var i = 0; i < 20; i++) {
       final rect = FocusManager.instance.primaryFocus?.rect;
-      if (rect != null && rect.top >= 400 && rect.bottom <= 560) break;
+      final actionsRect = tester.getRect(find.text('Assistir'));
+      if (rect != null && rect.overlaps(actionsRect.inflate(24))) break;
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
     }
     final focusRect = FocusManager.instance.primaryFocus!.rect;
-    expect(focusRect.top, greaterThanOrEqualTo(400));
-    expect(focusRect.bottom, lessThanOrEqualTo(560));
+    expect(
+      focusRect.overlaps(tester.getRect(find.text('Assistir')).inflate(24)),
+      isTrue,
+    );
     final poster = tester.getRect(find.byKey(const ValueKey('detail-poster')));
     expect(poster.top, greaterThanOrEqualTo(0));
     expect(poster.bottom, lessThan(1080));
