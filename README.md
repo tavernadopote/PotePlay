@@ -98,6 +98,7 @@ Configurações → Sobre → Créditos.
 - [MALSync](https://github.com/MALSync/MALSync) — referência do método de
   parear anime entre trackers pelos IDs oficiais (AniList idMal, Simkl
   ids), sem depender da API dele.
+- [mobile_scanner](https://pub.dev/packages/mobile_scanner) — leitura do QR pela câmera no pareamento celular/TV.
 - [Material Design 3 UI Skill (skydashnet)](https://github.com/skydashnet/material-design-3-ui-skill)
   — referência MIT de tokens, hierarquia, layout adaptativo e
   acessibilidade usada na revisão da remaquiagem 0.2.

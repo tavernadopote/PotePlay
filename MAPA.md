@@ -1,8 +1,8 @@
 # PotePlay — mapa do projeto (leia isto em vez do código inteiro)
 
 Documento enxuto para qualquer IA/pessoa pegar o projeto sem reler tudo.
-Atualizar a cada mudança estrutural. Última atualização: 23/12/2026,
-versão **0.2.1** (+2010, instável) (`app/pubspec.yaml`).
+Atualizar a cada mudança estrutural. Última atualização: 24/12/2026,
+versão **0.2.2** (+2020, instável) (`app/pubspec.yaml`).
 Leva **0.2.0-instavel** (remaquiagem inteira decidida pelo Leandro em
 23/12/2026, detalhe em `docs/levas.md` e `docs/changelog-0.2.0.md`):
 design system único com tokens/componentes, vidro fosco real com
@@ -17,7 +17,7 @@ sem travar); Cast e captura automática AniList ainda pedem prova
 em aparelho. Leva acumulando pós-0.2.0: navegação player TV
 (SmartTube), voltar em camadas, foco TV preenchimento forte+borda interna 4px sem anel externo (linha de Configurações acende inteira), setas do player só atalho com HUD escondido e Detalhe
 TV capa esquerda/descrição direita/ações+rastreio na mesma linha
-com ↓ direto nos episódios, foco inicial no Início e barra horizontal minimizada 48 sem borda lateral/cor fraca — leva publicada como 0.2.1-instavel (detalhe em docs/levas.md).
+com ↓ direto nos episódios, foco inicial no Início e barra horizontal minimizada 48 sem borda lateral/cor fraca — leva publicada como 0.2.1-instavel (detalhe em docs/levas.md). Pós-0.2.1: borda única hero/foco Continuar, foco uma pintura só (moldura interna, sem véu somado, raio configurado; ícone curto círculo intencional), botão expansível ícone→nome como regra (ações Detalhe TV + barra superior) e travessia player TV completa (foco Tocar, 1x círculo, timeline ↑ volta, erro fileira própria) e pareamento seguro app↔app (QR dentro do PotePlay, código/confirmação dos dois lados, 5 min/uso único, logins cifrados; primeira tela importa e pula configuração; sob o QR de recebimento, endereço curto pro computador colar arquivo exportado sem logins, com código/expiração/confirmação/prévia) — leva fechada como 0.2.2-instavel.
 
 ## O que é
 

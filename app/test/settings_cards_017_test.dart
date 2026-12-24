@@ -13,6 +13,9 @@ void main() {
     addTearDown(tester.view.reset);
     await tester.pumpWidget(const MaterialApp(home: SettingsPage()));
     await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(find.text('Aparência'), 200, scrollable: find.descendant(of: find.byType(CustomScrollView).first, matching: find.byType(Scrollable)));
+    await Scrollable.ensureVisible(tester.element(find.text('Aparência').first), alignment: 0.5);
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Aparência').first);
     await tester.pumpAndSettle();
     final cards = find.byWidgetPredicate(

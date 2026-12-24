@@ -125,6 +125,11 @@ const creditGroups = <CreditGroup>[
       'https://github.com/skydashnet/material-design-3-ui-skill',
     ),
     CreditEntry(
+      'mobile_scanner',
+      'Leitura do QR pela câmera no pareamento celular/TV.',
+      'https://pub.dev/packages/mobile_scanner',
+    ),
+    CreditEntry(
       'MALSync',
       'Referência do método de parear anime entre trackers '
           'pelos IDs oficiais (AniList idMal, Simkl ids), sem '

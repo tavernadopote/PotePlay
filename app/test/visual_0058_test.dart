@@ -52,6 +52,7 @@ void main() {
       );
       await tester.pump();
       expect(find.text('Novo usuário'), findsOneWidget);
+      expect(find.text('Importar de outro aparelho'), findsOneWidget);
       expect(find.text('Principal'), findsNothing);
       await expectLater(
         find.byKey(ValueKey('shot-perfis-0058-$label')),

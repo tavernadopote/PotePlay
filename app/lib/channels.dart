@@ -2990,6 +2990,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
       borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
+        borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
         onTap: () => _openTile(
           channel,
           mobile: mobile,

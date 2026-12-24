@@ -122,16 +122,26 @@ void main() {
 
   group('upgrade navegação TV (SmartTube/Just Player)', () {
     test('HUD escondido: ←/→ busca, ↑/↓ acorda controles', () {
-      expect(tvHiddenHudAction(LogicalKeyboardKey.arrowLeft),
-          TvHiddenHudAction.seekBack);
-      expect(tvHiddenHudAction(LogicalKeyboardKey.arrowRight),
-          TvHiddenHudAction.seekForward);
-      expect(tvHiddenHudAction(LogicalKeyboardKey.arrowUp),
-          TvHiddenHudAction.showControls);
-      expect(tvHiddenHudAction(LogicalKeyboardKey.arrowDown),
-          TvHiddenHudAction.showControls);
-      expect(tvHiddenHudAction(LogicalKeyboardKey.select),
-          TvHiddenHudAction.none);
+      expect(
+        tvHiddenHudAction(LogicalKeyboardKey.arrowLeft),
+        TvHiddenHudAction.seekBack,
+      );
+      expect(
+        tvHiddenHudAction(LogicalKeyboardKey.arrowRight),
+        TvHiddenHudAction.seekForward,
+      );
+      expect(
+        tvHiddenHudAction(LogicalKeyboardKey.arrowUp),
+        TvHiddenHudAction.showControls,
+      );
+      expect(
+        tvHiddenHudAction(LogicalKeyboardKey.arrowDown),
+        TvHiddenHudAction.showControls,
+      );
+      expect(
+        tvHiddenHudAction(LogicalKeyboardKey.select),
+        TvHiddenHudAction.none,
+      );
     });
 
     test('passo da busca acelera na rajada', () {
@@ -150,12 +160,18 @@ void main() {
             key: k,
           );
       // Escondido: ←/→ busca, ↑/↓ acorda.
-      expect(act(false, true, LogicalKeyboardKey.arrowLeft),
-          TvArrowAction.seekBack);
-      expect(act(false, true, LogicalKeyboardKey.arrowRight),
-          TvArrowAction.seekForward);
-      expect(act(false, true, LogicalKeyboardKey.arrowUp),
-          TvArrowAction.showControls);
+      expect(
+        act(false, true, LogicalKeyboardKey.arrowLeft),
+        TvArrowAction.seekBack,
+      );
+      expect(
+        act(false, true, LogicalKeyboardKey.arrowRight),
+        TvArrowAction.seekForward,
+      );
+      expect(
+        act(false, true, LogicalKeyboardKey.arrowUp),
+        TvArrowAction.showControls,
+      );
       // Visível com botão focado: travessia normal, sem seek.
       for (final k in [
         LogicalKeyboardKey.arrowLeft,
@@ -179,6 +195,33 @@ void main() {
       expect(src, contains('Duration(milliseconds: 700)'));
       expect(src, contains('_focusedHudLabel'));
       expect(src, contains('_focusBottomReturn();'));
+    });
+  });
+
+  group('travessia completa relatada na TCL (24/12/2026)', () {
+    final src = File('lib/player.dart').readAsStringSync();
+    test('HUD abre com foco visível no Tocar', () {
+      expect(src, contains('HUD já nasce visível: foco visível no Tocar'));
+      expect(src, contains('_bottomFirstFocusNode.requestFocus();'));
+    });
+    test('velocidade 1x é círculo padrão, não pílula vertical', () {
+      expect(src, contains('fixedSize: const Size(40, 40)'));
+      expect(src, contains('shape: const CircleBorder()'));
+    });
+    test('timeline intercepta antes do Slider e ↑ volta aos botões', () {
+      expect(
+        src,
+        contains('HardwareKeyboard.instance.addHandler(_timelineKeyHandler)'),
+      );
+      expect(src, contains('bool _timelineKeyHandler(KeyEvent event)'));
+      expect(src, contains('_timelineFocusNode.hasPrimaryFocus'));
+      expect(src, isNot(contains('OK confirma a busca')));
+      expect(src, contains("'Barra de tempo'"));
+    });
+    test('erro é fileira própria, sem pular o meio', () {
+      expect(src, contains('onKeyEvent: _onErrorKey'));
+      expect(src, contains('_errorOrder.first.requestFocus()'));
+      expect(src, contains('focusNode: _nextErrorNode()'));
     });
   });
 }

@@ -2080,6 +2080,10 @@ class _PlayerPageState extends State<PlayerPage> {
   final _skipFocusNode = FocusNode(debugLabel: 'player-skip');
   final _nextCardFocusNode = FocusNode(debugLabel: 'player-next-card');
   final _ramNoticeFocusNode = FocusNode(debugLabel: 'player-ram-notice');
+  final Map<int, FocusNode> _errorNodes = {};
+  List<FocusNode> _errorOrder = [];
+  int _errorSlot = 0;
+  FocusNode? _lastErrorNode;
   final _panelScopeNode = FocusScopeNode(debugLabel: 'player-panel');
   FocusNode? _panelOpenerNode;
   bool _ramNoticeDismissed = false;
@@ -2145,7 +2149,12 @@ class _PlayerPageState extends State<PlayerPage> {
   /// posição na barra).
   void _focusUpFromBottom(int idx) {
     _lastBottomNode = _bottomOrder[idx];
-    if (_ramNoticeShown) {
+    if (_error != null && _errorOrder.isNotEmpty) {
+      (_lastErrorNode != null && _errorOrder.contains(_lastErrorNode)
+              ? _lastErrorNode!
+              : _errorOrder.first)
+          .requestFocus();
+    } else if (_ramNoticeShown) {
       _ramNoticeFocusNode.requestFocus();
     } else if (_skipVisible) {
       _skipFocusNode.requestFocus();
@@ -2179,6 +2188,8 @@ class _PlayerPageState extends State<PlayerPage> {
           _skipFocusNode.requestFocus();
         } else if (_showNextCard) {
           _nextCardFocusNode.requestFocus();
+        } else if (_error != null && _errorOrder.isNotEmpty) {
+          _errorOrder.first.requestFocus();
         } else {
           _focusBottomReturn();
         }
@@ -2201,7 +2212,11 @@ class _PlayerPageState extends State<PlayerPage> {
     }
     switch (event.logicalKey) {
       case LogicalKeyboardKey.arrowDown:
-        _focusBottomReturn();
+        if (_error != null && _errorOrder.isNotEmpty) {
+          _errorOrder.first.requestFocus();
+        } else {
+          _focusBottomReturn();
+        }
       case LogicalKeyboardKey.arrowUp:
         if (_topOrder.isNotEmpty) _topOrder.last.requestFocus();
       case LogicalKeyboardKey.arrowLeft:
@@ -2212,6 +2227,86 @@ class _PlayerPageState extends State<PlayerPage> {
     }
     _poke();
     return KeyEventResult.handled;
+  }
+
+  FocusNode _nextErrorNode() {
+    final slot = _errorSlot++;
+    final node = _errorNodes.putIfAbsent(
+      slot,
+      () => FocusNode(debugLabel: 'player-error-$slot'),
+    );
+    _errorOrder.add(node);
+    return node;
+  }
+
+  /// Fileira do erro é linha própria da travessia TV:
+  /// topo → flutuante → Tentar/Trocar/Voltar → barra de
+  /// baixo. Sem isto a travessia geométrica pulava o meio
+  /// (erro → Pular abertura → engrenagem).
+  KeyEventResult _onErrorKey(FocusNode node, KeyEvent event) {
+    if (appSettings.effectiveLayout != LayoutMode.tv ||
+        _panel != _PlayerPanel.none ||
+        (event is! KeyDownEvent && event is! KeyRepeatEvent)) {
+      return KeyEventResult.ignored;
+    }
+    final primary = FocusManager.instance.primaryFocus;
+    final idx = primary == null ? -1 : _errorOrder.indexOf(primary);
+    if (idx < 0) return KeyEventResult.ignored;
+    _lastErrorNode = primary;
+    switch (event.logicalKey) {
+      case LogicalKeyboardKey.arrowLeft:
+        if (idx > 0) _errorOrder[idx - 1].requestFocus();
+      case LogicalKeyboardKey.arrowRight:
+        if (idx < _errorOrder.length - 1) {
+          _errorOrder[idx + 1].requestFocus();
+        }
+      case LogicalKeyboardKey.arrowUp:
+        if (_skipVisible) {
+          _skipFocusNode.requestFocus();
+        } else if (_showNextCard) {
+          _nextCardFocusNode.requestFocus();
+        } else if (_topOrder.isNotEmpty) {
+          _topOrder.last.requestFocus();
+        }
+      case LogicalKeyboardKey.arrowDown:
+        _focusBottomReturn();
+      default:
+        return KeyEventResult.ignored;
+    }
+    _poke();
+    return KeyEventResult.handled;
+  }
+
+  /// Timeline focada na TV: intercepta ANTES do Slider
+  /// (HardwareKeyboard), porque o Slider consome ↑/↓ no
+  /// modo tradicional e o ↑ nunca voltava pra fileira de
+  /// botões. ←/→ busca acumulada, ↑ sai pros botões,
+  /// ↓ fica no ponto atual.
+  bool _timelineKeyHandler(KeyEvent event) {
+    if (appSettings.effectiveLayout != LayoutMode.tv ||
+        _panel != _PlayerPanel.none ||
+        !_timelineFocusNode.hasPrimaryFocus ||
+        (event is! KeyDownEvent && event is! KeyRepeatEvent)) {
+      return false;
+    }
+    switch (event.logicalKey) {
+      case LogicalKeyboardKey.arrowLeft:
+        _queueTvSeek(-1);
+      case LogicalKeyboardKey.arrowRight:
+        _queueTvSeek(1);
+      case LogicalKeyboardKey.arrowUp:
+        _focusBottomReturn();
+      case LogicalKeyboardKey.arrowDown:
+        break;
+      case LogicalKeyboardKey.select:
+      case LogicalKeyboardKey.enter:
+      case LogicalKeyboardKey.gameButtonA:
+        if (event is KeyDownEvent) _commitPendingSeek();
+      default:
+        return false;
+    }
+    _poke();
+    return true;
   }
 
   FocusNode _nextBottomNode([String? label]) {
@@ -2366,9 +2461,23 @@ class _PlayerPageState extends State<PlayerPage> {
     // 18/12/2026). Handler global só pras setas, fora do
     // modo TV (controle navega) e sem painel/pergunta abertos.
     HardwareKeyboard.instance.addHandler(_arrowKeyHandler);
+    HardwareKeyboard.instance.addHandler(_timelineKeyHandler);
+    // HUD já nasce visível: foco visível no Tocar desde a
+    // abertura na TV, sem precisar apertar seta pra descobrir
+    // onde está (Leandro, 24/12/2026).
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted &&
+          appSettings.effectiveLayout == LayoutMode.tv &&
+          _controlsVisible &&
+          _error == null &&
+          _panel == _PlayerPanel.none &&
+          _resumePromptAt == null) {
+        _bottomFirstFocusNode.requestFocus();
+      }
+    });
     _watchHudLabel(_bottomFirstFocusNode);
     _watchHudLabel(_timelineFocusNode);
-    _hudLabels[_timelineFocusNode] = 'Barra de tempo — OK confirma a busca';
+    _hudLabels[_timelineFocusNode] = 'Barra de tempo';
     ramLighterSourceSuggestion.addListener(_onRamSuggestion);
     // TV fraca: capas decodificadas da Home/Detalhe disputam
     // RAM com o vídeo (~1 GB no total). Solta antes de abrir;
@@ -4013,7 +4122,7 @@ class _PlayerPageState extends State<PlayerPage> {
     _poke();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && _panel == _PlayerPanel.none && !widget.item.isLive) {
-        _focusedHudLabel = 'Barra de tempo — OK confirma a busca';
+        _focusedHudLabel = 'Barra de tempo';
         _timelineFocusNode.requestFocus();
       }
     });
@@ -4181,6 +4290,7 @@ class _PlayerPageState extends State<PlayerPage> {
       unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
     }
     HardwareKeyboard.instance.removeHandler(_arrowKeyHandler);
+    HardwareKeyboard.instance.removeHandler(_timelineKeyHandler);
     _openGeneration++;
     unawaited(_torrentResolution?.dispose?.call() ?? Future.value());
     _torrentResolution = null;
@@ -4202,6 +4312,9 @@ class _PlayerPageState extends State<PlayerPage> {
     _skipFocusNode.dispose();
     _nextCardFocusNode.dispose();
     _ramNoticeFocusNode.dispose();
+    for (final node in _errorNodes.values) {
+      node.dispose();
+    }
     _panelScopeNode.dispose();
     _hudStallTimer?.cancel();
     _pendingSeekTimer?.cancel();
@@ -4278,7 +4391,7 @@ class _PlayerPageState extends State<PlayerPage> {
     setState(() {
       _seeking = true;
       _seekValue = target.inMilliseconds.toDouble();
-      _focusedHudLabel = 'Barra de tempo — OK confirma a busca';
+      _focusedHudLabel = 'Barra de tempo';
     });
     _showFeedback(
       direction < 0 ? Icons.replay_10 : Icons.forward_10,
@@ -4502,92 +4615,96 @@ class _PlayerPageState extends State<PlayerPage> {
           onKeyEvent: _onFloatingKey,
           child: InkWell(
             focusNode: _nextCardFocusNode,
-            focusColor: Colors.white.withValues(alpha: PoteAlpha.focusTv),
+            // Foco global pinta uma vez no raio do card;
+            // focusColor branco somava e o raio padrão de
+            // botão virava oval dentro do retângulo.
+            borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
+            focusColor: Colors.transparent,
             onTap: () => _chooseEpisode(next),
-          child: Container(
-            width: 190,
-            padding: const EdgeInsets.all(8),
-            decoration: BoxDecoration(
-              border: Border.all(color: Colors.white24),
-              borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Stack(
-                  children: [
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(
-                        appSettings.geoRadius(8),
-                      ),
-                      child: AspectRatio(
-                        aspectRatio: 16 / 9,
-                        child: next.imgUrl == null
-                            ? const ColoredBox(
-                                color: Colors.white12,
-                                child: Icon(
-                                  Icons.skip_next,
-                                  color: Colors.white,
-                                  size: 36,
-                                ),
-                              )
-                            : Image.network(
-                                next.imgUrl!,
-                                fit: BoxFit.cover,
-                                errorBuilder: (_, _, _) => const ColoredBox(
+            child: Container(
+              width: 190,
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                border: Border.all(color: Colors.white24),
+                borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Stack(
+                    children: [
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(
+                          appSettings.geoRadius(8),
+                        ),
+                        child: AspectRatio(
+                          aspectRatio: 16 / 9,
+                          child: next.imgUrl == null
+                              ? const ColoredBox(
                                   color: Colors.white12,
                                   child: Icon(
                                     Icons.skip_next,
                                     color: Colors.white,
+                                    size: 36,
+                                  ),
+                                )
+                              : Image.network(
+                                  next.imgUrl!,
+                                  fit: BoxFit.cover,
+                                  errorBuilder: (_, _, _) => const ColoredBox(
+                                    color: Colors.white12,
+                                    child: Icon(
+                                      Icons.skip_next,
+                                      color: Colors.white,
+                                    ),
                                   ),
                                 ),
-                              ),
+                        ),
                       ),
-                    ),
-                    Positioned(
-                      right: 6,
-                      top: 6,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 7,
-                          vertical: 3,
-                        ),
-                        decoration: BoxDecoration(
-                          color: Colors.black87,
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                        child: Text(
-                          '${seconds}s',
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontWeight: FontWeight.w800,
-                            fontSize: 12,
+                      Positioned(
+                        right: 6,
+                        top: 6,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.black87,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            '${seconds}s',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontWeight: FontWeight.w800,
+                              fontSize: 12,
+                            ),
                           ),
                         ),
                       ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 7),
-                Text(
-                  'Próximo episódio',
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontWeight: FontWeight.w800,
-                    fontSize: 13,
+                    ],
                   ),
-                ),
-                Text(
-                  next.title?.isNotEmpty == true
-                      ? 'Ep. ${next.number} · ${next.title}'
-                      : 'Episódio ${next.number}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(color: Colors.white70, fontSize: 12),
-                ),
-              ],
-            ),
+                  const SizedBox(height: 7),
+                  Text(
+                    'Próximo episódio',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w800,
+                      fontSize: 13,
+                    ),
+                  ),
+                  Text(
+                    next.title?.isNotEmpty == true
+                        ? 'Ep. ${next.number} · ${next.title}'
+                        : 'Episódio ${next.number}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(color: Colors.white70, fontSize: 12),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
@@ -5284,9 +5401,7 @@ class _PlayerPageState extends State<PlayerPage> {
                                             'pode tocar melhor',
                                     maxLines: 2,
                                     textAlign: TextAlign.center,
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                    ),
+                                    style: const TextStyle(color: Colors.white),
                                   ),
                                 ),
                                 if (_attemptNotice == null) ...[
@@ -5306,21 +5421,23 @@ class _PlayerPageState extends State<PlayerPage> {
                                       ),
                                       tooltip: 'Dispensar aviso',
                                       visualDensity: VisualDensity.compact,
-                                      style: IconButton.styleFrom(
-                                        backgroundColor: Colors.white12,
-                                      ).copyWith(
-                                        overlayColor:
-                                            WidgetStateProperty.resolveWith(
-                                              (states) =>
-                                                  states.contains(
-                                                    WidgetState.focused,
-                                                  )
-                                                  ? Colors.white.withValues(
-                                                      alpha: PoteAlpha.focusTv,
-                                                    )
-                                                  : null,
-                                            ),
-                                      ),
+                                      style:
+                                          IconButton.styleFrom(
+                                            backgroundColor: Colors.white12,
+                                          ).copyWith(
+                                            overlayColor:
+                                                WidgetStateProperty.resolveWith(
+                                                  (states) =>
+                                                      states.contains(
+                                                        WidgetState.focused,
+                                                      )
+                                                      ? Colors.white.withValues(
+                                                          alpha:
+                                                              PoteAlpha.focusTv,
+                                                        )
+                                                      : null,
+                                                ),
+                                          ),
                                       onPressed: _dismissRamNotice,
                                     ),
                                   ),
@@ -5763,6 +5880,8 @@ class _PlayerPageState extends State<PlayerPage> {
   }
 
   Widget _errorBox() {
+    _errorSlot = 0;
+    _errorOrder = [];
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(PoteSpace.lg),
@@ -5785,35 +5904,43 @@ class _PlayerPageState extends State<PlayerPage> {
               overflow: TextOverflow.ellipsis,
             ),
             const SizedBox(height: 16),
-            Wrap(
-              spacing: PoteSpace.sm,
-              runSpacing: PoteSpace.sm,
-              alignment: WrapAlignment.center,
-              children: [
-                FilledButton.icon(
-                  autofocus: true,
-                  // Retoma de onde o erro interrompeu, não do zero.
-                  onPressed: () => _open(resumeAt: _errorResumeAt),
-                  icon: const Icon(Icons.refresh, size: 16),
-                  label: const Text('Tentar de novo'),
-                ),
-                if (widget.sourcesPanelBuilder != null)
-                  OutlinedButton.icon(
-                    onPressed: () => _togglePanel(_PlayerPanel.sources),
-                    icon: const Icon(Icons.list_alt, size: 16),
-                    label: const Text('Trocar de fonte'),
+            Focus(
+              canRequestFocus: false,
+              onKeyEvent: _onErrorKey,
+              child: Wrap(
+                spacing: PoteSpace.sm,
+                runSpacing: PoteSpace.sm,
+                alignment: WrapAlignment.center,
+                children: [
+                  FilledButton.icon(
+                    focusNode: _nextErrorNode(),
+                    autofocus: true,
+                    // Retoma de onde o erro interrompeu, não do zero.
+                    onPressed: () => _open(resumeAt: _errorResumeAt),
+                    icon: const Icon(Icons.refresh, size: 16),
+                    label: const Text('Tentar de novo'),
                   ),
-                if (appSettings.errorReportsEnabled)
-                  OutlinedButton.icon(
-                    onPressed: _reportError,
-                    icon: const Icon(Icons.bug_report_outlined, size: 16),
-                    label: const Text('Relatar no GitHub'),
+                  if (widget.sourcesPanelBuilder != null)
+                    OutlinedButton.icon(
+                      focusNode: _nextErrorNode(),
+                      onPressed: () => _togglePanel(_PlayerPanel.sources),
+                      icon: const Icon(Icons.list_alt, size: 16),
+                      label: const Text('Trocar de fonte'),
+                    ),
+                  if (appSettings.errorReportsEnabled)
+                    OutlinedButton.icon(
+                      focusNode: _nextErrorNode(),
+                      onPressed: _reportError,
+                      icon: const Icon(Icons.bug_report_outlined, size: 16),
+                      label: const Text('Relatar no GitHub'),
+                    ),
+                  OutlinedButton(
+                    focusNode: _nextErrorNode(),
+                    onPressed: () => Navigator.of(context).pop(),
+                    child: const Text('Voltar'),
                   ),
-                OutlinedButton(
-                  onPressed: () => Navigator.of(context).pop(),
-                  child: const Text('Voltar'),
-                ),
-              ],
+                ],
+              ),
             ),
           ],
         ),
@@ -6185,91 +6312,91 @@ class _PlayerPageState extends State<PlayerPage> {
                 onPressed: () => Navigator.of(context).pop(),
               ),
             Expanded(
-            child: Text(
-              _title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 14,
-                fontWeight: FontWeight.w600,
-                shadows: [Shadow(blurRadius: 6, color: Colors.black)],
-              ),
-            ),
-          ),
-          if (widget.item.isLive)
-            DecoratedBox(
-              decoration: BoxDecoration(
-                color: PoteSemantic.liveBackground,
-                borderRadius: BorderRadius.circular(appSettings.geoRadius(4)),
-              ),
-              child: const Padding(
-                padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                child: Text(
-                  'AO VIVO',
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w800,
-                  ),
+              child: Text(
+                _title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  shadows: [Shadow(blurRadius: 6, color: Colors.black)],
                 ),
               ),
             ),
-          const SizedBox(width: 8),
-          Text(
-            _source.addonName,
-            style: const TextStyle(color: Colors.white54, fontSize: 12),
-          ),
-          const SizedBox(width: 12),
-          // Relógio atual + hora que termina (na velocidade
-          // atual). Live não termina: só o relógio.
-          Text(
-            _clockLabel(),
-            style: const TextStyle(
-              color: Colors.white70,
-              fontSize: 12,
-              shadows: [Shadow(blurRadius: 6, color: Colors.black)],
-            ),
-          ),
-          // Chromecast: celular envia pra TV e vira controle.
-          if (_castButtonVisible) ...[
-            const SizedBox(width: 4),
-            IconButton(
-              focusNode: _nextTopNode('Transmitir pra TV'),
-              icon: Icon(
-                _castState.connected ? Icons.cast_connected : Icons.cast,
-                color: Colors.white,
-                size: 20,
+            if (widget.item.isLive)
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  color: PoteSemantic.liveBackground,
+                  borderRadius: BorderRadius.circular(appSettings.geoRadius(4)),
+                ),
+                child: const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  child: Text(
+                    'AO VIVO',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ),
               ),
-              style: _topButtonStyle(),
-              tooltip: _castState.connected
-                  ? 'Transmitindo pra ${_castState.deviceName ?? 'TV'}'
-                  : 'Transmitir pra TV (Chromecast)',
-              visualDensity: VisualDensity.compact,
-              onPressed: () => unawaited(_openCastDialog()),
+            const SizedBox(width: 8),
+            Text(
+              _source.addonName,
+              style: const TextStyle(color: Colors.white54, fontSize: 12),
             ),
-          ],
-          // Engrenagem: atalhos/gestos por cima do vídeo
-          // (quem abriu empilha a tela; voltar retorna aqui).
-          // No topo pra não estourar a barra de baixo no
-          // compacto. Sem callback, sem botão.
-          if (widget.onOpenShortcutSettings != null) ...[
-            const SizedBox(width: 4),
-            IconButton(
-              focusNode: _nextTopNode('Atalhos e gestos'),
-              icon: const Icon(
-                Icons.settings_outlined,
-                color: Colors.white,
-                size: 20,
+            const SizedBox(width: 12),
+            // Relógio atual + hora que termina (na velocidade
+            // atual). Live não termina: só o relógio.
+            Text(
+              _clockLabel(),
+              style: const TextStyle(
+                color: Colors.white70,
+                fontSize: 12,
+                shadows: [Shadow(blurRadius: 6, color: Colors.black)],
               ),
-              style: _topButtonStyle(),
-              tooltip: 'Atalhos e gestos',
-              visualDensity: VisualDensity.compact,
-              onPressed: () {
-                widget.onOpenShortcutSettings!();
-                _poke();
-              },
             ),
+            // Chromecast: celular envia pra TV e vira controle.
+            if (_castButtonVisible) ...[
+              const SizedBox(width: 4),
+              IconButton(
+                focusNode: _nextTopNode('Transmitir pra TV'),
+                icon: Icon(
+                  _castState.connected ? Icons.cast_connected : Icons.cast,
+                  color: Colors.white,
+                  size: 20,
+                ),
+                style: _topButtonStyle(),
+                tooltip: _castState.connected
+                    ? 'Transmitindo pra ${_castState.deviceName ?? 'TV'}'
+                    : 'Transmitir pra TV (Chromecast)',
+                visualDensity: VisualDensity.compact,
+                onPressed: () => unawaited(_openCastDialog()),
+              ),
+            ],
+            // Engrenagem: atalhos/gestos por cima do vídeo
+            // (quem abriu empilha a tela; voltar retorna aqui).
+            // No topo pra não estourar a barra de baixo no
+            // compacto. Sem callback, sem botão.
+            if (widget.onOpenShortcutSettings != null) ...[
+              const SizedBox(width: 4),
+              IconButton(
+                focusNode: _nextTopNode('Atalhos e gestos'),
+                icon: const Icon(
+                  Icons.settings_outlined,
+                  color: Colors.white,
+                  size: 20,
+                ),
+                style: _topButtonStyle(),
+                tooltip: 'Atalhos e gestos',
+                visualDensity: VisualDensity.compact,
+                onPressed: () {
+                  widget.onOpenShortcutSettings!();
+                  _poke();
+                },
+              ),
             ],
           ],
         ),
@@ -6515,17 +6642,39 @@ class _PlayerPageState extends State<PlayerPage> {
                   TextButton(
                     focusNode: _nextBottomNode('Velocidade'),
                     onPressed: () => _togglePanel(_PlayerPanel.speed),
-                    style: TextButton.styleFrom(
-                      foregroundColor: _panel == _PlayerPanel.speed
-                          ? accent
-                          : Colors.white,
-                      backgroundColor: _panel == _PlayerPanel.speed
-                          ? Colors.white12
-                          : null,
-                      padding: const EdgeInsets.symmetric(horizontal: 6),
-                      minimumSize: const Size(0, PoteSpace.controlHeight),
-                      tapTargetSize: MaterialTapTargetSize.padded,
-                    ),
+                    style:
+                        TextButton.styleFrom(
+                          foregroundColor: _panel == _PlayerPanel.speed
+                              ? accent
+                              : Colors.white,
+                          backgroundColor: _panel == _PlayerPanel.speed
+                              ? Colors.white12
+                              : null,
+                          padding: EdgeInsets.zero,
+                          minimumSize: const Size(40, 40),
+                          fixedSize: const Size(40, 40),
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          shape: const CircleBorder(),
+                        ).copyWith(
+                          overlayColor: WidgetStateProperty.resolveWith(
+                            (states) => states.contains(WidgetState.focused)
+                                ? Colors.white.withValues(
+                                    alpha: PoteAlpha.focusTv,
+                                  )
+                                : null,
+                          ),
+                          side: WidgetStateProperty.resolveWith(
+                            (states) => states.contains(WidgetState.focused)
+                                ? const BorderSide(
+                                    color: Colors.white,
+                                    width: 4,
+                                  )
+                                : const BorderSide(
+                                    color: Colors.transparent,
+                                    width: 4,
+                                  ),
+                          ),
+                        ),
                     child: Text(
                       playerSpeedLabel(_speed),
                       style: const TextStyle(
@@ -6651,10 +6800,10 @@ class _PlayerPageState extends State<PlayerPage> {
                   : null,
             ),
             side: WidgetStateProperty.resolveWith(
-          (states) => states.contains(WidgetState.focused)
-              ? const BorderSide(color: Colors.white, width: 4)
-              : const BorderSide(color: Colors.transparent, width: 4),
-        ),
+              (states) => states.contains(WidgetState.focused)
+                  ? const BorderSide(color: Colors.white, width: 4)
+                  : const BorderSide(color: Colors.transparent, width: 4),
+            ),
           ),
       tooltip: tooltip,
       visualDensity: VisualDensity.compact,
@@ -6700,18 +6849,16 @@ class _PlayerPageState extends State<PlayerPage> {
               data: SliderTheme.of(context).copyWith(
                 // Timeline focada se destaca de longe: trilha e
                 // polegar maiores + véu branco forte, sem anel.
-                trackHeight: _timelineFocusNode.hasFocus ? 6 : 2,
+                trackHeight: _timelineFocusNode.hasFocus ? 8 : 2,
                 thumbShape: RoundSliderThumbShape(
-                  enabledThumbRadius: _timelineFocusNode.hasFocus ? 9 : 6,
+                  enabledThumbRadius: _timelineFocusNode.hasFocus ? 11 : 6,
                 ),
                 activeTrackColor: accent,
                 inactiveTrackColor: _timelineFocusNode.hasFocus
                     ? Colors.white.withValues(alpha: PoteAlpha.focusTv)
                     : Colors.transparent,
-                thumbColor: accent,
-                overlayColor: Colors.white.withValues(
-                  alpha: PoteAlpha.focusTv,
-                ),
+                thumbColor: _timelineFocusNode.hasFocus ? Colors.white : accent,
+                overlayColor: Colors.white.withValues(alpha: PoteAlpha.focusTv),
                 overlayShape: const RoundSliderOverlayShape(overlayRadius: 16),
               ),
               child: Slider(

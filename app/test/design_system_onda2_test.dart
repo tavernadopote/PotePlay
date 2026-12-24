@@ -143,21 +143,21 @@ void main() {
     expect(PoteSpace.chip.vertical, 32);
   });
 
-  test('foco preenchido TV: overlay onPrimary + fio exato', () {
+  test('foco preenchido TV: overlay onSurface + fio exato', () {
     appSettings.layout = LayoutMode.tv;
     final theme = appSettings.theme(Brightness.dark);
     final style = theme.filledButtonTheme.style!;
     final overlay = style.overlayColor!.resolve({WidgetState.focused})!;
-    // onPrimary sobre primary: contraste oposto, não
-    // primary sobre primary (invisível).
-    final onPrimary = theme.colorScheme.onPrimary;
-    expect(overlay.r, closeTo(onPrimary.r, 0.001));
-    expect(overlay.g, closeTo(onPrimary.g, 0.001));
+    // onSurface clareando o verde: onPrimary escuro
+    // escurecia o Continuar e sumia no fundo (24/12/2026).
+    final onSurface = theme.colorScheme.onSurface;
+    expect(overlay.r, closeTo(onSurface.r, 0.001));
+    expect(overlay.g, closeTo(onSurface.g, 0.001));
     expect(overlay, isNot(theme.colorScheme.primary));
     expect(overlay.a, closeTo(PoteAlpha.focusTv, 0.001));
     final side = style.side!.resolve({WidgetState.focused})!;
     expect(side.width, 4);
-    expect(side.color, theme.colorScheme.onPrimary);
+    expect(side.color, theme.colorScheme.onSurface);
     // Contornado mantém borda idle e acende no foco.
     final out = theme.outlinedButtonTheme.style!;
     expect(out.side!.resolve({})!.color.a, greaterThan(0));

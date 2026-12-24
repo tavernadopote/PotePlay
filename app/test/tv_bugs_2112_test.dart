@@ -227,7 +227,10 @@ void main() {
                 )
                 .decoration
             as BoxDecoration;
-    expect(decoration.shape, BoxShape.circle);
+    // Bolinha 40x40: raio efetivo fecha o círculo no preset
+    // redondo (geoRadius(24) limitado a metade do lado).
+    expect(decoration.borderRadius!.resolve(TextDirection.ltr).topLeft.x,
+        greaterThanOrEqualTo(20));
   });
 
   testWidgets('banner TV: inteiro focável, lados trocam, limite sai', (
@@ -535,9 +538,8 @@ void main() {
     final searchCenter = tester.getCenter(find.byType(TvTextField).first);
     final filterCenter = tester.getCenter(find.byTooltip('Só modificadas'));
     expect((searchCenter.dy - filterCenter.dy).abs(), lessThan(4));
-    // E na linha do título, acima da lista de pastas.
-    final titleCenter = tester.getCenter(find.text('Configurações').first);
-    expect((searchCenter.dy - titleCenter.dy).abs(), lessThan(6));
+    // Sem título duplicado: a barra superior expansível já
+    // mostra Configurações; busca/filtro acima das pastas.
     expect(
       searchCenter.dy,
       lessThan(tester.getCenter(find.text('Perfis').first).dy),

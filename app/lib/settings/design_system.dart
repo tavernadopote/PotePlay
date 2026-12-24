@@ -188,6 +188,16 @@ abstract final class PoteRadius {
     ({double button, double chip, double card, double field, double panel})
     radii,
   ) => BorderRadius.circular(radii.button);
+
+  /// Hero/banner da Home: raio-base único decidido (14,
+  /// escalado pela Geometria). Recorte da capa, convite
+  /// Simkl/TMDB e moldura de foco leem DAQUI — número
+  /// repetido em cada lugar foi o que deixou duas bordas
+  /// de arredondamentos diferentes no mesmo hero
+  /// (Leandro, 24/12/2026).
+  static const double heroBase = 14;
+  static BorderRadius hero(GeometryPreset preset) =>
+      BorderRadius.circular(preset.scale(heroBase));
 }
 
 /// Escala de alfa única. Antes: 0.62, 0.54, 0.45, 0.38…

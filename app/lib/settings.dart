@@ -2952,16 +2952,19 @@ class AppSettings extends ChangeNotifier {
         ? (amoled ? Colors.black : (palette.darkBg ?? scheme.surfaceDim))
         : (palette.lightBg ?? scheme.surface);
     // Foco visível sem anel feio (onda 2): sobreposição no
-    // formato exato do controle +, na TV, fio discreto na
-    // mesma forma (anel duplo: véu + borda). Botão
-    // PREENCHIDO usa overlay onPrimary — primary sobre
-    // primary era invisível, o foco sumia no Assistir.
+    // formato exato do controle +, na TV, fio na mesma
+    // forma (véu + borda interna). Botão PREENCHIDO usa
+    // overlay/borda onSurface: onPrimary no tema escuro é
+    // escuro sobre o verde claro — escurecia o Continuar e
+    // a borda sumia no fundo escuro ao sair do Assistindo
+    // (Leandro, 24/12/2026). Clarear + fio branco (escuro)
+    // ou escurecer + fio preto (claro) se enxerga do sofá.
     WidgetStateProperty<Color?> strongOverlay({bool onFilled = false}) =>
         WidgetStateProperty.resolveWith((states) {
           // Foco neutro (onSurface/onPrimary): tingir de
           // primary derrubava o contraste do próprio texto
           // primary de botão contornado/texto/chip.
-          final base = onFilled ? scheme.onPrimary : scheme.onSurface;
+          final base = scheme.onSurface;
           if (states.contains(WidgetState.pressed)) {
             return base.withValues(
               alpha: onFilled ? PoteAlpha.focus : PoteAlpha.pressed,
@@ -2979,14 +2982,14 @@ class AppSettings extends ChangeNotifier {
           }
           return null;
         });
-    // Borda por estado: preenchido ganha fio onPrimary só
+    // Borda por estado: preenchido ganha fio onSurface só
     // focado na TV; contornado mantém a borda de vidro e
     // acende primary no foco (antes side:null apagava a
     // borda do OutlinedButton/SegmentedButton sempre).
     WidgetStateProperty<BorderSide?> filledSide() =>
         WidgetStateProperty.resolveWith(
           (states) => states.contains(WidgetState.focused) && isTvLayout
-              ? BorderSide(color: scheme.onPrimary, width: 4)
+              ? BorderSide(color: scheme.onSurface, width: 4)
               : const BorderSide(color: Colors.transparent, width: 4),
         );
     // Texto/elevado não tinham borda nenhuma: só o véu, que
@@ -3015,9 +3018,15 @@ class AppSettings extends ChangeNotifier {
       // Destaque forte (Leandro, 18/12/2026): o realce era
       // sutil demais — quem tem problema de visão ou navega
       // na TV de longe precisa ver onde o foco/mouse está.
-      focusColor: scheme.onSurface.withValues(
-        alpha: isTvLayout ? PoteAlpha.focusTv : PoteAlpha.fill,
-      ),
+      // Na TV, UMA pintura só: moldura/foco global/botão do
+      // tema já pintam preenchimento + borda no raio exato.
+      // focusColor forte aqui era o segundo véu somado em
+      // InkWell/ListTile/chip (branco triplicado com moldura
+      // aninhada). Fora da TV ele segue sendo o destaque do
+      // teclado em card/linha sem moldura.
+      focusColor: isTvLayout
+          ? Colors.transparent
+          : scheme.onSurface.withValues(alpha: PoteAlpha.fill),
       hoverColor: scheme.onSurface.withValues(alpha: PoteAlpha.veil),
       appBarTheme: AppBarTheme(
         backgroundColor: bg,
@@ -3083,23 +3092,24 @@ class AppSettings extends ChangeNotifier {
         ).copyWith(overlayColor: strongOverlay(), side: plainSide()),
       ),
       iconButtonTheme: IconButtonThemeData(
-        style: IconButton.styleFrom(
-          minimumSize: const Size(
-            PoteSpace.controlHeight,
-            PoteSpace.controlHeight,
-          ),
-          padding: const EdgeInsets.all(10),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(geometry.radii.button),
-          ),
-        ).copyWith(
-          overlayColor: strongOverlay(),
-          side: WidgetStateProperty.resolveWith(
-            (states) => states.contains(WidgetState.focused) && isTvLayout
-                ? BorderSide(color: scheme.onSurface, width: 4)
-                : const BorderSide(color: Colors.transparent, width: 4),
-          ),
-        ),
+        style:
+            IconButton.styleFrom(
+              minimumSize: const Size(
+                PoteSpace.controlHeight,
+                PoteSpace.controlHeight,
+              ),
+              padding: const EdgeInsets.all(10),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(geometry.radii.button),
+              ),
+            ).copyWith(
+              overlayColor: strongOverlay(),
+              side: WidgetStateProperty.resolveWith(
+                (states) => states.contains(WidgetState.focused) && isTvLayout
+                    ? BorderSide(color: scheme.onSurface, width: 4)
+                    : const BorderSide(color: Colors.transparent, width: 4),
+              ),
+            ),
       ),
       listTileTheme: ListTileThemeData(
         shape: RoundedRectangleBorder(
@@ -3109,9 +3119,9 @@ class AppSettings extends ChangeNotifier {
         minTileHeight: PoteSpace.controlHeight,
         selectedColor: scheme.primary,
         selectedTileColor: scheme.primary.withValues(alpha: PoteAlpha.selected),
-        // SwitchListTile focado: ListTileThemeData não tem
-        // focusColor; quem cobre é o ThemeData.focusColor
-        // (sobreposição clareada) + overlay global de foco.
+        // SwitchListTile focado na TV: só o overlay global
+        // pinta a linha inteira (focusColor transparente na
+        // TV pra não somar o segundo véu).
       ),
       chipTheme: ChipThemeData(
         // Altura 48: padding 12 horizontal / 16 vertical.
@@ -3148,16 +3158,17 @@ class AppSettings extends ChangeNotifier {
         checkmarkColor: tokens.onAccentContainer,
       ),
       switchTheme: SwitchThemeData(
-        overlayColor: strongOverlay(),
+        // Na TV a linha/moldura já pinta; overlay + contorno
+        // do interruptor eram pintura extra dentro dela.
+        overlayColor: isTvLayout
+            ? const WidgetStatePropertyAll(Colors.transparent)
+            : strongOverlay(),
         trackOutlineColor: WidgetStateProperty.resolveWith(
-          (states) => states.contains(WidgetState.focused)
+          (states) => !isTvLayout && states.contains(WidgetState.focused)
               ? scheme.primary
               : scheme.outline,
         ),
-        trackOutlineWidth: WidgetStateProperty.resolveWith(
-          (states) =>
-              states.contains(WidgetState.focused) && isTvLayout ? 3.0 : 1.0,
-        ),
+        trackOutlineWidth: const WidgetStatePropertyAll(1.0),
         thumbColor: WidgetStateProperty.resolveWith(
           (states) =>
               states.contains(WidgetState.focused) ? scheme.primary : null,
@@ -3169,10 +3180,16 @@ class AppSettings extends ChangeNotifier {
         ),
       ),
       checkboxTheme: CheckboxThemeData(
-        overlayColor: strongOverlay(),
-        side: BorderSide(color: scheme.outline, width: isTvLayout ? 2 : 1),
+        overlayColor: isTvLayout
+            ? const WidgetStatePropertyAll(Colors.transparent)
+            : strongOverlay(),
+        side: BorderSide(color: scheme.outline, width: 1),
       ),
-      radioTheme: RadioThemeData(overlayColor: strongOverlay()),
+      radioTheme: RadioThemeData(
+        overlayColor: isTvLayout
+            ? const WidgetStatePropertyAll(Colors.transparent)
+            : strongOverlay(),
+      ),
       sliderTheme: SliderThemeData(
         overlayColor: scheme.primary.withValues(
           alpha: isTvLayout ? PoteAlpha.focusTv : PoteAlpha.focus,

@@ -11,6 +11,11 @@ uma vez e quebrar foco/layout validado).
 - **Raio** `PoteRadius`: semântico pela Geometria da pessoa
   (`geometry.radii.button/chip/card/field/panel`). `geoRadius(n)`
   fica só pra forma que não é componente (pôster, miniatura).
+  Hero da Home: `PoteRadius.hero` (base 14 escalada) — recorte,
+  convite e moldura de foco leem do mesmo token; uma borda só,
+  nunca overlay global por cima de moldura no mesmo retângulo.
+  Foco de botão preenchido: véu/borda `onSurface` clareando o
+  verde (onPrimary escuro sumia no fundo escuro).
 - **Tipo** `PoteType`: escala completa (display→label) toda
   multiplicada pelo `fontScale`; piso 12 — nenhum `fontSize`
   literal abaixo de 12 no app.
@@ -148,3 +153,35 @@ remaquiagem; os bloqueios viraram correção e teste de regressão
   `POTE_REQUIRE_GOLDENS=1` e continua tolerado no CI sem PNG no
   repo. Goldens de Detalhe, temas, vidro, componentes e filtros
   regenerados e olhados em 400/1280/1920.
+
+## Botão expansível ícone→nome (regra, Leandro 24/12/2026)
+
+Grupo horizontal de ações/destinos com ícone próprio de cada
+um: sem foco/seleção é só a bolinha de ícone; focado (TV/
+teclado) ou selecionado (destino atual) expande na mesma
+linha mostrando o nome e empurrando os vizinhos, sem quebra
+de linha. Animação curta (~160ms easeOutCubic), desligada
+com animações off/modo desempenho. Nome sempre no Semantics
+e tooltip, mesmo recolhido; foco com véu+borda interna na
+forma exata. Largura expandida pelo rótulo × escala de fonte
+com teto; barra estreita usa bolinha menor/teto menor pra
+não estourar.
+
+Aplicado: ações do Detalhe TV (Continuar/Fontes/Trailer/
+Assistindo, 48), barra superior (Início/Descobrir/Minha
+Lista/Calendário/Canais/Configurações + perfil, 40;
+selecionado e focado expandem), barra inferior do celular
+(só selecionado mostra nome, NavigationBar). Player já
+segue o espírito: nome do botão focado acima do HUD.
+
+Auditoria/exceções conscientes: coluna lateral fixa (64)
+não expande — empurraria o conteúdo a cada foco e o nome
+seria recortado pelo vidro; fica ícone + tooltip/Semantics
++ preenchimento do selecionado. Chips de filtro, cartões de
+configuração, episódios e fontes mantêm nome sempre: ali o
+rótulo é o dado que a pessoa compara, esconder prejudica.
+Compartilhar/salvar do topo do Detalhe são ações soltas, não
+grupo de destinos: bolinha com tooltip/Semantics.
+Título de tela não repete o destino que a barra já mostra
+expandido (Configurações ao lado da busca removido na TV/
+cabeçalho; fica na coluna lateral e no celular).

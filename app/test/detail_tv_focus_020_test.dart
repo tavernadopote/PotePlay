@@ -23,6 +23,7 @@ const _item = MediaItem(
   overview: 'Descrição da série ao lado da capa, na TV.',
   runtime: 45,
   status: 'airing',
+  trailers: [TrailerInfo(name: 'Trailer', youtubeId: 'abc')],
 );
 
 final _episodes = [
@@ -39,8 +40,9 @@ void main() {
   });
   tearDown(() => appSettings.layout = LayoutMode.auto);
 
-  testWidgets('TV: capa esquerda, descrição direita, rastreio na linha',
-      (tester) async {
+  testWidgets('TV: capa esquerda, descrição direita, rastreio na linha', (
+    tester,
+  ) async {
     tester.view.physicalSize = const Size(1920, 1080);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -58,12 +60,13 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
 
     final poster = tester.getRect(find.byKey(const ValueKey('detail-poster')));
-    final overview =
-        tester.getRect(find.textContaining('Descrição da série'));
-    final actions =
-        tester.getRect(find.byKey(const ValueKey('detail-tv-actions-tracking')));
-    final tracking =
-        tester.getRect(find.byKey(const ValueKey('detail-tracking-card')));
+    final overview = tester.getRect(find.textContaining('Descrição da série'));
+    final actions = tester.getRect(
+      find.byKey(const ValueKey('detail-tv-actions-tracking')),
+    );
+    final tracking = tester.getRect(
+      find.byKey(const ValueKey('detail-tracking-card')),
+    );
     final assistir = tester.getRect(find.text('Continuar'));
     // Descrição à direita da capa, não embaixo dela.
     expect(overview.left, greaterThan(poster.right));
@@ -73,8 +76,9 @@ void main() {
     expect(tracking.bottom, greaterThan(actions.top));
   });
 
-  testWidgets('TV: ↓ das ações cai direto no episódio, sem temporada',
-      (tester) async {
+  testWidgets('TV: ↓ das ações cai direto no episódio, sem temporada', (
+    tester,
+  ) async {
     tester.view.physicalSize = const Size(1920, 1080);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -96,6 +100,86 @@ void main() {
     await tester.pump();
     final primary = FocusManager.instance.primaryFocus;
     expect(primary?.debugLabel, 'detail-first-episode');
+  });
+
+  testWidgets('TV: ações bolinha, focada expande com nome na linha', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1920, 1080);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: appSettings.theme(Brightness.dark),
+        home: DetailPage(
+          item: _item,
+          initialEpisodes: _episodes,
+          initialWatched: const {'1:1'},
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pumpAndSettle();
+
+    Rect pill(String name) =>
+        tester.getRect(find.byKey(ValueKey('detail-tv-action-$name')));
+    double labelOpacity(String text) => tester
+        .widget<AnimatedOpacity>(
+          find.ancestor(
+            of: find.text(text),
+            matching: find.byType(AnimatedOpacity),
+          ),
+        )
+        .opacity;
+
+    // Foco inicial no Continuar: expandido com nome; as
+    // outras são bolinhas de 48 só com ícone.
+    expect(pill('play').width, greaterThanOrEqualTo(112));
+    expect(labelOpacity('Continuar'), 1);
+    for (final name in ['sources', 'trailer', 'list']) {
+      expect(pill(name).width, 48, reason: name);
+      expect(pill(name).height, 48, reason: name);
+      expect(pill(name).top, pill('play').top, reason: name);
+    }
+    expect(labelOpacity('Fontes'), 0);
+    expect(labelOpacity('Trailer'), 0);
+    // Nome sempre no Semantics, mesmo recolhido.
+    expect(
+      find.bySemanticsLabel('Ver fontes de Série de Teste'),
+      findsOneWidget,
+    );
+    expect(find.bySemanticsLabel(RegExp('Minha lista:')), findsOneWidget);
+
+    // → Fontes expande e empurra; Continuar volta a bolinha.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pumpAndSettle();
+    expect(pill('sources').width, greaterThanOrEqualTo(112));
+    expect(labelOpacity('Fontes'), 1);
+    expect(pill('play').width, 48);
+    expect(labelOpacity('Continuar'), 0);
+    expect(pill('trailer').left, greaterThan(pill('sources').right));
+    expect(pill('trailer').top, pill('sources').top);
+
+    // → Trailer, → Assistindo: mesmo comportamento, sem
+    // quebra de linha em nenhuma parada.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pumpAndSettle();
+    expect(pill('trailer').width, greaterThanOrEqualTo(112));
+    expect(labelOpacity('Trailer'), 1);
+    expect(pill('sources').width, 48);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pumpAndSettle();
+    expect(pill('list').width, greaterThanOrEqualTo(112));
+    expect(pill('trailer').width, 48);
+    for (final name in ['play', 'sources', 'trailer']) {
+      expect(pill(name).top, pill('list').top, reason: name);
+    }
+
+    // ← volta expandindo o Trailer de novo.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.pumpAndSettle();
+    expect(pill('trailer').width, greaterThanOrEqualTo(112));
+    expect(pill('list').width, 48);
   });
 
   test('voltar do controle em camadas no player', () {

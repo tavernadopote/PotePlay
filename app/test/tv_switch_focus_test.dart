@@ -92,12 +92,17 @@ void main() {
 
   test('tema: foco forte em switch/lista/pílula', () {
     final theme = appSettings.theme(Brightness.dark);
-    expect(theme.focusColor, isNotNull);
-    expect(theme.focusColor.a, greaterThan(0.15));
+    // Uma pintura só na TV: linha/moldura pinta, focusColor e
+    // interruptor não somam véu/contorno dentro dela.
+    expect(theme.focusColor.a, 0);
+    expect(
+      theme.switchTheme.overlayColor!.resolve({WidgetState.focused})!.a,
+      0,
+    );
     final width = theme.switchTheme.trackOutlineWidth!.resolve({
       WidgetState.focused,
     });
-    expect(width, 3.0); // borda interna do interruptor focado na TV
+    expect(width, 1.0);
     // Focado não parece selecionado: fundo só no selecionado,
     // foco é o véu neutro do overlay.
     final bg = theme.segmentedButtonTheme.style!.backgroundColor!.resolve({

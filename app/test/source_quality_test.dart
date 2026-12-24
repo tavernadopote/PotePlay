@@ -320,6 +320,8 @@ void main() {
         matching: find.byType(Scrollable),
       ),
     );
+    await Scrollable.ensureVisible(tester.element(find.text('Player e fontes').first), alignment: 0.5);
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Player e fontes').first);
     await tester.pumpAndSettle();
     // Chips compactos lado a lado, um por qualidade, todos ligados.

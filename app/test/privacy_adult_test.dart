@@ -78,10 +78,11 @@ void main() {
     expect(main, contains('required this.kidAllowed'));
     expect(main, isNot(contains('this.kidAllowed =')));
     // Trancadas: perfis, contas, torrent, extensões, canais,
-    // privacidade, armazenamento e sobre (atualização do
+    // privacidade, parear celular com TV (leva logins),
+    // armazenamento e sobre (atualização do
     // aparelho). Abertas só as do próprio perfil: aparência,
     // tela inicial, player e localização.
-    expect('kidAllowed: false'.allMatches(main).length, 9);
+    expect('kidAllowed: false'.allMatches(main).length, 10);
     expect('kidAllowed: true'.allMatches(main).length, 4);
     expect(main, contains('c.kidLocked && profileStore.active.kid'));
     // Resumo de pasta trancada não vaza estado de conta.

@@ -135,6 +135,7 @@ void main() {
       await tester.pumpWidget(const MaterialApp(home: ProfilesPage()));
       await tester.pump();
       expect(find.text('Novo usuário'), findsOneWidget);
+      expect(find.text('Importar de outro aparelho'), findsOneWidget);
       expect(find.text('Principal'), findsNothing);
       expect(find.byIcon(Icons.arrow_back), findsNothing);
       final popScope = tester.widget<PopScope>(find.byType(PopScope).first);

@@ -1004,6 +1004,8 @@ void main() {
         matching: find.byType(Scrollable),
       ),
     );
+    await Scrollable.ensureVisible(tester.element(find.text('Extensões').first), alignment: 0.5);
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Extensões').first);
     await tester.pumpAndSettle();
     // Sem camada intermediária: nada de botão Gerenciar, o

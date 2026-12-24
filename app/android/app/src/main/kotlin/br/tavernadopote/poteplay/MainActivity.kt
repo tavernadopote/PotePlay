@@ -119,7 +119,7 @@ class MainActivity : FlutterActivity() {
         // App aberto pelo retorno do login (processo novo).
         // Link stremio:// é lido pelo Dart via initialLink.
         intent?.data
-            ?.takeIf { it.scheme != "stremio" }
+            ?.takeIf { it.scheme != "stremio" && it.host != "transfer" }
             ?.let { channel?.invokeMethod("onCallback", it.toString()) }
     }
 
@@ -132,7 +132,7 @@ class MainActivity : FlutterActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         intent.data?.let { uri ->
-            if (uri.scheme == "stremio") {
+            if (uri.scheme == "stremio" || uri.host == "transfer") {
                 deeplinkChannel?.invokeMethod("onLink", uri.toString())
             } else {
                 channel?.invokeMethod("onCallback", uri.toString())

@@ -4,12 +4,15 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE"/>
+    <!-- Escanear QR de transferência app↔app dentro do PotePlay. -->
+    <uses-permission android:name="android.permission.CAMERA"/>
     <!-- Atualização pelo app: abrir o instalador sobre o APK baixado. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
     <!-- TV Android: aparece no launcher da TV sem exigir leanback
          no celular (required=false nos dois). -->
     <uses-feature android:name="android.software.leanback" android:required="false"/>
     <uses-feature android:name="android.hardware.touchscreen" android:required="false"/>
+    <uses-feature android:name="android.hardware.camera" android:required="false"/>
     <application
         android:label="PotePlay"
         android:name="${applicationName}"
@@ -41,6 +44,7 @@
                 <category android:name="android.intent.category.DEFAULT"/>
                 <category android:name="android.intent.category.BROWSABLE"/>
                 <data android:scheme="poteplay" android:host="auth"/>
+                <data android:scheme="poteplay" android:host="transfer"/>
             </intent-filter>
             <!-- Install in Stremio: qualquer site oferece o PotePlay -->
             <intent-filter>

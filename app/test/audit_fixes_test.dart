@@ -385,14 +385,27 @@ void main() {
       findsNothing,
     );
     // Tab até o split button (Assistir é a primeira parada).
+    // Na TV ele é bolinha expansível: quem pinta é o
+    // TvFocusOverlayPainter da superfície focada (uma
+    // pintura só), não mais o overlay do split antigo.
     var found = false;
     for (var i = 0; i < 25 && !found; i++) {
       await tester.sendKeyEvent(LogicalKeyboardKey.tab);
       await tester.pump();
-      found = find
-          .byKey(const ValueKey('detail-list-split-focus-overlay'))
-          .evaluate()
-          .isNotEmpty;
+      final surface = find.byKey(const ValueKey('detail-tv-action-list'));
+      found =
+          surface.evaluate().isNotEmpty &&
+          find
+              .descendant(
+                of: surface,
+                matching: find.byWidgetPredicate(
+                  (w) =>
+                      w is CustomPaint &&
+                      w.foregroundPainter is TvFocusOverlayPainter,
+                ),
+              )
+              .evaluate()
+              .isNotEmpty;
     }
     expect(found, isTrue, reason: 'borda de foco do split button não acendeu');
   });

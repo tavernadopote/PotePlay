@@ -54,9 +54,10 @@ void main() {
       appSettings.layout = LayoutMode.tv;
       final tv = appSettings.theme(Brightness.dark);
       // 0.2: foco neutro (onSurface) — tingir de primary
-      // derrubava o contraste do próprio texto. TV 0,42
-      // fora da TV 0,16, hover véu 0,12.
-      expect(tv.focusColor.a, closeTo(0.42, 0.001));
+      // derrubava o contraste do próprio texto. Na TV uma
+      // pintura só (moldura/global/botão): focusColor
+      // transparente pra não somar véu; fora da TV 0,16.
+      expect(tv.focusColor.a, 0);
       expect(tv.hoverColor.a, closeTo(0.12, 0.001));
       appSettings.layout = LayoutMode.pc;
       final pc = appSettings.theme(Brightness.light);

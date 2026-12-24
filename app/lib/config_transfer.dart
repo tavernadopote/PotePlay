@@ -540,6 +540,11 @@ Future<ConfigImportReport> applyConfigTransfer(
   final report = ConfigImportReport();
   final prefs = await SharedPreferences.getInstance();
   final activeId = profileStore.activeId;
+  // App zerado importando de outro aparelho: o primeiro perfil
+  // importado ocupa o lugar do placeholder "Principal" e vira o
+  // padrão ativo — nada de usuário fantasma sobrando nem de cair
+  // num perfil vazio depois de pular a configuração inicial.
+  var placeholderAvailable = profileStore.needsFirstProfile;
 
   for (final incoming in bundle.profiles) {
     Profile? existing;
@@ -549,9 +554,17 @@ Future<ConfigImportReport> applyConfigTransfer(
         break;
       }
     }
+    if (existing == null && placeholderAvailable) {
+      existing = profileStore.profiles.firstWhere(
+        (p) => p.id == ProfileStore.defaultId,
+        orElse: () => profileStore.profiles.first,
+      );
+    }
+    placeholderAvailable = false;
     final Profile target;
     if (existing != null) {
       target = existing.copyWith(
+        name: incoming.name,
         emoji: incoming.emoji,
         kid: incoming.kid,
         ageCeiling: incoming.ageCeiling,
