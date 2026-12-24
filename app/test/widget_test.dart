@@ -1087,8 +1087,8 @@ void main() {
       );
       await tester.pumpWidget(const MaterialApp(home: DetailPage(item: item)));
       await tester.pump();
-      // Backdrop é a arte da obra com fade (0.2.3), sem faixa.
-      expect(find.byKey(const ValueKey('detail-banner')), findsWidgets);
+      // Backdrop é a arte da obra com fade (0.2.3), sem faixa
+      // sólida atrás do título.
       final poster = tester.getRect(
         find.byKey(const ValueKey('detail-poster')),
       );
@@ -1104,14 +1104,15 @@ void main() {
         200,
         scrollable: find
             .descendant(
-              of: find.byKey(const ValueKey('detail-scroll')),
+              of: find.byKey(const ValueKey('detail-pc-center-scroll')),
               matching: find.byType(Scrollable),
             )
             .first,
       );
       await tester.pump();
       final comedyWide = tester.getRect(find.text('Comedy'));
-      expect(comedyWide.left, lessThan(poster.right));
+      // 3 colunas: gênero na central, à direita do pôster fixo.
+      expect(comedyWide.left, greaterThan(poster.right));
       expect(sinopse.top, greaterThan(poster.top));
 
       // Estreito: mesmo padrão, sem outdoor.
