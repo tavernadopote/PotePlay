@@ -2970,8 +2970,8 @@ class AppSettings extends ChangeNotifier {
           if (states.contains(WidgetState.focused)) {
             return base.withValues(
               alpha: onFilled
-                  ? PoteAlpha.fill
-                  : (isTvLayout ? PoteAlpha.focus : PoteAlpha.fill),
+                  ? (isTvLayout ? PoteAlpha.focusTv : PoteAlpha.fill)
+                  : (isTvLayout ? PoteAlpha.focusTv : PoteAlpha.fill),
             );
           }
           if (states.contains(WidgetState.hovered)) {
@@ -2986,13 +2986,22 @@ class AppSettings extends ChangeNotifier {
     WidgetStateProperty<BorderSide?> filledSide() =>
         WidgetStateProperty.resolveWith(
           (states) => states.contains(WidgetState.focused) && isTvLayout
-              ? BorderSide(color: scheme.onPrimary, width: 2)
-              : const BorderSide(color: Colors.transparent, width: 2),
+              ? BorderSide(color: scheme.onPrimary, width: 4)
+              : const BorderSide(color: Colors.transparent, width: 4),
+        );
+    // Texto/elevado não tinham borda nenhuma: só o véu, que
+    // sumia do sofá. Borda interna onSurface 4px na TV,
+    // largura reservada pra não deslocar o rótulo.
+    WidgetStateProperty<BorderSide?> plainSide() =>
+        WidgetStateProperty.resolveWith(
+          (states) => states.contains(WidgetState.focused) && isTvLayout
+              ? BorderSide(color: scheme.onSurface, width: 4)
+              : const BorderSide(color: Colors.transparent, width: 4),
         );
     WidgetStateProperty<BorderSide?> outlinedSide(Color idle) =>
         WidgetStateProperty.resolveWith(
           (states) => states.contains(WidgetState.focused)
-              ? BorderSide(color: scheme.primary, width: isTvLayout ? 2 : 1)
+              ? BorderSide(color: scheme.primary, width: isTvLayout ? 4 : 1)
               : BorderSide(color: idle),
         );
     final tokens = PoteThemeTokens.fromScheme(scheme, page: bg, dark: dark);
@@ -3007,7 +3016,7 @@ class AppSettings extends ChangeNotifier {
       // sutil demais — quem tem problema de visão ou navega
       // na TV de longe precisa ver onde o foco/mouse está.
       focusColor: scheme.onSurface.withValues(
-        alpha: isTvLayout ? PoteAlpha.focus : PoteAlpha.fill,
+        alpha: isTvLayout ? PoteAlpha.focusTv : PoteAlpha.fill,
       ),
       hoverColor: scheme.onSurface.withValues(alpha: PoteAlpha.veil),
       appBarTheme: AppBarTheme(
@@ -3041,7 +3050,7 @@ class AppSettings extends ChangeNotifier {
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(geometry.radii.button),
           ),
-        ).copyWith(overlayColor: strongOverlay()),
+        ).copyWith(overlayColor: strongOverlay(), side: plainSide()),
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
         style:
@@ -3071,7 +3080,7 @@ class AppSettings extends ChangeNotifier {
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(geometry.radii.button),
           ),
-        ).copyWith(overlayColor: strongOverlay()),
+        ).copyWith(overlayColor: strongOverlay(), side: plainSide()),
       ),
       iconButtonTheme: IconButtonThemeData(
         style: IconButton.styleFrom(
@@ -3083,7 +3092,14 @@ class AppSettings extends ChangeNotifier {
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(geometry.radii.button),
           ),
-        ).copyWith(overlayColor: strongOverlay()),
+        ).copyWith(
+          overlayColor: strongOverlay(),
+          side: WidgetStateProperty.resolveWith(
+            (states) => states.contains(WidgetState.focused) && isTvLayout
+                ? BorderSide(color: scheme.onSurface, width: 4)
+                : const BorderSide(color: Colors.transparent, width: 4),
+          ),
+        ),
       ),
       listTileTheme: ListTileThemeData(
         shape: RoundedRectangleBorder(
@@ -3138,7 +3154,10 @@ class AppSettings extends ChangeNotifier {
               ? scheme.primary
               : scheme.outline,
         ),
-        trackOutlineWidth: const WidgetStatePropertyAll(1.0),
+        trackOutlineWidth: WidgetStateProperty.resolveWith(
+          (states) =>
+              states.contains(WidgetState.focused) && isTvLayout ? 3.0 : 1.0,
+        ),
         thumbColor: WidgetStateProperty.resolveWith(
           (states) =>
               states.contains(WidgetState.focused) ? scheme.primary : null,
@@ -3149,8 +3168,15 @@ class AppSettings extends ChangeNotifier {
               : null,
         ),
       ),
+      checkboxTheme: CheckboxThemeData(
+        overlayColor: strongOverlay(),
+        side: BorderSide(color: scheme.outline, width: isTvLayout ? 2 : 1),
+      ),
+      radioTheme: RadioThemeData(overlayColor: strongOverlay()),
       sliderTheme: SliderThemeData(
-        overlayColor: scheme.primary.withValues(alpha: PoteAlpha.focus),
+        overlayColor: scheme.primary.withValues(
+          alpha: isTvLayout ? PoteAlpha.focusTv : PoteAlpha.focus,
+        ),
         thumbColor: scheme.primary,
         activeTrackColor: scheme.primary,
       ),
@@ -3174,7 +3200,10 @@ class AppSettings extends ChangeNotifier {
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(geometry.radii.field),
-          borderSide: BorderSide(color: scheme.primary, width: 2),
+          borderSide: BorderSide(
+            color: scheme.primary,
+            width: isTvLayout ? 3 : 2,
+          ),
         ),
       ),
       dialogTheme: DialogThemeData(

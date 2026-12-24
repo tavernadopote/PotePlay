@@ -2036,9 +2036,15 @@ class _ShellState extends State<Shell> {
         )) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted || !appSettings.isTvLayout) return;
-        final primary = FocusManager.instance.primaryFocus;
-        if (primary != null && primary.context != null) return;
-        _focusNav(_index);
+        // Sempre nasce no botão Início (Leandro, 24/12/2026):
+        // sem foco conhecido a pessoa apertava pra todo lado
+        // procurando onde estava. A condição antiga (só focar
+        // sem primaryFocus) nunca disparava — o escopo raiz
+        // sempre tem contexto — e o app abria sem foco nenhum.
+        final visible = [
+          for (final t in appSettings.visibleTabsOrdered) t.shellIndex,
+        ];
+        _focusNav(visible.contains(0) ? 0 : visible.first);
       });
     }
     // Verificador automático: no máximo 1x a cada 12h, silêncio
@@ -2401,7 +2407,14 @@ class _SideNavButtonState extends State<_SideNavButton> {
             focusColor: Colors.transparent,
             onFocusChange: (f) => setState(() => _focused = f),
             onTap: widget.onTap,
-            child: AnimatedContainer(
+            child: CustomPaint(
+              foregroundPainter: _focused
+                  ? TvFocusOverlayPainter(
+                      color: scheme.onSurface,
+                      radius: appSettings.geoRadius(24),
+                    )
+                  : null,
+              child: AnimatedContainer(
               duration: appSettings.isTvLayout
                   ? Duration.zero
                   : const Duration(milliseconds: 150),
@@ -2410,7 +2423,7 @@ class _SideNavButtonState extends State<_SideNavButton> {
               alignment: Alignment.center,
               decoration: BoxDecoration(
                 color: _focused
-                    ? scheme.onSurface.withValues(alpha: PoteAlpha.focusTv)
+                    ? Colors.transparent
                     : widget.selected
                     ? scheme.primary.withValues(alpha: PoteAlpha.selected)
                     : Colors.transparent,
@@ -2423,6 +2436,7 @@ class _SideNavButtonState extends State<_SideNavButton> {
                       : scheme.onSurfaceVariant,
                 ),
                 child: widget.child,
+              ),
               ),
             ),
           ),
@@ -2468,12 +2482,18 @@ class TvTopNavBar extends StatelessWidget {
     final showLabels = width >= 1500;
     final showSelectedLabel = width >= 980;
     final last = shellDestinations.length - 1;
+    // Barra minimizada (Leandro, 24/12/2026): 48 = 3/4 dos
+    // 64 antigos, esticada de ponta a ponta, sem borda
+    // lateral (cortava de um lado, clareava do outro) e com
+    // cor fraca — navegação não toma o destaque da tela.
     return FrostedSurface(
       blurPriority: 10,
       strong: true,
+      borderless: true,
+      subtle: true,
       radius: BorderRadius.zero,
       child: SizedBox(
-        height: 64,
+        height: 48,
         child: Padding(
           padding: EdgeInsets.symmetric(
             horizontal: width >= 1200 ? 24 : (width < 640 ? 8 : PoteSpace.md),
@@ -2482,7 +2502,7 @@ class TvTopNavBar extends StatelessWidget {
             children: [
               // Estreito: logo sai pra caber perfil + destinos.
               if (width >= 640) ...[
-                Image.asset('assets/logo-mark.png', width: 34),
+                Image.asset('assets/logo-mark.png', width: 28),
                 const SizedBox(width: PoteSpace.xs),
               ],
               ListenableBuilder(
@@ -2493,7 +2513,7 @@ class TvTopNavBar extends StatelessWidget {
                   label: showSelectedLabel ? profileStore.active.name : null,
                   leading: Text(
                     profileStore.active.emoji,
-                    style: const TextStyle(fontSize: 20),
+                    style: const TextStyle(fontSize: 18),
                   ),
                   selected: false,
                   onTap: onProfile,
@@ -2514,7 +2534,7 @@ class TvTopNavBar extends StatelessWidget {
                     selectedIndex == i
                         ? shellDestinations[i].$2
                         : shellDestinations[i].$1,
-                    size: 22,
+                    size: 20,
                   ),
                   selected: selectedIndex == i,
                   onTap: () => onSelect(i),
@@ -2591,22 +2611,32 @@ class _HeaderNavButtonState extends State<_HeaderNavButton> {
             focusColor: Colors.transparent,
             onFocusChange: (f) => setState(() => _focused = f),
             onTap: widget.onTap,
-            child: AnimatedContainer(
+            child: CustomPaint(
+              foregroundPainter: _focused
+                  ? TvFocusOverlayPainter(
+                      color: scheme.onSurface,
+                      radius: widget.label == null
+                          ? 999
+                          : appSettings.geoRadius(24),
+                    )
+                  : null,
+              child: AnimatedContainer(
               duration: appSettings.effectiveAnimations
                   ? const Duration(milliseconds: 150)
                   : Duration.zero,
-              // Ícone sem nome: círculo perfeito 48×48 (antes
-              // 44×48 virava oval esticado na TV, Leandro 21/12).
-              // Com nome continua pílula de 48 de altura.
-              width: widget.label == null ? 48 : null,
-              height: 48,
+              // Ícone sem nome: círculo perfeito 40×40 dentro
+              // da barra de 48 (antes 48×48 em barra de 64;
+              // Leandro pediu barra minimizada, 24/12/2026).
+              // Com nome continua pílula, agora de 40.
+              width: widget.label == null ? 40 : null,
+              height: 40,
               alignment: Alignment.center,
               padding: EdgeInsets.symmetric(
                 horizontal: widget.label == null ? 0 : PoteSpace.md,
               ),
               decoration: BoxDecoration(
                 color: _focused
-                    ? scheme.onSurface.withValues(alpha: PoteAlpha.focusTv)
+                    ? Colors.transparent
                     : widget.selected
                     ? scheme.primary.withValues(alpha: PoteAlpha.selected)
                     : Colors.transparent,
@@ -2646,6 +2676,7 @@ class _HeaderNavButtonState extends State<_HeaderNavButton> {
                     ),
                   ],
                 ],
+              ),
               ),
             ),
           ),
@@ -3178,18 +3209,28 @@ class _FocusBorderInkWellState extends State<FocusBorderInkWell> {
         onTap: widget.onTap,
         onLongPress: widget.onLongPress,
         onSecondaryTapDown: widget.onSecondaryTapDown,
-        child: AnimatedContainer(
-          duration: appSettings.isTvLayout
-              ? Duration.zero
-              : const Duration(milliseconds: 150),
-          padding: widget.padding,
-          decoration: BoxDecoration(
-            borderRadius: radius,
-            color: _focused && appSettings.isTvLayout
-                ? scheme.onSurface.withValues(alpha: PoteAlpha.focusTv)
-                : Colors.transparent,
+        // Preenchimento + borda interna pintados na forma
+        // exata (sem anel externo, sem encolher conteúdo) e
+        // escala sutil só visual pra seguir o pulo do foco.
+        child: AnimatedScale(
+          scale: _focused && appSettings.isTvLayout ? 1.02 : 1,
+          duration: Duration.zero,
+          child: CustomPaint(
+            foregroundPainter: _focused && appSettings.isTvLayout
+                ? TvFocusOverlayPainter(
+                    color: scheme.onSurface,
+                    radius: appSettings.geoRadius(widget.radius),
+                  )
+                : null,
+            child: AnimatedContainer(
+              duration: appSettings.isTvLayout
+                  ? Duration.zero
+                  : const Duration(milliseconds: 150),
+              padding: widget.padding,
+              decoration: BoxDecoration(borderRadius: radius),
+              child: widget.child,
+            ),
           ),
-          child: widget.child,
         ),
       ),
     );
@@ -3319,7 +3360,12 @@ class _TvFocusFrameState extends State<TvFocusFrame> {
                 MediaQuery.navigationModeOf(context) ==
                     NavigationMode.traditional));
     final radius = widget.exactRadius ?? appSettings.geoRadius(widget.radius);
-    return AnimatedContainer(
+    // Escala sutil só visual (transform, sem layout): ajuda o
+    // olho a seguir o pulo sem anel externo nem empurrar tela.
+    return AnimatedScale(
+      scale: lit && appSettings.isTvLayout ? 1.015 : 1,
+      duration: Duration.zero,
+      child: AnimatedContainer(
       // Na TV sem animação: foco responde na hora e não gasta
       // quadros repintando na TCL de 1 GB.
       duration: appSettings.isTvLayout || !appSettings.effectiveAnimations
@@ -3341,6 +3387,7 @@ class _TvFocusFrameState extends State<TvFocusFrame> {
         // splash escondido.
         child: Material(type: MaterialType.transparency, child: widget.child),
       ),
+      ),
     );
   }
 }
@@ -3353,9 +3400,14 @@ class _TvFocusFrameState extends State<TvFocusFrame> {
 /// de longe na TV o botão inteiro aceso se enxerga melhor
 /// que um contorno, e o alfa moderado mantém o texto legível.
 class TvFocusOverlayPainter extends CustomPainter {
-  const TvFocusOverlayPainter({required this.color, required this.radius});
+  const TvFocusOverlayPainter({
+    required this.color,
+    required this.radius,
+    this.fillAlpha = PoteAlpha.focusTv,
+  });
   final Color color;
   final double radius;
+  final double fillAlpha;
 
   /// Raio efetivo pra um tamanho: limitado ao encaixe.
   double effectiveRadius(Size size) {
@@ -3365,18 +3417,32 @@ class TvFocusOverlayPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    final rrect = RRect.fromRectAndRadius(
+      Offset.zero & size,
+      Radius.circular(effectiveRadius(size)),
+    );
     canvas.drawRRect(
-      RRect.fromRectAndRadius(
-        Offset.zero & size,
-        Radius.circular(effectiveRadius(size)),
-      ),
-      Paint()..color = color.withValues(alpha: PoteAlpha.focusTv),
+      rrect,
+      Paint()..color = color.withValues(alpha: fillAlpha),
+    );
+    // Borda grossa POR DENTRO da forma (Leandro, 24/12/2026):
+    // anel por fora quebra a interface e só o véu sumia de
+    // longe em botão verde/card claro — a navegação parecia
+    // invisível, principalmente pulando em Configurações.
+    // Preenchimento forte + 4px internos na forma exata, sem
+    // crescer o controle nem deslocar vizinho.
+    canvas.drawRRect(
+      rrect.deflate(2),
+      Paint()
+        ..color = color
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 4,
     );
   }
 
   @override
   bool shouldRepaint(TvFocusOverlayPainter old) =>
-      old.color != color || old.radius != radius;
+      old.color != color || old.radius != radius || old.fillAlpha != fillAlpha;
 }
 
 /// Sobreposição global de foco da TV: clareia exatamente o
@@ -3497,7 +3563,30 @@ class _TvGlobalFocusRingState extends State<TvGlobalFocusRing> {
       final box = ctx?.findRenderObject();
       if (ctx != null && box is RenderBox && box.hasSize) {
         var framed = false;
+        var seenToggle = false;
+        Element? tileElement;
         ctx.visitAncestorElements((e) {
+          // Configurações (Leandro, 24/12/2026): SwitchListTile
+          // tem duas paradas — a linha e o interruptorzinho.
+          // Na segunda, o destaque era só o interruptor e o
+          // foco parecia desaparecer pulando de ajuste em
+          // ajuste. Interruptor/caixa dentro de linha acende
+          // a LINHA inteira; botão de ação no fim da linha
+          // continua acendendo só ele (framed abaixo, mais
+          // perto do foco, vence).
+          if (e.widget is Switch ||
+              e.widget is Checkbox ||
+              e.widget is Radio) {
+            seenToggle = true;
+          }
+          if (seenToggle &&
+              tileElement == null &&
+              (e.widget is SwitchListTile ||
+                  e.widget is CheckboxListTile ||
+                  e.widget is RadioListTile ||
+                  e.widget is ListTile)) {
+            tileElement = e;
+          }
           // Uma fonte só de foco (0.1.8): quem já clareia por
           // conta própria não ganha a sobreposição global por
           // cima — era o foco duplicado (borda + clareado, ou
@@ -3514,15 +3603,22 @@ class _TvGlobalFocusRingState extends State<TvGlobalFocusRing> {
               e.widget is PosterCard ||
               e.widget is _TvEpisodeFocus ||
               e.widget is TvSafeSlider ||
-              e.widget is PopupMenuButton ||
-              e.widget is DropdownButton) {
+              e.widget is PopupMenuButton) {
+            // DropdownButton NÃO é framed: ele não tem overlay
+            // próprio forte, só o sublinhado — sumia na TV.
             framed = true;
             return false;
           }
           return true;
         });
         final size = MediaQuery.sizeOf(context);
-        final rect = box.localToGlobal(Offset.zero) & box.size;
+        var rect = box.localToGlobal(Offset.zero) & box.size;
+        var radius = _radiusFor(ctx);
+        final tileBox = tileElement?.findRenderObject();
+        if (tileBox is RenderBox && tileBox.hasSize) {
+          rect = tileBox.localToGlobal(Offset.zero) & tileBox.size;
+          radius = appSettings.geometry.radii.card;
+        }
         // Escopo/raiz (quase a tela toda) não é controle.
         if (!framed &&
             rect.width < size.width * 0.92 &&
@@ -3530,7 +3626,7 @@ class _TvGlobalFocusRingState extends State<TvGlobalFocusRing> {
             rect.width > 8 &&
             rect.height > 8) {
           next = rect;
-          _radius = _radiusFor(ctx);
+          _radius = radius;
         }
       }
     }
@@ -3857,10 +3953,16 @@ class _TvSafeSliderState extends State<TvSafeSlider> {
                   // retângulo exato; editando clareia mais leve
                   // pra distinguir do foco de navegação.
                   color: focused && !_editing
-                      ? scheme.onSurface.withValues(alpha: PoteAlpha.focus)
+                      ? scheme.onSurface.withValues(alpha: PoteAlpha.focusTv)
                       : _editing
                       ? scheme.onSurface.withValues(alpha: PoteAlpha.fill)
                       : Colors.transparent,
+                  border: Border.all(
+                    color: focused && !_editing
+                        ? scheme.onSurface
+                        : Colors.transparent,
+                    width: 4,
+                  ),
                 ),
                 child: Row(
                   children: [
@@ -3984,13 +4086,13 @@ class _TvEditGateState extends State<TvEditGate> {
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
               color: Focus.of(context).hasFocus || _editing
-                  ? scheme.onSurface.withValues(alpha: PoteAlpha.fill)
+                  ? scheme.onSurface.withValues(alpha: PoteAlpha.focusTv)
                   : Colors.transparent,
               border: Border.all(
                 color: Focus.of(context).hasFocus || _editing
-                    ? scheme.onSurface.withValues(alpha: PoteAlpha.focus)
+                    ? scheme.onSurface
                     : Colors.transparent,
-                width: 2,
+                width: 4,
               ),
             ),
             child: Row(
@@ -20016,11 +20118,17 @@ class _DetailPageState extends State<DetailPage> {
   /// direita, sem repetir as seções.
   bool _tvInfoColumns = false;
 
+  /// Primeiro episódio da linha TV: ↓ da linha de ações/
+  /// rastreio cai direto nele (Leandro, 24/12/2026), sem
+  /// parar antes no card de rastreio nem na temporada.
+  final _firstEpisodeNode = FocusNode(debugLabel: 'detail-first-episode');
+
   @override
   void dispose() {
     _countDebounce?.cancel();
     _countController.dispose();
     _countFocusNode.dispose();
+    _firstEpisodeNode.dispose();
     _detailScrollController.dispose();
     for (final nodes in _belowCarouselNodes.values) {
       for (final n in nodes) {
@@ -22215,6 +22323,99 @@ class _DetailPageState extends State<DetailPage> {
               ),
       ),
     );
+    if (tv) {
+      // Detalhe TV (Leandro, 24/12/2026): capa no canto
+      // esquerdo, título/meta/descrição à direita dela e,
+      // na mesma linha, Continuar/Fontes/Trailer à esquerda
+      // com o card de rastreio à direita. ↓ uma vez dessa
+      // linha cai direto nos episódios; editar o rastreio é
+      // andar pra direita até o card. Antes era coluna
+      // centralizada: ↓ passava por ações, card e temporada
+      // com foco quase invisível até chegar no episódio.
+      final meta = [
+        if (_item.year != null) '${_item.year}',
+        _item.typeLabel,
+        if (_item.rating != null) '★ ${_item.rating!.toStringAsFixed(1)}',
+        if (_displayEpisodeTotal != null) '$_displayEpisodeTotal episódios',
+        if (_item.runtime != null)
+          _isSeries ? '${_item.runtime} min/ep' : _fmtRuntime(_item.runtime!),
+        if (_item.certification != null) certificationLabel(_item),
+        if (_statusLabel.isNotEmpty) _statusLabel,
+        if (_item.isSample) 'exemplo',
+      ].join(' · ');
+      return Row(
+        key: const ValueKey('detail-tv-hero'),
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          poster,
+          const SizedBox(width: PoteSpace.lg),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  _displayTitle,
+                  style: Theme.of(context).textTheme.headlineMedium?.copyWith(
+                    color: Theme.of(context).colorScheme.onSurface,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: PoteSpace.xs),
+                Text(
+                  meta,
+                  style: TextStyle(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    fontSize: 14,
+                  ),
+                ),
+                const SizedBox(height: PoteSpace.sm),
+                _synopsis(context, wide, maxLines: 4),
+                const SizedBox(height: PoteSpace.md),
+                Focus(
+                  canRequestFocus: false,
+                  onFocusChange: (f) {
+                    if (f && _detailScrollController.hasClients) {
+                      _detailScrollController.jumpTo(0);
+                    }
+                  },
+                  onKeyEvent: (node, event) {
+                    // ↓ da linha ações/rastreio = episódios,
+                    // uma vez só, sem parada no meio.
+                    if ((event is KeyDownEvent ||
+                            event is KeyRepeatEvent) &&
+                        event.logicalKey == LogicalKeyboardKey.arrowDown &&
+                        _isSeries &&
+                        _episodes.isNotEmpty &&
+                        _firstEpisodeNode.context != null) {
+                      _firstEpisodeNode.requestFocus();
+                      Scrollable.ensureVisible(
+                        _firstEpisodeNode.context!,
+                        alignment: 0.5,
+                        duration: Duration.zero,
+                      );
+                      return KeyEventResult.handled;
+                    }
+                    return KeyEventResult.ignored;
+                  },
+                  child: Row(
+                    key: const ValueKey('detail-tv-actions-tracking'),
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(child: _actionsRow(context)),
+                      const SizedBox(width: PoteSpace.md),
+                      SizedBox(
+                        width: 360,
+                        child: _trackingCard(context, fullWidth: true),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      );
+    }
     return Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 980),
@@ -22535,7 +22736,7 @@ class _DetailPageState extends State<DetailPage> {
     }
     return _withContinueDetail(
       Wrap(
-        alignment: WrapAlignment.center,
+        alignment: tv ? WrapAlignment.start : WrapAlignment.center,
         spacing: PoteSpace.xs,
         runSpacing: PoteSpace.xs,
         crossAxisAlignment: WrapCrossAlignment.center,
@@ -22552,7 +22753,10 @@ class _DetailPageState extends State<DetailPage> {
     final detail = _continueDetail;
     if (detail == null || !showSourceButtons) return actions;
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.center,
+      crossAxisAlignment:
+          appSettings.effectiveLayout == LayoutMode.tv
+              ? CrossAxisAlignment.start
+              : CrossAxisAlignment.center,
       mainAxisSize: MainAxisSize.min,
       children: [
         actions,
@@ -22569,7 +22773,7 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
-  Widget _synopsis(BuildContext context, bool wide) {
+  Widget _synopsis(BuildContext context, bool wide, {int? maxLines}) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -22590,6 +22794,8 @@ class _DetailPageState extends State<DetailPage> {
                   orElse: () => 'Sem sinopse por aqui ainda.',
                 ),
           ),
+          maxLines: maxLines,
+          overflow: maxLines == null ? null : TextOverflow.ellipsis,
           style:
               (wide
                       ? Theme.of(context).textTheme.bodyLarge
@@ -22660,6 +22866,7 @@ class _DetailPageState extends State<DetailPage> {
                     _episodeMenu(ep, anchorPoint: point, anchor: anchor),
                 fractions: _episodeFractions,
                 enrichment: _episodeEnrichment,
+                firstEpisodeNode: _firstEpisodeNode,
               ),
           ],
           if (tv) ..._detailChips(context),
@@ -22871,9 +23078,12 @@ class _DetailPageState extends State<DetailPage> {
                   key: const ValueKey('detail-list-split-focus-overlay'),
                   decoration: BoxDecoration(
                     borderRadius: BorderRadius.circular(radius),
-                    // Só clareia (0.1.8), sem borda antiga.
                     color: theme.colorScheme.onSurface.withValues(
-                      alpha: PoteAlpha.focus,
+                      alpha: PoteAlpha.focusTv,
+                    ),
+                    border: Border.all(
+                      color: theme.colorScheme.onSurface,
+                      width: 3,
                     ),
                   ),
                 ),
@@ -22909,7 +23119,7 @@ class _DetailPageState extends State<DetailPage> {
           minimumSize: const Size(48, 48),
           foregroundColor: theme.colorScheme.onSurface,
           focusColor: theme.colorScheme.onSurface.withValues(
-            alpha: PoteAlpha.focus,
+            alpha: PoteAlpha.focusTv,
           ),
           hoverColor: theme.colorScheme.onSurface.withValues(
             alpha: PoteAlpha.veil,
@@ -24487,8 +24697,9 @@ class _DetailPageState extends State<DetailPage> {
       hint: 'Ver fontes',
       child: InkWell(
         borderRadius: BorderRadius.circular(appSettings.geoRadius(10)),
-        focusColor: Theme.of(context).colorScheme.onSurface
-            .withValues(alpha: PoteAlpha.fill),
+        focusColor: Theme.of(context).colorScheme.onSurface.withValues(
+          alpha: appSettings.isTvLayout ? PoteAlpha.focusTv : PoteAlpha.fill,
+        ),
         onTap: ep.aired
             ? () =>
                   !showSourceButtons ||
@@ -24675,6 +24886,7 @@ class DetailTvEpisodes extends StatelessWidget {
     required this.onMenuEpisode,
     this.fractions = const {},
     this.enrichment = const {},
+    this.firstEpisodeNode,
   });
 
   final List<EpisodeItem> episodes;
@@ -24694,6 +24906,10 @@ class DetailTvEpisodes extends StatelessWidget {
 
   /// Foto/sinopse TMDB por temporada|número sobre a lista Simkl.
   final Map<String, TmdbEpisodeInfo> enrichment;
+
+  /// Nó do primeiro episódio, pra ↓ da linha de ações cair
+  /// direto nele sem parar na temporada.
+  final FocusNode? firstEpisodeNode;
 
   @override
   Widget build(BuildContext context) {
@@ -24736,10 +24952,15 @@ class DetailTvEpisodes extends StatelessWidget {
                 ),
                 child: TvFocusFrame(
                   exactRadius: appSettings.geometry.radii.chip,
-                  child: ChoiceChip(
-                    label: Text(name),
-                    selected: name == selected,
-                    onSelected: (_) => onSeason(name),
+                  // Temporada única é só rótulo: não é parada
+                  // de foco (↓ não pode gastar um aperto nela).
+                  child: ExcludeFocus(
+                    excluding: groups.length == 1,
+                    child: ChoiceChip(
+                      label: Text(name),
+                      selected: name == selected,
+                      onSelected: (_) => onSeason(name),
+                    ),
                   ),
                 ),
               );
@@ -24782,6 +25003,7 @@ class DetailTvEpisodes extends StatelessWidget {
         : enrich?.overview;
     return _TvEpisodeFocus(
       key: ValueKey('tv-episode-${ep.key}'),
+      focusNode: index == 0 ? firstEpisodeNode : null,
       isFirst: index == 0,
       isLast: index == count - 1,
       onTap: ep.aired
@@ -24959,7 +25181,10 @@ class _TvEpisodeFocus extends StatefulWidget {
     required this.child,
     this.isFirst = false,
     this.isLast = false,
+    this.focusNode,
   });
+
+  final FocusNode? focusNode;
 
   final bool isFirst;
   final bool isLast;
@@ -24975,12 +25200,13 @@ class _TvEpisodeFocusState extends State<_TvEpisodeFocus> {
   bool _focused = false;
   Timer? _longTimer;
   bool _menuFired = false;
-  final _node = FocusNode(debugLabel: 'tv-episode-focus');
+  late final _node =
+      widget.focusNode ?? FocusNode(debugLabel: 'tv-episode-focus');
 
   @override
   void dispose() {
     _longTimer?.cancel();
-    _node.dispose();
+    if (widget.focusNode == null) _node.dispose();
     super.dispose();
   }
 
@@ -25059,6 +25285,12 @@ class _TvEpisodeFocusState extends State<_TvEpisodeFocus> {
                 ? Theme.of(context).colorScheme.onSurface
                       .withValues(alpha: PoteAlpha.focusTv)
                 : Colors.transparent,
+            border: _focused
+                ? Border.all(
+                    color: Theme.of(context).colorScheme.onSurface,
+                    width: 4,
+                  )
+                : null,
           ),
           child: widget.child,
         ),
@@ -25328,8 +25560,10 @@ class _DetailEpisodeColumnState extends State<DetailEpisodeColumn> {
           hint: 'Ver fontes',
           child: InkWell(
             borderRadius: BorderRadius.circular(appSettings.geoRadius(10)),
-            focusColor: Theme.of(context).colorScheme.onSurface
-                .withValues(alpha: PoteAlpha.fill),
+            focusColor: Theme.of(context).colorScheme.onSurface.withValues(
+              alpha:
+                  appSettings.isTvLayout ? PoteAlpha.focusTv : PoteAlpha.fill,
+            ),
             onTapDown: (d) => _tapPoint = d.globalPosition,
             onTap: ep.aired
                 ? () =>

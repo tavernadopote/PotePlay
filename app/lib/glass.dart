@@ -93,6 +93,8 @@ class FrostedSurface extends StatefulWidget {
     this.radius,
     this.strong = false,
     this.shadow = false,
+    this.borderless = false,
+    this.subtle = false,
     this.enabled,
     this.blurPriority = 0,
   });
@@ -106,6 +108,18 @@ class FrostedSurface extends StatefulWidget {
   /// Sheets/nav: vidro mais fechado pra leitura (WCAG).
   final bool strong;
   final bool shadow;
+
+  /// Sem borda em volta: barra esticada de ponta a ponta
+  /// (cabeçalho TV) — borda lateral na beirada da tela
+  /// cortava de um lado e clareava a barra inteira
+  /// (Leandro, 24/12/2026). Quem separa é o divisor de baixo.
+  final bool borderless;
+
+  /// Cor mais fraca que o vidro forte: barra de navegação
+  /// não pode tomar o destaque da tela. Vidro usa o tom
+  /// comum; fallback (TV) usa a cor da página, quase
+  /// fundindo com o fundo em vez do cinza claro elevado.
+  final bool subtle;
 
   /// Só pra teste/forçar; null = decisão do aparelho.
   final bool? enabled;
@@ -170,10 +184,16 @@ class _FrostedSurfaceState extends State<FrostedSurface> {
             _blurBudget.granted(this);
         final decoration = BoxDecoration(
           color: glass
-              ? (widget.strong ? tokens.glassStrong : tokens.glass)
+              ? (widget.strong && !widget.subtle
+                    ? tokens.glassStrong
+                    : tokens.glass)
+              : widget.subtle
+              ? tokens.page.withValues(alpha: PoteAlpha.opaque)
               : tokens.glassFallback,
           borderRadius: radius,
-          border: Border.all(color: tokens.glassBorder),
+          border: widget.borderless
+              ? null
+              : Border.all(color: tokens.glassBorder),
           boxShadow: widget.shadow
               ? [
                   BoxShadow(

@@ -1,0 +1,184 @@
+import 'dart:io';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:poteplay/player.dart';
+
+void main() {
+  group('spinner só em travamento real (24/12/2026)', () {
+    test('buffer normal com posição avançando não mostra roda', () {
+      expect(
+        playerSpinnerVisible(
+          opened: true,
+          playing: true,
+          buffering: true,
+          sinceAdvance: const Duration(milliseconds: 300),
+        ),
+        isFalse,
+      );
+    });
+
+    test('posição congelada além do limiar mostra', () {
+      expect(
+        playerSpinnerVisible(
+          opened: true,
+          playing: true,
+          buffering: true,
+          sinceAdvance: const Duration(seconds: 2),
+        ),
+        isTrue,
+      );
+    });
+
+    test('abertura mostra; pausa da pessoa nunca', () {
+      expect(
+        playerSpinnerVisible(
+          opened: false,
+          playing: false,
+          buffering: true,
+          sinceAdvance: Duration.zero,
+        ),
+        isTrue,
+      );
+      expect(
+        playerSpinnerVisible(
+          opened: true,
+          playing: false,
+          buffering: true,
+          sinceAdvance: const Duration(seconds: 30),
+        ),
+        isFalse,
+      );
+      expect(
+        playerSpinnerVisible(
+          opened: true,
+          playing: true,
+          buffering: false,
+          sinceAdvance: const Duration(seconds: 30),
+        ),
+        isFalse,
+      );
+    });
+  });
+
+  group('aviso de RAM só com travamento (24/12/2026)', () {
+    bool notice({
+      bool suggestion = true,
+      bool dismissed = false,
+      bool alreadyShown = false,
+      Duration since = const Duration(seconds: 5),
+      bool buffering = true,
+      bool playing = true,
+    }) => ramNoticeVisible(
+      suggestion: suggestion,
+      dismissed: dismissed,
+      alreadyShown: alreadyShown,
+      opened: true,
+      playing: playing,
+      buffering: buffering,
+      sinceAdvance: since,
+    );
+
+    test('tocando bem, mesmo com RAM apertada: silêncio', () {
+      expect(notice(since: const Duration(milliseconds: 400)), isFalse);
+      expect(notice(buffering: false), isFalse);
+    });
+
+    test('aperto sustentado + travamento mostra uma vez', () {
+      expect(notice(), isTrue);
+      expect(notice(dismissed: true), isFalse);
+      expect(notice(alreadyShown: true), isFalse);
+      expect(notice(suggestion: false), isFalse);
+    });
+  });
+
+  group('HUD inteiro alcançável no controle', () {
+    final src = File('lib/player.dart').readAsStringSync();
+
+    test('↑ da barra de baixo sobe; topo e flutuantes têm travessia', () {
+      expect(src, contains('_focusUpFromBottom(idx)'));
+      expect(src, contains('onKeyEvent: _onTopBarKey'));
+      expect(src, contains('onKeyEvent: _onFloatingKey'));
+      expect(src, contains('focusNode: _skipFocusNode'));
+      expect(src, contains('focusNode: _nextCardFocusNode'));
+      expect(src, contains('focusNode: _ramNoticeFocusNode'));
+      expect(src, contains('focusNode: _nextTopNode()'));
+    });
+
+    test('painel foca primeiro item e devolve foco a quem abriu', () {
+      expect(src, contains('_panelScopeNode.nextFocus()'));
+      expect(src, contains('_refocusPanelOpener()'));
+      expect(src, contains('_panelOpenerNode'));
+    });
+
+    test('aviso de RAM dispensável e spinner sem buffering cru', () {
+      expect(src, contains('_dismissRamNotice'));
+      expect(src, contains("tooltip: 'Dispensar aviso'"));
+      expect(src, isNot(contains('if (_buffering && _error == null)')));
+      expect(src, contains('playerSpinnerVisible('));
+      expect(src, contains('ramNoticeVisible('));
+    });
+  });
+
+  group('upgrade navegação TV (SmartTube/Just Player)', () {
+    test('HUD escondido: ←/→ busca, ↑/↓ acorda controles', () {
+      expect(tvHiddenHudAction(LogicalKeyboardKey.arrowLeft),
+          TvHiddenHudAction.seekBack);
+      expect(tvHiddenHudAction(LogicalKeyboardKey.arrowRight),
+          TvHiddenHudAction.seekForward);
+      expect(tvHiddenHudAction(LogicalKeyboardKey.arrowUp),
+          TvHiddenHudAction.showControls);
+      expect(tvHiddenHudAction(LogicalKeyboardKey.arrowDown),
+          TvHiddenHudAction.showControls);
+      expect(tvHiddenHudAction(LogicalKeyboardKey.select),
+          TvHiddenHudAction.none);
+    });
+
+    test('passo da busca acelera na rajada', () {
+      expect(playerTvSeekStepSeconds(1), 10);
+      expect(playerTvSeekStepSeconds(2), 10);
+      expect(playerTvSeekStepSeconds(3), 20);
+      expect(playerTvSeekStepSeconds(4), 30);
+      expect(playerTvSeekStepSeconds(9), 60);
+    });
+
+    test('atalho direcional só HUD escondido; visível navega foco', () {
+      TvArrowAction act(bool visible, bool playerNode, LogicalKeyboardKey k) =>
+          playerTvArrowAction(
+            controlsVisible: visible,
+            playerNodeFocused: playerNode,
+            key: k,
+          );
+      // Escondido: ←/→ busca, ↑/↓ acorda.
+      expect(act(false, true, LogicalKeyboardKey.arrowLeft),
+          TvArrowAction.seekBack);
+      expect(act(false, true, LogicalKeyboardKey.arrowRight),
+          TvArrowAction.seekForward);
+      expect(act(false, true, LogicalKeyboardKey.arrowUp),
+          TvArrowAction.showControls);
+      // Visível com botão focado: travessia normal, sem seek.
+      for (final k in [
+        LogicalKeyboardKey.arrowLeft,
+        LogicalKeyboardKey.arrowRight,
+        LogicalKeyboardKey.arrowUp,
+        LogicalKeyboardKey.arrowDown,
+      ]) {
+        expect(act(true, false, k), TvArrowAction.traverse);
+        // Visível sem botão: só entra nos controles.
+        expect(act(true, true, k), TvArrowAction.focusControls);
+      }
+      expect(directionalShortcutAllowed(controlsVisible: true), isFalse);
+      expect(directionalShortcutAllowed(controlsVisible: false), isTrue);
+    });
+
+    test('busca acumulada executa uma vez; voltar cancela', () {
+      final src = File('lib/player.dart').readAsStringSync();
+      expect(src, contains('_queueTvSeek(-1)'));
+      expect(src, contains('_commitPendingSeek'));
+      expect(src, contains('_cancelPendingSeek()'));
+      expect(src, contains('Duration(milliseconds: 700)'));
+      expect(src, contains('_focusedHudLabel'));
+      expect(src, contains('_focusBottomReturn();'));
+    });
+  });
+}

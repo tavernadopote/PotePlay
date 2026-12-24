@@ -191,6 +191,47 @@ bool vodStalled({
   Duration stallFor = const Duration(seconds: 20),
 }) => opened && playing && buffering && sinceAdvance >= stallFor;
 
+/// Spinner do player (Leandro, 24/12/2026): baixar mais vídeo
+/// com a posição avançando é buffer normal, não travamento —
+/// nada de roda girando sobre o filme tocando bem. Só aparece
+/// na abertura (ainda não abriu) ou com a posição congelada
+/// além do limiar; pausa da pessoa nunca mostra.
+bool playerSpinnerVisible({
+  required bool opened,
+  required bool playing,
+  required bool buffering,
+  required Duration sinceAdvance,
+  Duration stallFor = const Duration(milliseconds: 1500),
+}) {
+  if (!buffering) return false;
+  if (!opened) return true;
+  return playing && sinceAdvance >= stallFor;
+}
+
+/// Aviso de RAM apertada / fonte mais leve (Leandro,
+/// 24/12/2026): a sugestão já nasce de pressão crítica
+/// sustentada no cérebro de RAM, mas só vira aviso na tela se
+/// o vídeo estiver travando de verdade (posição congelada
+/// além do limiar). Tocando bem, silêncio. Dispensado ou já
+/// mostrado nesta sessão, não repete.
+bool ramNoticeVisible({
+  required bool suggestion,
+  required bool dismissed,
+  required bool alreadyShown,
+  required bool opened,
+  required bool playing,
+  required bool buffering,
+  required Duration sinceAdvance,
+  Duration stallFor = const Duration(seconds: 3),
+}) =>
+    suggestion &&
+    !dismissed &&
+    !alreadyShown &&
+    opened &&
+    playing &&
+    buffering &&
+    sinceAdvance >= stallFor;
+
 /// Stream "terminou" muito antes do fim = sinal caiu, não
 /// episódio acabado.
 bool completedPrematurely({
@@ -1342,6 +1383,76 @@ bool isPlayerRemoteOkKey(LogicalKeyboardKey key) =>
     key == LogicalKeyboardKey.enter ||
     key == LogicalKeyboardKey.gameButtonA;
 
+/// Passo da busca no controle (SmartTube/Just Player): toque
+/// curto anda 10 s; rajada/segurar acelera o passo, mas a
+/// busca de verdade só executa uma vez, ao parar (ver
+/// _queueTvSeek) — dez apertos não viram dez seeks no motor,
+/// que é o que engasgava a TV fraca.
+int playerTvSeekStepSeconds(int burstPress) {
+  if (burstPress <= 2) return 10;
+  if (burstPress == 3) return 20;
+  if (burstPress == 4) return 30;
+  return 60;
+}
+
+/// O que uma seta faz com o HUD escondido na TV: ←/→ busca
+/// direto (sem precisar abrir a barra e caçar a timeline),
+/// ↑/↓ só acorda os controles no último botão usado.
+enum TvHiddenHudAction { seekBack, seekForward, showControls, none }
+
+TvHiddenHudAction tvHiddenHudAction(LogicalKeyboardKey key) {
+  switch (key) {
+    case LogicalKeyboardKey.arrowLeft:
+      return TvHiddenHudAction.seekBack;
+    case LogicalKeyboardKey.arrowRight:
+      return TvHiddenHudAction.seekForward;
+    case LogicalKeyboardKey.arrowUp:
+    case LogicalKeyboardKey.arrowDown:
+      return TvHiddenHudAction.showControls;
+    default:
+      return TvHiddenHudAction.none;
+  }
+}
+
+/// Regra do Leandro (24/12/2026): atalho direcional SÓ com o
+/// HUD escondido. HUD visível = setas são navegação normal de
+/// foco, previsível, sem seek/volume escondido atrás do
+/// botão focado. Sem botão focado (foco no player), a seta
+/// só entra nos controles — nunca busca.
+enum TvArrowAction {
+  seekBack,
+  seekForward,
+  showControls,
+  focusControls,
+  traverse,
+  none,
+}
+
+TvArrowAction playerTvArrowAction({
+  required bool controlsVisible,
+  required bool playerNodeFocused,
+  required LogicalKeyboardKey key,
+}) {
+  final hidden = tvHiddenHudAction(key);
+  if (hidden == TvHiddenHudAction.none) return TvArrowAction.none;
+  if (!controlsVisible) {
+    return switch (hidden) {
+      TvHiddenHudAction.seekBack => TvArrowAction.seekBack,
+      TvHiddenHudAction.seekForward => TvArrowAction.seekForward,
+      TvHiddenHudAction.showControls => TvArrowAction.showControls,
+      TvHiddenHudAction.none => TvArrowAction.none,
+    };
+  }
+  return playerNodeFocused
+      ? TvArrowAction.focusControls
+      : TvArrowAction.traverse;
+}
+
+/// Fora da TV vale a mesma regra: seta-atalho (seek/volume)
+/// só com HUD escondido; visível, seta navega entre controles.
+bool directionalShortcutAllowed({required bool controlsVisible}) =>
+    !controlsVisible;
+
 /// Atalhos de teclado do player. No modo TV as setas NÃO entram
 /// aqui: elas navegam nos controles com o controle remoto.
 enum PlayerShortcut {
@@ -1956,14 +2067,163 @@ class _PlayerPageState extends State<PlayerPage> {
   FocusNode? _lastBottomNode;
   final _timelineFocusNode = FocusNode(debugLabel: 'player-timeline');
 
-  FocusNode _nextBottomNode() {
+  /// Travessia completa do HUD na TV (Leandro, 24/12/2026):
+  /// todo botão alcançável só no controle. ↑ da barra de
+  /// baixo sobe pro flutuante visível (Pular abertura /
+  /// próximo episódio / aviso de RAM) ou pra barra de cima
+  /// (voltar, Cast, engrenagem); ↓ volta pra onde estava.
+  /// Antes ↑ caía no atalho de volume e topo/skip eram
+  /// inalcançáveis.
+  final Map<int, FocusNode> _topNodes = {};
+  List<FocusNode> _topOrder = [];
+  int _topSlot = 0;
+  final _skipFocusNode = FocusNode(debugLabel: 'player-skip');
+  final _nextCardFocusNode = FocusNode(debugLabel: 'player-next-card');
+  final _ramNoticeFocusNode = FocusNode(debugLabel: 'player-ram-notice');
+  final _panelScopeNode = FocusScopeNode(debugLabel: 'player-panel');
+  FocusNode? _panelOpenerNode;
+  bool _ramNoticeDismissed = false;
+  bool _ramNoticeAlreadyShown = false;
+  bool _spinnerShown = false;
+  bool _ramNoticeShown = false;
+  Timer? _hudStallTimer;
+
+  /// Busca pendente do controle: alvo acumulado na tela,
+  /// executado uma vez só após 700 ms de silêncio (ou OK na
+  /// timeline); voltar cancela sem tocar no vídeo.
+  Duration? _pendingSeekTarget;
+  Timer? _pendingSeekTimer;
+  int _seekBurstPress = 0;
+  DateTime? _lastSeekPressAt;
+
+  /// Nome do botão focado no HUD da TV, mostrado acima da
+  /// barra: muitos ícones sem rótulo deixam a pessoa perdida
+  /// (tooltip não existe no controle).
+  final Map<FocusNode, String> _hudLabels = {};
+  String? _focusedHudLabel;
+
+  void _watchHudLabel(FocusNode node) {
+    node.addListener(() {
+      if (!mounted) return;
+      if (node.hasPrimaryFocus) {
+        final label = _hudLabels[node];
+        if (label != null && label != _focusedHudLabel) {
+          setState(() => _focusedHudLabel = label);
+        }
+      }
+    });
+  }
+
+  FocusNode _nextTopNode([String? label]) {
+    final slot = _topSlot++;
+    final node = _topNodes.putIfAbsent(slot, () {
+      final created = FocusNode(debugLabel: 'player-top-$slot');
+      _watchHudLabel(created);
+      return created;
+    });
+    if (label != null) _hudLabels[node] = label;
+    _topOrder.add(node);
+    return node;
+  }
+
+  bool get _skipVisible =>
+      appSettings.skipMode == SkipMode.button &&
+      _activeSegment != null &&
+      _panel == _PlayerPanel.none;
+
+  void _focusBottomReturn() {
+    final last = _lastBottomNode;
+    if (last != null && _bottomOrder.contains(last)) {
+      last.requestFocus();
+    } else {
+      _bottomFirstFocusNode.requestFocus();
+    }
+  }
+
+  /// ↑ da barra de baixo: flutuante visível primeiro, senão o
+  /// botão do topo mais próximo na horizontal (fração da
+  /// posição na barra).
+  void _focusUpFromBottom(int idx) {
+    _lastBottomNode = _bottomOrder[idx];
+    if (_ramNoticeShown) {
+      _ramNoticeFocusNode.requestFocus();
+    } else if (_skipVisible) {
+      _skipFocusNode.requestFocus();
+    } else if (_showNextCard) {
+      _nextCardFocusNode.requestFocus();
+    } else if (_topOrder.isNotEmpty) {
+      final frac = _bottomOrder.length <= 1
+          ? 0.0
+          : idx / (_bottomOrder.length - 1);
+      final topIdx = (frac * (_topOrder.length - 1)).round();
+      _topOrder[topIdx].requestFocus();
+    }
+  }
+
+  KeyEventResult _onTopBarKey(FocusNode node, KeyEvent event) {
+    if (appSettings.effectiveLayout != LayoutMode.tv ||
+        _panel != _PlayerPanel.none ||
+        (event is! KeyDownEvent && event is! KeyRepeatEvent)) {
+      return KeyEventResult.ignored;
+    }
+    final primary = FocusManager.instance.primaryFocus;
+    final idx = primary == null ? -1 : _topOrder.indexOf(primary);
+    if (idx < 0) return KeyEventResult.ignored;
+    switch (event.logicalKey) {
+      case LogicalKeyboardKey.arrowLeft:
+        if (idx > 0) _topOrder[idx - 1].requestFocus();
+      case LogicalKeyboardKey.arrowRight:
+        if (idx < _topOrder.length - 1) _topOrder[idx + 1].requestFocus();
+      case LogicalKeyboardKey.arrowDown:
+        if (_skipVisible) {
+          _skipFocusNode.requestFocus();
+        } else if (_showNextCard) {
+          _nextCardFocusNode.requestFocus();
+        } else {
+          _focusBottomReturn();
+        }
+      case LogicalKeyboardKey.arrowUp:
+        break; // já é a primeira linha
+      default:
+        return KeyEventResult.ignored;
+    }
+    _poke();
+    return KeyEventResult.handled;
+  }
+
+  /// Setas nos flutuantes (skip, próximo episódio, aviso de
+  /// RAM): ↓ barra de baixo, ↑ barra de cima, ←/→ ficam.
+  KeyEventResult _onFloatingKey(FocusNode node, KeyEvent event) {
+    if (appSettings.effectiveLayout != LayoutMode.tv ||
+        _panel != _PlayerPanel.none ||
+        (event is! KeyDownEvent && event is! KeyRepeatEvent)) {
+      return KeyEventResult.ignored;
+    }
+    switch (event.logicalKey) {
+      case LogicalKeyboardKey.arrowDown:
+        _focusBottomReturn();
+      case LogicalKeyboardKey.arrowUp:
+        if (_topOrder.isNotEmpty) _topOrder.last.requestFocus();
+      case LogicalKeyboardKey.arrowLeft:
+      case LogicalKeyboardKey.arrowRight:
+        break;
+      default:
+        return KeyEventResult.ignored;
+    }
+    _poke();
+    return KeyEventResult.handled;
+  }
+
+  FocusNode _nextBottomNode([String? label]) {
     final slot = _bottomSlot++;
     final node = slot == 0
         ? _bottomFirstFocusNode
-        : _bottomNodes.putIfAbsent(
-            slot,
-            () => FocusNode(debugLabel: 'player-bottom-$slot'),
-          );
+        : _bottomNodes.putIfAbsent(slot, () {
+            final created = FocusNode(debugLabel: 'player-bottom-$slot');
+            _watchHudLabel(created);
+            return created;
+          });
+    if (label != null) _hudLabels[node] = label;
     _bottomOrder.add(node);
     return node;
   }
@@ -1979,9 +2239,13 @@ class _PlayerPageState extends State<PlayerPage> {
     if (primary == _timelineFocusNode) {
       switch (key) {
         case LogicalKeyboardKey.arrowLeft:
-          _seekBy(-10);
+          _queueTvSeek(-1);
         case LogicalKeyboardKey.arrowRight:
-          _seekBy(10);
+          _queueTvSeek(1);
+        case LogicalKeyboardKey.select:
+        case LogicalKeyboardKey.enter:
+        case LogicalKeyboardKey.gameButtonA:
+          _commitPendingSeek();
         case LogicalKeyboardKey.arrowUp:
           (_lastBottomNode ?? _bottomFirstFocusNode).requestFocus();
         case LogicalKeyboardKey.arrowDown:
@@ -2007,6 +2271,8 @@ class _PlayerPageState extends State<PlayerPage> {
           _lastBottomNode = primary;
           _timelineFocusNode.requestFocus();
         }
+      case LogicalKeyboardKey.arrowUp:
+        _focusUpFromBottom(idx);
       default:
         return KeyEventResult.ignored;
     }
@@ -2100,6 +2366,9 @@ class _PlayerPageState extends State<PlayerPage> {
     // 18/12/2026). Handler global só pras setas, fora do
     // modo TV (controle navega) e sem painel/pergunta abertos.
     HardwareKeyboard.instance.addHandler(_arrowKeyHandler);
+    _watchHudLabel(_bottomFirstFocusNode);
+    _watchHudLabel(_timelineFocusNode);
+    _hudLabels[_timelineFocusNode] = 'Barra de tempo — OK confirma a busca';
     ramLighterSourceSuggestion.addListener(_onRamSuggestion);
     // TV fraca: capas decodificadas da Home/Detalhe disputam
     // RAM com o vídeo (~1 GB no total). Solta antes de abrir;
@@ -2192,6 +2461,10 @@ class _PlayerPageState extends State<PlayerPage> {
     _stallTimer = Timer.periodic(
       const Duration(seconds: 5),
       (_) => widget.item.isLive ? _checkLiveStall() : _checkVodStall(),
+    );
+    _hudStallTimer = Timer.periodic(
+      const Duration(milliseconds: 500),
+      (_) => _hudStallTick(),
     );
     if (!widget.item.isLive) {
       _saveTimer = Timer.periodic(const Duration(seconds: 5), (_) => _save());
@@ -3728,7 +4001,20 @@ class _PlayerPageState extends State<PlayerPage> {
     _poke();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && _panel == _PlayerPanel.none) {
-        _bottomFirstFocusNode.requestFocus();
+        // Memória de foco: volta pro último botão usado, não
+        // sempre pro play — quem estava em Legendas continua
+        // em Legendas (SmartTube/Just Player).
+        _focusBottomReturn();
+      }
+    });
+  }
+
+  void _showControlsAndFocusTimeline() {
+    _poke();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _panel == _PlayerPanel.none && !widget.item.isLive) {
+        _focusedHudLabel = 'Barra de tempo — OK confirma a busca';
+        _timelineFocusNode.requestFocus();
       }
     });
   }
@@ -3837,6 +4123,51 @@ class _PlayerPageState extends State<PlayerPage> {
     if (mounted) setState(() {});
   }
 
+  bool get _spinnerNow => playerSpinnerVisible(
+    opened: _opened,
+    playing: _playing,
+    buffering: _buffering,
+    sinceAdvance: DateTime.now().difference(_lastAdvance),
+  );
+
+  bool get _ramNoticeNow => ramNoticeVisible(
+    suggestion: ramLighterSourceSuggestion.value,
+    dismissed: _ramNoticeDismissed,
+    alreadyShown: _ramNoticeAlreadyShown,
+    opened: _opened,
+    playing: _playing,
+    buffering: _buffering,
+    sinceAdvance: DateTime.now().difference(_lastAdvance),
+  );
+
+  /// Reavalia spinner/aviso 2x/s só enquanto carrega: posição
+  /// congelada cruza o limiar sem evento novo do motor, e é
+  /// aí que a roda/aviso têm que aparecer (e sumir quando a
+  /// posição volta a andar). Sem mudança, sem rebuild.
+  void _hudStallTick() {
+    if (!mounted) return;
+    final spinner = _error == null && _spinnerNow;
+    final notice = _error == null && _ramNoticeNow;
+    if (spinner == _spinnerShown && notice == _ramNoticeShown) return;
+    setState(() {
+      _spinnerShown = spinner;
+      // Mostrou uma vez nesta sessão: quando o travamento
+      // resolve e o aviso some, não volta a incomodar.
+      if (_ramNoticeShown && !notice) _ramNoticeAlreadyShown = true;
+      _ramNoticeShown = notice;
+    });
+  }
+
+  void _dismissRamNotice() {
+    setState(() {
+      _ramNoticeDismissed = true;
+      _ramNoticeShown = false;
+    });
+    if (appSettings.effectiveLayout == LayoutMode.tv) {
+      _focusBottomReturn();
+    }
+  }
+
   @override
   void dispose() {
     ramLighterSourceSuggestion.removeListener(_onRamSuggestion);
@@ -3865,6 +4196,15 @@ class _PlayerPageState extends State<PlayerPage> {
       n.dispose();
     }
     _timelineFocusNode.dispose();
+    for (final n in _topNodes.values) {
+      n.dispose();
+    }
+    _skipFocusNode.dispose();
+    _nextCardFocusNode.dispose();
+    _ramNoticeFocusNode.dispose();
+    _panelScopeNode.dispose();
+    _hudStallTimer?.cancel();
+    _pendingSeekTimer?.cancel();
     _gotoController.dispose();
     _diagTimer?.cancel();
     if (!widget.item.isLive) _save(report: true);
@@ -3914,6 +4254,63 @@ class _PlayerPageState extends State<PlayerPage> {
     _feedbackTimer = Timer(const Duration(milliseconds: 650), () {
       if (mounted) setState(() => _feedback = null);
     });
+  }
+
+  /// Busca do controle acumulada: cada aperto move o alvo na
+  /// tela (timeline + relógio), o motor só busca uma vez ao
+  /// parar de apertar. Voltar cancela (PopScope).
+  void _queueTvSeek(int direction) {
+    if (widget.item.isLive) return;
+    final now = DateTime.now();
+    final last = _lastSeekPressAt;
+    _seekBurstPress =
+        (last != null && now.difference(last).inMilliseconds < 900)
+        ? _seekBurstPress + 1
+        : 1;
+    _lastSeekPressAt = now;
+    final step = playerTvSeekStepSeconds(_seekBurstPress) * direction;
+    var target = (_pendingSeekTarget ?? _position) + Duration(seconds: step);
+    if (target < Duration.zero) target = Duration.zero;
+    if (_duration > Duration.zero && target > _duration) {
+      target = _duration;
+    }
+    _pendingSeekTarget = target;
+    setState(() {
+      _seeking = true;
+      _seekValue = target.inMilliseconds.toDouble();
+      _focusedHudLabel = 'Barra de tempo — OK confirma a busca';
+    });
+    _showFeedback(
+      direction < 0 ? Icons.replay_10 : Icons.forward_10,
+      '${step > 0 ? '+' : ''}${step}s · ${_fmt(target)}',
+    );
+    _pendingSeekTimer?.cancel();
+    _pendingSeekTimer = Timer(
+      const Duration(milliseconds: 700),
+      _commitPendingSeek,
+    );
+    _poke();
+  }
+
+  void _commitPendingSeek() {
+    final target = _pendingSeekTarget;
+    _pendingSeekTimer?.cancel();
+    _pendingSeekTimer = null;
+    _pendingSeekTarget = null;
+    _seekBurstPress = 0;
+    if (target == null) return;
+    if (mounted) setState(() => _seeking = false);
+    _guard(() => _engineSeek(target));
+    _poke();
+  }
+
+  void _cancelPendingSeek() {
+    _pendingSeekTimer?.cancel();
+    _pendingSeekTimer = null;
+    _pendingSeekTarget = null;
+    _seekBurstPress = 0;
+    if (mounted && _seeking) setState(() => _seeking = false);
+    _poke();
   }
 
   void _seekBy(int seconds) {
@@ -4100,8 +4497,13 @@ class _PlayerPageState extends State<PlayerPage> {
         color: const Color(0xE62A2A2A),
         borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
         clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: () => _chooseEpisode(next),
+        child: Focus(
+          canRequestFocus: false,
+          onKeyEvent: _onFloatingKey,
+          child: InkWell(
+            focusNode: _nextCardFocusNode,
+            focusColor: Colors.white.withValues(alpha: PoteAlpha.focusTv),
+            onTap: () => _chooseEpisode(next),
           child: Container(
             width: 190,
             padding: const EdgeInsets.all(8),
@@ -4185,6 +4587,7 @@ class _PlayerPageState extends State<PlayerPage> {
                   style: const TextStyle(color: Colors.white70, fontSize: 12),
                 ),
               ],
+            ),
             ),
           ),
         ),
@@ -4461,6 +4864,8 @@ class _PlayerPageState extends State<PlayerPage> {
         // Atalhos do teclado desligados: setas voltam a ser
         // só navegação entre os controles focados.
         !appSettings.keyboardShortcutsEnabled ||
+        // Seta-atalho só HUD escondido; visível navega foco.
+        !directionalShortcutAllowed(controlsVisible: _controlsVisible) ||
         _panel != _PlayerPanel.none ||
         _resumePromptAt != null) {
       return false;
@@ -4493,6 +4898,29 @@ class _PlayerPageState extends State<PlayerPage> {
 
   KeyEventResult _onPlayerKey(FocusNode node, KeyEvent event) {
     final tvLayout = appSettings.effectiveLayout == LayoutMode.tv;
+    // Voltar do controle em camadas (Leandro, 24/12/2026):
+    // com a interface visível, o primeiro voltar só esconde
+    // o HUD e o vídeo continua; o segundo sai da mídia.
+    // Painel aberto fecha o painel; busca pendente cancela.
+    // O voltar do sistema já fazia isso pelo PopScope, mas
+    // controle que manda goBack/browserBack/Esc como tecla
+    // passava direto e fechava o episódio de uma vez.
+    if (tvLayout &&
+        event is KeyDownEvent &&
+        (event.logicalKey == LogicalKeyboardKey.goBack ||
+            event.logicalKey == LogicalKeyboardKey.browserBack ||
+            event.logicalKey == LogicalKeyboardKey.escape)) {
+      if (_pendingSeekTarget != null) {
+        _cancelPendingSeek();
+      } else if (_panel != _PlayerPanel.none) {
+        _closePanel();
+      } else if (_controlsVisible) {
+        _hideControls();
+      } else {
+        Navigator.of(context).maybePop();
+      }
+      return KeyEventResult.handled;
+    }
     // Controle da TV (0.0.56), só com o interruptor ligado e
     // sem painel/pergunta na frente: opções ou segurar OK
     // abrem as configurações de atalhos (ou Fontes); OK curto
@@ -4508,17 +4936,60 @@ class _PlayerPageState extends State<PlayerPage> {
           event.logicalKey == LogicalKeyboardKey.arrowRight ||
           event.logicalKey == LogicalKeyboardKey.arrowUp ||
           event.logicalKey == LogicalKeyboardKey.arrowDown;
-      if (isArrow &&
-          event is KeyDownEvent &&
-          (!_controlsVisible || _playerFocusNode.hasPrimaryFocus)) {
-        _showControlsAndFocusBottom();
+      if (isArrow && (event is KeyDownEvent || event is KeyRepeatEvent)) {
+        // Atalho direcional só HUD escondido (regra Leandro
+        // 24/12/2026). Visível: botão focado = travessia
+        // normal das barras (handlers próprios); sem botão,
+        // seta só entra nos controles, sem seek.
+        switch (playerTvArrowAction(
+          controlsVisible: _controlsVisible,
+          playerNodeFocused: _playerFocusNode.hasPrimaryFocus,
+          key: event.logicalKey,
+        )) {
+          case TvArrowAction.seekBack:
+            _queueTvSeek(-1);
+            _showControlsAndFocusTimeline();
+          case TvArrowAction.seekForward:
+            _queueTvSeek(1);
+            _showControlsAndFocusTimeline();
+          case TvArrowAction.showControls:
+          case TvArrowAction.focusControls:
+            if (event is KeyDownEvent) _showControlsAndFocusBottom();
+          case TvArrowAction.traverse:
+          case TvArrowAction.none:
+            return KeyEventResult.ignored;
+        }
         return KeyEventResult.handled;
       }
-      if (appSettings.remoteShortcutsEnabled) {
-        if (isPlayerRemoteOptionsKey(event.logicalKey)) {
+      // Teclas de mídia do controle são básicas: valem mesmo
+      // com os atalhos desligados.
+      if (event is KeyDownEvent &&
+          (event.logicalKey == LogicalKeyboardKey.mediaPlayPause ||
+              event.logicalKey == LogicalKeyboardKey.mediaPlay ||
+              event.logicalKey == LogicalKeyboardKey.mediaPause)) {
+        _togglePlayPauseWithFeedback();
+        return KeyEventResult.handled;
+      }
+      if (event is KeyDownEvent &&
+          event.logicalKey == LogicalKeyboardKey.mediaRewind) {
+        _queueTvSeek(-1);
+        _showControlsAndFocusTimeline();
+        return KeyEventResult.handled;
+      }
+      if (event is KeyDownEvent &&
+          event.logicalKey == LogicalKeyboardKey.mediaFastForward) {
+        _queueTvSeek(1);
+        _showControlsAndFocusTimeline();
+        return KeyEventResult.handled;
+      }
+      {
+        if (appSettings.remoteShortcutsEnabled &&
+            isPlayerRemoteOptionsKey(event.logicalKey)) {
           if (event is KeyDownEvent) _openRemoteOptions();
           return KeyEventResult.handled;
         }
+        // OK curto sem botão focado toca/pausa sempre (básico);
+        // segurar pra opções só com atalhos ligados.
         if (isPlayerRemoteOkKey(event.logicalKey) &&
             _playerFocusNode.hasPrimaryFocus) {
           if (event is KeyDownEvent) {
@@ -4533,7 +5004,7 @@ class _PlayerPageState extends State<PlayerPage> {
             });
           } else if (event is KeyUpEvent) {
             _okHoldTimer?.cancel();
-            if (_okHoldFired) {
+            if (_okHoldFired && appSettings.remoteShortcutsEnabled) {
               _openRemoteOptions();
             } else {
               _togglePlayPauseWithFeedback();
@@ -4568,6 +5039,14 @@ class _PlayerPageState extends State<PlayerPage> {
     }
     final shortcut = playerShortcutFor(event.logicalKey, tvLayout: tvLayout);
     if (shortcut == null) return KeyEventResult.ignored;
+    // HUD visível: seta é navegação de foco, nunca seek/volume.
+    if (!directionalShortcutAllowed(controlsVisible: _controlsVisible) &&
+        (shortcut == PlayerShortcut.seekBack5 ||
+            shortcut == PlayerShortcut.seekForward5 ||
+            shortcut == PlayerShortcut.volumeUp ||
+            shortcut == PlayerShortcut.volumeDown)) {
+      return KeyEventResult.ignored;
+    }
     switch (shortcut) {
       case PlayerShortcut.playPause:
         _guard(_enginePlayOrPause);
@@ -4655,11 +5134,14 @@ class _PlayerPageState extends State<PlayerPage> {
         // esconde a interface (vídeo continua) e o segundo
         // sai. Fora da TV, voltar sai como sempre.
         canPop:
+            _pendingSeekTarget == null &&
             _panel == _PlayerPanel.none &&
             !(appSettings.effectiveLayout == LayoutMode.tv && _controlsVisible),
         onPopInvokedWithResult: (didPop, _) {
           if (didPop) return;
-          if (_panel != _PlayerPanel.none) {
+          if (_pendingSeekTarget != null) {
+            _cancelPendingSeek();
+          } else if (_panel != _PlayerPanel.none) {
             _closePanel();
           } else {
             _hideControls();
@@ -4755,8 +5237,7 @@ class _PlayerPageState extends State<PlayerPage> {
                           ),
                         ),
                       ),
-                    if ((_attemptNotice != null ||
-                            ramLighterSourceSuggestion.value) &&
+                    if ((_attemptNotice != null || _ramNoticeShown) &&
                         _error == null)
                       Positioned(
                         top: 64,
@@ -4796,20 +5277,61 @@ class _PlayerPageState extends State<PlayerPage> {
                                   ),
                                   const SizedBox(width: PoteSpace.xs),
                                 ],
-                                Text(
-                                  _attemptNotice ??
-                                      'RAM apertada: uma fonte mais leve '
-                                          'pode tocar melhor',
-                                  maxLines: 2,
-                                  textAlign: TextAlign.center,
-                                  style: const TextStyle(color: Colors.white),
+                                Flexible(
+                                  child: Text(
+                                    _attemptNotice ??
+                                        'RAM apertada: uma fonte mais leve '
+                                            'pode tocar melhor',
+                                    maxLines: 2,
+                                    textAlign: TextAlign.center,
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                    ),
+                                  ),
                                 ),
+                                if (_attemptNotice == null) ...[
+                                  const SizedBox(width: PoteSpace.xs),
+                                  // Dispensável no controle (↑ da
+                                  // barra de baixo chega aqui) e no
+                                  // toque; não repete na sessão.
+                                  Focus(
+                                    canRequestFocus: false,
+                                    onKeyEvent: _onFloatingKey,
+                                    child: IconButton(
+                                      focusNode: _ramNoticeFocusNode,
+                                      icon: const Icon(
+                                        Icons.close,
+                                        color: Colors.white,
+                                        size: 16,
+                                      ),
+                                      tooltip: 'Dispensar aviso',
+                                      visualDensity: VisualDensity.compact,
+                                      style: IconButton.styleFrom(
+                                        backgroundColor: Colors.white12,
+                                      ).copyWith(
+                                        overlayColor:
+                                            WidgetStateProperty.resolveWith(
+                                              (states) =>
+                                                  states.contains(
+                                                    WidgetState.focused,
+                                                  )
+                                                  ? Colors.white.withValues(
+                                                      alpha: PoteAlpha.focusTv,
+                                                    )
+                                                  : null,
+                                            ),
+                                      ),
+                                      onPressed: _dismissRamNotice,
+                                    ),
+                                  ),
+                                ],
                               ],
                             ),
                           ),
                         ),
                       ),
-                    if (_buffering && _error == null)
+                    if (_error == null &&
+                        (_spinnerShown || (!_opened && _buffering)))
                       Center(child: CircularProgressIndicator(color: accent)),
                     if (_error != null) _errorBox(),
                     AnimatedOpacity(
@@ -5269,6 +5791,7 @@ class _PlayerPageState extends State<PlayerPage> {
               alignment: WrapAlignment.center,
               children: [
                 FilledButton.icon(
+                  autofocus: true,
                   // Retoma de onde o erro interrompeu, não do zero.
                   onPressed: () => _open(resumeAt: _errorResumeAt),
                   icon: const Icon(Icons.refresh, size: 16),
@@ -5631,6 +6154,8 @@ class _PlayerPageState extends State<PlayerPage> {
         appSettings.effectiveLayout != LayoutMode.tv &&
         (Platform.isAndroid || appSettings.effectiveLayout == LayoutMode.phone);
     final safeTop = portraitMobile ? MediaQuery.paddingOf(context).top : 0.0;
+    _topSlot = 0;
+    _topOrder = [];
     return Container(
       padding: EdgeInsets.fromLTRB(8, 8 + safeTop, 16, 24),
       decoration: BoxDecoration(
@@ -5640,17 +6165,26 @@ class _PlayerPageState extends State<PlayerPage> {
           colors: [Colors.black87, Colors.transparent],
         ),
       ),
-      child: Row(
-        children: [
-          if (!widget.embedded)
-            IconButton(
-              icon: const Icon(Icons.arrow_back, color: Colors.white, size: 20),
-              // Fundo atrás: visível sobre qualquer cena.
-              style: IconButton.styleFrom(backgroundColor: Colors.black38),
-              tooltip: 'Voltar',
-              onPressed: () => Navigator.of(context).pop(),
-            ),
-          Expanded(
+      child: Focus(
+        canRequestFocus: false,
+        onKeyEvent: _onTopBarKey,
+        child: Row(
+          children: [
+            if (!widget.embedded)
+              IconButton(
+                focusNode: _nextTopNode('Voltar'),
+                icon: const Icon(
+                  Icons.arrow_back,
+                  color: Colors.white,
+                  size: 20,
+                ),
+                // Fundo atrás: visível sobre qualquer cena;
+                // foco clareado igual à barra de baixo.
+                style: _topButtonStyle(),
+                tooltip: 'Voltar',
+                onPressed: () => Navigator.of(context).pop(),
+              ),
+            Expanded(
             child: Text(
               _title,
               maxLines: 1,
@@ -5701,12 +6235,13 @@ class _PlayerPageState extends State<PlayerPage> {
           if (_castButtonVisible) ...[
             const SizedBox(width: 4),
             IconButton(
+              focusNode: _nextTopNode('Transmitir pra TV'),
               icon: Icon(
                 _castState.connected ? Icons.cast_connected : Icons.cast,
                 color: Colors.white,
                 size: 20,
               ),
-              style: IconButton.styleFrom(backgroundColor: Colors.black38),
+              style: _topButtonStyle(),
               tooltip: _castState.connected
                   ? 'Transmitindo pra ${_castState.deviceName ?? 'TV'}'
                   : 'Transmitir pra TV (Chromecast)',
@@ -5721,12 +6256,13 @@ class _PlayerPageState extends State<PlayerPage> {
           if (widget.onOpenShortcutSettings != null) ...[
             const SizedBox(width: 4),
             IconButton(
+              focusNode: _nextTopNode('Atalhos e gestos'),
               icon: const Icon(
                 Icons.settings_outlined,
                 color: Colors.white,
                 size: 20,
               ),
-              style: IconButton.styleFrom(backgroundColor: Colors.black38),
+              style: _topButtonStyle(),
               tooltip: 'Atalhos e gestos',
               visualDensity: VisualDensity.compact,
               onPressed: () {
@@ -5734,11 +6270,28 @@ class _PlayerPageState extends State<PlayerPage> {
                 _poke();
               },
             ),
+            ],
           ],
-        ],
+        ),
       ),
     );
   }
+
+  ButtonStyle _topButtonStyle() =>
+      IconButton.styleFrom(backgroundColor: Colors.black38).copyWith(
+        overlayColor: WidgetStateProperty.resolveWith(
+          (states) => states.contains(WidgetState.focused)
+              ? Colors.white.withValues(alpha: PoteAlpha.focusTv)
+              : states.contains(WidgetState.hovered)
+              ? Colors.white.withValues(alpha: 0.16)
+              : null,
+        ),
+        side: WidgetStateProperty.resolveWith(
+          (states) => states.contains(WidgetState.focused)
+              ? const BorderSide(color: Colors.white, width: 4)
+              : const BorderSide(color: Colors.transparent, width: 4),
+        ),
+      );
 
   String _clockLabel() {
     final now = DateTime.now();
@@ -5763,21 +6316,41 @@ class _PlayerPageState extends State<PlayerPage> {
     return Positioned(
       right: 16,
       bottom: 96,
-      child: FilledButton.icon(
-        style: FilledButton.styleFrom(
-          backgroundColor: const Color(0xB32A2A2A),
-          foregroundColor: Colors.white,
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-          textStyle: const TextStyle(fontSize: 12),
+      child: Focus(
+        canRequestFocus: false,
+        onKeyEvent: _onFloatingKey,
+        child: FilledButton.icon(
+          focusNode: _skipFocusNode,
+          style:
+              FilledButton.styleFrom(
+                backgroundColor: const Color(0xB32A2A2A),
+                foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 8,
+                ),
+                textStyle: const TextStyle(fontSize: 12),
+              ).copyWith(
+                side: WidgetStateProperty.resolveWith(
+                  (states) => states.contains(WidgetState.focused)
+                      ? const BorderSide(color: Colors.white, width: 4)
+                      : null,
+                ),
+                overlayColor: WidgetStateProperty.resolveWith(
+                  (states) => states.contains(WidgetState.focused)
+                      ? Colors.white.withValues(alpha: PoteAlpha.focusTv)
+                      : null,
+                ),
+              ),
+          icon: const Icon(Icons.skip_next, size: 16),
+          label: Text(segment?.kind.skipLabel ?? 'Pular abertura'),
+          onPressed: segment == null
+              ? null
+              : () {
+                  _guard(() => _engineSeek(segment.end));
+                  _poke();
+                },
         ),
-        icon: const Icon(Icons.skip_next, size: 16),
-        label: Text(segment?.kind.skipLabel ?? 'Pular abertura'),
-        onPressed: segment == null
-            ? null
-            : () {
-                _guard(() => _engineSeek(segment.end));
-                _poke();
-              },
       ),
     );
   }
@@ -5793,7 +6366,7 @@ class _PlayerPageState extends State<PlayerPage> {
             0.0,
             total == 0 ? 1.0 : total,
           );
-    final remaining = _duration - _position;
+    final remaining = _duration - (_pendingSeekTarget ?? _position);
     // Ordem real dos botões desta construção, pra travessia
     // explícita ←/→ da TV (ver _onBottomBarKey).
     _bottomSlot = 0;
@@ -5812,6 +6385,35 @@ class _PlayerPageState extends State<PlayerPage> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            if (appSettings.effectiveLayout == LayoutMode.tv)
+              SizedBox(
+                height: 28,
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: _focusedHudLabel == null
+                      ? const SizedBox.shrink()
+                      : Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.white12,
+                            borderRadius: BorderRadius.circular(
+                              appSettings.geoRadius(999),
+                            ),
+                          ),
+                          child: Text(
+                            _focusedHudLabel!,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                ),
+              ),
             Row(
               children: [
                 _smallButton(
@@ -5911,7 +6513,7 @@ class _PlayerPageState extends State<PlayerPage> {
                 ),
                 if (!widget.item.isLive)
                   TextButton(
-                    focusNode: _nextBottomNode(),
+                    focusNode: _nextBottomNode('Velocidade'),
                     onPressed: () => _togglePanel(_PlayerPanel.speed),
                     style: TextButton.styleFrom(
                       foregroundColor: _panel == _PlayerPanel.speed
@@ -6029,7 +6631,7 @@ class _PlayerPageState extends State<PlayerPage> {
   }) {
     final primary = appSettings.playerAccent;
     return IconButton(
-      focusNode: focusNode ?? _nextBottomNode(),
+      focusNode: focusNode ?? _nextBottomNode(tooltip),
       icon: Icon(icon, color: active ? primary : Colors.white, size: 20),
       // Foco = sobreposição clareada do tamanho/formato exato
       // do botão (sem anel): na TV de longe é o que se enxerga
@@ -6043,12 +6645,16 @@ class _PlayerPageState extends State<PlayerPage> {
           ).copyWith(
             overlayColor: WidgetStateProperty.resolveWith(
               (states) => states.contains(WidgetState.focused)
-                  ? Colors.white.withValues(alpha: 0.38)
+                  ? Colors.white.withValues(alpha: PoteAlpha.focusTv)
                   : states.contains(WidgetState.hovered)
                   ? Colors.white.withValues(alpha: 0.16)
                   : null,
             ),
-            side: const WidgetStatePropertyAll(null),
+            side: WidgetStateProperty.resolveWith(
+          (states) => states.contains(WidgetState.focused)
+              ? const BorderSide(color: Colors.white, width: 4)
+              : const BorderSide(color: Colors.transparent, width: 4),
+        ),
           ),
       tooltip: tooltip,
       visualDensity: VisualDensity.compact,
@@ -6092,12 +6698,21 @@ class _PlayerPageState extends State<PlayerPage> {
               ),
             SliderTheme(
               data: SliderTheme.of(context).copyWith(
-                trackHeight: 2,
-                thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
+                // Timeline focada se destaca de longe: trilha e
+                // polegar maiores + véu branco forte, sem anel.
+                trackHeight: _timelineFocusNode.hasFocus ? 6 : 2,
+                thumbShape: RoundSliderThumbShape(
+                  enabledThumbRadius: _timelineFocusNode.hasFocus ? 9 : 6,
+                ),
                 activeTrackColor: accent,
-                inactiveTrackColor: Colors.transparent,
+                inactiveTrackColor: _timelineFocusNode.hasFocus
+                    ? Colors.white.withValues(alpha: PoteAlpha.focusTv)
+                    : Colors.transparent,
                 thumbColor: accent,
-                overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
+                overlayColor: Colors.white.withValues(
+                  alpha: PoteAlpha.focusTv,
+                ),
+                overlayShape: const RoundSliderOverlayShape(overlayRadius: 16),
               ),
               child: Slider(
                 focusNode: _timelineFocusNode,
@@ -6127,6 +6742,10 @@ class _PlayerPageState extends State<PlayerPage> {
   bool get _fullScreenPanels => Platform.isAndroid;
 
   void _togglePanel(_PlayerPanel panel) {
+    if (_panel == _PlayerPanel.none && panel != _PlayerPanel.none) {
+      // Quem abriu recebe o foco de volta ao fechar.
+      _panelOpenerNode = FocusManager.instance.primaryFocus;
+    }
     setState(() {
       _panel = _panel == panel ? _PlayerPanel.none : panel;
       // Cada abertura do painel Episódios rola até o atual uma
@@ -6137,19 +6756,37 @@ class _PlayerPageState extends State<PlayerPage> {
     _poke();
     if (_panel != _PlayerPanel.none &&
         appSettings.effectiveLayout == LayoutMode.tv) {
-      // TV: foco entra no painel pra direcionais + OK; voltar
-      // fecha (PopScope) sem sair do vídeo.
+      // TV: foco entra no primeiro item do painel (escopo
+      // próprio) pra direcionais + OK; voltar fecha
+      // (PopScope) sem sair do vídeo.
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && _panel != _PlayerPanel.none) {
-          FocusScope.of(context).nextFocus();
+          _panelScopeNode.nextFocus();
         }
       });
+    } else if (_panel == _PlayerPanel.none) {
+      _refocusPanelOpener();
     }
+  }
+
+  void _refocusPanelOpener() {
+    if (appSettings.effectiveLayout != LayoutMode.tv) return;
+    final opener = _panelOpenerNode;
+    _panelOpenerNode = null;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _panel != _PlayerPanel.none) return;
+      if (opener != null && opener.context != null) {
+        opener.requestFocus();
+      } else {
+        _focusBottomReturn();
+      }
+    });
   }
 
   void _closePanel() {
     if (_panel != _PlayerPanel.none) {
       setState(() => _panel = _PlayerPanel.none);
+      _refocusPanelOpener();
     }
     _poke();
   }
@@ -6205,7 +6842,12 @@ class _PlayerPageState extends State<PlayerPage> {
           width: size.width,
           height: size.height,
           color: Colors.black.withValues(alpha: PoteAlpha.opaque),
-          child: SafeArea(child: FocusTraversalGroup(child: theme)),
+          child: SafeArea(
+            child: FocusScope(
+              node: _panelScopeNode,
+              child: FocusTraversalGroup(child: theme),
+            ),
+          ),
         ),
       );
     }
@@ -6232,7 +6874,7 @@ class _PlayerPageState extends State<PlayerPage> {
               top: Radius.circular(appSettings.geometry.radii.panel),
             ),
           ),
-          child: theme,
+          child: FocusScope(node: _panelScopeNode, child: theme),
         ),
       ),
     );

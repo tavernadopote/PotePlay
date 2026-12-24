@@ -223,7 +223,7 @@ class _AnchoredOptionTileState<T> extends State<_AnchoredOptionTile<T>> {
       padding: const EdgeInsets.symmetric(vertical: 2),
       child: Material(
         color: _focused && enabled
-            ? scheme.primary.withValues(alpha: 0.34)
+            ? scheme.primary.withValues(alpha: PoteAlpha.focusTv)
             : Colors.transparent,
         borderRadius: radius,
         child: InkWell(
@@ -240,7 +240,17 @@ class _AnchoredOptionTileState<T> extends State<_AnchoredOptionTile<T>> {
           child: Container(
             constraints: const BoxConstraints(minHeight: 48),
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            decoration: BoxDecoration(borderRadius: radius),
+            decoration: BoxDecoration(
+              borderRadius: radius,
+              // Borda interna na forma exata (sem anel externo):
+              // só o preenchimento sumia pulando no menu.
+              border: Border.all(
+                color: _focused && enabled
+                    ? scheme.primary
+                    : Colors.transparent,
+                width: 4,
+              ),
+            ),
             child: Row(
               children: [
                 if (widget.option.icon != null) ...[

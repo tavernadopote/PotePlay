@@ -610,3 +610,4 @@ Padronização visual 0.1.16 lotes A Descoberta/B Biblioteca-Agenda/C TV-Sistema
 Temas 0.2.0: tokens semânticos tema ativo, nada #0B0E0C fixo onde tema manda; regenerar/olhar goldens temas 400/1280/1920 antes publicar.
 Referência conceito Minha Lista vidro fosco Leandro 23/12: workspace/user/files/1000312313_18_u862.jpg cabeçalho contador busca Filtros grid3 nav vidro rótulos.
 Decisão Leandro 23/12 noite: remaquiagem inteira é 0.2, não 0.1.16. Publicar 0.2.0-instavel, versionCode 2000, changelog-0.2.0.md.
+Leandro 24/12 gostou Configuração rápida TV, pulga ordem criação usuário antes configuração rápida; avaliar fluxo primeiro uso.

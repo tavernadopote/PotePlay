@@ -211,7 +211,10 @@ abstract final class PoteAlpha {
   static const double focus = 0.28;
 
   /// Realce de foco na TV (de longe precisa aparecer mais).
-  static const double focusTv = 0.34;
+  /// 0,42 + borda interna de 4px: 0,34 sumia do sofá em
+  /// Configurações/botão verde (Leandro, 24/12/2026), sem
+  /// anel por fora quebrando a interface.
+  static const double focusTv = 0.42;
 
   /// Pressionado / trilha de switch focado.
   static const double pressed = 0.36;

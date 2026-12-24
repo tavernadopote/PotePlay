@@ -187,7 +187,7 @@ void main() {
     expect(find.text('Perfis'), findsOneWidget);
   });
 
-  testWidgets('barra TV: destaque ícone sem nome é círculo 48x48', (
+  testWidgets('barra TV: destaque ícone sem nome é círculo 40x40', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(1280, 720);
@@ -214,7 +214,7 @@ void main() {
     final box = tester.getSize(
       find.ancestor(of: icon, matching: find.byType(AnimatedContainer)).first,
     );
-    expect(box, const Size(48, 48));
+    expect(box, const Size(40, 40));
     final decoration =
         tester
                 .widget<AnimatedContainer>(

@@ -97,7 +97,7 @@ void main() {
     final width = theme.switchTheme.trackOutlineWidth!.resolve({
       WidgetState.focused,
     });
-    expect(width, 1.0); // sem anel: foco é sobreposição clareada
+    expect(width, 3.0); // borda interna do interruptor focado na TV
     // Focado não parece selecionado: fundo só no selecionado,
     // foco é o véu neutro do overlay.
     final bg = theme.segmentedButtonTheme.style!.backgroundColor!.resolve({
