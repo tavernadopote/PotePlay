@@ -313,9 +313,12 @@ void main() {
       find.descendant(of: backdrop, matching: find.byType(Image)),
     );
     expect((image.image as ResizeImage).width, 256);
+    // Só o fade pro fundo do tema, como camada irmã da
+    // imagem — nada pintado por cima da arte.
+    expect(find.byKey(const ValueKey('detail-backdrop-fade')), findsOneWidget);
     expect(
       find.descendant(of: backdrop, matching: find.byType(DecoratedBox)),
-      findsOneWidget, // só o fade pro fundo do tema
+      findsNothing,
     );
   });
 }

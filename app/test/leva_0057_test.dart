@@ -138,10 +138,7 @@ void main() {
     final now = DateTime(2026, 12, 19);
     test('filme salvo que acabou de lançar', () {
       final item = _item('Novo', released: DateTime(2026, 12, 18));
-      expect(
-        releaseBadgeLabel(item, inLibrary: true, now: now),
-        'Lançamento',
-      );
+      expect(releaseBadgeLabel(item, inLibrary: true, now: now), 'Lançamento');
       expect(releaseBadgeLabel(item, inLibrary: false, now: now), isNull);
     });
     test('episódio novo e estreia de série', () {
@@ -151,10 +148,7 @@ void main() {
         firstAired: DateTime(2020),
         lastAired: DateTime(2026, 12, 17),
       );
-      expect(
-        releaseBadgeLabel(ep, inLibrary: true, now: now),
-        'Episódio novo',
-      );
+      expect(releaseBadgeLabel(ep, inLibrary: true, now: now), 'Episódio novo');
       final estreia = MediaItem(
         title: 'Estreia',
         endpointType: 'anime',
@@ -201,7 +195,10 @@ void main() {
     ];
     test('recentes, antigos e nota', () {
       expect(organizeItems(items, 'release-date').first.title, 'Novo');
-      expect(organizeItems(items, 'release-date-asc').first.title, 'Antigo bom');
+      expect(
+        organizeItems(items, 'release-date-asc').first.title,
+        'Antigo bom',
+      );
       expect(organizeItems(items, 'rank').first.title, 'Antigo bom');
     });
     test('popularidade mantém ordem da fonte', () {
@@ -310,9 +307,7 @@ void main() {
     tester.view.physicalSize = const Size(1280, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    profileStore.profiles = const [
-      Profile(id: 'padrao', name: 'Principal'),
-    ];
+    profileStore.profiles = const [Profile(id: 'padrao', name: 'Principal')];
     profileStore.activeId = 'padrao';
     await tester.pumpWidget(const MaterialApp(home: ProfilesPage()));
     await tester.pump();
@@ -328,15 +323,13 @@ void main() {
     addTearDown(tester.view.reset);
     await tester.pumpWidget(
       MaterialApp(
-        home: DetailPage(
-          item: _item('Filme', year: 2024, simklId: 1),
-        ),
+        home: DetailPage(item: _item('Filme', year: 2024, simklId: 1)),
       ),
     );
     await tester.pump();
     // Rastreio virou popup (0.2.3): a estrelinha mora nele.
     expect(find.byKey(const ValueKey('detail-rating-star')), findsNothing);
-    await tester.tap(find.text('Na minha lista').first);
+    await tester.tap(find.byKey(const ValueKey('detail-pc-action-list')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.byKey(const ValueKey('detail-rating-star')), findsOneWidget);

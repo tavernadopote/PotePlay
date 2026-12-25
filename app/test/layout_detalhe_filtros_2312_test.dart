@@ -132,9 +132,20 @@ void main() {
           ),
         ),
       );
+      // PC 3 colunas: ações sob o pôster — Assistir
+      // nomeado, Fontes/Trailer ícones com legenda.
+      // Celular: botões nomeados de sempre.
       final assistir = buttonOf('Assistir');
-      final fontes = buttonOf('Fontes');
-      final trailer = buttonOf('Trailer');
+      final fontes = w >= 1100
+          ? tester.getRect(
+              find.byKey(const ValueKey('detail-pc-action-sources')),
+            )
+          : buttonOf('Fontes');
+      final trailer = w >= 1100
+          ? tester.getRect(
+              find.byKey(const ValueKey('detail-pc-action-trailer')),
+            )
+          : buttonOf('Trailer');
       for (final rect in [assistir, fontes, trailer]) {
         expect(rect.height, closeTo(48, 0.5));
       }
@@ -147,21 +158,32 @@ void main() {
         expect(find.text('Na minha lista'), findsOneWidget);
         expect(find.byKey(const ValueKey('detail-bottom-bar')), findsOneWidget);
       } else {
-        // 1920 mesma fileira; 1280 pode quebrar pra baixo
-        // sem desalinhar (coluna central estreita).
-        expect(fontes.top, greaterThanOrEqualTo(assistir.top));
+        // PC: Fontes/Trailer na fileira de ícones sob o
+        // Assistir, mesma linha entre si.
+        expect(fontes.top, greaterThan(assistir.bottom));
+        expect(trailer.top, closeTo(fontes.top, 0.5));
         // Sem card fixo de rastreio: virou popup pelo status.
         expect(
           find.byKey(const ValueKey('detail-tracking-card')),
           findsNothing,
         );
-        expect(find.text('Na minha lista'), findsOneWidget);
+        expect(
+          find.byTooltip('Na minha lista — abrir rastreamento'),
+          findsOneWidget,
+        );
       }
       // Status traduzido, nunca o cru da fonte.
       expect(find.textContaining('Em exibição'), findsWidgets);
       expect(find.textContaining('releasing'), findsNothing);
       final sinopse = tester.getRect(find.textContaining('Sinopse localizada'));
-      expect(assistir.bottom, lessThan(sinopse.top));
+      // PC: sinopse alinhada ao fundo do pôster, Assistir
+      // sob o pôster na esquerda — os dois começam na
+      // mesma linha, sem exigir um acima do outro.
+      if (w >= 1100) {
+        expect((sinopse.top - assistir.top).abs(), lessThan(80));
+      } else {
+        expect(assistir.bottom, lessThan(sinopse.top));
+      }
       expect(tester.takeException(), isNull);
       await _expectGolden(tester, 'detalhe-layout-2312-${w.toInt()}.png');
       // Gêneros moram abaixo da dobra no redesenho: rola até
@@ -172,7 +194,9 @@ void main() {
         scrollable: find
             .descendant(
               of: find.byKey(
-                ValueKey(w >= 1100 ? 'detail-pc-center-scroll' : 'detail-scroll'),
+                ValueKey(
+                  w >= 1100 ? 'detail-pc-center-scroll' : 'detail-scroll',
+                ),
               ),
               matching: find.byType(Scrollable),
             )

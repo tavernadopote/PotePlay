@@ -33,6 +33,15 @@ antes de cada push com `[publicar ...]`.
   0.1.14 com 808 testes verdes e 1 vermelho). Preferir
   comportamento: rótulo presente, alvo certo, largura mínima e
   altura padrão — não o pixel exato.
+- [ ] **Desenho de botão mudou, teste por rótulo quebra:**
+  mover/renomear ação do Detalhe (ex.: PC 0.2.4c, ações pra
+  coluna esquerda em ícones com legenda) derrubou 5 testes que
+  procuravam o texto antigo (`Fontes`/`Trailer`/`Na minha
+  lista`/seta) em layout_detalhe, leva_0056/0057 e
+  tracking_popup. Ao mudar desenho de botão, grep nos testes
+  pelo rótulo/ícone antigo e atualizar pro alvo novo
+  (key/tooltip) antes do push — rodar a suíte inteira local
+  quando a mudança é de layout, não só o teste novo.
 - [ ] **Changelog da versão** em `docs/changelog-<versao>.md`,
   pt-BR, sem figurinhas, com "Qual arquivo baixar?" e Full
   Changelog comparando com a tag anterior.

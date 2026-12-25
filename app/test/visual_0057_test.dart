@@ -109,7 +109,7 @@ void main() {
       ),
     );
     await tester.pump();
-    await tester.tap(find.text('Na minha lista').first);
+    await tester.tap(find.byKey(const ValueKey('detail-pc-action-list')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.byKey(const ValueKey('detail-rating-star')), findsOneWidget);

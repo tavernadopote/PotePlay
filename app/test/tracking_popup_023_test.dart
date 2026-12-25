@@ -68,6 +68,10 @@ void main() {
         await tester.pump(const Duration(milliseconds: 350));
         await tester.sendKeyEvent(LogicalKeyboardKey.enter);
         await tester.pump(const Duration(milliseconds: 350));
+      } else if (mode == LayoutMode.pc) {
+        // PC: status é ícone com legenda sob o pôster.
+        await tester.tap(find.byKey(const ValueKey('detail-pc-action-list')));
+        await tester.pump(const Duration(milliseconds: 350));
       } else {
         await tester.tap(find.byIcon(Icons.arrow_drop_down));
         await tester.pump(const Duration(milliseconds: 350));

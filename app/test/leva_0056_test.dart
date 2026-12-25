@@ -75,9 +75,9 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.text('Assistir'), findsNothing);
       expect(find.text('Fontes'), findsNothing);
-      expect(find.text('Trailer'), findsOneWidget);
+      expect(find.byTooltip('Trailer'), findsOneWidget);
       // Rastreio no popup (0.2.3), sem card fixo bloqueando.
-      await tester.tap(find.text('Na minha lista').first);
+      await tester.tap(find.byKey(const ValueKey('detail-pc-action-list')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
       expect(find.textContaining('Salvo neste aparelho'), findsOneWidget);
@@ -147,9 +147,7 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           theme: appSettings.theme(Brightness.dark),
-          home: const Scaffold(
-            body: HomeBannerCarousel(items: [item]),
-          ),
+          home: const Scaffold(body: HomeBannerCarousel(items: [item])),
         ),
       );
       await tester.pump();
@@ -162,17 +160,13 @@ void main() {
       // E depois pro TMDB.
       await tester.pump(const Duration(seconds: 6));
       await tester.pump(const Duration(milliseconds: 600));
-      expect(
-        find.text('Sinopses e elenco no seu idioma'),
-        findsOneWidget,
-      );
+      expect(find.text('Sinopses e elenco no seu idioma'), findsOneWidget);
       expect(find.text('Adicionar chave do TMDB'), findsOneWidget);
     });
   });
 
   group('Minha Lista sem login', () {
-    testWidgets('lista local liberada com aviso agradável',
-        (tester) async {
+    testWidgets('lista local liberada com aviso agradável', (tester) async {
       tester.view.physicalSize = const Size(1280, 900);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
@@ -184,7 +178,10 @@ void main() {
       );
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.text('Sua lista neste aparelho'), findsOneWidget);
-      expect(find.byKey(const ValueKey('content-page-filters')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('content-page-filters')),
+        findsOneWidget,
+      );
       expect(find.text('Entrar no Simkl'), findsOneWidget);
     });
   });
@@ -204,10 +201,7 @@ void main() {
               name: 'Top',
               extra: [
                 AddonCatalogExtra(name: 'search', isRequired: true),
-                AddonCatalogExtra(
-                  name: 'genre',
-                  options: ['Action', 'Drama'],
-                ),
+                AddonCatalogExtra(name: 'genre', options: ['Action', 'Drama']),
               ],
             ),
           ],
@@ -221,18 +215,13 @@ void main() {
       );
       await tester.pump(const Duration(milliseconds: 300));
       // Aviso novo: extensão busca sem login/chave.
-      expect(
-        find.textContaining('sem login e sem chave'),
-        findsWidgets,
-      );
+      expect(find.textContaining('sem login e sem chave'), findsWidgets);
       await tester.tap(find.text('Filtros'));
       await tester.pump(const Duration(milliseconds: 300));
       // Filtros da extensão ainda não: fonte é Mesclado.
       expect(find.text('Categoria de ExtTeste'), findsNothing);
       // Switch e rótulo na mesma linha (centros próximos).
-      final label = tester.getCenter(
-        find.text('Ocultar minha biblioteca'),
-      );
+      final label = tester.getCenter(find.text('Ocultar minha biblioteca'));
       final toggle = tester.getCenter(
         find.descendant(
           of: find.byKey(const ValueKey('hide-in-library-toggle')),
@@ -242,9 +231,7 @@ void main() {
       expect((label.dy - toggle.dy).abs(), lessThan(12));
       // Rodapé compacto (Leandro, 23/12/2026): uma linha só,
       // estado e ações alinhados, sem bloco alto.
-      final state = tester.getCenter(
-        find.textContaining('alterações'),
-      );
+      final state = tester.getCenter(find.textContaining('alterações'));
       final apply = tester.getCenter(find.text('Aplicar'));
       expect((state.dy - apply.dy).abs(), lessThan(12));
       // Escolher a extensão como fonte revela os filtros dela.
@@ -265,9 +252,7 @@ void main() {
         'https://ext.exemplo/abc/manifest.json?token=xyz',
       );
       expect(
-        StremioClient.normalizeManifestUrl(
-          'https://ext.exemplo/configure/',
-        ),
+        StremioClient.normalizeManifestUrl('https://ext.exemplo/configure/'),
         'https://ext.exemplo/manifest.json',
       );
     });
@@ -309,8 +294,9 @@ void main() {
   });
 
   group('atalhos e gestos nas configurações', () {
-    testWidgets('todos os interruptores presentes e funcionais',
-        (tester) async {
+    testWidgets('todos os interruptores presentes e funcionais', (
+      tester,
+    ) async {
       tester.view.physicalSize = const Size(800, 1200);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
