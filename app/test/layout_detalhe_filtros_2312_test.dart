@@ -176,16 +176,17 @@ void main() {
       expect(find.textContaining('Em exibição'), findsWidgets);
       expect(find.textContaining('releasing'), findsNothing);
       final sinopse = tester.getRect(find.textContaining('Sinopse localizada'));
-      // PC: sinopse alinhada ao fundo do pôster, Assistir
-      // sob o pôster na esquerda — os dois começam na
-      // mesma linha, sem exigir um acima do outro.
+      // PC: sinopse sem caixa subiu pro bloco título/meta
+      // (25/12/2026), acima do Assistir que mora sob o
+      // pôster na esquerda fixa.
       if (w >= 1100) {
-        expect((sinopse.top - assistir.top).abs(), lessThan(80));
+        expect(sinopse.top, lessThan(assistir.top));
+        expect(sinopse.left, greaterThan(assistir.right));
       } else {
         expect(assistir.bottom, lessThan(sinopse.top));
       }
       expect(tester.takeException(), isNull);
-      await _expectGolden(tester, 'detalhe-layout-2312-${w.toInt()}.png');
+      await _expectGolden(tester, 'detalhe-layout-027-${w.toInt()}.png');
       // Gêneros moram abaixo da dobra no redesenho: rola até
       // eles em vez de exigir tudo montado na primeira tela.
       await tester.scrollUntilVisible(

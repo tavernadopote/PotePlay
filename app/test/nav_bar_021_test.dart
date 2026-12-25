@@ -101,7 +101,7 @@ void main() {
           ),
         ),
       );
-      await tester.pump();
+      await tester.pumpAndSettle();
       expect(
         tester.getSize(find.byType(TvTopNavBar)).height,
         PoteDock.horizontalInset,

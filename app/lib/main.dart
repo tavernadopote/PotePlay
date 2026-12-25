@@ -3240,7 +3240,9 @@ class TvTopNavBar extends StatelessWidget {
             in (visibleIndices ?? [for (var j = 0; j < last; j++) j])
                 .indexed) ...[
           if (pos > 0) const SizedBox(width: PoteDock.gap),
-          islandButton(i),
+          // Estreito demais pra nome expandido (400): só
+          // ícone, nome na legenda — nunca estoura.
+          islandButton(i, iconOnly: width < 560),
         ],
       ],
     );
@@ -18467,9 +18469,12 @@ class _SettingsPageState extends State<SettingsPage> {
           contentPadding: EdgeInsets.zero,
           title: const Text('Assistir automático'),
           subtitle: const Text(
-            'OK rápido num episódio (TV) busca a fonte pelas '
-            'configurações abaixo e reproduz direto. Desligado, '
-            'OK abre a folha de Fontes pra escolher.',
+            'Vale em qualquer aparelho: clique esquerdo, toque '
+            'ou OK num episódio — e o botão Assistir/Continuar '
+            'do Detalhe — busca a fonte pelas configurações '
+            'abaixo e reproduz direto. Desligado, os dois abrem '
+            'a folha de Fontes pra escolher. Botão '
+            'direito/segurar continua com os dois caminhos.',
           ),
           value: appSettings.autoPlayEpisode,
           onChanged: appSettings.setAutoPlayEpisode,
@@ -18490,7 +18495,8 @@ class _SettingsPageState extends State<SettingsPage> {
           title: const Text('Toque no episódio abre menu (celular)'),
           subtitle: const Text(
             'Ligado: tocar num episódio abre assistir/fontes/'
-            'marcar. Desligado: vai direto pras fontes.',
+            'marcar. Desligado: vale o Assistir automático '
+            'acima (reproduz direto ou abre as fontes).',
           ),
           value: appSettings.episodeTapOpensMenu,
           onChanged: appSettings.setEpisodeTapOpensMenu,
@@ -22328,6 +22334,39 @@ class _DetailPageState extends State<DetailPage> {
 
   /// Segurar OK/opções (TV) ou toque longo num episódio: menu
   /// completo sem precisar caçar botãozinho de marcar.
+  /// Ação principal no episódio (clique esquerdo/toque/OK):
+  /// sem botões de fonte abre o menu de marcar; no celular o
+  /// menu ligável manda; senão vale o Assistir automático —
+  /// ligado reproduz direto pela regra das configurações,
+  /// desligado abre a folha de Fontes. Menu (botão direito/
+  /// segurar) continua oferecendo os dois caminhos.
+  void _primaryEpisodeAction(EpisodeItem ep, [Offset? point, Rect? anchor]) {
+    if (!showSourceButtons ||
+        (appSettings.effectiveLayout == LayoutMode.phone &&
+            appSettings.episodeTapOpensMenu)) {
+      _episodeMenu(ep, anchorPoint: point, anchor: anchor);
+    } else if (appSettings.autoPlayEpisode) {
+      _play(ep);
+    } else {
+      _showSources(ep);
+    }
+  }
+
+  /// Botão Assistir/Continuar do Detalhe, em qualquer
+  /// aparelho (PC/celular/tablet/TV): mesma regra do clique
+  /// no episódio — Assistir automático ligado reproduz
+  /// direto pela regra das configurações; desligado abre a
+  /// folha de Fontes do episódio alvo (filme: sem episódio)
+  /// pra escolher na mão. O botão Fontes ao lado continua
+  /// abrindo Fontes sempre.
+  void _primaryWatchAction() {
+    if (appSettings.autoPlayEpisode) {
+      _play();
+    } else {
+      _showSources(_targetEpisode);
+    }
+  }
+
   Future<void> _episodeMenu(
     EpisodeItem ep, {
     Offset? anchorPoint,
@@ -23389,9 +23428,7 @@ class _DetailPageState extends State<DetailPage> {
       watched: _watched,
       busy: _busyEps,
       loggedIn: _loggedIn,
-      onTapEpisode: (ep, [point, anchor]) => !showSourceButtons
-          ? _episodeMenu(ep, anchorPoint: point, anchor: anchor)
-          : _showSources(ep),
+      onTapEpisode: _primaryEpisodeAction,
       onToggleEpisode: _toggleEpisode,
       onLongPressEpisode: (ep, point) => _episodeMenu(ep, anchorPoint: point),
       fractions: _episodeFractions,
@@ -23718,20 +23755,20 @@ class _DetailPageState extends State<DetailPage> {
               // do banner encaixar).
               : Image.network(
                   url,
-                  // Faixa do AniList (~1900x400) adapta
-                  // pela largura sem espremer nem
-                  // cortar; abaixo dela o fundo da
-                  // página cola como um fundo só.
-                  // Arte 16:9 cobre o espaço inteiro.
-                  // TV: cover sempre — faixa AniList em
-                  // fitWidth terminava antes do fim do
-                  // degradê e a borda inferior da arte
-                  // cortava seca sobre o fundo (foto
-                  // Leandro TCL 25/12/2026). Cobrindo a
+                  // PC/TV: cover sempre — faixa AniList
+                  // (~1900x400) em fitWidth terminava
+                  // antes do fim do degradê e a borda
+                  // inferior da arte cortava seca sobre
+                  // o fundo (foto Leandro TCL e print PC
+                  // JoJo 25/12/2026: outdoor correto no
+                  // carregamento, substituído pela faixa
+                  // cortada ao enriquecer). Cobrindo a
                   // caixa inteira, o degradê sempre fecha
                   // a arte no fundo do tema, qualquer
                   // formato (fanart 16:9 ou faixa AniList).
-                  fit: !tv && url.contains('anilist.co')
+                  // Celular mantém fitWidth: caixa curta
+                  // de 328px, faixa inteira sem zoom.
+                  fit: phone && url.contains('anilist.co')
                       ? BoxFit.fitWidth
                       : BoxFit.cover,
                   alignment: Alignment.topCenter,
@@ -24031,7 +24068,7 @@ class _DetailPageState extends State<DetailPage> {
                 ? 'Continuar $_displayTitle'
                       '${_continueDetail != null ? ', $_continueDetail' : ''}'
                 : 'Assistir $_displayTitle',
-            onTap: _busyPlay ? null : () => _play(),
+            onTap: _busyPlay ? null : _primaryWatchAction,
             child: ExcludeSemantics(
               child: SizedBox(
                 height: 48,
@@ -24049,7 +24086,7 @@ class _DetailPageState extends State<DetailPage> {
                           ),
                         ),
                       ),
-                      onPressed: _busyPlay ? null : () => _play(),
+                      onPressed: _busyPlay ? null : _primaryWatchAction,
                       icon: _busyPlay
                           ? const SizedBox(
                               width: 16,
@@ -24791,7 +24828,7 @@ class _DetailPageState extends State<DetailPage> {
           autofocus: true,
           busy: _busyPlay,
           progress: !_isSeries ? _movieFraction : null,
-          onPressed: _busyPlay ? null : () => _play(),
+          onPressed: _busyPlay ? null : _primaryWatchAction,
         ),
         _TvExpandingPill(
           key: const ValueKey('detail-tv-action-sources'),
@@ -24865,7 +24902,7 @@ class _DetailPageState extends State<DetailPage> {
               ? 'Continuar $_displayTitle'
                     '${_continueDetail != null ? ', $_continueDetail' : ''}'
               : 'Assistir $_displayTitle',
-          onTap: _busyPlay ? null : () => _play(),
+          onTap: _busyPlay ? null : _primaryWatchAction,
           child: ExcludeSemantics(
             child: SizedBox(
               // Tamanho fixo nos dois estados: Assistir e
@@ -24894,7 +24931,7 @@ class _DetailPageState extends State<DetailPage> {
                             EdgeInsets.symmetric(horizontal: PoteSpace.xs),
                           ),
                         ),
-                    onPressed: _busyPlay ? null : () => _play(),
+                    onPressed: _busyPlay ? null : _primaryWatchAction,
                     icon: _busyPlay
                         ? const SizedBox(
                             width: 16,
@@ -25146,13 +25183,8 @@ class _DetailPageState extends State<DetailPage> {
                 selectedSeason: _season,
                 onSeason: (name) => setState(() => _season = name),
                 autoPlay: appSettings.autoPlayEpisode,
-                // OK rápido: assistir automático reproduz direto
-                // (fonte pelas configurações); senão, Fontes.
-                onTapEpisode: (ep, [point, anchor]) => !showSourceButtons
-                    ? _episodeMenu(ep, anchorPoint: point, anchor: anchor)
-                    : appSettings.autoPlayEpisode
-                    ? _play(ep)
-                    : _showSources(ep),
+                // OK rápido: mesma ação principal do clique.
+                onTapEpisode: _primaryEpisodeAction,
                 onMenuEpisode: (ep, point, anchor) =>
                     _episodeMenu(ep, anchorPoint: point, anchor: anchor),
                 fractions: _episodeFractions,
@@ -27468,7 +27500,9 @@ class _DetailPageState extends State<DetailPage> {
     final primary = Theme.of(context).colorScheme.primary;
     return Semantics(
       button: true,
-      hint: 'Ver fontes',
+      hint: appSettings.autoPlayEpisode
+          ? 'Assistir episódio'
+          : 'Ver fontes',
       child: InkWell(
         borderRadius: BorderRadius.circular(appSettings.geoRadius(10)),
         // Na TV quem pinta é o foco global (uma vez, raio do
@@ -27477,16 +27511,7 @@ class _DetailPageState extends State<DetailPage> {
             ? Colors.transparent
             : Theme.of(context).colorScheme.onSurface
                   .withValues(alpha: PoteAlpha.fill),
-        onTap: ep.aired
-            ? () =>
-                  !showSourceButtons ||
-                      (appSettings.effectiveLayout == LayoutMode.phone &&
-                          appSettings.episodeTapOpensMenu)
-                  // Popup central no celular (0.1.4, ligável):
-                  // assistir/fontes/marcar sem reproduzir direto.
-                  ? _episodeMenu(ep)
-                  : _showSources(ep)
-            : null,
+        onTap: ep.aired ? () => _primaryEpisodeAction(ep) : null,
         onLongPress: ep.aired
             ? () => _episodeMenu(ep, anchor: anchorRectOf(context))
             : null,
@@ -28356,7 +28381,9 @@ class _DetailEpisodeColumnState extends State<DetailEpisodeColumn> {
           final date = ep.date;
           return Semantics(
             button: true,
-            hint: 'Ver fontes',
+            hint: appSettings.autoPlayEpisode
+          ? 'Assistir episódio'
+          : 'Ver fontes',
             child: InkWell(
               borderRadius: BorderRadius.circular(appSettings.geoRadius(10)),
               focusColor: appSettings.isTvLayout
