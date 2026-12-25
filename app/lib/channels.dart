@@ -2155,6 +2155,7 @@ class ChannelStore extends ChangeNotifier {
                     ordered.visible,
                     availableMemoryMb: AppSettings.deviceAvailableMemoryMb,
                     preferredMaxHeight: ramBrain.plan?.preferredMaxHeight,
+                  caps: AppSettings.deviceCapabilities,
                   )
                 : ordered.visible,
             hierarchy: appSettings.sourceHierarchy,

@@ -21,6 +21,7 @@ import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.DefaultAllocator
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -153,7 +154,7 @@ private class Media3PlayerPlatformView(
             } else if (weakTv && mem.availMem > 0) {
                 (mem.availMem / 4).coerceIn(
                     8L * 1024 * 1024,
-                    24L * 1024 * 1024
+                    16L * 1024 * 1024
                 ).toInt()
             } else if (mem.totalMem > 0) {
                 (mem.totalMem / 18).coerceIn(
@@ -188,6 +189,13 @@ private class Media3PlayerPlatformView(
         player = ExoPlayer.Builder(context)
             .setTrackSelector(trackSelector)
             .setLoadControl(loadControl)
+            // TV fraca: 1 retry de carga e desce pra próxima
+            // fonte — insistir na fonte morta segurava a tela
+            // congelada (análise 25/12/2026). Tunneling segue
+            // desligado (padrão; nunca foi ligado aqui).
+            .setLoadErrorHandlingPolicy(
+                DefaultLoadErrorHandlingPolicy(if (weakTv) 1 else 3)
+            )
             .setRenderersFactory(
                 DefaultRenderersFactory(context)
                     .setExtensionRendererMode(
@@ -202,7 +210,15 @@ private class Media3PlayerPlatformView(
                     // na TV, repetir hardware primeiro no AAC
                     // arrisca não tocar nada; AAC/MP3 em software
                     // é barato e o decoder que engajou vai pro
-                    // diagnóstico. AC3/DTS e vídeo seguem hardware
+                    // diagnóstico. Software PRIMEIRO, nunca só
+                    // software: filtrar o hardware fora deixava a
+                    // lista sem reserva e, com RAM crítica
+                    // (99–152 MB livres, log 25/12/2026), o
+                    // decoder de software falhando ao iniciar
+                    // repetia DECODER_INIT_FAILED fonte após
+                    // fonte. Com a lista completa ordenada, o
+                    // fallback de decoder tenta o hardware em
+                    // seguida. AC3/DTS e vídeo seguem hardware
                     // (DEFAULT). Forçar hardware de volta é ajuste
                     // fino nomeado pra subcategoria Avançado
                     // (forceHardwareAudio, desligado por padrão).
@@ -211,9 +227,11 @@ private class Media3PlayerPlatformView(
                             (mimeType == MimeTypes.AUDIO_AAC ||
                                 mimeType == MimeTypes.AUDIO_MPEG)
                         ) {
+                            // Ordena software na frente e mantém
+                            // o hardware atrás como reserva do
+                            // fallback — nunca lista só-software.
                             MediaCodecSelector.PREFER_SOFTWARE
                                 .getDecoderInfos(mimeType, secure, tunneling)
-                                .filter { !it.hardwareAccelerated }
                         } else {
                             MediaCodecSelector.DEFAULT
                                 .getDecoderInfos(mimeType, secure, tunneling)

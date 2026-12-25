@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_version.dart';
+import 'device.dart';
 import 'languages.dart';
 import 'simkl.dart';
 
@@ -1083,11 +1084,17 @@ bool media3LikelyUnsupported(StreamSource source) {
   return RegExp(r'\b(xvid|divx|wmv3?|vc-?1)\b').hasMatch(text);
 }
 
-/// Assinatura de formato pra não repetir o mesmo erro: mesma
-/// extensão + mesmo contêiner declarado (ou 'sem-formato').
-/// Fonte de outra extensão/contêiner continua tentável.
-String sourceFormatSignature(StreamSource source) =>
-    '${source.addonId}|${sourceContainerOf(source) ?? 'sem-formato'}';
+/// Assinatura de formato pra não repetir o mesmo erro:
+/// contêiner conhecido que o Media3 recusou vale pra qualquer
+/// extensão (repetir o mesmo contêiner mudando só a fonte era
+/// o loop do log 25/12/2026); sem contêiner declarado, a
+/// assinatura fica por extensão pra não condenar o resto.
+String sourceFormatSignature(StreamSource source) {
+  final container = sourceContainerOf(source);
+  return container != null
+      ? 'container|$container'
+      : '${source.addonId}|sem-formato';
+}
 
 /// Erro de contêiner do Media3 (formato não suportado), pra
 /// pular as fontes irmãs do mesmo formato sem tentar de novo.
@@ -1104,6 +1111,42 @@ bool media3CleartextBlocked(Object error) =>
     '$error'.contains('CLEARTEXT_NOT_PERMITTED') ||
     '$error'.toLowerCase().contains('cleartext http traffic');
 
+/// Tecnologia declarada na fonte que o aparelho não decodifica
+/// (Leandro, 25/12/2026): codec de vídeo sem decoder (HEVC,
+/// AV1, VP9) ou HDR/Dolby Vision sem suporte na tela. Áudio
+/// AC3/EAC3/DTS/TrueHD NÃO entra: a extensão FFmpeg decodifica
+/// por software quando falta hardware. Capacidade desconhecida
+/// não condena; fonte sem declaração de codec passa (quem
+/// decide é a tentativa, com erro marcado pra não repetir).
+bool sourceTechUnsupported(
+  StreamSource source,
+  DeviceCapabilities caps,
+) {
+  if (!caps.known) return false;
+  final text = source.fullText.toLowerCase();
+  bool declared(String pattern) => RegExp(pattern).hasMatch(text);
+  if (declared(r'\b(hevc|h\.?265|x265)\b') &&
+      !caps.supportsVideoCodec('video/hevc')) {
+    return true;
+  }
+  if (declared(r'\bav1\b') && !caps.supportsVideoCodec('video/av01')) {
+    return true;
+  }
+  if (declared(r'\bvp9\b') && !caps.supportsVideoCodec('video/x-vnd.on2.vp9')) {
+    return true;
+  }
+  if (declared(r'\b(dolby[ -]?vision|dovi|dv)\b') &&
+      !caps.supportsDolbyVision) {
+    return true;
+  }
+  if (declared(r'\b(hdr10\+?|hdr)\b') &&
+      !caps.supportsHdr10 &&
+      !caps.supportsDolbyVision) {
+    return true;
+  }
+  return false;
+}
+
 bool sourceIsCleartextHttp(StreamSource source) =>
     (source.url ?? '').toLowerCase().startsWith('http://');
 
@@ -1116,12 +1159,18 @@ List<StreamSource> capSourcesForWeakTv(
   List<StreamSource> sources, {
   int availableMemoryMb = 0,
   int? preferredMaxHeight,
+  DeviceCapabilities caps = const DeviceCapabilities(),
 }) {
   // Formato que o Media3 não abre sai da fila automática antes
   // de gastar RAM tentando (a lista manual de Fontes continua
   // mostrando tudo). Só sobrou incompatível: fila vazia e o
   // automático avisa com honestidade em vez de repetir o erro.
-  final compatible = sources.where((s) => !media3LikelyUnsupported(s)).toList();
+  final compatible = sources
+      .where(
+        (s) =>
+            !media3LikelyUnsupported(s) && !sourceTechUnsupported(s, caps),
+      )
+      .toList();
   if (compatible.isEmpty) return const [];
   // Adaptativo por RAM livre: apertado agora (<180 MB, TCL
   // mediu 98) prefere até 720p se existir; com folga, 1080p
@@ -1129,11 +1178,19 @@ List<StreamSource> capSourcesForWeakTv(
   // Consumidor do RamPlan.preferredMaxHeight (onda 1): o
   // cérebro de RAM decide 720/1080; sem plano, vale a
   // leitura crua de memória livre como antes.
-  final ceiling = preferredMaxHeight != null
+  var ceiling = preferredMaxHeight != null
       ? (preferredMaxHeight <= 720 ? SourceQuality.q720 : SourceQuality.q1080)
       : (availableMemoryMb > 0 && availableMemoryMb < 180)
       ? SourceQuality.q720
       : SourceQuality.q1080;
+  // Teto do aparelho: decoder que só aguenta 720p não recebe
+  // fonte 1080p na fila automática, mesmo com RAM de folga.
+  if (caps.known && caps.maxVideoHeight > 0) {
+    final deviceCeiling = caps.maxVideoHeight <= 720
+        ? SourceQuality.q720
+        : SourceQuality.q1080;
+    if (deviceCeiling.rank < ceiling.rank) ceiling = deviceCeiling;
+  }
   bool known(StreamSource s) => s.quality != SourceQuality.unknown;
   // Qualidade desconhecida não finge ser leve: pode ser 4K
   // disfarçado. Conhecida até o teto primeiro, conhecida até

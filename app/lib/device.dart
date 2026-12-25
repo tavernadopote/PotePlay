@@ -101,3 +101,76 @@ class DeviceMemory {
   /// fonte mais leve; com folga, nada é cortado.
   bool get tight => lowMemory || (availableMb > 0 && availableMb < 180);
 }
+
+/// Capacidade real de mídia do aparelho (decoder/HDR), lida
+/// uma vez na abertura pelo canal nativo. Desconhecida (PC,
+/// falha de leitura) não condena nada: tudo segue como antes.
+/// Conhecida, manda no teto: opção de qualidade acima do
+/// aparelho nasce desativada e fonte automática com codec/HDR
+/// sem suporte nem entra na fila (manual continua mostrando).
+class DeviceCapabilities {
+  const DeviceCapabilities({
+    this.videoCodecMaxHeight = const {},
+    this.audioCodecs = const {},
+    this.hdrTypes = const {},
+  });
+
+  /// MIME de vídeo -> altura máxima do decoder (ex.:
+  /// 'video/avc' -> 1080, 'video/hevc' -> 2160).
+  final Map<String, int> videoCodecMaxHeight;
+  final Set<String> audioCodecs;
+
+  /// 'hdr10', 'dolbyVision', 'hlg', 'hdr10Plus'.
+  final Set<String> hdrTypes;
+
+  bool get known => videoCodecMaxHeight.isNotEmpty;
+
+  /// Maior altura que algum decoder de vídeo aguenta.
+  int get maxVideoHeight => videoCodecMaxHeight.values.fold(
+    0,
+    (a, b) => b > a ? b : a,
+  );
+
+  bool supportsVideoCodec(String mime) =>
+      !known || videoCodecMaxHeight.containsKey(mime);
+
+  bool get supportsHdr10 => hdrTypes.contains('hdr10');
+  bool get supportsDolbyVision => hdrTypes.contains('dolbyVision');
+
+  String get line {
+    if (!known) return 'capacidade de mídia: sem leitura';
+    final codecs = videoCodecMaxHeight.entries
+        .map((e) => '${e.key.replaceFirst('video/', '')} até ${e.value}p')
+        .join(', ');
+    final hdr = hdrTypes.isEmpty ? 'sem HDR' : hdrTypes.join('/');
+    return 'capacidade de mídia: $codecs · $hdr';
+  }
+}
+
+extension DeviceBridgeCapabilities on DeviceBridge {
+  static Future<DeviceCapabilities> mediaCapabilities() async {
+    if (!Platform.isAndroid) return const DeviceCapabilities();
+    try {
+      final m = await DeviceBridge._channel
+          .invokeMapMethod<String, dynamic>('mediaCapabilities');
+      if (m == null) return const DeviceCapabilities();
+      final video = <String, int>{};
+      final rawVideo = m['videoCodecs'];
+      if (rawVideo is Map) {
+        rawVideo.forEach((k, v) {
+          if (k is String && v is num) video[k] = v.toInt();
+        });
+      }
+      Set<String> strings(Object? raw) => raw is List
+          ? {for (final e in raw) if (e is String) e}
+          : const {};
+      return DeviceCapabilities(
+        videoCodecMaxHeight: video,
+        audioCodecs: strings(m['audioCodecs']),
+        hdrTypes: strings(m['hdrTypes']),
+      );
+    } catch (_) {
+      return const DeviceCapabilities();
+    }
+  }
+}

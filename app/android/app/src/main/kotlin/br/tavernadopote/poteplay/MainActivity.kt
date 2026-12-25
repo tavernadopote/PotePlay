@@ -6,6 +6,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.media.AudioManager
+import android.media.MediaCodecList
+import android.view.Display
 import android.net.Uri
 import android.provider.Settings
 import androidx.core.content.FileProvider
@@ -96,6 +98,7 @@ class MainActivity : FlutterActivity() {
                     "isTv" -> result.success(isTvDevice())
                     "deviceInfo" -> result.success(deviceInfo())
                     "memoryInfo" -> result.success(memoryInfo())
+                    "mediaCapabilities" -> result.success(mediaCapabilities())
                     "systemVolume" -> result.success(systemVolumePercent())
                     "setSystemVolume" -> {
                         val percent = (call.arguments as? Number)?.toDouble() ?: 100.0
@@ -217,6 +220,60 @@ class MainActivity : FlutterActivity() {
             "availableMb" to (mem.availMem / (1024 * 1024)).toInt(),
             "lowMemory" to mem.lowMemory,
             "lowRamDevice" to (am?.isLowRamDevice ?: false)
+        )
+    }
+
+    // Capacidade real de mídia do aparelho (Leandro, 25/12/2026):
+    // resolução/codecs/HDR que o decoder aguenta de verdade, pra
+    // opção acima do aparelho nascer desativada e fonte
+    // automática não tentar tecnologia sem suporte. Leitura
+    // única na abertura, sem instanciar decoder nenhum.
+    private fun mediaCapabilities(): Map<String, Any> {
+        val video = mutableMapOf<String, Int>()
+        val audio = mutableSetOf<String>()
+        try {
+            val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
+            for (info in list.codecInfos) {
+                if (info.isEncoder) continue
+                for (mime in info.supportedTypes) {
+                    val lower = mime.lowercase()
+                    when {
+                        lower.startsWith("video/") -> {
+                            val caps = try {
+                                info.getCapabilitiesForType(mime).videoCapabilities
+                            } catch (_: Exception) { null }
+                            val h = caps?.supportedHeights?.upper ?: 0
+                            if (h > (video[lower] ?: 0)) video[lower] = h
+                        }
+                        lower.startsWith("audio/") -> audio.add(lower)
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+        val hdr = mutableListOf<String>()
+        try {
+            @Suppress("DEPRECATION")
+            val display = windowManager.defaultDisplay
+            val types = display?.hdrCapabilities?.supportedHdrTypes
+                ?: IntArray(0)
+            for (t in types) {
+                hdr.add(
+                    when (t) {
+                        Display.HdrCapabilities.HDR_TYPE_DOLBY_VISION -> "dolbyVision"
+                        Display.HdrCapabilities.HDR_TYPE_HDR10 -> "hdr10"
+                        Display.HdrCapabilities.HDR_TYPE_HLG -> "hlg"
+                        Display.HdrCapabilities.HDR_TYPE_HDR10_PLUS -> "hdr10Plus"
+                        else -> "hdr$t"
+                    }
+                )
+            }
+        } catch (_: Exception) {
+        }
+        return mapOf(
+            "videoCodecs" to video,
+            "audioCodecs" to audio.toList(),
+            "hdrTypes" to hdr
         )
     }
 

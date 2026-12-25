@@ -1,0 +1,95 @@
+// Regressão player TV 0.2.4/0.2.5 (Leandro, 25/12/2026):
+// abrir episódio travava/fechava na TCL, sendo que a 0.2.0
+// tocava sem travar. Peso residente antes do player cresceu
+// (cache de carrosséis/grades, imagens) e sync/buffer disputavam
+// a abertura. Guardas pra não voltar.
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:poteplay/device.dart';
+import 'package:poteplay/extensions.dart';
+import 'package:poteplay/ram_brain.dart';
+
+void main() {
+  test('TV fraca apertada: teto de buffer no máximo 16 MiB', () {
+    for (final available in [98, 150, 250, 400]) {
+      final plan = decideRamPlan(
+        memory: DeviceMemory(totalMb: 917, availableMb: available),
+        weakTv: true,
+        performanceMode: true,
+      );
+      expect(
+        plan.bufferTargetBytes,
+        lessThanOrEqualTo(16 << 20),
+        reason: 'livre ${available}MB não pode gerar buffer pesado',
+      );
+    }
+  });
+
+  test('caches de rolagem do desempenho enxutos, Home vertical fica', () {
+    final src = File('lib/main.dart').readAsStringSync();
+    // Home vertical 800: foco desce pro carrossel seguinte.
+    expect('ScrollCacheExtent.pixels(800)'.allMatches(src).length, 2);
+    // Grades/lista 300 e carrossel horizontal 240: menos card
+    // construído/decodificado residente antes do player.
+    expect('ScrollCacheExtent.pixels(300)'.allMatches(src).length, 2);
+    expect('ScrollCacheExtent.pixels(240)'.allMatches(src).length, 1);
+    expect(src.contains('ScrollCacheExtent.pixels(500)'), isFalse);
+  });
+
+  test('sync de biblioteca não nasce durante o vídeo', () {
+    final simkl = File('lib/simkl.dart').readAsStringSync();
+    expect(simkl.contains('static bool playbackActive'), isTrue);
+    expect(simkl.contains('playbackActive && lib.snapshot != null'), isTrue);
+    final main = File('lib/main.dart').readAsStringSync();
+    expect(main.contains('SimklApi.playbackActive = true'), isTrue);
+    expect(main.contains('SimklApi.playbackActive = false'), isTrue);
+  });
+
+  test('AAC software primeiro COM hardware de reserva', () {
+    final kt = File(
+      'android/app/src/main/kotlin/br/tavernadopote/poteplay/'
+      'Media3PlayerView.kt',
+    ).readAsStringSync();
+    expect(kt.contains('PREFER_SOFTWARE'), isTrue);
+    // Filtrar o hardware fora = sem reserva quando o software
+    // falha ao iniciar (log TCL 25/12/2026, RAM crítica).
+    expect(kt.contains('filter { !it.hardwareAccelerated }'), isFalse);
+  });
+
+  test('capacidade do aparelho limita qualidade e tecnologia', () {
+    StreamSource src(String name) => StreamSource(
+      addonId: 'a',
+      addonName: 'A',
+      name: name,
+      url: 'https://x/ep.mkv',
+    );
+    const caps = DeviceCapabilities(
+      videoCodecMaxHeight: {'video/avc': 720},
+      audioCodecs: {'audio/mp4a-latm'},
+    );
+    // HEVC/HDR sem decoder/tela: fora da fila automática.
+    expect(sourceTechUnsupported(src('1080p HEVC'), caps), isTrue);
+    expect(sourceTechUnsupported(src('720p HDR10'), caps), isTrue);
+    expect(sourceTechUnsupported(src('720p x264 AAC'), caps), isFalse);
+    // AC3 tem reserva FFmpeg: não condena.
+    expect(sourceTechUnsupported(src('720p AC3 5.1'), caps), isFalse);
+    // Teto do aparelho (720) vence folga de RAM (1080).
+    final capped = capSourcesForWeakTv(
+      [src('1080p'), src('720p')],
+      availableMemoryMb: 420,
+      caps: caps,
+    );
+    expect(capped.map((e) => e.name), ['720p']);
+    // Sem leitura de capacidade, nada é cortado.
+    expect(
+      sourceTechUnsupported(src('1080p HEVC'), const DeviceCapabilities()),
+      isFalse,
+    );
+  });
+
+  test('casa do player respira antes de abrir o vídeo', () {
+    final src = File('lib/ram_brain.dart').readAsStringSync();
+    expect(src.contains('Duration(milliseconds: 150)'), isTrue);
+  });
+}

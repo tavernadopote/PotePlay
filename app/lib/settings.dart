@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_version.dart';
+import 'device.dart';
 import 'extensions.dart';
 import 'languages.dart';
 import 'memory_house.dart';
@@ -613,6 +614,12 @@ class AppSettings extends ChangeNotifier {
   static int deviceAvailableMemoryMb = 0;
   static bool deviceLowMemory = false;
   static bool deviceLowRam = false;
+
+  /// Capacidade real de mídia (decoder/HDR) lida na abertura:
+  /// teto de qualidade e tecnologia da fila automática e das
+  /// opções. Desconhecida não corta nada.
+  static DeviceCapabilities deviceCapabilities =
+      const DeviceCapabilities();
 
   /// Capacidade real: TV fraca é RAM total pequena/lowRam
   /// (TCL 917 MB), não qualquer TV. Desconhecido não condena.
@@ -2992,6 +2999,7 @@ class AppSettings extends ChangeNotifier {
       'Última reprodução: ${lastPlaybackDiagnostic ?? 'nenhuma ainda'}',
       'Memória: ${lastMemoryHouseReport ?? 'sem foto ainda'}',
       'RAM: ${lastRamBrainReport ?? 'cérebro sem leitura ainda'}',
+      AppSettings.deviceCapabilities.line,
     ].join('\n');
   }
 

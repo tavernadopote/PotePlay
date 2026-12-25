@@ -1919,6 +1919,14 @@ class SimklApi {
   /// marcado no celular ontem tem que aparecer na TV ao abrir).
   static final _sessionSyncedScopes = <String>{};
 
+  /// Casa do player ativa (main liga/desliga): sincronização
+  /// de biblioteca não NASCE durante o vídeo — rede + parse do
+  /// delta disputando com decoder/buffer na TV fraca era parte
+  /// da regressão 0.2.4/0.2.5. A cópia local segura as telas e
+  /// a conferência acontece na próxima chamada fora do player
+  /// (o portão da sessão não é marcado, nada se perde).
+  static bool playbackActive = false;
+
   // Fila local de alterações pendentes (por conta/perfil): toda
   // edição do usuário vale na hora no aparelho (cópia local +
   // estado salvo) e, se o Simkl estiver indisponível (cota, rede,
@@ -4000,6 +4008,9 @@ class SimklApi {
   }) async {
     final lib = await _loadLibrary();
     final checked = lib.checkedAt;
+    if (!force && playbackActive && lib.snapshot != null) {
+      return lib; // vídeo tocando: sync espera a casa liberar
+    }
     if (!force &&
         _sessionSyncedScopes.contains(_scope) &&
         lib.snapshot != null &&

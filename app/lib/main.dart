@@ -171,8 +171,7 @@ Future<List<String>> syncTrackingDestinations(
 }) async {
   // Remover/desmarcar é sempre ação manual explícita: é o
   // único caminho que pode reduzir a nuvem.
-  final reduction =
-      explicitReduction || remove || episodesUnwatched.isNotEmpty;
+  final reduction = explicitReduction || remove || episodesUnwatched.isNotEmpty;
   final destinations = syncDestinationsFor(
     item,
     simklConnected: simklAuth.isLoggedIn,
@@ -952,12 +951,14 @@ PlayerHousekeeper _configurePlayerHouse() {
     }
     ..suspendCatalog = () {
       playerHouseActive.value = true;
+      SimklApi.playbackActive = true;
       PaintingBinding.instance.imageCache
         ..maximumSize = 8
         ..maximumSizeBytes = 2 << 20;
     }
     ..restoreCatalog = () {
       playerHouseActive.value = false;
+      SimklApi.playbackActive = false;
       unawaited(localBase.ensureLoaded());
       unawaited(refreshDeviceMemory());
     }
@@ -1490,6 +1491,8 @@ Future<void> main(List<String> args) async {
   tvIdleProfileMinutesNotifier.value =
       prefs.getInt('tv_idle_profile_minutes') ?? 60;
   AppSettings.deviceIsTv = await DeviceBridge.isTv();
+  AppSettings.deviceCapabilities =
+      await DeviceBridgeCapabilities.mediaCapabilities();
   await profileStore.load();
   await appSettings.loadForProfile(
     profileStore.activeId,
@@ -5765,7 +5768,7 @@ class _PosterGridState extends State<PosterGrid> {
             child: ListView.builder(
               controller: _scrollController,
               scrollCacheExtent: appSettings.performanceMode
-                  ? const ScrollCacheExtent.pixels(500)
+                  ? const ScrollCacheExtent.pixels(300)
                   : null,
               padding: EdgeInsets.symmetric(
                 horizontal: margin,
@@ -5795,7 +5798,7 @@ class _PosterGridState extends State<PosterGrid> {
             // TV fraca: sem pré-renderizar linhas fora da tela
             // (1098 títulos na Minha Lista engasgavam a abertura).
             scrollCacheExtent: appSettings.performanceMode
-                ? const ScrollCacheExtent.pixels(500)
+                ? const ScrollCacheExtent.pixels(300)
                 : null,
             padding: EdgeInsets.symmetric(
               horizontal: margin,
@@ -7565,7 +7568,7 @@ class HomeBanner extends StatelessWidget {
                 // TV decodifica menor: banner 1600px em RAM numa
                 // TCL de 1 GB pesa e atrasa a troca de foco.
                 cacheWidth: appSettings.performanceMode
-                    ? 720
+                    ? 512
                     : (wide ? 1280 : 960),
                 errorBuilder: (_, _, _) => ColoredBox(
                   color: Theme.of(context).colorScheme.surfaceContainerHighest,
@@ -8062,7 +8065,7 @@ class _CarouselState extends State<_Carousel> {
             controller: _controller,
             scrollDirection: Axis.horizontal,
             scrollCacheExtent: appSettings.performanceMode
-                ? const ScrollCacheExtent.pixels(500)
+                ? const ScrollCacheExtent.pixels(240)
                 : null,
             padding: EdgeInsets.symmetric(
               horizontal: sideHeader
@@ -18462,6 +18465,21 @@ class _SettingsPageState extends State<SettingsPage> {
           children: [
             for (final q in SourceQuality.values)
               FilterChip(
+                // Qualidade acima do decoder do aparelho nasce
+                // desativada (capacidade real lida na abertura);
+                // sem leitura, nada é cortado.
+                tooltip:
+                    AppSettings.deviceCapabilities.known &&
+                        switch (q) {
+                              SourceQuality.q2160 => 2160,
+                              SourceQuality.q1440 => 1440,
+                              SourceQuality.q1080 => 1080,
+                              SourceQuality.q720 => 720,
+                              _ => 0,
+                            } >
+                            AppSettings.deviceCapabilities.maxVideoHeight
+                    ? 'Este aparelho não decodifica esta qualidade'
+                    : null,
                 label: Text(switch (q) {
                   SourceQuality.q2160 => '4K',
                   SourceQuality.q1440 => '1440p',
@@ -18473,7 +18491,18 @@ class _SettingsPageState extends State<SettingsPage> {
                   SourceQuality.unknown => 'Sem informação',
                 }),
                 selected: appSettings.allowedQualities.contains(q),
-                onSelected: (v) => appSettings.setQualityAllowed(q, v),
+                onSelected:
+                    AppSettings.deviceCapabilities.known &&
+                        switch (q) {
+                              SourceQuality.q2160 => 2160,
+                              SourceQuality.q1440 => 1440,
+                              SourceQuality.q1080 => 1080,
+                              SourceQuality.q720 => 720,
+                              _ => 0,
+                            } >
+                            AppSettings.deviceCapabilities.maxVideoHeight
+                    ? null
+                    : (v) => appSettings.setQualityAllowed(q, v),
               ),
           ],
         ),
@@ -23007,6 +23036,7 @@ class _DetailPageState extends State<DetailPage> {
                   ordered.visible,
                   availableMemoryMb: AppSettings.deviceAvailableMemoryMb,
                   preferredMaxHeight: ramBrain.plan?.preferredMaxHeight,
+                caps: AppSettings.deviceCapabilities,
                 )
               : ordered.visible;
           final chosen = autoVisible.isEmpty
@@ -23019,13 +23049,19 @@ class _DetailPageState extends State<DetailPage> {
           // propósito: HEAD/GET leve pode queimar link assinado
           // ou contar visualização — a tentativa de verdade é
           // o teste, e fonte morta fica marcada na sessão.
-          final attempts = orderSourceAttempts(
+          // TV fraca: fila de tentativas enxuta (12) — reter
+          // centenas de fontes durante o vídeo é peso morto;
+          // se as 12 caírem, o player busca de novo na hora.
+          final attemptsAll = orderSourceAttempts(
             autoVisible.where((s) => !identical(s, chosen)).toList(),
             hierarchy: appSettings.sourceHierarchy,
             languagePrimary: appSettings.audioPrimary,
             languageSecondary:
                 appSettings.audioSecondary ?? appSettings.subPrimary,
           );
+          final attempts = AppSettings.weakTv
+              ? attemptsAll.take(12).toList()
+              : attemptsAll;
           if (chosen == null) {
             // Só fonte incompatível com o player da TV: avisa
             // e abre Fontes pra escolha manual (nada some).
@@ -23622,42 +23658,40 @@ class _DetailPageState extends State<DetailPage> {
     final light = Theme.of(context).brightness == Brightness.light;
     final glow = light ? Colors.white : Colors.black;
     if (strong) {
-      // Título/meta sobre a arte: núcleo denso colado na
-      // letra + halo largo — contraste de verdade onde o
-      // rosto/plaquinha da arte disputa com o texto, sem
-      // camada sobre o banner inteiro.
+      // Sombra contida (Leandro, 25/12/2026): quem dá o
+      // contraste é a mancha larga atrás do bloco de
+      // texto; sombra densa colada na letra agrupava
+      // manchas nas junções de palavras/números.
       return [
-        Shadow(color: glow, blurRadius: 2),
-        Shadow(color: glow.withValues(alpha: 0.95), blurRadius: 6),
-        Shadow(color: glow.withValues(alpha: 0.8), blurRadius: 14),
-        Shadow(color: glow.withValues(alpha: 0.55), blurRadius: 28),
+        Shadow(color: glow.withValues(alpha: 0.45), blurRadius: 3),
+        Shadow(color: glow.withValues(alpha: 0.3), blurRadius: 10),
       ];
     }
     return [
-      Shadow(color: glow.withValues(alpha: 0.9), blurRadius: 4),
-      Shadow(color: glow.withValues(alpha: 0.75), blurRadius: 12),
-      Shadow(color: glow.withValues(alpha: 0.55), blurRadius: 24),
+      Shadow(color: glow.withValues(alpha: 0.55), blurRadius: 6),
+      Shadow(color: glow.withValues(alpha: 0.35), blurRadius: 14),
     ];
   }
 
-  /// Scrim localizado atrás de título+meta do Detalhe PC:
-  /// elipse da cor da página dissolvendo pras bordas,
-  /// só atrás do texto (transborda sem empurrar layout —
-  /// título não desce, banner continua inteiro ao redor).
-  /// Halo sozinho não vencia arte muito ruidosa atrás da
-  /// letra; véu no banner todo foi rejeitado pelo
-  /// Leandro, então o contraste mora aqui, localizado.
-  Widget _detailTitleScrim(BuildContext context, Widget child) {
+  /// Mancha única larga e suave atrás de título, meta e
+  /// sinopse (Leandro, 25/12/2026, foto na TCL): uma
+  /// elipse só, estendida de ponta a ponta do bloco de
+  /// texto e dissolvendo pras bordas, em vez de duas
+  /// manchas concentradas (título/meta e sinopse) mais
+  /// sombra densa na letra. Transborda sem empurrar
+  /// layout e o outdoor segue visível ao redor — véu no
+  /// banner todo continua rejeitado.
+  Widget _detailTextScrim(BuildContext context, Widget child) {
     final page = context.tokens.page;
     return Stack(
-      key: const ValueKey('detail-title-scrim'),
+      key: const ValueKey('detail-text-scrim'),
       clipBehavior: Clip.none,
       children: [
         Positioned(
-          left: -36,
-          right: -36,
-          top: -22,
-          bottom: -22,
+          left: -72,
+          right: -72,
+          top: -36,
+          bottom: -36,
           child: IgnorePointer(
             child: DecoratedBox(
               decoration: BoxDecoration(
@@ -23665,11 +23699,11 @@ class _DetailPageState extends State<DetailPage> {
                   center: Alignment.center,
                   radius: 1.0,
                   colors: [
-                    page.withValues(alpha: 0.45),
-                    page.withValues(alpha: 0.24),
+                    page.withValues(alpha: 0.38),
+                    page.withValues(alpha: 0.2),
                     page.withValues(alpha: 0),
                   ],
-                  stops: const [0, 0.6, 1],
+                  stops: const [0, 0.55, 1],
                 ),
               ),
             ),
@@ -24005,7 +24039,7 @@ class _DetailPageState extends State<DetailPage> {
                     key: const ValueKey('detail-pc-center'),
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      _detailTitleScrim(
+                      _detailTextScrim(
                         context,
                         Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -24029,20 +24063,26 @@ class _DetailPageState extends State<DetailPage> {
                                 shadows: _detailTextHalo(context, strong: true),
                               ),
                             ),
+                            SizedBox(height: synopsisSpacer),
+                            _detailReadingPanel(
+                              context,
+                              id: 'sinopse',
+                              children: [
+                                _sectionTitle(
+                                  context,
+                                  'Sinopse',
+                                  onPanel: true,
+                                ),
+                                ConstrainedBox(
+                                  constraints: const BoxConstraints(
+                                    maxWidth: 680,
+                                  ),
+                                  child: _synopsis(context, true),
+                                ),
+                              ],
+                            ),
                           ],
                         ),
-                      ),
-                      SizedBox(height: synopsisSpacer),
-                      _detailReadingPanel(
-                        context,
-                        id: 'sinopse',
-                        children: [
-                          _sectionTitle(context, 'Sinopse', onPanel: true),
-                          ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 680),
-                            child: _synopsis(context, true),
-                          ),
-                        ],
                       ),
                       _detailReadingPanel(
                         context,
@@ -24262,73 +24302,74 @@ class _DetailPageState extends State<DetailPage> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          // Título/meta sobre a arte: halo forte
-                          // + scrim localizado (mesmo tratamento
-                          // do PC) — texto claro sobre arte
-                          // clara era ilegível na TCL.
-                          _detailTitleScrim(
-                            context,
-                            Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  _displayTitle,
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: Theme.of(context)
-                                      .textTheme
-                                      .headlineMedium
-                                      ?.copyWith(
-                                        color: Theme.of(context)
-                                            .colorScheme
-                                            .onSurface,
-                                        fontWeight: FontWeight.w700,
-                                        shadows: _detailTextHalo(
+                          // Mancha única larga atrás de
+                          // título, meta e sinopse (Leandro,
+                          // 25/12/2026): contraste espalhado
+                          // e suave, sombra da letra contida.
+                          Flexible(
+                            child: _detailTextScrim(
+                              context,
+                              Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    _displayTitle,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .headlineMedium
+                                        ?.copyWith(
+                                          color: Theme.of(context)
+                                              .colorScheme
+                                              .onSurface,
+                                          fontWeight: FontWeight.w700,
+                                          shadows: _detailTextHalo(
+                                            context,
+                                            strong: true,
+                                          ),
+                                        ),
+                                  ),
+                                  const SizedBox(height: PoteSpace.xs),
+                                  Text(
+                                    _detailMeta,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .onSurface
+                                          .withValues(alpha: 0.88),
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.w600,
+                                      shadows: _detailTextHalo(
+                                        context,
+                                        strong: true,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(height: PoteSpace.sm),
+                                  Flexible(
+                                    child: ConstrainedBox(
+                                      constraints: const BoxConstraints(
+                                        maxWidth: 920,
+                                      ),
+                                      child: DefaultTextStyle.merge(
+                                        style: TextStyle(
+                                          shadows: _detailTextHalo(
+                                            context,
+                                            strong: true,
+                                          ),
+                                        ),
+                                        child: _synopsis(
                                           context,
-                                          strong: true,
+                                          wide,
+                                          maxLines: 4,
                                         ),
                                       ),
-                                ),
-                                const SizedBox(height: PoteSpace.xs),
-                                Text(
-                                  _detailMeta,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    color: Theme.of(context)
-                                        .colorScheme
-                                        .onSurface
-                                        .withValues(alpha: 0.88),
-                                    fontSize: 14,
-                                    fontWeight: FontWeight.w600,
-                                    shadows: _detailTextHalo(
-                                      context,
-                                      strong: true,
                                     ),
                                   ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(height: PoteSpace.sm),
-                          Flexible(
-                            child: ConstrainedBox(
-                              constraints: const BoxConstraints(maxWidth: 920),
-                              // Sinopse sobre a dissolução do
-                              // outdoor: halo + scrim localizado
-                              // garantem leitura onde a arte ainda
-                              // aparece atrás da letra.
-                              child: _detailTitleScrim(
-                                context,
-                                DefaultTextStyle.merge(
-                                  style: TextStyle(
-                                    shadows: _detailTextHalo(
-                                      context,
-                                      strong: true,
-                                    ),
-                                  ),
-                                  child: _synopsis(context, wide, maxLines: 4),
-                                ),
+                                ],
                               ),
                             ),
                           ),
@@ -24357,7 +24398,7 @@ class _DetailPageState extends State<DetailPage> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                _detailTitleScrim(
+                _detailTextScrim(
                   context,
                   Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -24382,11 +24423,16 @@ class _DetailPageState extends State<DetailPage> {
                           shadows: _detailTextHalo(context, strong: true),
                         ),
                       ),
+                      const SizedBox(height: PoteSpace.sm),
+                      DefaultTextStyle.merge(
+                        style: TextStyle(
+                          shadows: _detailTextHalo(context, strong: true),
+                        ),
+                        child: _synopsis(context, wide, maxLines: 4),
+                      ),
                     ],
                   ),
                 ),
-                const SizedBox(height: PoteSpace.sm),
-                _synopsis(context, wide, maxLines: 4),
                 const SizedBox(height: PoteSpace.md),
                 Focus(
                   canRequestFocus: false,
@@ -24444,55 +24490,70 @@ class _DetailPageState extends State<DetailPage> {
               children: [
                 poster,
                 const SizedBox(height: 20),
-                Text(
-                  _displayTitle,
-                  textAlign: TextAlign.center,
-                  style:
-                      (wide
-                              ? Theme.of(context).textTheme.headlineMedium
-                              : Theme.of(context).textTheme.headlineSmall)
-                          ?.copyWith(
-                            color: Theme.of(context).colorScheme.onSurface,
-                            fontWeight: FontWeight.w700,
-                          ),
-                ),
-                const SizedBox(height: PoteSpace.xs),
-                Text(
-                  [
-                    if (_item.year != null) '${_item.year}',
-                    _item.typeLabel,
-                    if (_item.rating != null)
-                      '★ ${_item.rating!.toStringAsFixed(1)}',
-                    if (_displayEpisodeTotal != null)
-                      '$_displayEpisodeTotal episódios',
-                    if (_item.runtime != null)
-                      _isSeries
-                          ? '${_item.runtime} min/ep'
-                          : _fmtRuntime(_item.runtime!),
-                    if (_item.certification != null) certificationLabel(_item),
-                    if (_statusLabel.isNotEmpty) _statusLabel,
-                    if (_item.isSample) 'exemplo',
-                  ].join(' · '),
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                    fontSize: wide ? 14 : 12,
+                // Mancha única atrás de título/meta/sinopse
+                // também no celular: outdoor termina abaixo
+                // do pôster, então ela só suaviza a transição
+                // sem cobrir a arte nem pedir sombra na letra.
+                _detailTextScrim(
+                  context,
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      Text(
+                        _displayTitle,
+                        textAlign: TextAlign.center,
+                        style:
+                            (wide
+                                    ? Theme.of(context).textTheme.headlineMedium
+                                    : Theme.of(context).textTheme.headlineSmall)
+                                ?.copyWith(
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .onSurface,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                      ),
+                      const SizedBox(height: PoteSpace.xs),
+                      Text(
+                        [
+                          if (_item.year != null) '${_item.year}',
+                          _item.typeLabel,
+                          if (_item.rating != null)
+                            '★ ${_item.rating!.toStringAsFixed(1)}',
+                          if (_displayEpisodeTotal != null)
+                            '$_displayEpisodeTotal episódios',
+                          if (_item.runtime != null)
+                            _isSeries
+                                ? '${_item.runtime} min/ep'
+                                : _fmtRuntime(_item.runtime!),
+                          if (_item.certification != null)
+                            certificationLabel(_item),
+                          if (_statusLabel.isNotEmpty) _statusLabel,
+                          if (_item.isSample) 'exemplo',
+                        ].join(' · '),
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                          fontSize: wide ? 14 : 12,
+                        ),
+                      ),
+                      const SizedBox(height: 20),
+                      Focus(
+                        canRequestFocus: false,
+                        onFocusChange: (f) {
+                          if (f && _detailScrollController.hasClients) {
+                            _detailScrollController.jumpTo(0);
+                          }
+                        },
+                        child: _actionsRow(context),
+                      ),
+                      const SizedBox(height: 20),
+                      ConstrainedBox(
+                        constraints: BoxConstraints(maxWidth: synopsisMax),
+                        child: _synopsis(context, wide),
+                      ),
+                    ],
                   ),
-                ),
-                const SizedBox(height: 20),
-                Focus(
-                  canRequestFocus: false,
-                  onFocusChange: (f) {
-                    if (f && _detailScrollController.hasClients) {
-                      _detailScrollController.jumpTo(0);
-                    }
-                  },
-                  child: _actionsRow(context),
-                ),
-                const SizedBox(height: 20),
-                ConstrainedBox(
-                  constraints: BoxConstraints(maxWidth: synopsisMax),
-                  child: _synopsis(context, wide),
                 ),
               ],
             ),
@@ -27370,7 +27431,7 @@ class _DetailPageState extends State<DetailPage> {
                           : Image.network(
                               imgUrl,
                               fit: BoxFit.cover,
-                              cacheWidth: 420,
+                              cacheWidth: appSettings.performanceMode ? 320 : 420,
                               errorBuilder: (_, _, _) =>
                                   Center(child: Text('${ep.number}')),
                             ),
@@ -27667,7 +27728,7 @@ class DetailTvEpisodes extends StatelessWidget {
                             : Image.network(
                                 imgUrl,
                                 fit: BoxFit.cover,
-                                cacheWidth: 420,
+                                cacheWidth: appSettings.performanceMode ? 320 : 420,
                                 errorBuilder: (_, _, _) =>
                                     Center(child: Text('${ep.number}')),
                               ),
@@ -30522,6 +30583,7 @@ Future<EpisodeItem?> _openPlayerInner(
                         ordered,
                         availableMemoryMb: AppSettings.deviceAvailableMemoryMb,
                         preferredMaxHeight: ramBrain.plan?.preferredMaxHeight,
+                      caps: AppSettings.deviceCapabilities,
                       )
                     : ordered,
                 hierarchy: appSettings.sourceHierarchy,
@@ -30695,6 +30757,7 @@ Future<void> openLiveExtensionItem(BuildContext context, MediaItem item) async {
             ordered,
             availableMemoryMb: AppSettings.deviceAvailableMemoryMb,
             preferredMaxHeight: ramBrain.plan?.preferredMaxHeight,
+          caps: AppSettings.deviceCapabilities,
           )
         : ordered;
     final chosen = autoOrdered.isEmpty ? null : autoOrdered.first;

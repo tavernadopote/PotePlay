@@ -150,9 +150,13 @@ RamPlan decideRamPlan({
   // preso 8–24 MiB na TV fraca).
   final int bufferTarget;
   if (memory.availableMb > 0 && (weakTv || tight)) {
+    // Teto 16 MiB (era 24): com ~98 MB livres medidos na TCL,
+    // 24 MiB de buffer + decoder + composição afogavam a
+    // abertura (regressão 0.2.4/0.2.5). Janela em segundos
+    // segue folgada; quem manda no peso é o teto em bytes.
     bufferTarget = ((memory.availableMb << 20) ~/ 4).clamp(
       8 << 20,
-      24 << 20,
+      16 << 20,
     );
   } else if (memory.totalMb > 0) {
     bufferTarget = ((memory.totalMb << 20) ~/ 18).clamp(24 << 20, 64 << 20);
@@ -381,6 +385,13 @@ class PlayerHouseCoordinator {
       );
       if (!embedded && plan.houseLevel == PlayerHouseLevel.full) {
         await releaseHeavyCaches();
+        // Respiro pra memória solta voltar de verdade antes do
+        // decoder+buffer alocarem (regressão 0.2.4/0.2.5 na
+        // TCL: abrir mídia travava/fechava com a casa cheia).
+        // 150 ms na tela de carregamento não se percebe; sem
+        // ele, a alocação do player disputa com o GC da
+        // limpeza e a TV fraca engasga na abertura.
+        await Future<void>.delayed(const Duration(milliseconds: 150));
       }
       _duringTimer = Timer(const Duration(seconds: 5), () async {
         housekeeper.during(await DeviceBridge.memoryInfo());

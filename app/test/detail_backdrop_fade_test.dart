@@ -85,28 +85,33 @@ void main() {
       expect(gradient.colors.first.a, 0);
       expect(gradient.colors.last.a, 1);
 
-      // Halo forte localizado no título/meta (tema
-      // claro): núcleo denso branco colado na letra,
-      // título legível sobre a arte sem camada por cima
-      // do banner todo e sem descer da posição.
+      // Sombra contida no título (tema claro): quem dá
+      // o contraste é a mancha larga, não sombra densa
+      // agrupando nas junções de palavras (Leandro,
+      // 25/12/2026); título não desce da posição.
       final title = tester.widget<Text>(find.text('Série do Fundo'));
       expect(title.style?.shadows, isNotEmpty);
-      expect(title.style!.shadows!.first.color, Colors.white);
-      expect(title.style!.shadows!.length, greaterThanOrEqualTo(4));
+      expect(title.style!.shadows!.first.color.a, lessThan(0.5));
+      expect(title.style!.shadows!.length, lessThanOrEqualTo(2));
       expect(tester.getRect(find.text('Série do Fundo')).top, closeTo(120, 2));
-      // Scrim elíptico só atrás de título+meta: dissolve
-      // pras bordas (alfa zero no fim) e é muito menor
-      // que o outdoor — banner segue inteiro ao redor.
-      final scrim = find.byKey(const ValueKey('detail-title-scrim'));
+      // Mancha única larga atrás de título, meta e
+      // sinopse: dissolve pras bordas (alfa zero no fim),
+      // alfa contido e outdoor segue inteiro ao redor.
+      final scrim = find.byKey(const ValueKey('detail-text-scrim'));
       expect(scrim, findsOneWidget);
       final scrimBox = tester.widget<DecoratedBox>(
-        find.descendant(of: scrim, matching: find.byType(DecoratedBox)),
+        find
+            .descendant(of: scrim, matching: find.byType(DecoratedBox))
+            .first,
       );
       final scrimGradient =
           (scrimBox.decoration as BoxDecoration).gradient! as RadialGradient;
-      expect(scrimGradient.colors.first.a, greaterThan(0.4));
+      expect(scrimGradient.colors.first.a, inInclusiveRange(0.3, 0.4));
       expect(scrimGradient.colors.last.a, 0);
-      expect(tester.getRect(scrim).height, lessThan(backdropRect.height / 2));
+      expect(
+        find.descendant(of: scrim, matching: find.text('Sinopse')),
+        findsOneWidget,
+      );
       expect(tester.takeException(), isNull);
       await tester.pump(const Duration(milliseconds: 500));
     });
@@ -134,8 +139,8 @@ void main() {
     await tester.pump();
     final title = tester.widget<Text>(find.text('Série do Fundo'));
     expect(title.style?.shadows, isNotEmpty);
-    expect(title.style!.shadows!.first.color, Colors.black);
-    expect(find.byKey(const ValueKey('detail-title-scrim')), findsOneWidget);
+    expect(title.style!.shadows!.first.color.a, lessThan(0.5));
+    expect(find.byKey(const ValueKey('detail-text-scrim')), findsOneWidget);
     await tester.pump(const Duration(milliseconds: 500));
   });
 
@@ -341,6 +346,17 @@ void main() {
       find.byKey(const ValueKey('detail-backdrop-clean')),
     );
     expect(cleanRect.top, closeTo(fadeRect.bottom, 2));
+    // Mancha única atrás de título/meta/sinopse também
+    // no celular, sem sombra densa na letra.
+    final scrim = find.byKey(const ValueKey('detail-text-scrim'));
+    expect(scrim, findsOneWidget);
+    expect(
+      find.descendant(
+        of: scrim,
+        matching: find.textContaining('Sinopse legível'),
+      ),
+      findsOneWidget,
+    );
 
     // Rolando, o outdoor sobe junto e sai de cena.
     await tester.fling(
@@ -411,12 +427,18 @@ void main() {
     expect(cleanRect.top, closeTo(fadeRect.bottom, 2));
     expect(cleanRect.bottom, closeTo(540, 2));
 
-    // Título/meta com halo forte + scrim localizado
-    // (título e sinopse), texto legível sobre a arte.
+    // Mancha única atrás de título, meta e sinopse,
+    // sombra da letra contida (Leandro, 25/12/2026).
     final title = tester.widget<Text>(find.text('Série da TV'));
     expect(title.style?.shadows, isNotEmpty);
-    expect(title.style!.shadows!.first.color, Colors.black);
-    expect(find.byKey(const ValueKey('detail-title-scrim')), findsNWidgets(2));
+    expect(title.style!.shadows!.first.color.a, lessThan(0.5));
+    expect(title.style!.shadows!.length, lessThanOrEqualTo(2));
+    final scrim = find.byKey(const ValueKey('detail-text-scrim'));
+    expect(scrim, findsOneWidget);
+    expect(
+      find.descendant(of: scrim, matching: find.textContaining('Sinopse')),
+      findsWidgets,
+    );
 
     // Rolando pra baixo, o outdoor sobe junto e sai de
     // cena (não fica fixo atrás das seções).

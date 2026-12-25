@@ -2820,6 +2820,16 @@ class _PlayerPageState extends State<PlayerPage> {
   /// segue pro fallback de fontes (outra fonte/qualidade na
   /// mesma posição) ou pra tela de erro honesta com Trocar de
   /// fonte. O motivo fica registrado pro diagnóstico.
+  /// Log do motor sem duplicar em sequência: erro repetido
+  /// (decoder/contêiner) enchia o diagnóstico com a mesma
+  /// linha e escondia a causa (análise 25/12/2026).
+  void _logEngine(String raw) {
+    final line = sanitizePlayerLog(raw);
+    if (_engineLog.isNotEmpty && _engineLog.last == line) return;
+    _engineLog.add(line);
+    if (_engineLog.length > 30) _engineLog.removeAt(0);
+  }
+
   Future<bool> _fallbackToLibmpv(Object error, {Duration? resumeAt}) async {
     if (!_usingMedia3 || _media3FallbackTried || !mounted) return false;
     if (!media3FallbackToLibmpvAllowed(
@@ -2827,7 +2837,7 @@ class _PlayerPageState extends State<PlayerPage> {
       tweaks: currentTvPlayerAdvancedTweaks(),
     )) {
       _fallbackRefusedReason = media3TvFallbackRefusedReason(error);
-      _engineLog.add(sanitizePlayerLog('[media3] $_fallbackRefusedReason'));
+      _logEngine('[media3] $_fallbackRefusedReason');
       if (_engineLog.length > 30) _engineLog.removeAt(0);
       _saveEngineLogDiagnostic('Reserva libmpv recusada na TV');
       unawaited(_collectDiagnostic(force: true));
@@ -2847,7 +2857,7 @@ class _PlayerPageState extends State<PlayerPage> {
       subtitleTitle: _selected.subtitle.title,
       subtitlesOff: _selected.subtitle.id == 'no',
     );
-    _engineLog.add(sanitizePlayerLog('[media3] $error — reserva libmpv'));
+    _logEngine('[media3] $error — reserva libmpv');
     if (_engineLog.length > 30) _engineLog.removeAt(0);
     try {
       await _media3.stop();
@@ -3134,8 +3144,7 @@ class _PlayerPageState extends State<PlayerPage> {
         final text = log.text.trim();
         if (text.isEmpty) return;
         if (libmpvSurfaceFailed(text)) _libmpvHwdecDead = true;
-        _engineLog.add(sanitizePlayerLog('[${log.prefix}] $text'));
-        if (_engineLog.length > 30) _engineLog.removeAt(0);
+        _logEngine('[${log.prefix}] $text');
       }, onError: (_) {}),
       _player.stream.error.listen((e) {
         // Erro de stream nunca derruba o app: live reconecta;
