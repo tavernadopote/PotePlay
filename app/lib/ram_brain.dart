@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart' show WidgetsBinding;
 
 import 'device.dart';
 import 'memory_house.dart';
@@ -385,6 +386,13 @@ class PlayerHouseCoordinator {
       );
       if (!embedded && plan.houseLevel == PlayerHouseLevel.full) {
         await releaseHeavyCaches();
+        // Espera o frame que desmonta catálogo/Detalhe de
+        // verdade e solta as imagens que só eles seguravam;
+        // sem isso o decoder nasce com a casa ainda cheia
+        // (0.2.5b abria pausado travando a TV inteira).
+        await WidgetsBinding.instance.endOfFrame;
+        releaseLightCaches();
+        housekeeper.released(await DeviceBridge.memoryInfo());
         // Respiro pra memória solta voltar de verdade antes do
         // decoder+buffer alocarem (regressão 0.2.4/0.2.5 na
         // TCL: abrir mídia travava/fechava com a casa cheia).

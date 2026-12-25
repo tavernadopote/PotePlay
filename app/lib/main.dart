@@ -935,6 +935,15 @@ Future<void> refreshDeviceMemory() async {
 /// sem recarregar nada. Ver memory_house.dart.
 final playerHouseActive = ValueNotifier<bool>(false);
 
+/// Casa cheia (TV fraca): catálogo e Detalhe DESMONTAM durante
+/// o vídeo (Leandro, 25/12/2026: RAM praticamente toda pro
+/// player). TickerMode só parava animação — IndexedStack e a
+/// rota do Detalhe seguiam montados sob o player segurando
+/// render layers, imagens vivas e listas. Estado mínimo de
+/// retorno fica (aba no Shell, dados do título no State do
+/// Detalhe); voltar remonta do cache em disco.
+final playerHouseFullActive = ValueNotifier<bool>(false);
+
 final playerHousekeeper = _configurePlayerHouse();
 
 PlayerHousekeeper _configurePlayerHouse() {
@@ -951,6 +960,7 @@ PlayerHousekeeper _configurePlayerHouse() {
     }
     ..suspendCatalog = () {
       playerHouseActive.value = true;
+      if (AppSettings.weakTv) playerHouseFullActive.value = true;
       SimklApi.playbackActive = true;
       PaintingBinding.instance.imageCache
         ..maximumSize = 8
@@ -958,6 +968,7 @@ PlayerHousekeeper _configurePlayerHouse() {
     }
     ..restoreCatalog = () {
       playerHouseActive.value = false;
+      playerHouseFullActive.value = false;
       SimklApi.playbackActive = false;
       unawaited(localBase.ensureLoaded());
       unawaited(refreshDeviceMemory());
@@ -2429,9 +2440,13 @@ class _ShellState extends State<Shell> {
         ? _index
         : visible.first;
     _activatedTabs.add(effective);
-    final body = ValueListenableBuilder<bool>(
-      valueListenable: playerHouseActive,
-      builder: (context, houseActive, _) => IndexedStack(
+    final body = ListenableBuilder(
+      listenable: Listenable.merge(
+        [playerHouseActive, playerHouseFullActive],
+      ),
+      builder: (context, _) => playerHouseFullActive.value
+          ? const ColoredBox(color: Color(0xFF000000))
+          : IndexedStack(
         key: _bodyKey,
         index: effective,
         children: [
@@ -2440,7 +2455,7 @@ class _ShellState extends State<Shell> {
             // aba escondida não anima, não segura blur de vidro
             // nem gasta quadro na TV fraca.
             TickerMode(
-              enabled: i == effective && !houseActive,
+              enabled: i == effective && !playerHouseActive.value,
               child: ExcludeFocus(
                 excluding: i != effective,
                 child: ExcludeSemantics(
@@ -23142,11 +23157,20 @@ class _DetailPageState extends State<DetailPage> {
 
   @override
   Widget build(BuildContext context) {
-    // Escuta as configurações: trocar coluna <-> cabeçalho ou
-    // o layout reflete aqui na hora, sem sair da página.
-    return ListenableBuilder(
-      listenable: appSettings,
-      builder: (context, _) => _buildDetail(context),
+    // Casa cheia na TV fraca: Detalhe desmonta sob o player
+    // (backdrop/pôster/episódios não seguram RAM do vídeo);
+    // o State guarda os dados e voltar remonta.
+    return ValueListenableBuilder<bool>(
+      valueListenable: playerHouseFullActive,
+      builder: (context, houseFull, _) => houseFull
+          ? const Scaffold(
+              backgroundColor: Color(0xFF000000),
+              body: SizedBox.expand(),
+            )
+          : ListenableBuilder(
+              listenable: appSettings,
+              builder: (context, _) => _buildDetail(context),
+            ),
     );
   }
 

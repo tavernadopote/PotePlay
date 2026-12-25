@@ -43,12 +43,14 @@ void main() {
     );
     expect(released, 1);
     expect(suspended, 1);
+    house.released(const DeviceMemory(totalMb: 917, availableMb: 240));
     house.during(const DeviceMemory(totalMb: 917, availableMb: 210));
     final report = house.exit(
       const DeviceMemory(totalMb: 917, availableMb: 260),
     );
     expect(restored, 1);
     expect(report, contains('antes 98/917MB'));
+    expect(report, contains('liberado 240/917MB'));
     expect(report, contains('durante 210/917MB'));
     expect(report, contains('depois 260/917MB'));
     expect(lastMemoryHouseReport, report);

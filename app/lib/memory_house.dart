@@ -108,6 +108,15 @@ class PlayerHousekeeper {
     return level;
   }
 
+  /// Foto depois de arrumar a casa e ANTES do decoder
+  /// nascer: prova no diagnóstico que a RAM foi liberada
+  /// pro player, não só prometida.
+  void released(DeviceMemory memory) {
+    if (!_inside) return;
+    _snapshots.removeWhere((s) => s.label == 'liberado');
+    _snapshots.add(MemorySnapshot('liberado', memory));
+  }
+
   /// Foto durante a reprodução (depois do arranque, quando
   /// buffer/decoder já alocaram).
   void during(DeviceMemory memory) {
