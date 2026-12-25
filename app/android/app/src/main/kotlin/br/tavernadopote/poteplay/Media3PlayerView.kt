@@ -644,6 +644,40 @@ private class Media3PlayerPlatformView(
         sendState()
     }
 
+    // Diagnóstico autossuficiente: FFmpeg do pacote presente?
+    // Decoders AAC do aparelho, em ordem de tentativa, com
+    // software/hardware — prova se o fallback interno existe
+    // nesta ABI (armeabi-v7a da TCL) ou é só promessa.
+    private var audioCodecsCache: String? = null
+    private fun audioCodecsReport(): String {
+        audioCodecsCache?.let { return it }
+        val ffmpeg = try {
+            val cls = Class.forName(
+                "androidx.media3.decoder.ffmpeg.FfmpegLibrary"
+            )
+            val available = cls.getMethod("isAvailable")
+                .invoke(null) as? Boolean ?: false
+            val version = if (available) {
+                cls.getMethod("getVersion").invoke(null) as? String
+            } else null
+            if (available) "FFmpeg do pacote disponível" +
+                (version?.let { " ($it)" } ?: "")
+            else "FFmpeg do pacote INDISPONÍVEL nesta ABI"
+        } catch (_: Exception) {
+            "FFmpeg do pacote ausente"
+        }
+        val aac = try {
+            MediaCodecSelector.PREFER_SOFTWARE.getDecoderInfos(
+                MimeTypes.AUDIO_AAC, false, false
+            ).joinToString(" > ") {
+                it.name + if (it.hardwareAccelerated) " (hw)" else " (sw)"
+            }.ifEmpty { "nenhum" }
+        } catch (_: Exception) { "?" }
+        val report = "$ffmpeg · AAC do aparelho: $aac"
+        audioCodecsCache = report
+        return report
+    }
+
     private fun trackMaps(type: Int): List<Map<String, Any?>> {
         val out = mutableListOf<Map<String, Any?>>()
         for ((groupIndex, group) in player.currentTracks.groups.withIndex()) {
@@ -722,11 +756,12 @@ private class Media3PlayerPlatformView(
                 "decoderName" to decoderName,
                 "audioDecoderName" to audioDecoderName,
                 "audioPolicy" to if (weakTv && !forceHardwareAudio) {
-                    "software primeiro só AAC/MP3 (hardware AAC " +
-                        "falhou na TCL); resto hardware"
+                    "FFmpeg primeiro no áudio (PREFER), MediaCodec " +
+                        "reserva; tunneling desligado"
                 } else {
                     "hardware primeiro"
                 },
+                "audioCodecs" to audioCodecsReport(),
                 "bufferBytes" to allocator.totalBytesAllocated,
                 "bufferTargetBytes" to bufferTargetBytes,
                 "bufferMinMs" to bufferMinMs,

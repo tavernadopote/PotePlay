@@ -172,6 +172,7 @@ class Media3PlayerState {
     this.decoderName,
     this.audioDecoderName,
     this.audioPolicy,
+    this.audioCodecs,
     this.bufferBytes,
     this.bufferTargetBytes,
     this.bufferMinMs,
@@ -207,6 +208,7 @@ class Media3PlayerState {
   /// primeiro só pra AAC/MP3 na TV, hardware no resto) — o
   /// diagnóstico mostra o porquê junto do decoder que engajou.
   final String? audioPolicy;
+  final String? audioCodecs;
   final int? bufferBytes;
 
   /// Teto em bytes configurado no LoadControl e RAM total do
@@ -284,6 +286,7 @@ class Media3PlayerState {
       decoderName: map['decoderName'] as String?,
       audioDecoderName: map['audioDecoderName'] as String?,
       audioPolicy: map['audioPolicy'] as String?,
+      audioCodecs: map['audioCodecs'] as String?,
       bufferBytes: (map['bufferBytes'] as num?)?.toInt(),
       bufferTargetBytes: (map['bufferTargetBytes'] as num?)?.toInt(),
       bufferMinMs: (map['bufferMinMs'] as num?)?.toInt(),
