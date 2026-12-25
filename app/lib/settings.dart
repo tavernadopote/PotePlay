@@ -725,9 +725,11 @@ class AppSettings extends ChangeNotifier {
   /// a navegação e nunca fecha.
   bool closeOnBackAtHome = true;
 
-  /// Assistir automático: OK rápido num episódio (TV) busca a
-  /// fonte pelas configurações (modo/qualidade/prioridade) e
-  /// reproduz direto. Desligado, OK abre a folha de Fontes.
+  /// Assistir automático, em qualquer aparelho: clique
+  /// esquerdo/toque/OK num episódio e o botão
+  /// Assistir/Continuar do Detalhe buscam a fonte pelas
+  /// configurações (modo/qualidade/prioridade) e reproduzem
+  /// direto. Desligado, os dois abrem a folha de Fontes.
   bool autoPlayEpisode = true;
 
   /// Sombras suaves nos cartões/botões (0.1.4): separam os

@@ -463,17 +463,13 @@ void main() {
     await pumpDetail(tester, 1920, 1080);
     // Sem card fixo: stepper só no popup de rastreio (0.2.3).
     expect(find.text('2 de 16'), findsNothing);
-    for (var i = 0; i < 3; i++) {
-      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
-      await tester.pump(const Duration(milliseconds: 120));
-    }
-    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.tap(find.byKey(const ValueKey('detail-tv-action-list')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.byKey(const ValueKey('detail-tracking-popup')), findsOneWidget);
     expect(find.textContaining('de 16'), findsWidgets);
-    final minus = find.byKey(const ValueKey('detail-tv-stepper-minus'));
-    final plus = find.byKey(const ValueKey('detail-tv-stepper-plus'));
+    final minus = find.byTooltip('Um a menos');
+    final plus = find.byTooltip('Um a mais');
     expect(minus, findsOneWidget);
     expect(plus, findsOneWidget);
     await tester.tap(plus);

@@ -1216,7 +1216,13 @@ DoubleTapAction doubleTapAction({
   required double x,
   required double width,
   bool doubleTapEnabled = true,
+  bool overlayOpen = false,
 }) {
+  // Painel/pergunta/erro aberto: duplo clique fora dele não
+  // vira tela cheia/busca atrás do que está na frente — o
+  // clique simples já fecha o painel (singleTapAction) e a
+  // pergunta/erro mandam na tela (Leandro, 25/12/2026).
+  if (overlayOpen) return DoubleTapAction.ignore;
   if (kind == PointerDeviceKind.mouse) return DoubleTapAction.fullscreen;
   // Duplo toque desligado nas configurações (0.0.56): toque
   // duplo não faz nada; o simples segue alternando o HUD.
@@ -1449,10 +1455,17 @@ TvArrowAction playerTvArrowAction({
       : TvArrowAction.traverse;
 }
 
-/// Fora da TV vale a mesma regra: seta-atalho (seek/volume)
-/// só com HUD escondido; visível, seta navega entre controles.
-bool directionalShortcutAllowed({required bool controlsVisible}) =>
-    !controlsVisible;
+/// Seta-atalho (seek/volume) por aparelho (Leandro,
+/// 25/12/2026): na TV só com HUD escondido — visível, seta
+/// navega entre controles (regra de 24/12, intacta). No PC/
+/// teclado fora da TV, seta busca/volume independente do HUD
+/// aberto: quem está no teclado não precisa esconder a
+/// interface pra avançar. Painel/pergunta/erro/campo de
+/// texto continuam bloqueando nos dois (contexto).
+bool directionalShortcutAllowed({
+  required bool controlsVisible,
+  required bool tvLayout,
+}) => !tvLayout || !controlsVisible;
 
 /// Atalhos de teclado do player. No modo TV as setas NÃO entram
 /// aqui: elas navegam nos controles com o controle remoto.
@@ -1520,6 +1533,54 @@ PlayerShortcut? playerShortcutFor(
   if (key == LogicalKeyboardKey.home) return PlayerShortcut.seekStart;
   if (key == LogicalKeyboardKey.end) return PlayerShortcut.seekEnd;
   return null;
+}
+
+/// Atalho vale neste contexto? (Leandro, 25/12/2026: atalho
+/// que não faz sentido na condição não fica ativo nela.)
+/// - Pergunta continuar/erro na frente ([blocked]): só Esc
+///   em camadas; nada toca/busca atrás do diálogo.
+/// - Digitando num campo ([editingText], ex. ir pra tempo):
+///   letra é texto, não atalho; só Esc fecha o painel.
+/// - Painel aberto: espaço/Enter ativam o item focado do
+///   painel, não pausam atrás; vale Esc e a tecla que
+///   alterna painel (fechar/trocar), o resto espera.
+/// - HUD visível: Home/End são do controle focado (timeline
+///   inclusive); seta no PC busca/volume mesmo com HUD aberto
+///   (na TV seta nem chega aqui: navega, ver playerTvArrowAction).
+/// - Espaço com botão/slider focado ativa o controle; só
+///   pausa/toca quando o foco é do próprio player. K e as
+///   teclas de mídia seguem pausando em qualquer foco.
+bool playerShortcutAllowedInContext({
+  required PlayerShortcut shortcut,
+  required LogicalKeyboardKey key,
+  required bool controlsVisible,
+  required bool panelOpen,
+  required bool blocked,
+  required bool editingText,
+  required bool playerNodeFocused,
+}) {
+  if (blocked || editingText) {
+    return shortcut == PlayerShortcut.exitFullscreenOrPanel;
+  }
+  if (panelOpen) {
+    return shortcut == PlayerShortcut.exitFullscreenOrPanel ||
+        shortcut == PlayerShortcut.episodesPanel ||
+        shortcut == PlayerShortcut.sourcesPanel ||
+        shortcut == PlayerShortcut.audioPanel ||
+        shortcut == PlayerShortcut.subtitlesPanel ||
+        shortcut == PlayerShortcut.aspectPanel;
+  }
+  if (controlsVisible &&
+      (shortcut == PlayerShortcut.seekStart ||
+          shortcut == PlayerShortcut.seekEnd)) {
+    return false;
+  }
+  if (shortcut == PlayerShortcut.playPause &&
+      key == LogicalKeyboardKey.space &&
+      !playerNodeFocused) {
+    return false;
+  }
+  return true;
 }
 
 /// Próximo episódio depois do atual (na ordem da lista, que já
@@ -4820,6 +4881,10 @@ class _PlayerPageState extends State<PlayerPage> {
       x: details.globalPosition.dx,
       width: width,
       doubleTapEnabled: appSettings.gestureDoubleTap,
+      overlayOpen:
+          _panel != _PlayerPanel.none ||
+          _resumePromptAt != null ||
+          _error != null,
     )) {
       case DoubleTapAction.fullscreen:
         _toggleFullscreen();
@@ -5030,10 +5095,15 @@ class _PlayerPageState extends State<PlayerPage> {
         // Atalhos do teclado desligados: setas voltam a ser
         // só navegação entre os controles focados.
         !appSettings.keyboardShortcutsEnabled ||
-        // Seta-atalho só HUD escondido; visível navega foco.
-        !directionalShortcutAllowed(controlsVisible: _controlsVisible) ||
+        // PC/teclado: seta busca/volume com HUD aberto ou
+        // fechado. TV nem entra aqui (seta navega no foco).
+        !directionalShortcutAllowed(
+          controlsVisible: _controlsVisible,
+          tvLayout: false,
+        ) ||
         _panel != _PlayerPanel.none ||
-        _resumePromptAt != null) {
+        _resumePromptAt != null ||
+        _error != null) {
       return false;
     }
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
@@ -5209,12 +5279,24 @@ class _PlayerPageState extends State<PlayerPage> {
     }
     final shortcut = playerShortcutFor(event.logicalKey, tvLayout: tvLayout);
     if (shortcut == null) return KeyEventResult.ignored;
-    // HUD visível: seta é navegação de foco, nunca seek/volume.
-    if (!directionalShortcutAllowed(controlsVisible: _controlsVisible) &&
-        (shortcut == PlayerShortcut.seekBack5 ||
-            shortcut == PlayerShortcut.seekForward5 ||
-            shortcut == PlayerShortcut.volumeUp ||
-            shortcut == PlayerShortcut.volumeDown)) {
+    // Atalho por contexto (ver playerShortcutAllowedInContext):
+    // painel/pergunta/erro/campo de texto na frente e HUD
+    // visível desligam o atalho que não faz sentido ali.
+    final focusContext = FocusManager.instance.primaryFocus?.context;
+    final editingText =
+        focusContext != null &&
+        (focusContext.widget is EditableText ||
+            focusContext.findAncestorWidgetOfExactType<EditableText>() !=
+                null);
+    if (!playerShortcutAllowedInContext(
+      shortcut: shortcut,
+      key: event.logicalKey,
+      controlsVisible: _controlsVisible,
+      panelOpen: _panel != _PlayerPanel.none,
+      blocked: _resumePromptAt != null || _error != null,
+      editingText: editingText,
+      playerNodeFocused: _playerFocusNode.hasPrimaryFocus,
+    )) {
       return KeyEventResult.ignored;
     }
     switch (shortcut) {
@@ -5330,66 +5412,82 @@ class _PlayerPageState extends State<PlayerPage> {
                 ? SystemMouseCursors.basic
                 : SystemMouseCursors.none,
             onHover: (_) => _poke(),
-            child: Listener(
-              // Scroll livre sobre o vídeo = volume. Sobre a
-              // barra do tempo = tempo; sobre a de volume =
-              // volume (Listeners internos vencem). Painel
-              // aberto rola o painel, sem briga.
-              onPointerSignal: _onScrollVolume,
-              child: GestureDetector(
-                // Simples: esquerdo do mouse pausa/toca, toque
-                // alterna controles, painel aberto fecha (ver
-                // singleTapAction). Com o duplo registrado junto,
-                // a arena segura o simples até descartar o duplo:
-                // tela cheia sem piscar play/pausa.
-                onTap: _onVideoTap,
-                // Dois cliques do mouse = tela cheia; toque duplo
-                // nos lados avança/volta 10s, no centro pausa.
-                onDoubleTapDown: doubleTapRegistered ? _onDoubleTapDown : null,
-                onDoubleTap: doubleTapRegistered ? () {} : null,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    if (_useNativeTvPlayer)
-                      // Tela nativa da TV por cima: aqui só fundo
-                      // preto, nenhuma PlatformView/composição
-                      // híbrida disputando com o vídeo.
-                      const ColoredBox(color: Colors.black)
-                    else if (_usingMedia3)
-                      // SurfaceView nativa (composição híbrida):
-                      // frame fora da textura do Flutter. Formato
-                      // fixo recorta a caixa; zoom é do PlayerView.
-                      if (_aspectMode.aspectRatio != null)
-                        Center(
-                          child: AspectRatio(
-                            aspectRatio: _aspectMode.aspectRatio!,
-                            child: Media3PlayerView(
-                              controller: _media3,
-                              weakTv: AppSettings.weakDevice,
-                              live: widget.item.isLive,
+            // Gesto do vídeo mora SÓ na camada do vídeo (primeiro
+            // filho da pilha), nunca envolvendo o HUD: clique
+            // duplo no botão/barra/painel é do controle, não
+            // vira tela cheia (Leandro, 25/12/2026, clicando
+            // várias vezes no tocar/pausar pra caçar o frame).
+            // Barra/painel por cima acertam o toque antes e a
+            // pilha não entrega pra camada de baixo; área livre
+            // do meio atravessa e cai no vídeo.
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                Positioned.fill(
+                  child: Listener(
+                    // Scroll livre sobre o vídeo = volume. Sobre
+                    // a barra do tempo = tempo; sobre a de
+                    // volume = volume (Listeners do HUD). Sobre
+                    // barra/painel não é gesto do vídeo.
+                    onPointerSignal: _onScrollVolume,
+                    child: GestureDetector(
+                      // Opaco: letterbox também é área do vídeo.
+                      behavior: HitTestBehavior.opaque,
+                      // Simples: esquerdo do mouse pausa/toca,
+                      // toque alterna controles, painel aberto
+                      // fecha (ver singleTapAction). Com o duplo
+                      // junto, a arena segura o simples até
+                      // descartar o duplo: tela cheia sem piscar.
+                      onTap: _onVideoTap,
+                      // Dois cliques do mouse = tela cheia; toque
+                      // duplo nos lados avança/volta 10s, no
+                      // centro pausa. Só na área livre do vídeo.
+                      onDoubleTapDown:
+                          doubleTapRegistered ? _onDoubleTapDown : null,
+                      onDoubleTap: doubleTapRegistered ? () {} : null,
+                      child: _useNativeTvPlayer
+                          // Tela nativa da TV por cima: aqui só
+                          // fundo preto, nenhuma PlatformView/
+                          // composição híbrida disputando.
+                          ? const ColoredBox(color: Colors.black)
+                          : _usingMedia3
+                          // SurfaceView nativa (composição
+                          // híbrida): frame fora da textura do
+                          // Flutter. Formato fixo recorta a caixa.
+                          ? (_aspectMode.aspectRatio != null
+                                ? Center(
+                                    child: AspectRatio(
+                                      aspectRatio:
+                                          _aspectMode.aspectRatio!,
+                                      child: Media3PlayerView(
+                                        controller: _media3,
+                                        weakTv: AppSettings.weakDevice,
+                                        live: widget.item.isLive,
+                                      ),
+                                    ),
+                                  )
+                                : Media3PlayerView(
+                                    controller: _media3,
+                                    weakTv: AppSettings.weakDevice,
+                                    live: widget.item.isLive,
+                                  ))
+                          : RepaintBoundary(
+                              child: ClipRect(
+                                child: Transform.scale(
+                                  scale: _aspectZoom,
+                                  child: Video(
+                                    controller: _controller,
+                                    controls: NoVideoControls,
+                                    fit: _aspectMode.boxFit,
+                                    aspectRatio:
+                                        _aspectMode.aspectRatio,
+                                  ),
+                                ),
+                              ),
                             ),
-                          ),
-                        )
-                      else
-                        Media3PlayerView(
-                          controller: _media3,
-                          weakTv: AppSettings.weakDevice,
-                          live: widget.item.isLive,
-                        )
-                    else
-                      RepaintBoundary(
-                        child: ClipRect(
-                          child: Transform.scale(
-                            scale: _aspectZoom,
-                            child: Video(
-                              controller: _controller,
-                              controls: NoVideoControls,
-                              fit: _aspectMode.boxFit,
-                              aspectRatio: _aspectMode.aspectRatio,
-                            ),
-                          ),
-                        ),
-                      ),
+                    ),
+                  ),
+                ),
                     // Véu do brilho do gesto (ver
                     // playerBrightnessVeilAlpha): só sobre o
                     // vídeo, HUD e painéis ficam por cima.
@@ -5662,9 +5760,7 @@ class _PlayerPageState extends State<PlayerPage> {
                         child: const SizedBox.expand(),
                       ),
                     ),
-                  ],
-                ),
-              ),
+              ],
             ),
           ),
         ),

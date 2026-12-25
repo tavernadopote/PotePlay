@@ -100,6 +100,197 @@ void main() {
     });
   });
 
+  group('atalho por contexto (HUD/painel/diálogo)', () {
+    bool allowed(
+      PlayerShortcut shortcut,
+      LogicalKeyboardKey key, {
+      bool controlsVisible = true,
+      bool panelOpen = false,
+      bool blocked = false,
+      bool editingText = false,
+      bool playerNodeFocused = true,
+    }) => playerShortcutAllowedInContext(
+      shortcut: shortcut,
+      key: key,
+      controlsVisible: controlsVisible,
+      panelOpen: panelOpen,
+      blocked: blocked,
+      editingText: editingText,
+      playerNodeFocused: playerNodeFocused,
+    );
+
+    test('duplo clique com painel/pergunta/erro não vira tela cheia', () {
+      expect(
+        doubleTapAction(
+          kind: PointerDeviceKind.mouse,
+          x: 500,
+          width: 1000,
+          overlayOpen: true,
+        ),
+        DoubleTapAction.ignore,
+      );
+      expect(
+        doubleTapAction(
+          kind: PointerDeviceKind.touch,
+          x: 100,
+          width: 1000,
+          overlayOpen: true,
+        ),
+        DoubleTapAction.ignore,
+      );
+    });
+
+    test('PC: setas buscam/volume com HUD aberto ou fechado', () {
+      for (final visible in [true, false]) {
+        expect(
+          directionalShortcutAllowed(
+            controlsVisible: visible,
+            tvLayout: false,
+          ),
+          isTrue,
+        );
+        expect(
+          allowed(
+            PlayerShortcut.seekForward5,
+            LogicalKeyboardKey.arrowRight,
+            controlsVisible: visible,
+          ),
+          isTrue,
+        );
+        expect(
+          allowed(
+            PlayerShortcut.volumeUp,
+            LogicalKeyboardKey.arrowUp,
+            controlsVisible: visible,
+          ),
+          isTrue,
+        );
+      }
+      // TV: HUD visível, seta é navegação de foco.
+      expect(
+        directionalShortcutAllowed(controlsVisible: true, tvLayout: true),
+        isFalse,
+      );
+      expect(
+        directionalShortcutAllowed(controlsVisible: false, tvLayout: true),
+        isTrue,
+      );
+    });
+
+    test('painel aberto: só Esc e alternar painel', () {
+      expect(
+        allowed(
+          PlayerShortcut.playPause,
+          LogicalKeyboardKey.space,
+          panelOpen: true,
+        ),
+        isFalse,
+      );
+      expect(
+        allowed(
+          PlayerShortcut.seekForward5,
+          LogicalKeyboardKey.arrowRight,
+          panelOpen: true,
+        ),
+        isFalse,
+      );
+      expect(
+        allowed(
+          PlayerShortcut.fullscreen,
+          LogicalKeyboardKey.keyF,
+          panelOpen: true,
+        ),
+        isFalse,
+      );
+      expect(
+        allowed(
+          PlayerShortcut.sourcesPanel,
+          LogicalKeyboardKey.keyS,
+          panelOpen: true,
+        ),
+        isTrue,
+      );
+      expect(
+        allowed(
+          PlayerShortcut.exitFullscreenOrPanel,
+          LogicalKeyboardKey.escape,
+          panelOpen: true,
+        ),
+        isTrue,
+      );
+    });
+
+    test('pergunta/erro e campo de texto bloqueiam atalho atrás', () {
+      expect(
+        allowed(
+          PlayerShortcut.playPause,
+          LogicalKeyboardKey.space,
+          blocked: true,
+        ),
+        isFalse,
+      );
+      expect(
+        allowed(
+          PlayerShortcut.sourcesPanel,
+          LogicalKeyboardKey.keyS,
+          editingText: true,
+        ),
+        isFalse,
+      );
+      expect(
+        allowed(
+          PlayerShortcut.exitFullscreenOrPanel,
+          LogicalKeyboardKey.escape,
+          editingText: true,
+        ),
+        isTrue,
+      );
+    });
+
+    test('espaço com botão focado ativa o botão, não pausa atrás', () {
+      expect(
+        allowed(
+          PlayerShortcut.playPause,
+          LogicalKeyboardKey.space,
+          playerNodeFocused: false,
+        ),
+        isFalse,
+      );
+      expect(
+        allowed(
+          PlayerShortcut.playPause,
+          LogicalKeyboardKey.space,
+          playerNodeFocused: true,
+        ),
+        isTrue,
+      );
+      // K e tecla de mídia pausam em qualquer foco.
+      expect(
+        allowed(
+          PlayerShortcut.playPause,
+          LogicalKeyboardKey.keyK,
+          playerNodeFocused: false,
+        ),
+        isTrue,
+      );
+    });
+
+    test('Home/End com HUD visível são da timeline focada', () {
+      expect(
+        allowed(PlayerShortcut.seekStart, LogicalKeyboardKey.home),
+        isFalse,
+      );
+      expect(
+        allowed(
+          PlayerShortcut.seekStart,
+          LogicalKeyboardKey.home,
+          controlsVisible: false,
+        ),
+        isTrue,
+      );
+    });
+  });
+
   group('tela cheia', () {
     test('canal nativo recebe o pedido', () async {
       final calls = <Object?>[];

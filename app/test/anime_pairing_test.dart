@@ -17,6 +17,8 @@ MediaItem anime({
   List<MediaItem> relations = const [],
   String? relationType,
   int? year,
+  String? fanartPath,
+  String? externalFanartUrl,
 }) => MediaItem(
   title: title,
   simklId: simklId,
@@ -27,6 +29,8 @@ MediaItem anime({
   relations: relations,
   relationType: relationType,
   year: year,
+  fanartPath: fanartPath,
+  externalFanartUrl: externalFanartUrl,
   epCount: 12,
   userRating: 8,
 );
@@ -89,6 +93,23 @@ void main() {
       expect(merged.userRating, 8);
       expect(merged.ids, {'mal': '200', 'anilist': '100'});
       expect(merged.sources.first, 'anilist');
+    });
+
+    test('banner AniList não rebaixa outdoor existente', () {
+      // Faixa ~1900x400 nunca substitui fanart 16:9
+      // (print PC JoJo 25/12/2026); só é reserva.
+      final comFanart = anime(simklId: 1, fanartPath: 'abc123');
+      final banner = anime(
+        externalFanartUrl: 'https://s4.anilist.co/file/banner.jpg',
+      );
+      final merged = preferAniListMetadata(comFanart, banner);
+      expect(merged.fanartPath, 'abc123');
+      expect(merged.externalFanartUrl, isNull);
+      final semOutdoor = preferAniListMetadata(anime(simklId: 1), banner);
+      expect(
+        semOutdoor.externalFanartUrl,
+        'https://s4.anilist.co/file/banner.jpg',
+      );
     });
 
     test('adulto AniList aperta a trava, nunca afrouxa', () {

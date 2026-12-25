@@ -140,7 +140,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
   });
 
-  testWidgets('faixa AniList adapta sem espremer', (tester) async {
+  testWidgets('faixa AniList cobre a caixa inteira no PC', (tester) async {
     appSettings.layout = LayoutMode.pc;
     tester.view.physicalSize = const Size(1280, 800);
     tester.view.devicePixelRatio = 1;
@@ -165,8 +165,18 @@ void main() {
         matching: find.byType(Image),
       ),
     );
-    expect(image.fit, BoxFit.fitWidth);
+    // Cover na altura inteira: fitWidth fazia a faixa
+    // terminar seca no meio, antes do degradê fechar
+    // (print PC JoJo 25/12/2026).
+    expect(image.fit, BoxFit.cover);
     expect(image.alignment, Alignment.topCenter);
+    final imageRect = tester.getRect(
+      find.byKey(const ValueKey('detail-backdrop-image')),
+    );
+    final fadeRect = tester.getRect(
+      find.byKey(const ValueKey('detail-backdrop-fade')),
+    );
+    expect(fadeRect.bottom, closeTo(imageRect.bottom, 2));
     await tester.pump(const Duration(milliseconds: 500));
   });
 

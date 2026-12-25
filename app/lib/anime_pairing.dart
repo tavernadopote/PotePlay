@@ -453,14 +453,23 @@ MediaItem preferAniListMetadata(MediaItem simkl, MediaItem anilist) {
     'year',
     'animeType',
     'externalPosterUrl',
-    'externalFanartUrl',
   ]) {
     if (has(over[key])) base[key] = over[key];
   }
   // Capa AniList é URL completa: some o caminho Simkl pra
   // não disputar com ela na hora de exibir.
   if (has(over['externalPosterUrl'])) base['posterPath'] = null;
-  if (has(over['externalFanartUrl'])) base['fanartPath'] = null;
+  // Outdoor: banner AniList é faixa larga e baixa
+  // (~1900x400), não fanart 16:9 — nunca rebaixa o
+  // outdoor que já existe (print PC JoJo 25/12/2026:
+  // fanart correta no carregamento, faixa cortada depois
+  // do enriquecimento). Só entra como reserva, quando a
+  // obra não tem outdoor nenhum.
+  if (!has(base['fanartPath']) &&
+      !has(base['externalFanartUrl']) &&
+      has(over['externalFanartUrl'])) {
+    base['externalFanartUrl'] = over['externalFanartUrl'];
+  }
   // Relações AniList (temporadas) só entram se o Simkl não
   // trouxe as dele — grafo dela é melhor, mas o dele já
   // está pareado com rastreio.

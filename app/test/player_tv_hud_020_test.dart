@@ -183,8 +183,20 @@ void main() {
         // Visível sem botão: só entra nos controles.
         expect(act(true, true, k), TvArrowAction.focusControls);
       }
-      expect(directionalShortcutAllowed(controlsVisible: true), isFalse);
-      expect(directionalShortcutAllowed(controlsVisible: false), isTrue);
+      // TV: HUD visível seta navega; escondido busca.
+      expect(
+        directionalShortcutAllowed(controlsVisible: true, tvLayout: true),
+        isFalse,
+      );
+      expect(
+        directionalShortcutAllowed(controlsVisible: false, tvLayout: true),
+        isTrue,
+      );
+      // PC: seta busca independente do HUD.
+      expect(
+        directionalShortcutAllowed(controlsVisible: true, tvLayout: false),
+        isTrue,
+      );
     });
 
     test('busca acumulada executa uma vez; voltar cancela', () {

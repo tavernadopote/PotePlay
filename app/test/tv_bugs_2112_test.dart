@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:poteplay/main.dart';
 import 'package:poteplay/settings.dart';
+import 'package:poteplay/settings/design_system.dart';
 import 'package:poteplay/simkl.dart';
 import 'package:poteplay/tmdb.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -187,7 +188,7 @@ void main() {
     expect(find.text('Perfis'), findsOneWidget);
   });
 
-  testWidgets('barra TV: destaque ícone sem nome é círculo 40x40', (
+  testWidgets('barra TV: destaque ícone sem nome é círculo do dock', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(1280, 720);
@@ -214,7 +215,7 @@ void main() {
     final box = tester.getSize(
       find.ancestor(of: icon, matching: find.byType(AnimatedContainer)).first,
     );
-    expect(box, const Size(40, 40));
+    expect(box, const Size(PoteDock.button, PoteDock.button));
     final decoration =
         tester
                 .widget<AnimatedContainer>(
