@@ -32,6 +32,8 @@ void main() {
     );
     expect(plan.preferredMaxHeight, 720);
     expect(plan.bufferTargetBytes, lessThanOrEqualTo(12 << 20));
+    // Com folga, TV fraca busca em lote pequeno (2).
+    expect(plan.extensionConcurrency, 2);
   });
 
   test('folga em aparelho forte: nada cortado', () {
@@ -45,7 +47,7 @@ void main() {
     expect(plan.preferredMaxHeight, 1080);
     expect(plan.prefetch, isTrue);
     expect(plan.animations, isTrue);
-    expect(plan.extensionConcurrency, greaterThan(1));
+    expect(plan.extensionConcurrency, 8);
   });
 
   test('histerese: melhorar exige margem, não oscila', () {

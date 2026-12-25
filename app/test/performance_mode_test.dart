@@ -33,7 +33,11 @@ void main() {
     AppSettings.deviceTotalMemoryMb = 917;
     expect(AppSettings.weakTv, isTrue);
     expect(appSettings.performanceMode, isTrue);
-    expect(appSettings.effectiveSourceMode, SourceSearchMode.sequential);
+    // TV fraca: simultânea em lote pequeno, não uma por vez.
+    appSettings.sourceMode = SourceSearchMode.simultaneous;
+    appSettings.sourceSearchConcurrency = 4;
+    expect(appSettings.effectiveSourceMode, SourceSearchMode.simultaneous);
+    expect(appSettings.effectiveSourceSearchConcurrency, 2);
     expect(appSettings.effectivePrefetchNextEpisode, isFalse);
   });
 

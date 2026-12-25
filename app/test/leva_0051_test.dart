@@ -22,8 +22,8 @@ void main() {
     await appSettings.loadForProfile('padrao');
   });
 
-  group('tentativas por pontos (exemplo do Leandro)', () {
-    test('idioma > qualidade: 2/3, depois 1, depois 4, depois 5', () {
+  group('tentativas por agrupamento estrito (exemplo do Leandro)', () {
+    test('idioma > qualidade: pt, sem declaração, outro idioma', () {
       final s1 = _src('Filme dublado', 'https://e/1.mp4');
       final s2 = _src('Filme dublado 1080p', 'https://e/2.mp4');
       final s3 = _src('Filme dublado 1080p', 'https://e/3.mp4');
@@ -38,12 +38,15 @@ void main() {
         ],
         languagePrimary: 'pt',
       );
+      // Agrupamento estrito: português (1080, depois sem
+      // qualidade), sem declaração de idioma, e só então o
+      // inglês declarado — qualidade não fura o grupo.
       expect(queue.map((s) => s.url), [
         'https://e/2.mp4',
         'https://e/3.mp4',
         'https://e/1.mp4',
-        'https://e/4.mp4',
         'https://e/5.mp4',
+        'https://e/4.mp4',
       ]);
     });
     test('morta na sessão sai da fila e limite respeitado', () {

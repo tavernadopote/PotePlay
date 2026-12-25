@@ -83,7 +83,9 @@ void main() {
       expect(appSettings.effectiveSourceMode, SourceSearchMode.simultaneous);
       appSettings.setEconomicMode(true);
       expect(appSettings.effectiveSmoothScroll, isFalse);
-      expect(appSettings.effectiveSourceMode, SourceSearchMode.sequential);
+      // Econômico não volta pra uma por vez: lote pequeno.
+      expect(appSettings.effectiveSourceMode, SourceSearchMode.simultaneous);
+      expect(appSettings.effectiveSourceSearchConcurrency, 2);
       // Escolhas individuais intactas ao desligar.
       appSettings.setEconomicMode(false);
       expect(appSettings.smoothScroll, isTrue);

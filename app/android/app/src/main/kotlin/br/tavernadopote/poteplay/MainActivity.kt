@@ -459,9 +459,9 @@ class MainActivity : FlutterActivity() {
         else -> "fmt$value"
     }
 
-    private fun trimNumber(value: Float): String =
-        if (value == value.toInt().toFloat()) value.toInt().toString()
-        else String.format(java.util.Locale.US, "%.2f", value)
+    private fun trimNumber(value: Number): String =
+        if (value.toDouble() == value.toInt().toDouble()) value.toInt().toString()
+        else String.format(java.util.Locale.US, "%.2f", value.toDouble())
             .trimEnd('0').trimEnd('.')
 
     private fun audioManager(): AudioManager? =

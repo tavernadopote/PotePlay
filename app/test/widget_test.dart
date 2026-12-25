@@ -890,8 +890,10 @@ void main() {
     expect(store.addons.first.configureUrl, 'https://a.invalid/configure');
 
     const movie = MediaItem(title: 'Filme', ids: {'imdb': 'tt1'});
-    // Sequencial (padrão): lotes na ordem da hierarquia.
-    final batches = await store.fetchSourcesStream(movie).toList();
+    // Sequencial: lotes na ordem da hierarquia.
+    final batches = await store
+        .fetchSourcesStream(movie, null, SourceSearchMode.sequential)
+        .toList();
     expect(batches.map((b) => b.addon.manifest.name), [
       'a.invalid',
       'b.invalid',

@@ -425,7 +425,7 @@ void main() {
       url: 'https://exemplo/ep1.mp4',
     );
 
-    test('mesmo bingeGroup da mesma extensão vence a ordem normal', () {
+    test('bingeGroup não fura a hierarquia (qualidade maior vence)', () {
       final ordered = [
         _source(
           addonId: 'ext.b',
@@ -439,10 +439,10 @@ void main() {
           url: 'https://exemplo/ep2.mp4',
         ),
       ];
-      expect(pickNextEpisodeSource(ordered, previous: previous), ordered[1]);
+      expect(pickNextEpisodeSource(ordered, previous: previous), ordered[0]);
     });
 
-    test('bingeGroup em outra extensão vence mesma extensão', () {
+    test('bingeGroup em outra extensão não fura qualidade', () {
       final ordered = [
         _source(title: 'Mesma ext 1080p', url: 'https://exemplo/a.mp4'),
         _source(
@@ -453,7 +453,7 @@ void main() {
           url: 'https://exemplo/b.mp4',
         ),
       ];
-      expect(pickNextEpisodeSource(ordered, previous: previous), ordered[1]);
+      expect(pickNextEpisodeSource(ordered, previous: previous), ordered[0]);
     });
 
     test('sem bingeGroup: mesma extensão e qualidade igual, '
@@ -469,12 +469,12 @@ void main() {
         _source(title: 'Mesma ext 720p', url: 'https://exemplo/720.mp4'),
         _source(title: 'Mesma ext 1080p', url: 'https://exemplo/1080.mp4'),
       ];
-      // Qualidade igual ganha da parecida mesmo vindo depois.
-      expect(pickNextEpisodeSource(ordered, previous: semGrupo), ordered[2]);
-      // Sem a igual, a parecida (um degrau) ganha da ordem normal.
+      // Hierarquia manda: 2160p de outra extensão fica na
+      // frente; continuidade só desempata no mesmo grupo.
+      expect(pickNextEpisodeSource(ordered, previous: semGrupo), ordered[0]);
       expect(
         pickNextEpisodeSource(ordered.sublist(0, 2), previous: semGrupo),
-        ordered[1],
+        ordered[0],
       );
       // Qualidade longe (CAM) na mesma extensão não ganha.
       final comCam = [
@@ -537,7 +537,7 @@ void main() {
           url: 'https://exemplo/ep2.mp4',
         ),
       ];
-      expect(pickNextEpisodeSource(ordered, last: last), ordered[1]);
+      expect(pickNextEpisodeSource(ordered, last: last), ordered[0]);
       final outraAnterior = _source(
         addonId: 'ext.b',
         addonName: 'B',

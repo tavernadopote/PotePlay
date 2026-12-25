@@ -422,6 +422,18 @@ enum SourcePriority {
 /// dublagem/legenda de fonte nenhuma.
 enum SourceCriterion { language, quality, signal }
 
+/// Padrão de fábrica (Leandro, 25/12/2026): primeiro junta
+/// tudo no idioma da pessoa, dentro desse grupo ordena por
+/// qualidade e, dentro da mesma qualidade, pelo sinal. É
+/// agrupamento estrito, nunca soma de pontos: qualidade ou
+/// sinal melhores não tiram uma fonte de outro idioma da
+/// frente de uma no idioma escolhido.
+const defaultSourceHierarchy = [
+  SourceCriterion.language,
+  SourceCriterion.quality,
+  SourceCriterion.signal,
+];
+
 extension SourceCriterionX on SourceCriterion {
   String get label => switch (this) {
     SourceCriterion.language => 'Idioma',
@@ -485,20 +497,28 @@ Set<String> detectSourceLanguageCodes(String text) {
 
   // Dublado/legendado sem idioma dito é o padrão brasileiro
   // das extensões daqui (detectSourceLanguages já lia assim).
+  // Nome do idioma em inglês também conta ("Portuguese",
+  // "Brazilian"): extensão internacional anuncia assim e a
+  // fonte em português não pode cair no grupo desconhecido
+  // atrás de uma em inglês declarada (relato 25/12/2026).
   add(
     'pt',
-    RegExp(r'\b(dublado|legendado|dual|pt[ -]?br|portugu[eê]s|pob|por)\b'),
+    RegExp(
+      r'\b(dublado|legendado|dual|pt[ -]?br|ptbr|portugu[eê]s|portuguese|'
+      r'brasileir[oa]|brazilian|pob|por)\b|🇧🇷',
+    ),
   );
-  add('en', RegExp(r'\b(english|ingl[eê]s|eng)\b'));
-  add('es', RegExp(r'\b(espa[nñ]ol|castellano|latino|spa)\b'));
+  add('en', RegExp(r'\b(english|ingl[eê]s|eng)\b|🇺🇸|🇬🇧'));
+  add('es', RegExp(r'\b(spanish|espa[nñ]ol|castellano|latino|spa)\b'));
   add('ja', RegExp(r'\b(japanese|japon[eê]s|jpn|raw)\b'));
   add('ko', RegExp(r'\b(korean|coreano|kor)\b'));
   add('fr', RegExp(r'\b(french|fran[cç]ais|franc[eê]s|fra|fre)\b'));
   add('de', RegExp(r'\b(german|deutsch|alem[aã]o|deu|ger)\b'));
   add('it', RegExp(r'\b(italian|italiano|ita)\b'));
-  // Código solto no nome do arquivo: [pt], .en., _es_ ...
+  // Código solto no nome do arquivo: [pt], .en., _es_, e
+  // também no começo/fim do texto ("Filme 1080p PT").
   for (final m in RegExp(
-    r'[\[\(._\- ](pt|en|es|ja|ko|fr|de|it)[\]\)._\- ]',
+    r'(?:^|[\[\(._\- ])(pt|en|es|ja|ko|fr|de|it)(?:$|[\]\)._\- ])',
   ).allMatches(t)) {
     out.add(m.group(1)!);
   }
@@ -988,6 +1008,51 @@ class StreamSource {
   }
 }
 
+/// Comparador ÚNICO da hierarquia (Leandro, 25/12/2026):
+/// agrupamento estrito, critério por critério, na ordem que
+/// a pessoa configurou. O primeiro critério separa os grupos
+/// (ex.: tudo em português antes de qualquer outro idioma),
+/// o segundo ordena DENTRO de cada grupo (qualidade) e o
+/// terceiro desempata dentro do subgrupo (sinal). Nunca é
+/// soma de pontos: critério de baixo não compensa critério
+/// de cima. Lista de Fontes, Assistir automático, fallback,
+/// Cast, canal e próximo episódio usam este mesmo comparador
+/// — duas lógicas divergindo foi o que deixou uma fonte em
+/// inglês passar na frente das em português.
+int compareSourcesByHierarchy(
+  StreamSource a,
+  StreamSource b, {
+  required List<SourceCriterion> hierarchy,
+  String? languagePrimary,
+  String? languageSecondary,
+}) {
+  final order = sanitizeSourceHierarchy(hierarchy.map((c) => c.name));
+  int bySignal() {
+    // HTTP direto toca na hora; P2P depende de seeders.
+    if (a.isP2p != b.isP2p) return a.isP2p ? 1 : -1;
+    if (a.isP2p) {
+      final bySeeders = (b.seeders ?? -1).compareTo(a.seeders ?? -1);
+      if (bySeeders != 0) return bySeeders;
+    }
+    // Arquivo menor começa antes; sem tamanho vai pro fim.
+    return (a.sizeBytes ?? 1 << 62).compareTo(b.sizeBytes ?? 1 << 62);
+  }
+
+  for (final criterion in order) {
+    final result = switch (criterion) {
+      // Primário (3) > secundário (2) > sem declaração (1,
+      // pode ser o seu idioma) > só outro idioma (0).
+      SourceCriterion.language => b
+          .languageScore(languagePrimary, languageSecondary)
+          .compareTo(a.languageScore(languagePrimary, languageSecondary)),
+      SourceCriterion.quality => b.quality.rank.compareTo(a.quality.rank),
+      SourceCriterion.signal => bySignal(),
+    };
+    if (result != 0) return result;
+  }
+  return 0;
+}
+
 /// Filtra pelas qualidades ligadas e ordena pela prioridade.
 /// [hidden] conta quantas o filtro escondeu (pra folha de Fontes
 /// avisar e oferecer "mostrar mesmo assim" com [showHidden]).
@@ -1014,37 +1079,14 @@ class StreamSource {
       ? indexed
       : indexed.where((e) => allowed.contains(e.$2.quality)).toList();
 
-  int bySignal(StreamSource a, StreamSource b) {
-    // HTTP direto toca na hora; P2P depende de seeders.
-    if (a.isP2p != b.isP2p) return a.isP2p ? 1 : -1;
-    if (a.isP2p) {
-      final bySeeders = (b.seeders ?? -1).compareTo(a.seeders ?? -1);
-      if (bySeeders != 0) return bySeeders;
-    }
-    // Arquivo menor começa antes; sem tamanho vai pro fim.
-    final bySize = (a.sizeBytes ?? 1 << 62).compareTo(b.sizeBytes ?? 1 << 62);
-    if (bySize != 0) return bySize;
-    return 0;
-  }
-
-  int byCriterion(SourceCriterion c, StreamSource a, StreamSource b) =>
-      switch (c) {
-        SourceCriterion.language =>
-          b
-              .languageScore(languagePrimary, languageSecondary)
-              .compareTo(a.languageScore(languagePrimary, languageSecondary)),
-        SourceCriterion.quality => b.quality.rank.compareTo(a.quality.rank),
-        SourceCriterion.signal => bySignal(a, b),
-      };
-
   kept.sort((x, y) {
-    final a = x.$2;
-    final b = y.$2;
-    var result = 0;
-    for (final c in order) {
-      result = byCriterion(c, a, b);
-      if (result != 0) break;
-    }
+    final result = compareSourcesByHierarchy(
+      x.$2,
+      y.$2,
+      hierarchy: order,
+      languagePrimary: languagePrimary,
+      languageSecondary: languageSecondary,
+    );
     return result != 0 ? result : x.$1.compareTo(y.$1);
   });
   return (visible: [for (final e in kept) e.$2], hidden: hidden);
@@ -1333,88 +1375,31 @@ List<StreamSource> capSourcesForWeakTv(
       .toList();
   final unknown = compatible.where((s) => !known(s)).toList();
 
-  // Codec leve primeiro dentro do degrau: AVC/H.264 declarado
-  // na frente, sem declaração no meio, HEVC/AV1/VP9 atrás.
-  int codecRank(StreamSource s) {
-    final text = '${s.name} ${s.title} ${s.filename ?? ''}'.toLowerCase();
-    if (RegExp(r'\b(hevc|h\.?265|x265|av1|vp9|10[ -]?bit)\b').hasMatch(text)) {
-      return 2;
-    }
-    if (RegExp(r'\b(avc|h\.?264|x264)\b').hasMatch(text)) return 0;
-    return 1;
-  }
-
-  List<StreamSource> byCodec(List<StreamSource> tier) {
-    final indexed = tier.indexed.toList()
-      ..sort((a, b) {
-        final r = codecRank(a.$2).compareTo(codecRank(b.$2));
-        return r != 0 ? r : a.$1.compareTo(b.$1);
-      });
-    return [for (final e in indexed) e.$2];
-  }
+  // Segurança da TV fraca: codec pesado declarado vai pro
+  // fim, mas a ordem que chegou (hierarquia da pessoa) é
+  // preservada dentro de cada metade — AVC em outro idioma
+  // não fura na frente de fonte sem codec declarado no
+  // idioma escolhido só por declarar o codec.
+  List<StreamSource> byCodec(List<StreamSource> tier) => [
+    for (final s in tier)
+      if (!sourceHeavyCodecDeclared(s)) s,
+    for (final s in tier)
+      if (sourceHeavyCodecDeclared(s)) s,
+  ];
 
   if (within.isNotEmpty) return byCodec(within);
   if (unknown.isNotEmpty) return byCodec(unknown);
   return const [];
 }
 
-/// Pontos de uma fonte na hierarquia da pessoa (Leandro,
-/// 18/12/2026): cada critério atendido soma, com peso maior
-/// pros critérios do topo da prioridade. Os pesos são
-/// espaçados pra um critério de cima nunca ser alcançado pela
-/// soma dos de baixo (idioma > qualidade: fonte só com idioma
-/// fica acima de fonte só com qualidade, como no exemplo
-/// dele). É lógica interna de tentativa — a lista visível de
-/// Fontes não muda por causa disso.
-int sourceAttemptScore(
-  StreamSource source, {
-  required List<SourceCriterion> hierarchy,
-  String? languagePrimary,
-  String? languageSecondary,
-}) {
-  final order = sanitizeSourceHierarchy(hierarchy.map((c) => c.name));
-  // Valor bruto de cada critério, normalizado 0..10.
-  int raw(SourceCriterion c) => switch (c) {
-    // languageScore: 3 primário, 2 secundário, 1 sem info,
-    // 0 outro. Sem info NÃO é critério atendido: no exemplo
-    // do Leandro, fonte só com qualidade fica acima da fonte
-    // sem informação nenhuma — desconhecido vale 0 aqui.
-    SourceCriterion.language => switch (source.languageScore(
-      languagePrimary,
-      languageSecondary,
-    )) {
-      3 => 9,
-      2 => 6,
-      _ => 0,
-    },
-    // rank 0..7 (unknown..2160); sem informação vale pouco.
-    SourceCriterion.quality => source.quality.rank,
-    SourceCriterion.signal =>
-      source.isP2p
-          ? ((source.seeders ?? 0) > 50
-                ? 4
-                : (source.seeders ?? 0) > 0
-                ? 2
-                : 0)
-          : 8,
-  };
-  var score = 0;
-  // Peso decrescente por posição: 10000, 100, 1 — critério de
-  // cima manda sozinho sobre a soma dos de baixo (máx. bruto 9).
-  const weights = [10000, 100, 1];
-  for (var i = 0; i < order.length; i++) {
-    score += raw(order[i]) * weights[i];
-  }
-  return score;
-}
-
-/// Fila de tentativas do Assistir automático/canal: fontes
-/// ordenadas pelos pontos da hierarquia, sem as mortas da
-/// sessão, com limite de tentativas. Empate mantém a ordem de
-/// chegada (hierarquia das extensões).
-/// Codec pesado declarado (HEVC/AV1/VP9/10-bit): na TV fraca
-/// tenta por último, nunca some da fila automática se o
-/// aparelho decodifica.
+/// Fila de tentativas do Assistir automático/canal: mesmo
+/// agrupamento estrito da lista de Fontes
+/// ([compareSourcesByHierarchy]), sem as mortas da sessão e
+/// com limite de tentativas. Empate total mantém a ordem de
+/// chegada (hierarquia das extensões). Na TV fraca, codec
+/// pesado declarado tenta por último por segurança do
+/// aparelho — é a única coisa acima da hierarquia, junto
+/// dos cortes de incompatibilidade/teto.
 bool sourceHeavyCodecDeclared(StreamSource s) => RegExp(
   r'\b(hevc|h\.?265|x265|av1|vp9|10[ -]?bit)\b',
 ).hasMatch(s.fullText.toLowerCase());
@@ -1448,23 +1433,79 @@ List<StreamSource> orderSourceAttempts(
       );
       if (byCodec != 0) return byCodec;
     }
-    final byScore =
-        sourceAttemptScore(
-          y.$2,
-          hierarchy: hierarchy,
-          languagePrimary: languagePrimary,
-          languageSecondary: languageSecondary,
-        ).compareTo(
-          sourceAttemptScore(
-            x.$2,
-            hierarchy: hierarchy,
-            languagePrimary: languagePrimary,
-            languageSecondary: languageSecondary,
-          ),
-        );
-    return byScore != 0 ? byScore : x.$1.compareTo(y.$1);
+    final byHierarchy = compareSourcesByHierarchy(
+      x.$2,
+      y.$2,
+      hierarchy: hierarchy,
+      languagePrimary: languagePrimary,
+      languageSecondary: languageSecondary,
+    );
+    return byHierarchy != 0 ? byHierarchy : x.$1.compareTo(y.$1);
   });
   return [for (final e in indexed.take(maxAttempts)) e.$2];
+}
+
+/// Reprodução rápida (Leandro, 25/12/2026): a primeira fonte
+/// que já cumpre os requisitos toca sem esperar todas as
+/// extensões responderem; o restante da busca continua em
+/// segundo plano e vira a reserva ordenada pela hierarquia.
+/// "Boa o bastante pra não esperar" é conservador de propósito:
+/// idioma primário quando idioma manda, qualidade no teto útil
+/// (1080p, ou o teto do aparelho/filtro quando menor) e sinal
+/// decente (HTTP direto; bitrate estimado sem exagero quando
+/// tamanho e duração são conhecidos). Fonte mediana não rouba
+/// a vez de uma melhor que chegaria segundos depois — nesse
+/// caso a busca termina e a hierarquia escolhe com tudo na mão.
+bool sourceIsFastStartReady(
+  StreamSource s, {
+  required Set<SourceQuality> allowed,
+  required List<SourceCriterion> hierarchy,
+  String? languagePrimary,
+  String? languageSecondary,
+  int? maxHeight,
+  int? runtimeMinutes,
+  bool avoidHeavyCodec = false,
+}) {
+  if (!s.playable || s.isP2p || !allowed.contains(s.quality)) return false;
+  if (deadSourceKeys.contains(sourceAttemptKey(s))) return false;
+  if (avoidHeavyCodec && sourceHeavyCodecDeclared(s)) return false;
+  final height = s.quality.height;
+  if (height < 720) return false;
+  if (maxHeight != null && maxHeight > 0 && height > maxHeight) return false;
+  // Teto útil: não espera 4K pra começar (1080p já é o alvo),
+  // mas também não começa em 720p se o aparelho/filtro aceita
+  // 1080p e uma fonte melhor pode estar a caminho.
+  var targetHeight = 1080;
+  if (maxHeight != null && maxHeight > 0 && maxHeight < targetHeight) {
+    targetHeight = maxHeight;
+  }
+  final allowedHeights = allowed.map((q) => q.height).where((h) => h > 0);
+  if (allowedHeights.isNotEmpty) {
+    final bestAllowed = allowedHeights.reduce((a, b) => a > b ? a : b);
+    if (bestAllowed < targetHeight) targetHeight = bestAllowed;
+  }
+  if (height < targetHeight) return false;
+  final order = sanitizeSourceHierarchy(hierarchy.map((c) => c.name));
+  final score = s.languageScore(languagePrimary, languageSecondary);
+  // Idioma na frente da hierarquia: só o primário libera o
+  // começo rápido. Outro critério na frente: secundário ou
+  // primário servem, outro idioma declarado espera a busca
+  // completa (a hierarquia ainda pode escolhê-lo no fim).
+  if (order.first == SourceCriterion.language) {
+    if (languagePrimary != null && score < 3) return false;
+    if (languagePrimary == null && score < 1) return false;
+  } else if (score < 2 && languagePrimary != null) {
+    return false;
+  }
+  // Sinal decente: arquivo gigante pra duração é bitrate alto
+  // demais pra começar sem pensar (buffer eterno). Sem tamanho
+  // ou duração conhecidos, HTTP direto já é o sinal bom.
+  final size = s.sizeBytes;
+  if (size != null && runtimeMinutes != null && runtimeMinutes > 0) {
+    final mbps = size * 8 / (runtimeMinutes * 60) / 1000000;
+    if (mbps > (avoidHeavyCodec ? 12 : 25)) return false;
+  }
+  return true;
 }
 
 /// Identidade de uma fonte pra marca de morta: extensão +
@@ -1482,30 +1523,33 @@ final Set<String> deadSourceKeys = {};
 
 void markSourceDead(StreamSource s) => deadSourceKeys.add(sourceAttemptKey(s));
 
-/// Reordena as fontes do próximo episódio pra continuar na
-/// "mesma fonte" do episódio anterior, sem mexer no filtro/
-/// ordenação que o usuário configurou: [ordered] já vem de
-/// [filterAndSortSources] e dentro de cada faixa a ordem
-/// original é mantida (estável).
+/// Fontes do próximo episódio: a hierarquia configurada
+/// manda primeiro, em agrupamento estrito
+/// ([compareSourcesByHierarchy]); continuar na "mesma fonte"
+/// do episódio anterior é só DESEMPATE dentro do grupo que
+/// empatou em todos os critérios (mesmo idioma, mesma
+/// qualidade, mesmo sinal). Continuidade nunca fura a
+/// hierarquia: bingeGroup em inglês não passa na frente de
+/// fonte em português quando idioma é o primeiro critério
+/// (relato do Leandro, 25/12/2026).
 ///
-/// Faixas, da mais pra menos preferida:
-/// 1. mesmo `bingeGroup` E mesma extensão da fonte anterior
-///    (o grupo de maratona que a extensão declarou);
-/// 2. mesmo `bingeGroup` em outra extensão (valor igual por
-///    coincidência é raro, mas o grupo manda mais que o resto);
+/// Desempate, do mais pro menos preferido:
+/// 1. mesmo `bingeGroup` E mesma extensão da fonte anterior;
+/// 2. mesmo `bingeGroup` em outra extensão;
 /// 3. mesma extensão e mesma qualidade;
-/// 4. mesma extensão e qualidade parecida (um degrau de
-///    resolução pra cima ou pra baixo);
-/// 5. o resto, na ordem normal já filtrada.
+/// 4. mesma extensão e qualidade parecida (um degrau);
+/// 5. ordem de chegada (hierarquia das extensões).
 ///
 /// A referência é [previous] (fonte tocada) ou, sem ela,
 /// [last] (última fonte guardada do título — ver
-/// [LastSourceCache]). Sem referência nenhuma, devolve
-/// [ordered] como veio.
+/// [LastSourceCache]).
 List<StreamSource> rankNextEpisodeSources(
   List<StreamSource> ordered, {
   StreamSource? previous,
   LastSourceChoice? last,
+  List<SourceCriterion> hierarchy = defaultSourceHierarchy,
+  String? languagePrimary = 'pt',
+  String? languageSecondary,
 }) {
   // A referência é UMA fonte só: com [previous], [last] é
   // ignorado inteiro (misturar bingeGroup de um com extensão
@@ -1513,9 +1557,6 @@ List<StreamSource> rankNextEpisodeSources(
   final addonId = previous?.addonId ?? last?.addonId;
   final bingeGroup = previous != null ? previous.bingeGroup : last?.bingeGroup;
   final quality = previous?.quality ?? last?.quality;
-  if (addonId == null && (bingeGroup == null || bingeGroup.isEmpty)) {
-    return List.of(ordered);
-  }
   int tier(StreamSource s) {
     final sameAddon = addonId != null && s.addonId == addonId;
     final sameGroup =
@@ -1534,23 +1575,41 @@ List<StreamSource> rankNextEpisodeSources(
 
   final indexed = ordered.indexed.toList()
     ..sort((x, y) {
+      final byHierarchy = compareSourcesByHierarchy(
+        x.$2,
+        y.$2,
+        hierarchy: hierarchy,
+        languagePrimary: languagePrimary,
+        languageSecondary: languageSecondary,
+      );
+      if (byHierarchy != 0) return byHierarchy;
       final byTier = tier(x.$2).compareTo(tier(y.$2));
       return byTier != 0 ? byTier : x.$1.compareTo(y.$1);
     });
   return [for (final e in indexed) e.$2];
 }
 
-/// A fonte escolhida pro próximo episódio: a primeira de
-/// [rankNextEpisodeSources]. Null quando não há fonte nenhuma.
-/// Quem toca com fallback (tentou, falhou, tenta a próxima)
-/// usa a lista reordenada inteira.
+/// A fonte escolhida pro automático/próximo episódio: a
+/// primeira de [rankNextEpisodeSources] — topo do grupo da
+/// hierarquia, continuidade só desempatando. Null quando não
+/// há fonte nenhuma.
 StreamSource? pickNextEpisodeSource(
   List<StreamSource> ordered, {
   StreamSource? previous,
   LastSourceChoice? last,
+  List<SourceCriterion> hierarchy = defaultSourceHierarchy,
+  String? languagePrimary = 'pt',
+  String? languageSecondary,
 }) {
   if (ordered.isEmpty) return null;
-  return rankNextEpisodeSources(ordered, previous: previous, last: last).first;
+  return rankNextEpisodeSources(
+    ordered,
+    previous: previous,
+    last: last,
+    hierarchy: hierarchy,
+    languagePrimary: languagePrimary,
+    languageSecondary: languageSecondary,
+  ).first;
 }
 
 /// Retrato da última fonte tocada num título/episódio: o que
@@ -2234,9 +2293,12 @@ List<(String, String)> metaIdCandidates(MediaItem item) {
   ];
 }
 
-/// Como perguntar às extensões: uma por vez (padrão, respeita a
-/// hierarquia) ou todas ao mesmo tempo. Nos dois modos o resultado
-/// aparece assim que chega.
+/// Como perguntar às extensões: simultânea com concorrência
+/// limitada (padrão; teto nas configurações, baixado pelo
+/// aparelho/RAM) ou uma por vez. Simultânea nunca é todas
+/// de uma vez. Nos dois modos cada resposta aparece assim
+/// que chega, e a ORDENAÇÃO final é sempre a hierarquia
+/// configurada — chegar antes não fura grupo nenhum.
 enum SourceSearchMode { sequential, simultaneous }
 
 /// Um lote de resultado: o que uma extensão respondeu, com o
@@ -2310,7 +2372,7 @@ class AddonCatalogSearchResult {
 /// Roda [tasks] com no máximo [limit] ao mesmo tempo (TV fraca:
 /// perguntar a 20 extensões de uma vez entope rede/memória),
 /// devolvendo na ordem das tarefas, não na de chegada.
-Future<List<T>> _runLimited<T>(
+Future<List<T>> runLimitedTasks<T>(
   List<Future<T> Function()> tasks, {
   int limit = 4,
 }) async {
@@ -2323,7 +2385,8 @@ Future<List<T>> _runLimited<T>(
     }
   }
 
-  final workers = limit < tasks.length ? limit : tasks.length;
+  final capped = limit.clamp(1, 8);
+  final workers = capped < tasks.length ? capped : tasks.length;
   await Future.wait([for (var i = 0; i < workers; i++) worker()]);
   return [for (final r in results) r as T];
 }
@@ -2545,12 +2608,17 @@ class AddonStore extends ChangeNotifier {
 
   /// Pergunta as fontes às extensões ligadas, entregando cada
   /// resposta assim que chega (nunca espera todas pra mostrar).
-  /// Sequencial (padrão): uma por vez, na ordem da hierarquia.
-  /// Simultânea: todas ao mesmo tempo, na ordem que responderem.
+  /// Sequencial: uma por vez, na ordem da hierarquia das
+  /// extensões. Simultânea: no máximo [concurrency] perguntas
+  /// em voo (lote pequeno em aparelho fraco, teto maior em
+  /// aparelho forte — quem chama passa o teto efetivo das
+  /// configurações/RAM); vaga que libera chama a próxima da
+  /// fila, na ordem da hierarquia.
   Stream<SourceBatch> fetchSourcesStream(
     MediaItem item, [
     EpisodeItem? episode,
-    SourceSearchMode mode = SourceSearchMode.sequential,
+    SourceSearchMode mode = SourceSearchMode.simultaneous,
+    int concurrency = 4,
   ]) async* {
     final type = stremioType(item);
     final candidates = streamIdCandidates(item, episode);
@@ -2591,20 +2659,25 @@ class AddonStore extends ChangeNotifier {
       );
     }
 
-    if (mode == SourceSearchMode.sequential) {
-      for (final addon in targets) {
-        yield await ask(addon);
+    final limit = mode == SourceSearchMode.sequential
+        ? 1
+        : concurrency.clamp(1, 8);
+    var next = 0;
+    final pending = <Future<SourceBatch>>[];
+    void fill() {
+      while (pending.length < limit && next < targets.length) {
+        pending.add(ask(targets[next++]));
       }
-    } else {
-      // Todas ao mesmo tempo; cada lote sai quando a sua chega.
-      final pending = targets.map(ask).toList();
-      while (pending.isNotEmpty) {
-        final batch = await Future.any(
-          pending.map((f) => f.then((b) => (future: f, batch: b))),
-        );
-        pending.remove(batch.future);
-        yield batch.batch;
-      }
+    }
+
+    fill();
+    while (pending.isNotEmpty) {
+      final batch = await Future.any(
+        pending.map((f) => f.then((b) => (future: f, batch: b))),
+      );
+      pending.remove(batch.future);
+      fill();
+      yield batch.batch;
     }
   }
 
@@ -2613,7 +2686,8 @@ class AddonStore extends ChangeNotifier {
   Future<SourcesResult> fetchSources(
     MediaItem item, [
     EpisodeItem? episode,
-    SourceSearchMode mode = SourceSearchMode.sequential,
+    SourceSearchMode mode = SourceSearchMode.simultaneous,
+    int concurrency = 4,
   ]) async {
     if (streamIdCandidates(item, episode).isEmpty) {
       return const SourcesResult(
@@ -2627,7 +2701,12 @@ class AddonStore extends ChangeNotifier {
     }
     final byAddon = <String, List<StreamSource>>{};
     final errors = <String, String>{};
-    await for (final batch in fetchSourcesStream(item, episode, mode)) {
+    await for (final batch in fetchSourcesStream(
+      item,
+      episode,
+      mode,
+      concurrency,
+    )) {
       byAddon[batch.addon.manifest.id] = batch.sources;
       if (batch.error != null) errors[batch.addon.manifest.name] = batch.error!;
     }
@@ -2674,7 +2753,7 @@ class AddonStore extends ChangeNotifier {
           ),
         )
         .toList();
-    final perAddon = await _runLimited([
+    final perAddon = await runLimitedTasks([
       for (final addon in targets)
         () async {
           Object? lastError;
@@ -2746,7 +2825,7 @@ class AddonStore extends ChangeNotifier {
                     catalogCategoryKey(catalog) == categoryKey))
               (addon, catalog),
     ];
-    final perCatalog = await _runLimited([
+    final perCatalog = await runLimitedTasks([
       for (final (addon, catalog) in targets)
         () async {
           try {
@@ -2833,7 +2912,7 @@ class AddonStore extends ChangeNotifier {
                 (type == null || unifiedCatalogType(catalog.type) == type))
               (addon, catalog),
     ];
-    final perCatalog = await _runLimited([
+    final perCatalog = await runLimitedTasks([
       for (final (addon, catalog) in targets)
         () async {
           final extra = <String, String>{

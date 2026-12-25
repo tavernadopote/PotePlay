@@ -404,9 +404,10 @@ String channelMergeKey(Channel c) {
 
 /// Mescla [channels] em um representante por canal, com as
 /// variantes utilizáveis em [Channel.mergedVariants] na
-/// ordem de tentativa: melhor qualidade dentro do teto
-/// primeiro, codec leve (AVC) antes do pesado em TV, ordem
-/// original da lista como desempate estável.
+/// ordem de tentativa da hierarquia configurada
+/// (agrupamento estrito idioma/qualidade/sinal pelo nome da
+/// variante), codec pesado por último em TV por segurança e
+/// ordem original da lista como desempate estável.
 ///
 /// Teto: variante com altura conhecida acima de
 /// [ceilingHeight] fica fora da fila enquanto
@@ -422,6 +423,9 @@ List<Channel> mergeChannelVariants(
   bool advancedUnlocked = false,
   bool preferLightCodec = false,
   Set<String>? supportedCodecMimes,
+  List<SourceCriterion> hierarchy = defaultSourceHierarchy,
+  String? languagePrimary = 'pt',
+  String? languageSecondary,
 }) {
   final groups = <String, List<(int, Channel)>>{};
   for (var i = 0; i < channels.length; i++) {
@@ -461,14 +465,32 @@ List<Channel> mergeChannelVariants(
           !supportedCodecMimes.contains(mime);
     }
 
+    StreamSource asSource(Channel c) => StreamSource(
+      addonId: c.addonId ?? c.playlistId ?? 'canais',
+      addonName: c.group ?? 'Canais',
+      name: c.name,
+      title: c.group,
+      url: c.url,
+    );
     usable.sort((a, b) {
       final bySupport = (unsupported(a.$2) ? 1 : 0).compareTo(
         unsupported(b.$2) ? 1 : 0,
       );
       if (bySupport != 0) return bySupport;
-      final byQuality = detectSourceQuality(b.$2.name).rank
-          .compareTo(detectSourceQuality(a.$2.name).rank);
-      if (byQuality != 0) return byQuality;
+      if (preferLightCodec) {
+        final byHeavy = (codecRank(a.$2) >= 2 ? 1 : 0).compareTo(
+          codecRank(b.$2) >= 2 ? 1 : 0,
+        );
+        if (byHeavy != 0) return byHeavy;
+      }
+      final byHierarchy = compareSourcesByHierarchy(
+        asSource(a.$2),
+        asSource(b.$2),
+        hierarchy: hierarchy,
+        languagePrimary: languagePrimary,
+        languageSecondary: languageSecondary,
+      );
+      if (byHierarchy != 0) return byHierarchy;
       final byCodec = codecRank(a.$2).compareTo(codecRank(b.$2));
       if (byCodec != 0) return byCodec;
       return a.$1.compareTo(b.$1);
@@ -1680,7 +1702,9 @@ class ChannelStore extends ChangeNotifier {
     final caps = AppSettings.deviceCapabilities;
     final cacheKey =
         '$ceiling|$advanced|${AppSettings.deviceIsTv}|'
-        '${caps.videoCodecMaxHeight.length}';
+        '${caps.videoCodecMaxHeight.length}|'
+        '${appSettings.sourceHierarchy.map((c) => c.name).join(',')}|'
+        '${appSettings.audioPrimary}|${appSettings.audioSecondary}';
     if (_mergedChannelsCache != null && _mergedChannelsCacheKey == cacheKey) {
       return _mergedChannelsCache!;
     }
@@ -1693,6 +1717,10 @@ class ChannelStore extends ChangeNotifier {
       supportedCodecMimes: caps.known
           ? caps.videoCodecMaxHeight.keys.toSet()
           : null,
+      hierarchy: appSettings.sourceHierarchy,
+      languagePrimary: appSettings.audioPrimary,
+      languageSecondary:
+          appSettings.audioSecondary ?? appSettings.subPrimary,
     );
   }
 
@@ -2674,18 +2702,48 @@ class ChannelStore extends ChangeNotifier {
       final out = <StreamSource>[];
       final seenUrls = <String>{};
       Object? firstError;
-      for (final variant in channel.mergedVariants.take(8)) {
-        try {
-          for (final source in await resolveSources(variant)) {
-            final url = source.url ?? '';
-            if (url.isNotEmpty && seenUrls.add(url)) out.add(source);
-          }
-        } catch (e) {
-          firstError ??= e;
+      // Resolver variantes também respeita o teto de
+      // concorrência (lote pequeno em aparelho fraco).
+      final resolved = await runLimitedTasks(
+        [
+          for (final variant in channel.mergedVariants.take(8))
+            () async {
+              try {
+                return await resolveSources(variant);
+              } catch (e) {
+                firstError ??= e;
+                return const <StreamSource>[];
+              }
+            },
+        ],
+        limit: appSettings.effectiveSourceSearchConcurrency,
+      );
+      for (final sources in resolved) {
+        for (final source in sources) {
+          final url = source.url ?? '';
+          if (url.isNotEmpty && seenUrls.add(url)) out.add(source);
         }
       }
       if (out.isEmpty && firstError != null) throw firstError;
-      return out;
+      // Fontes resolvidas das variantes seguem a mesma
+      // hierarquia estrita (chegar de outra variante antes
+      // não fura grupo), com codec pesado por último na TV.
+      return orderSourceAttempts(
+        AppSettings.deviceIsTv
+            ? capSourcesForWeakTv(
+                out,
+                availableMemoryMb: AppSettings.deviceAvailableMemoryMb,
+                preferredMaxHeight: ramBrain.plan?.preferredMaxHeight,
+                caps: AppSettings.deviceCapabilities,
+              )
+            : out,
+        hierarchy: appSettings.sourceHierarchy,
+        heavyCodecLast: AppSettings.deviceIsTv,
+        languagePrimary: appSettings.audioPrimary,
+        languageSecondary:
+            appSettings.audioSecondary ?? appSettings.subPrimary,
+        maxAttempts: out.length,
+      );
     }
     if (channel.isExtension && addonStore != null) {
       final addon = addonStore!.enabled
@@ -2706,7 +2764,8 @@ class ChannelStore extends ChangeNotifier {
             allowed: appSettings.effectiveAllowedQualities,
             hierarchy: appSettings.sourceHierarchy,
             languagePrimary: appSettings.audioPrimary,
-            languageSecondary: appSettings.audioSecondary,
+            languageSecondary:
+                appSettings.audioSecondary ?? appSettings.subPrimary,
             showHidden: true,
           );
           return orderSourceAttempts(
@@ -2721,7 +2780,8 @@ class ChannelStore extends ChangeNotifier {
             hierarchy: appSettings.sourceHierarchy,
             heavyCodecLast: AppSettings.deviceIsTv,
             languagePrimary: appSettings.audioPrimary,
-            languageSecondary: appSettings.audioSecondary,
+            languageSecondary:
+                appSettings.audioSecondary ?? appSettings.subPrimary,
           );
         }
       }
@@ -2741,7 +2801,7 @@ class ChannelStore extends ChangeNotifier {
 
   Future<String> resolveUrl(Channel channel) async {
     // Canal de extensão: stream/{type}/{id} na hora de abrir,
-    // melhor fonte pela hierarquia por pontos.
+    // melhor fonte pela hierarquia estrita.
     if (channel.isExtension && addonStore != null) {
       final sources = await resolveSources(channel);
       return sources.isEmpty ? channel.url : sources.first.url!;

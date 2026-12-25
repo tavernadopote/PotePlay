@@ -668,8 +668,18 @@ class AppSettings extends ChangeNotifier {
   final Map<String, SeriesTrackPreference> _seriesTracks = {};
   static const maxSeriesTrackPrefs = 200;
 
-  /// Busca de fontes: uma por vez (padrão) ou simultânea.
-  SourceSearchMode sourceMode = SourceSearchMode.sequential;
+  /// Busca de fontes: simultânea com concorrência limitada
+  /// (padrão) ou uma por vez. Simultânea nunca é "todas de
+  /// uma vez": [sourceSearchConcurrency] é o teto escolhido
+  /// e o aparelho/RAM podem baixar esse teto (ver
+  /// [effectiveSourceSearchConcurrency]).
+  SourceSearchMode sourceMode = SourceSearchMode.simultaneous;
+
+  /// Quantas extensões perguntar ao mesmo tempo na busca
+  /// simultânea (2–8, padrão 4). Aparelho fraco/econômico
+  /// segura em lotes pequenos (2) e RAM apertada cai pra 1,
+  /// sem apagar a escolha salva.
+  int sourceSearchConcurrency = 4;
 
   /// Botões Assistir/Fontes sem extensão de fontes instalada:
   /// automático (padrão) oculta; sempre visível mantém.
@@ -786,13 +796,10 @@ class AppSettings extends ChangeNotifier {
   SourcePriority sourcePriority = SourcePriority.quality;
 
   /// Hierarquia ordenável idioma × qualidade × sinal
-  /// (Leandro, 17/12/2026). Padrão preserva o comportamento
-  /// antigo (qualidade na frente) até a pessoa reordenar.
-  List<SourceCriterion> sourceHierarchy = const [
-    SourceCriterion.quality,
-    SourceCriterion.language,
-    SourceCriterion.signal,
-  ];
+  /// (Leandro, 17/12/2026; padrão idioma > qualidade >
+  /// sinal, 25/12/2026). Agrupamento estrito: o primeiro
+  /// critério separa os grupos, os seguintes ordenam dentro.
+  List<SourceCriterion> sourceHierarchy = defaultSourceHierarchy;
 
   void setSourceHierarchy(List<SourceCriterion> v) {
     sourceHierarchy = sanitizeSourceHierarchy(v.map((c) => c.name));
@@ -888,10 +895,26 @@ class AppSettings extends ChangeNotifier {
   /// folga volta sozinho. Consumidor do RamPlan.animations.
   bool get effectiveAnimations =>
       !performanceMode && (ramBrain.plan?.animations ?? true);
+  /// Teto de concorrência que vale agora: escolha da pessoa
+  /// limitada pelo aparelho e pelo momento da RAM. Fraco/
+  /// econômico = lote pequeno (2); RAM apertada = 1 (uma por
+  /// vez de verdade); forte com folga = o que a pessoa pôs.
+  int get effectiveSourceSearchConcurrency {
+    if (sourceMode == SourceSearchMode.sequential) return 1;
+    var cap = sourceSearchConcurrency.clamp(2, 8);
+    final planCap = ramBrain.plan?.extensionConcurrency;
+    if (planCap != null && planCap < cap) cap = planCap;
+    if ((weakDevice || performanceMode) && cap > 2) cap = 2;
+    if (memoryTight) cap = 1;
+    return cap < 1 ? 1 : cap;
+  }
+
+  /// Modo que vale agora: simultânea só vira sequencial
+  /// quando o teto efetivo cai pra 1 (RAM apertada).
   SourceSearchMode get effectiveSourceMode =>
-      performanceMode || (ramBrain.plan?.extensionConcurrency ?? 4) <= 1
+      effectiveSourceSearchConcurrency <= 1
       ? SourceSearchMode.sequential
-      : sourceMode;
+      : SourceSearchMode.simultaneous;
 
   /// Serviços de streaming favoritos (provider_id do TMDB):
   /// lideram o carrossel da Home e ganham estrela.
@@ -1234,7 +1257,8 @@ class AppSettings extends ChangeNotifier {
     navAutoHideSeconds = 4;
     visibleTabs = {...AppTab.values};
     _seriesTracks.clear();
-    sourceMode = SourceSearchMode.sequential;
+    sourceMode = SourceSearchMode.simultaneous;
+    sourceSearchConcurrency = 4;
     autoPlayEpisode = true;
     cardShadows = true;
     contentViewMode = ContentViewMode.confortavel;
@@ -1260,7 +1284,7 @@ class AppSettings extends ChangeNotifier {
     closeOnBackAtHome = true;
     allowedQualities = {...SourceQuality.values};
     sourcePriority = SourcePriority.quality;
-    sourceHierarchy = hierarchyFromLegacyPriority(SourcePriority.quality);
+    sourceHierarchy = defaultSourceHierarchy;
     homeCatalogs = {};
     homeRows = [...defaultHomeRows];
     homeAutoExtensionRows = true;
@@ -1347,9 +1371,13 @@ class AppSettings extends ChangeNotifier {
       p.getDouble('${keyPrefix}font_scale') ?? 1.0,
     );
     uiScale = PoteType.clampUiScale(p.getDouble('${keyPrefix}ui_scale') ?? 1.0);
-    sourceMode = p.getString('${keyPrefix}source_mode') == 'simultaneous'
-        ? SourceSearchMode.simultaneous
-        : SourceSearchMode.sequential;
+    // Sem escolha salva, nasce simultânea limitada; escolha
+    // antiga (uma por vez) continua respeitada.
+    sourceMode = p.getString('${keyPrefix}source_mode') == 'sequential'
+        ? SourceSearchMode.sequential
+        : SourceSearchMode.simultaneous;
+    sourceSearchConcurrency =
+        (p.getInt('${keyPrefix}source_search_concurrency') ?? 4).clamp(2, 8);
     autoPlayEpisode = p.getBool('${keyPrefix}auto_play_episode') ?? true;
     cardShadows = p.getBool('${keyPrefix}card_shadows') ?? true;
     contentViewMode = switch (p.getString('${keyPrefix}content_view_mode')) {
@@ -1402,9 +1430,14 @@ class AppSettings extends ChangeNotifier {
         ? SourcePriority.signal
         : SourcePriority.quality;
     final savedHierarchy = p.getStringList('${keyPrefix}source_hierarchy');
-    sourceHierarchy = savedHierarchy == null
+    // Sem hierarquia salva: quem tinha a prioridade antiga
+    // salva migra dela; perfil novo nasce idioma > qualidade
+    // > sinal (padrão do Leandro, 25/12/2026).
+    sourceHierarchy = savedHierarchy != null
+        ? sanitizeSourceHierarchy(savedHierarchy)
+        : p.containsKey('${keyPrefix}source_priority')
         ? hierarchyFromLegacyPriority(sourcePriority)
-        : sanitizeSourceHierarchy(savedHierarchy);
+        : defaultSourceHierarchy;
     homeCatalogs = (p.getStringList('${keyPrefix}home_catalogs') ?? const [])
         .toSet();
     homeRows =
@@ -1696,6 +1729,12 @@ class AppSettings extends ChangeNotifier {
   void setSourceMode(SourceSearchMode v) {
     sourceMode = v;
     _save('source_mode', v.name);
+    notifyListeners();
+  }
+
+  void setSourceSearchConcurrency(int v) {
+    sourceSearchConcurrency = v.clamp(2, 8);
+    _save('source_search_concurrency', sourceSearchConcurrency);
     notifyListeners();
   }
 
@@ -2614,6 +2653,7 @@ class AppSettings extends ChangeNotifier {
     'nav_auto_hide_seconds',
     'visible_tabs',
     'source_mode',
+    'source_search_concurrency',
     'auto_play_episode',
     'card_shadows',
     'blur_adult_covers',
@@ -2698,6 +2738,7 @@ class AppSettings extends ChangeNotifier {
     'nav_auto_hide_seconds': navAutoHideSeconds,
     'visible_tabs': [for (final t in visibleTabsOrdered) t.name],
     'source_mode': sourceMode.name,
+    'source_search_concurrency': sourceSearchConcurrency,
     'auto_play_episode': autoPlayEpisode,
     'card_shadows': cardShadows,
     'blur_adult_covers': blurAdultCovers,
@@ -2838,6 +2879,7 @@ class AppSettings extends ChangeNotifier {
       ];
     }
     enumKey('source_mode', {'sequential', 'simultaneous'});
+    numKey('source_search_concurrency', 2, 8);
     boolKey('auto_play_episode');
     boolKey('card_shadows');
     boolKey('blur_adult_covers');
@@ -3097,7 +3139,8 @@ class AppSettings extends ChangeNotifier {
       'Cache de rede: ${cacheSecs}s',
       'Diagnóstico sobre o vídeo: ${playbackDiagnostic ? 'ligado' : 'desligado'}',
       'Fontes: qualidades ligadas [$qualities] · hierarquia '
-          '${sourceHierarchy.map((c) => c.label).join(' > ')}',
+          '${sourceHierarchy.map((c) => c.label).join(' > ')} · busca '
+          '${effectiveSourceMode == SourceSearchMode.sequential ? 'uma por vez' : 'simultânea $effectiveSourceSearchConcurrency por vez'}',
       ceilingLine,
       'Última reprodução: ${lastPlaybackDiagnostic ?? 'nenhuma ainda'}',
       'Memória: ${lastMemoryHouseReport ?? 'sem foto ainda'}',

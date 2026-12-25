@@ -199,7 +199,11 @@ RamPlan decideRamPlan({
     animations: !performanceMode && pressure != RamPressure.critico,
     blur: !performanceMode && !tight,
     prefetch: !performanceMode && !tight,
-    extensionConcurrency: performanceMode || tight ? 1 : 4,
+    // Busca de fontes simultânea com teto: RAM apertada uma
+    // por vez; TV fraca/desempenho em lote pequeno (2);
+    // aparelho forte com folga até 8 (a escolha da pessoa,
+    // padrão 4, fica abaixo disso nas configurações).
+    extensionConcurrency: tight ? 1 : (weakTv || performanceMode ? 2 : 8),
     reason:
         '${memory.availableMb}/${memory.totalMb}MB livres'
         '${memory.lowMemory ? ', lowMemory' : ''}'

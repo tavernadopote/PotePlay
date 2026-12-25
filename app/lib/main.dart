@@ -15312,7 +15312,7 @@ class _SettingsPageState extends State<SettingsPage> {
           'fallback hardware hwdec decodificador placa processador '
           'cache rede sincronia diagnóstico áudio aac tv fraca',
       summary: () =>
-          '${appSettings.sourceMode == SourceSearchMode.sequential ? 'Uma por vez' : 'Simultânea'}'
+          '${appSettings.sourceMode == SourceSearchMode.sequential ? 'Uma por vez' : 'Simultânea (${appSettings.effectiveSourceSearchConcurrency} por vez)'}'
           ' · ${appSettings.sourceHierarchy.map((c) => c.label).join(' > ')}',
       builder: _playerContent,
       kidAllowed: true,
@@ -15502,7 +15502,9 @@ class _SettingsPageState extends State<SettingsPage> {
         a.discoverLocalizedOnly,
       ]),
       'Player e fontes' => n([
-        a.sourceMode != SourceSearchMode.sequential,
+        a.sourceMode != SourceSearchMode.simultaneous,
+        a.sourceSearchConcurrency != 4,
+        a.sourceHierarchy.join() != defaultSourceHierarchy.join(),
         !a.autoPlayEpisode,
         a.volumeNormalization,
         a.episodeTapOpensMenu,
@@ -18431,28 +18433,59 @@ class _SettingsPageState extends State<SettingsPage> {
         ),
         const SizedBox(height: PoteSpace.sm),
         const Text(
-          'Busca de fontes: uma por vez respeita a hierarquia '
-          'das extensões; simultânea pergunta a todas ao mesmo '
-          'tempo. Nos dois modos, o resultado aparece assim '
-          'que chega.',
+          'Busca de fontes: simultânea pergunta a algumas '
+          'extensões ao mesmo tempo, com limite; uma por vez '
+          'espera cada resposta. Chegar antes não muda a '
+          'escolha: a ordenação final é sempre a sua '
+          'hierarquia abaixo.',
         ),
         const SizedBox(height: PoteSpace.sm),
         SegmentedButton<SourceSearchMode>(
           segments: const [
             ButtonSegment(
-              value: SourceSearchMode.sequential,
-              icon: Icon(Icons.format_list_numbered),
-              label: Text('Uma por vez'),
-            ),
-            ButtonSegment(
               value: SourceSearchMode.simultaneous,
               icon: Icon(Icons.bolt_outlined),
               label: Text('Simultânea'),
+            ),
+            ButtonSegment(
+              value: SourceSearchMode.sequential,
+              icon: Icon(Icons.format_list_numbered),
+              label: Text('Uma por vez'),
             ),
           ],
           selected: {appSettings.sourceMode},
           onSelectionChanged: (v) => appSettings.setSourceMode(v.first),
         ),
+        if (appSettings.sourceMode == SourceSearchMode.simultaneous) ...[
+          const SizedBox(height: PoteSpace.sm),
+          const Text(
+            'Extensões ao mesmo tempo',
+            style: TextStyle(fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: PoteSpace.xs),
+          Wrap(
+            spacing: PoteSpace.xs,
+            runSpacing: PoteSpace.xs,
+            children: [
+              for (final n in const [2, 3, 4, 6, 8])
+                ChoiceChip(
+                  label: Text('$n'),
+                  selected: appSettings.sourceSearchConcurrency == n,
+                  onSelected: (_) =>
+                      appSettings.setSourceSearchConcurrency(n),
+                ),
+            ],
+          ),
+          const SizedBox(height: PoteSpace.xs),
+          Text(
+            'Agora neste aparelho: '
+            '${appSettings.effectiveSourceSearchConcurrency} por vez. '
+            'Aparelho fraco ou modo econômico segura em lote '
+            'pequeno (2) e RAM apertada cai pra 1, sem apagar '
+            'a sua escolha.',
+            style: const TextStyle(fontSize: 12),
+          ),
+        ],
         const SizedBox(height: PoteSpace.xs),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
@@ -18619,12 +18652,16 @@ class _SettingsPageState extends State<SettingsPage> {
         const SizedBox(height: PoteSpace.xs),
         _fieldLabel('Hierarquia das fontes'),
         const Text(
-          'Arraste pela alça ou use subir/descer: o primeiro '
-          'critério manda, o segundo desempata. Vale pro Assistir '
-          'automático, pra folha de Fontes e pra canais com '
-          'várias fontes. O idioma é inferido do texto da '
-          'fonte/extensão — o catálogo não promete dublagem nem '
-          'legenda.',
+          'Arraste pela alça ou use subir/descer. É agrupamento '
+          'estrito: o primeiro critério separa os grupos (ex.: '
+          'tudo em português primeiro), o segundo ordena dentro '
+          'do grupo (qualidade) e o terceiro desempata dentro '
+          'da mesma qualidade (sinal). Qualidade ou sinal '
+          'melhores nunca tiram outra língua da frente. Vale '
+          'pro Assistir automático, pra folha de Fontes e pra '
+          'canais com várias fontes. O idioma é inferido do '
+          'texto da fonte/extensão — o catálogo não promete '
+          'dublagem nem legenda.',
           style: TextStyle(fontSize: 12),
         ),
         const SizedBox(height: PoteSpace.xs),
@@ -22778,14 +22815,10 @@ class _DetailPageState extends State<DetailPage> {
         onTimeout: () {},
       );
       final lastChoice = lastSourceCache.lookupFor(_item, episode: target);
-      final exactChoice = lastSourceCache.lookupExact(_item, episode: target);
-      if (exactChoice != null &&
-          identical(exactChoice, lastChoice) &&
-          exactChoice.playable &&
-          exactChoice.url != null &&
-          exactChoice.isFresh(const Duration(hours: 2))) {
-        chosen = exactChoice.toSource();
-      } else {
+      // Sem reuso direto do último link: automático sempre
+      // busca e ordena pela hierarquia configurada; a última
+      // fonte só desempata dentro do mesmo grupo.
+      {
         await _ensureSourceIds();
         if (!mounted || userCancelled || generation != _playGeneration) {
           return;
@@ -22801,6 +22834,7 @@ class _DetailPageState extends State<DetailPage> {
                 _item,
                 target,
                 appSettings.effectiveSourceMode,
+                appSettings.effectiveSourceSearchConcurrency,
               );
         if (!mounted || userCancelled || generation != _playGeneration) {
           return;
@@ -22839,7 +22873,14 @@ class _DetailPageState extends State<DetailPage> {
             );
           }
           chosen =
-              pickNextEpisodeSource(ordered.visible, last: lastChoice) ??
+              pickNextEpisodeSource(
+                ordered.visible,
+                last: lastChoice,
+                hierarchy: appSettings.sourceHierarchy,
+                languagePrimary: appSettings.audioPrimary,
+                languageSecondary:
+                    appSettings.audioSecondary ?? appSettings.subPrimary,
+              ) ??
               ordered.visible.first;
         }
       }
@@ -23100,61 +23141,165 @@ class _DetailPageState extends State<DetailPage> {
     }
 
     EpisodeItem? nextFromPlayer;
+    // Reprodução rápida: busca progressiva por lotes. A
+    // primeira fonte boa toca; o restante continua em segundo
+    // plano e vira a reserva ordenada do player.
+    StreamSubscription<SourceBatch>? searchSub;
+    Future<SourcesResult>? backgroundSearch;
+    var searchCompleted = true;
     try {
-      // Reusar o último link do MESMO episódio (fresco): retomar
-      // sem buscar de novo. Se o link morreu, a tela de erro do
-      // player oferece Fontes pra trocar.
-      // Cache local não pode segurar a busca: se demorar, segue
-      // sem reuso (a busca normal resolve).
+      // Sem reuso direto do último link do mesmo episódio:
+      // ele furava a hierarquia (fonte em inglês guardada
+      // voltava na frente das em português, 25/12/2026).
+      // Automático busca, ordena pelo agrupamento estrito e
+      // a última fonte só desempata dentro do mesmo grupo.
       await lastSourceCache.load().timeout(
         const Duration(milliseconds: 300),
         onTimeout: () {},
       );
       final lastChoice = lastSourceCache.lookupFor(_item, episode: target);
-      final exactChoice = lastSourceCache.lookupExact(_item, episode: target);
-      if (exactChoice != null &&
-          identical(exactChoice, lastChoice) &&
-          exactChoice.playable &&
-          exactChoice.url != null &&
-          // Reuso automático não fura o teto da TV fraca:
-          // fonte manual 1080p guardada não volta sozinha no
-          // próximo Assistir (reinício TCL 25/12/2026).
-          (!AppSettings.weakTv || exactChoice.quality.height <= 720) &&
-          exactChoice.isFresh(const Duration(hours: 2))) {
-        if (userCancelled || generation != _playGeneration) return;
-        closeLoading();
-        if (!mounted) return;
-        nextFromPlayer = await openPlayer(
-          context,
-          _item,
-          exactChoice.toSource(),
-          target,
-          episodes: _episodes,
-          watchedEpisodes: _watched,
-        );
-        if (nextFromPlayer != null && mounted) {
-          final next = nextFromPlayer;
-          // Depois do finally soltar a trava de abertura.
-          scheduleMicrotask(() {
-            if (mounted) unawaited(_play(next));
-          });
-        }
-        return;
-      }
       await _ensureSourceIds();
       if (!mounted || userCancelled || generation != _playGeneration) return;
+      // Avaliação única (parcial ou completa): filtro de
+      // qualidade, teto da TV e escolha pela hierarquia
+      // estrita — o lote que chega cedo é julgado pela mesma
+      // régua do resultado final, nunca por atalho.
+      ({
+        List<StreamSource> autoVisible,
+        StreamSource? chosen,
+        bool filterHidAll,
+      })
+      evaluateSources(List<StreamSource> sources) {
+        final http = sources.where((s) => !s.isP2p).toList();
+        var ordered = filterAndSortSources(
+          http,
+          allowed: appSettings.effectiveAllowedQualities,
+          hierarchy: appSettings.sourceHierarchy,
+          languagePrimary: appSettings.audioPrimary,
+          languageSecondary:
+              appSettings.audioSecondary ?? appSettings.subPrimary,
+        );
+        var filterHidAll = false;
+        if (ordered.visible.isEmpty && http.isNotEmpty) {
+          filterHidAll = true;
+          ordered = filterAndSortSources(
+            http,
+            allowed: appSettings.effectiveAllowedQualities,
+            hierarchy: appSettings.sourceHierarchy,
+            languagePrimary: appSettings.audioPrimary,
+            languageSecondary:
+                appSettings.audioSecondary ?? appSettings.subPrimary,
+            showHidden: true,
+          );
+        }
+        final autoVisible = AppSettings.deviceIsTv
+            ? capSourcesForWeakTv(
+                ordered.visible,
+                availableMemoryMb: AppSettings.deviceAvailableMemoryMb,
+                preferredMaxHeight: ramBrain.plan?.preferredMaxHeight,
+                runtimeMinutes: target?.runtime ?? _item.runtime,
+                caps: AppSettings.deviceCapabilities,
+              )
+            : ordered.visible;
+        final chosen = autoVisible.isEmpty
+            ? null
+            : pickNextEpisodeSource(
+                    autoVisible,
+                    last: lastChoice,
+                    hierarchy: appSettings.sourceHierarchy,
+                    languagePrimary: appSettings.audioPrimary,
+                    languageSecondary:
+                        appSettings.audioSecondary ?? appSettings.subPrimary,
+                  ) ??
+                  autoVisible.first;
+        return (
+          autoVisible: autoVisible,
+          chosen: chosen,
+          filterHidAll: filterHidAll,
+        );
+      }
+
+      bool fastStartReady(StreamSource? candidate) {
+        if (candidate == null) return false;
+        final deviceCeiling = appSettings.deviceResolutionCeilingHeight;
+        final maxHeight = AppSettings.deviceIsTv
+            ? (ramBrain.plan?.preferredMaxHeight ??
+                  (deviceCeiling > 0 ? deviceCeiling : null))
+            : (deviceCeiling > 0 ? deviceCeiling : null);
+        return sourceIsFastStartReady(
+          candidate,
+          allowed: appSettings.effectiveAllowedQualities,
+          hierarchy: appSettings.sourceHierarchy,
+          languagePrimary: appSettings.audioPrimary,
+          languageSecondary:
+              appSettings.audioSecondary ?? appSettings.subPrimary,
+          maxHeight: maxHeight,
+          runtimeMinutes: target?.runtime ?? _item.runtime,
+          avoidHeavyCodec: AppSettings.deviceIsTv,
+        );
+      }
+
       final prefetched =
           _sourcesCache['${_item.endpointType}|${_item.simklId ?? _item.title}|${target?.key ?? ''}'];
-      final result = prefetched != null && prefetched.sources.isNotEmpty
-          ? SourcesResult(
-              sources: List<StreamSource>.of(prefetched.sources),
-              errors: const {},
-            )
-          : await addonStore.fetchSources(
+      final SourcesResult result;
+      var startedEarly = false;
+      if (prefetched != null && prefetched.sources.isNotEmpty) {
+        result = SourcesResult(
+          sources: List<StreamSource>.of(prefetched.sources),
+          errors: const {},
+        );
+      } else {
+        // Busca progressiva: cada lote que chega é avaliado;
+        // achou fonte boa o bastante, toca já e o restante
+        // segue em segundo plano como reserva ordenada. Sem
+        // fonte boa cedo, espera tudo e a hierarquia escolhe
+        // com o conjunto completo, como antes.
+        searchCompleted = false;
+        final collected = <StreamSource>[];
+        final searchErrors = <String, String>{};
+        final early = Completer<SourcesResult>();
+        final full = Completer<SourcesResult>();
+        backgroundSearch = full.future;
+        void finishSearch() {
+          if (searchCompleted) return;
+          searchCompleted = true;
+          final done = SourcesResult(
+            sources: List<StreamSource>.of(collected),
+            errors: Map<String, String>.of(searchErrors),
+          );
+          if (!early.isCompleted) early.complete(done);
+          if (!full.isCompleted) full.complete(done);
+        }
+
+        searchSub = addonStore
+            .fetchSourcesStream(
               _item,
               target,
               appSettings.effectiveSourceMode,
+              appSettings.effectiveSourceSearchConcurrency,
+            )
+            .listen(
+              (batch) {
+                collected.addAll(batch.sources);
+                if (batch.error != null) {
+                  searchErrors[batch.addon.manifest.name] = batch.error!;
+                }
+                if (!early.isCompleted &&
+                    fastStartReady(evaluateSources(collected).chosen)) {
+                  early.complete(
+                    SourcesResult(
+                      sources: List<StreamSource>.of(collected),
+                      errors: Map<String, String>.of(searchErrors),
+                    ),
+                  );
+                }
+              },
+              onError: (_) => finishSearch(),
+              onDone: finishSearch,
             );
+        result = await early.future;
+        startedEarly = !searchCompleted;
+      }
       if (!mounted || userCancelled || generation != _playGeneration) return;
       if (result.sources.isEmpty) {
         closeLoading();
@@ -23173,43 +23318,16 @@ class _DetailPageState extends State<DetailPage> {
           );
           if (appSettings.torrentEnabled) await _showSources(target);
         } else {
-          var ordered = filterAndSortSources(
-            http,
-            allowed: appSettings.effectiveAllowedQualities,
-            hierarchy: appSettings.sourceHierarchy,
-            languagePrimary: appSettings.audioPrimary,
-            languageSecondary:
-                appSettings.audioSecondary ?? appSettings.subPrimary,
-          );
-          if (ordered.visible.isEmpty) {
-            ordered = filterAndSortSources(
-              http,
-              allowed: appSettings.effectiveAllowedQualities,
-              hierarchy: appSettings.sourceHierarchy,
-              languagePrimary: appSettings.audioPrimary,
-              languageSecondary:
-                  appSettings.audioSecondary ?? appSettings.subPrimary,
-              showHidden: true,
-            );
+          final evaluated = evaluateSources(result.sources);
+          if (evaluated.filterHidAll) {
             _snack(
               'Seu filtro de qualidade escondeu todas as fontes — '
-              'usando a melhor disponível (${pickNextEpisodeSource(ordered.visible, last: lastChoice) ?? ordered.visible.first.quality.label}).',
+              'usando a melhor disponível pela sua hierarquia.',
             );
           }
-          final autoVisible = AppSettings.deviceIsTv
-              ? capSourcesForWeakTv(
-                  ordered.visible,
-                  availableMemoryMb: AppSettings.deviceAvailableMemoryMb,
-                  preferredMaxHeight: ramBrain.plan?.preferredMaxHeight,
-                  runtimeMinutes: target?.runtime ?? _item.runtime,
-                  caps: AppSettings.deviceCapabilities,
-                )
-              : ordered.visible;
-          final chosen = autoVisible.isEmpty
-              ? null
-              : pickNextEpisodeSource(autoVisible, last: lastChoice) ??
-                    autoVisible.first;
-          // Fila de tentativas por pontos da hierarquia: se a
+          final autoVisible = evaluated.autoVisible;
+          final chosen = evaluated.chosen;
+          // Fila de tentativas pelo agrupamento estrito da hierarquia: se a
           // escolhida cair, o player desce sozinho mantendo a
           // posição. Sem teste prévio em segundo plano de
           // propósito: HEAD/GET leve pode queimar link assinado
@@ -23218,14 +23336,38 @@ class _DetailPageState extends State<DetailPage> {
           // TV fraca: fila de tentativas enxuta (12) — reter
           // centenas de fontes durante o vídeo é peso morto;
           // se as 12 caírem, o player busca de novo na hora.
-          final attemptsAll = orderSourceAttempts(
-            autoVisible.where((s) => !identical(s, chosen)).toList(),
-            hierarchy: appSettings.sourceHierarchy,
-            heavyCodecLast: AppSettings.deviceIsTv,
-            languagePrimary: appSettings.audioPrimary,
-            languageSecondary:
-                appSettings.audioSecondary ?? appSettings.subPrimary,
-          );
+          // Começou cedo: a fila parcial NÃO vai pro player —
+          // se a fonte rápida cair, a reserva é o conjunto
+          // completo já ordenado pela hierarquia (a busca em
+          // segundo plano termina de montar o planejamento),
+          // nunca o resto do primeiro lote na frente de fonte
+          // melhor que chegou depois.
+          Future<List<StreamSource>> backgroundReserve() async {
+            final fullResult = await backgroundSearch!;
+            final fullEvaluated = evaluateSources(fullResult.sources);
+            return orderSourceAttempts(
+              fullEvaluated.autoVisible
+                  .where((s) => !identical(s, chosen))
+                  .toList(),
+              hierarchy: appSettings.sourceHierarchy,
+              heavyCodecLast: AppSettings.deviceIsTv,
+              languagePrimary: appSettings.audioPrimary,
+              languageSecondary:
+                  appSettings.audioSecondary ?? appSettings.subPrimary,
+              maxAttempts: AppSettings.weakTv ? 12 : 20,
+            );
+          }
+
+          final attemptsAll = startedEarly
+              ? const <StreamSource>[]
+              : orderSourceAttempts(
+                  autoVisible.where((s) => !identical(s, chosen)).toList(),
+                  hierarchy: appSettings.sourceHierarchy,
+                  heavyCodecLast: AppSettings.deviceIsTv,
+                  languagePrimary: appSettings.audioPrimary,
+                  languageSecondary:
+                      appSettings.audioSecondary ?? appSettings.subPrimary,
+                );
           final attempts = AppSettings.weakTv
               ? attemptsAll.take(12).toList()
               : attemptsAll;
@@ -23241,6 +23383,8 @@ class _DetailPageState extends State<DetailPage> {
           } else if (appSettings.playerEngine != PlayerEngine.internal) {
             // Player externo abre janela própria: a tela de
             // carregamento sai antes, sem rota pra substituir.
+            // Sem reserva pra ele: busca em segundo plano para.
+            if (!searchCompleted) unawaited(searchSub?.cancel());
             closeLoading();
             nextFromPlayer = await openPlayer(
               context,
@@ -23261,6 +23405,7 @@ class _DetailPageState extends State<DetailPage> {
               chosen,
               target,
               fallbackSources: attempts,
+              fallbackLoaderOverride: startedEarly ? backgroundReserve : null,
               replaceCurrent: true,
               episodes: _episodes,
               watchedEpisodes: _watched,
@@ -23269,6 +23414,9 @@ class _DetailPageState extends State<DetailPage> {
         }
       }
     } finally {
+      // Player fechou (ou abertura desistiu): busca que ainda
+      // corre em segundo plano não tem mais quem a use.
+      if (!searchCompleted) unawaited(searchSub?.cancel());
       closeLoading();
       if (mounted && generation == _playGeneration) {
         setState(() => _busyPlay = false);
@@ -29558,7 +29706,12 @@ class _SourcesCacheEntry extends ChangeNotifier {
     }
     notifyListeners();
     _sub = addonStore
-        .fetchSourcesStream(item, episode, appSettings.effectiveSourceMode)
+        .fetchSourcesStream(
+          item,
+          episode,
+          appSettings.effectiveSourceMode,
+          appSettings.effectiveSourceSearchConcurrency,
+        )
         .listen(
           (batch) {
             done = batch.done;
@@ -30614,6 +30767,12 @@ Future<EpisodeItem?> openPlayer(
   /// Próximas fontes da fila automática (pontos da
   /// hierarquia): se a atual cair, o player desce sozinho.
   List<StreamSource> fallbackSources = const [],
+
+  /// Reserva ainda sendo buscada em segundo plano (reprodução
+  /// rápida: a primeira fonte boa já tocando, o restante da
+  /// busca vira a fila ordenada). Substitui a busca nova que o
+  /// player faria se a fila nascesse vazia.
+  Future<List<StreamSource>> Function()? fallbackLoaderOverride,
 }) async {
   if (!gateAlreadyHeld && !PlayerGate.tryEnter()) return null;
   // Treina a relevância dinâmica pelo que assiste (fundo;
@@ -30632,6 +30791,7 @@ Future<EpisodeItem?> openPlayer(
       episodes: episodes,
       watchedEpisodes: watchedEpisodes,
       fallbackSources: fallbackSources,
+      fallbackLoaderOverride: fallbackLoaderOverride,
     );
   } finally {
     if (!gateAlreadyHeld) PlayerGate.leave();
@@ -30647,6 +30807,7 @@ Future<EpisodeItem?> _openPlayerInner(
   List<EpisodeItem> episodes = const [],
   Set<String> watchedEpisodes = const {},
   List<StreamSource> fallbackSources = const [],
+  Future<List<StreamSource>> Function()? fallbackLoaderOverride,
 }) async {
   // Player externo escolhido: abre em janela própria (MPV/VLC do
   // sistema ou player do aparelho). Ao voltar, progresso só por
@@ -30821,11 +30982,13 @@ Future<EpisodeItem?> _openPlayerInner(
       // sozinho mantendo a posição (Leandro, 19/12/2026).
       fallbackLoader: item.isLive
           ? null
-          : () async {
+          : fallbackLoaderOverride ??
+                () async {
               final result = await addonStore.fetchSources(
                 item,
                 episode,
                 appSettings.effectiveSourceMode,
+                appSettings.effectiveSourceSearchConcurrency,
               );
               final http = result.sources.where((src) => !src.isP2p).toList();
               final ordered = filterAndSortSources(
@@ -30997,15 +31160,33 @@ Future<void> openLiveExtensionItem(BuildContext context, MediaItem item) async {
   try {
     final type = item.sourceType ?? 'tv';
     final id = item.sourceId ?? '';
-    final all = <StreamSource>[];
-    for (final addon in addonStore.enabled) {
-      try {
-        final sources = await addonStore.client.streams(addon, type, id);
-        all.addAll(
-          sources.where((s) => !s.isP2p && s.url != null && s.url!.isNotEmpty),
-        );
-      } catch (_) {}
-    }
+    // Mesmo teto de concorrência da busca de fontes:
+    // simultânea limitada em aparelho forte, lote pequeno
+    // em fraco; resultado volta na ordem das extensões e a
+    // hierarquia ordena depois.
+    final perAddon = await runLimitedTasks(
+      [
+        for (final addon in addonStore.enabled)
+          () async {
+            try {
+              final sources = await addonStore.client.streams(
+                addon,
+                type,
+                id,
+              );
+              return sources
+                  .where(
+                    (s) => !s.isP2p && s.url != null && s.url!.isNotEmpty,
+                  )
+                  .toList();
+            } catch (_) {
+              return const <StreamSource>[];
+            }
+          },
+      ],
+      limit: appSettings.effectiveSourceSearchConcurrency,
+    );
+    final all = [for (final sources in perAddon) ...sources];
     final ordered = filterAndSortSources(
       all,
       allowed: appSettings.effectiveAllowedQualities,
