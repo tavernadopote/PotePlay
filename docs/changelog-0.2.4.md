@@ -11,7 +11,9 @@ testar no celular, no computador e na TV antes de virar estável.
   verdade, sem empurrar o conteúdo, respeitando o formato
   panorâmico da arte atrás do pôster e do conteúdo central, com
   a arte limpa, sem véu por cima, e o degradê natural só na
-  borda final, dissolvendo para o fundo do tema.
+  borda final, dissolvendo para o fundo do tema. A faixa
+  larga do AniList adapta pela largura sem espremer, com o
+  fundo colado abaixo como um fundo só.
 
 ## Barra de navegação
 

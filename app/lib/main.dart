@@ -23061,7 +23061,15 @@ class _DetailPageState extends State<DetailPage> {
                       // blur de tela cheia + decode 640px.
                       Image.network(
                         url,
-                        fit: BoxFit.cover,
+                        // Faixa do AniList (~1900x400) adapta
+                        // pela largura sem espremer nem
+                        // cortar; abaixo dela o fundo da
+                        // página cola como um fundo só.
+                        // Arte 16:9 cobre o espaço inteiro.
+                        fit: url.contains('anilist.co')
+                            ? BoxFit.fitWidth
+                            : BoxFit.cover,
+                        alignment: Alignment.topCenter,
                         // 256px reconhece a arte sem pesar
                         // (TV fraca inclusa); PC ganha 640
                         // pela área maior do outdoor.

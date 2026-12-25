@@ -86,4 +86,34 @@ void main() {
       await tester.pump(const Duration(milliseconds: 500));
     });
   }
+
+  testWidgets('faixa AniList adapta sem espremer', (tester) async {
+    appSettings.layout = LayoutMode.pc;
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    const item = MediaItem(
+      title: 'Anime da Faixa',
+      year: 2026,
+      endpointType: 'anime',
+      externalFanartUrl: 'https://s4.anilist.co/file/banner.jpg',
+      overview: 'Sinopse.',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: appSettings.theme(Brightness.light),
+        home: const DetailPage(item: item),
+      ),
+    );
+    await tester.pump();
+    final image = tester.widget<Image>(
+      find.descendant(
+        of: find.byKey(const ValueKey('detail-backdrop-image')),
+        matching: find.byType(Image),
+      ),
+    );
+    expect(image.fit, BoxFit.fitWidth);
+    expect(image.alignment, Alignment.topCenter);
+    await tester.pump(const Duration(milliseconds: 500));
+  });
 }
