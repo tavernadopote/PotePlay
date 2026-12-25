@@ -198,12 +198,14 @@ void main() {
     final src = File('lib/player.dart').readAsStringSync();
     expect(src.contains('LogicalKeyboardKey.goBack'), isTrue);
     expect(src.contains('_hideControls();'), isTrue);
-    // HUD visível esconde antes de sair da mídia.
-    final back = src.lastIndexOf('LogicalKeyboardKey.goBack');
+    // HUD visível esconde antes de sair da mídia; com a
+    // pergunta de continuar aberta, voltar sai direto.
+    final back = src.indexOf('KeyEventResult _onPlayerKey');
     final hide = src.indexOf('_hideControls();', back);
-    final pop = src.indexOf('maybePop', back);
+    final pop = src.lastIndexOf('maybePop', src.indexOf('isArrow', back));
     expect(hide, greaterThan(back));
     expect(pop, greaterThan(hide));
+    expect(src.contains('_resumePromptAt != null'), isTrue);
   });
 
   test('foco TV tem preenchimento + borda interna grossa', () {

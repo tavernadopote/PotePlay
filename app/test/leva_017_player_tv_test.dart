@@ -94,12 +94,8 @@ void main() {
       final src = File('lib/player.dart').readAsStringSync();
       // Voltar 1 esconde a interface, voltar 2 sai (TV).
       expect(src.contains('_hideControls()'), isTrue);
-      expect(
-        src.contains(
-          'appSettings.effectiveLayout == LayoutMode.tv && _controlsVisible',
-        ),
-        isTrue,
-      );
+      expect(src.contains('tvLayout &&'), isTrue);
+      expect(src.contains('} else if (_controlsVisible) {'), isTrue);
       // Sem botões centrais na TV.
       expect(
         src.contains('appSettings.effectiveLayout != LayoutMode.tv &&'),
