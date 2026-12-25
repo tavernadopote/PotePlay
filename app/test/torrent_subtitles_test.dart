@@ -1,10 +1,11 @@
-// Torrent/P2P opcional + legenda com identificação do
-// arquivo (0.1.7): padrão desligado, TV sem motor local,
+// Torrent/P2P + legenda com identificação do arquivo:
+// suporte ligado sob demanda, TV sem motor local,
 // debrid com chave do usuário, servidor na rede e Range
 // loopback. Nenhum teste fala com rede de verdade.
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -13,6 +14,7 @@ import 'package:poteplay/main.dart';
 import 'package:poteplay/extensions.dart';
 import 'package:poteplay/settings.dart';
 import 'package:poteplay/torrent.dart';
+import 'package:poteplay/torrent_warning.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 const _hash = '0123456789abcdef0123456789abcdef01234567';
@@ -162,10 +164,12 @@ void main() {
   });
 
   group('portões de segurança', () {
-    test('padrão desligado: não aparece e automático não escolhe', () {
+    test('padrão ligado sob demanda: aparece, automático não escolhe', () {
       final settings = AppSettings();
-      expect(settings.torrentMode, TorrentMode.off);
-      expect(settings.torrentEnabled, isFalse);
+      expect(settings.torrentMode, TorrentMode.local);
+      expect(settings.torrentSupportEnabled, isTrue);
+      expect(settings.torrentReady, isTrue);
+      expect(settings.torrentLocalAcknowledged, isFalse);
       final httpSource = StreamSource(
         addonId: 'a',
         addonName: 'A',
@@ -177,24 +181,60 @@ void main() {
         allowed: {...SourceQuality.values},
         includeP2p: settings.torrentEnabled,
       );
-      expect(filtered.visible, [httpSource]);
+      expect(filtered.visible.any((s) => s.isP2p), isTrue);
       final attempts = orderSourceAttempts([
         _p2p(),
         httpSource,
       ], hierarchy: settings.sourceHierarchy);
       expect(attempts, [httpSource]);
+
+      // Desligado existe, mas o padrão é neste aparelho;
+      // desligar esconde P2P, perfil infantil também.
+      expect(TorrentMode.values.map((m) => m.name), [
+        'off',
+        'debrid',
+        'server',
+        'local',
+      ]);
+      settings.setTorrentMode(TorrentMode.off);
+      expect(settings.torrentEnabled, isFalse);
+      expect(settings.torrentReady, isFalse);
+      expect(
+        filterAndSortSources(
+          [_p2p(), httpSource],
+          allowed: {...SourceQuality.values},
+          includeP2p: settings.torrentEnabled,
+        ).visible,
+        [httpSource],
+      );
+      settings.setTorrentMode(TorrentMode.local);
+      settings.activeProfileIsKid = true;
+      expect(settings.torrentEnabled, isFalse);
+      expect(
+        filterAndSortSources(
+          [_p2p(), httpSource],
+          allowed: {...SourceQuality.values},
+          includeP2p: settings.torrentEnabled,
+        ).visible,
+        [httpSource],
+      );
     });
 
-    test('TV fraca: motor local bloqueado, debrid liberado', () {
+    test('TV: padrão debrid visível, local bloqueado, infantil sem P2P', () {
       AppSettings.deviceIsTv = true;
       final settings = AppSettings();
+      expect(settings.torrentMode, TorrentMode.debrid);
+      expect(settings.torrentSupportEnabled, isTrue);
+      expect(settings.torrentReady, isFalse); // falta a chave
       settings.setTorrentMode(TorrentMode.local);
-      expect(settings.torrentMode, TorrentMode.off);
+      expect(settings.torrentMode, TorrentMode.debrid);
       settings.torrentMode = TorrentMode.local; // importado de outro aparelho
       expect(settings.torrentEnabled, isFalse);
       settings.torrentMode = TorrentMode.debrid;
       settings.debridApiKey = 'chave-do-usuario';
-      expect(settings.torrentEnabled, isTrue);
+      expect(settings.torrentReady, isTrue);
+      settings.activeProfileIsKid = true;
+      expect(settings.torrentEnabled, isFalse);
     });
 
     test('chave e servidor nunca exportam', () {
@@ -394,7 +434,8 @@ void main() {
 
     test('sem chave, debrid não roda', () async {
       final settings = _settings(TorrentMode.debrid);
-      expect(settings.torrentEnabled, isFalse);
+      expect(settings.torrentSupportEnabled, isTrue);
+      expect(settings.torrentReady, isFalse);
       await expectLater(
         _resolver(settings, (_) async => _json({})).resolve(_p2p()),
         throwsA(isA<TorrentException>()),
@@ -505,7 +546,9 @@ void main() {
     });
   });
 
-  testWidgets('pasta Torrent/P2P abre no celular desligada', (tester) async {
+  testWidgets('pasta Torrent/P2P abre no celular ligada sob demanda', (
+    tester,
+  ) async {
     tester.view.physicalSize = const Size(400, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -514,9 +557,50 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('Torrent/P2P'), findsWidgets);
-    expect(find.text('Desligado'), findsWidgets);
-    expect(find.textContaining('nem aparece'), findsWidgets);
+    expect(find.text('Neste aparelho'), findsWidgets);
+    expect(find.textContaining('só sob demanda'), findsWidgets);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('popup torrent fraco: RAM, foco Cancelar, seta Continuar', (
+    tester,
+  ) async {
+    bool? result;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => FilledButton(
+            onPressed: () async {
+              result = await showTorrentWeakDevicePopup(
+                context,
+                mode: TorrentMode.debrid,
+                freeRamMb: 122,
+                totalRamMb: 917,
+              );
+            },
+            child: const Text('abrir'),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('abrir'));
+    await tester.pumpAndSettle();
+    expect(find.text('Torrent em aparelho fraco'), findsOneWidget);
+    expect(find.textContaining('122 MB de 917 MB'), findsOneWidget);
+    expect(find.text('Cancelar'), findsOneWidget);
+    expect(find.text('Continuar'), findsOneWidget);
+    final cancel = tester.widget<TextButton>(
+      find.ancestor(
+        of: find.text('Cancelar'),
+        matching: find.byType(TextButton),
+      ),
+    );
+    expect(cancel.autofocus, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(result, isTrue);
   });
 
   testWidgets('pasta Torrent/P2P na TV bloqueia motor local', (tester) async {
@@ -532,5 +616,21 @@ void main() {
     expect(find.text('Debrid (HTTP leve)'), findsWidgets);
     expect(find.text('Servidor na rede'), findsWidgets);
     expect(tester.takeException(), isNull);
+  });
+
+  test('Ilimitado arquivo: forte libera, fraco segura, avançado libera', () {
+    final settings = _settings(TorrentMode.debrid)
+      ..setTorrentMaxSizeGb(0)
+      ..setTorrentLocalBufferMb(256);
+    expect(settings.torrentMaxSizeUnlimited, isTrue);
+    expect(settings.effectiveTorrentMaxSizeGb, isNull);
+    expect(settings.effectiveTorrentLocalBufferMb, 256);
+    AppSettings.deviceTotalMemoryMb = 917;
+    addTearDown(() => AppSettings.deviceTotalMemoryMb = 0);
+    expect(settings.effectiveTorrentMaxSizeGb, 20);
+    expect(settings.effectiveTorrentLocalBufferMb, 32);
+    settings.advancedSettingsEnabled = true;
+    expect(settings.effectiveTorrentMaxSizeGb, isNull);
+    expect(settings.effectiveTorrentLocalBufferMb, 256);
   });
 }

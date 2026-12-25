@@ -9,6 +9,7 @@ import 'profiles.dart';
 import 'qr_text.dart';
 import 'secure_transfer.dart';
 import 'settings.dart';
+import 'text_context_menu.dart';
 
 /// Tela de transferência app↔app: um aparelho mostra o QR,
 /// o outro escaneia dentro do PotePlay e conecta direto na
@@ -136,8 +137,17 @@ class _SecureTransferDialogState extends State<_SecureTransferDialog> {
         });
       }
     } catch (e) {
-      _fail('$e');
+      _fail(_friendlyError(e));
     }
+  }
+
+  String _friendlyError(Object e) {
+    if (e is SocketException || e is TimeoutException) {
+      return 'Não consegui falar com o outro aparelho na rede local. '
+          'Confira o mesmo Wi-Fi, a tela de pareamento aberta lá e, '
+          'no PC, o firewall liberando o PotePlay na rede privada.';
+    }
+    return '$e'.replaceFirst('FormatException: ', '');
   }
 
   void _onServerChanged() {
@@ -156,7 +166,7 @@ class _SecureTransferDialogState extends State<_SecureTransferDialog> {
         _preview = previewSecureTransfer(_payloadText!);
         setState(() => _phase = _Phase.preview);
       } catch (e) {
-        _fail('$e');
+        _fail(_friendlyError(e));
       }
       return;
     }
@@ -253,7 +263,7 @@ class _SecureTransferDialogState extends State<_SecureTransferDialog> {
         }
       }
     } catch (e) {
-      _fail('$e');
+      _fail(_friendlyError(e));
     }
   }
 
@@ -278,7 +288,7 @@ class _SecureTransferDialogState extends State<_SecureTransferDialog> {
         });
       }
     } catch (e) {
-      _fail('$e');
+      _fail(_friendlyError(e));
     }
   }
 
@@ -338,6 +348,7 @@ class _SecureTransferDialogState extends State<_SecureTransferDialog> {
                 ),
                 const SizedBox(height: 16),
                 TextField(
+                  contextMenuBuilder: poteTextContextMenu(),
                   controller: _pasteController,
                   decoration: const InputDecoration(
                     border: OutlineInputBorder(),
@@ -410,6 +421,14 @@ class _SecureTransferDialogState extends State<_SecureTransferDialog> {
                   ),
                 ],
                 const SizedBox(height: 12),
+                const SizedBox(height: 8),
+                Text(
+                  'Escutando em ${server.link!.hosts.map((h) => '$h:${server.link!.port}').join(', ')}. '
+                  'Se o celular não conectar, confira o mesmo Wi-Fi '
+                  'e libere o PotePlay no firewall/rede privada do PC.',
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 8),
                 if (server.state == SecureTransferState.waiting)
                   const Text('Aguardando o outro aparelho escanear…'),
                 if (server.state == SecureTransferState.claimed) ...[

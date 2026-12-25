@@ -56,6 +56,7 @@ import 'skip_segments.dart';
 import 'simkl.dart';
 import 'tmdb.dart';
 import 'torrent.dart';
+import 'torrent_warning.dart';
 import 'tracking.dart';
 import 'trakt.dart';
 import 'trakt_auth.dart';
@@ -3317,10 +3318,7 @@ class TvTopNavBar extends StatelessWidget {
                   padding: const EdgeInsets.all(PoteDock.padding),
                   // Estreito (400) com fonte larga da CI: encolhe
                   // a ilha em vez de estourar a linha (CI 153/154).
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: destinations,
-                  ),
+                  child: FittedBox(fit: BoxFit.scaleDown, child: destinations),
                 ),
               ),
             ),
@@ -15322,19 +15320,19 @@ class _SettingsPageState extends State<SettingsPage> {
       icon: Icons.hub_outlined,
       title: 'Torrent/P2P',
       description:
-          'Fontes P2P opcionais: debrid com sua chave, servidor '
-          'na rede ou motor neste aparelho. Desligado de fábrica.',
+          'Fontes P2P ligadas de fábrica, só sob demanda: debrid '
+          'com sua chave, servidor na rede ou motor neste aparelho.',
       keywords:
           'torrent p2p debrid real-debrid alldebrid torbox premiumize '
           'magnet seeders servidor streaming chromecast chave api',
       summary: () => switch (appSettings.torrentMode) {
-        TorrentMode.off => 'Desligado — fonte P2P nem aparece',
+        TorrentMode.off => 'Desligado',
         TorrentMode.debrid =>
-          appSettings.torrentEnabled
+          appSettings.torrentReady
               ? '${appSettings.debridProvider.label} · HTTP leve'
               : '${appSettings.debridProvider.label} · falta a chave',
         TorrentMode.server =>
-          appSettings.torrentEnabled
+          appSettings.torrentReady
               ? 'Servidor na rede · HTTP leve'
               : 'Servidor na rede · falta o endereço',
         TorrentMode.local =>
@@ -15525,7 +15523,7 @@ class _SettingsPageState extends State<SettingsPage> {
         a.tvForceHardwareAudio,
       ]),
       'Torrent/P2P' => n([
-        a.torrentMode != TorrentMode.off,
+        a.torrentMode != AppSettings.defaultTorrentMode,
         a.debridProvider != DebridProvider.realDebrid,
         a.debridApiKey.isNotEmpty,
         a.torrentServerUrl.isNotEmpty,
@@ -18116,8 +18114,8 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   /// Pasta Torrent/P2P: tudo que aparece aqui é usado de
-  /// verdade pelo resolvedor (torrent.dart). Nasce desligado;
-  /// desligado, fonte P2P nem aparece na folha de Fontes.
+  /// verdade pelo resolvedor (torrent.dart). Suporte nasce
+  /// ligado sob demanda, com modo desligado pra quem não quer.
   Widget _torrentContent(BuildContext context) {
     final mode = appSettings.torrentMode;
     if (_torrentServerController.text.isEmpty &&
@@ -18153,12 +18151,13 @@ class _SettingsPageState extends State<SettingsPage> {
           Icons.hub_outlined,
           'Torrent/P2P',
           subtitle:
-              'Opcional e desligado de fábrica. Desligado, fonte P2P '
-              'nem aparece e nenhum motor roda. Ligado, P2P só entra '
-              'quando você escolhe a fonte na mão — Assistir '
-              'automático, troca automática e próximo episódio nunca '
-              'escolhem P2P sozinhos. Nenhum conteúdo, extensão ou '
-              'chave vem embutido no PotePlay.',
+              'Ligado de fábrica neste aparelho, mas só sob demanda: '
+              'nenhum motor fica rodando em segundo plano. Quem não '
+              'quer P2P escolhe Desligado. P2P só entra quando '
+              'você escolhe a fonte na mão — Assistir automático, '
+              'troca automática e próximo episódio nunca escolhem '
+              'P2P sozinhos. '
+              'Nenhum conteúdo, extensão ou chave vem embutido.',
         ),
         _fieldLabel('Modo'),
         chips<TorrentMode>(
@@ -18324,17 +18323,20 @@ class _SettingsPageState extends State<SettingsPage> {
               (32, '32 MB'),
               (64, '64 MB'),
               (128, '128 MB'),
+              (256, '256 MB'),
             ],
             appSettings.torrentLocalBufferMb,
             appSettings.setTorrentLocalBufferMb,
           ),
           const Text(
             'Quanto do começo o motor prioriza pra começar sem '
-            'travar. Maior = começo mais seguro, espera maior.',
+            'travar. Maior = começo mais seguro, espera maior. '
+            'Sem Ilimitado: buffer gigante só atrasa o começo. '
+            'Aparelho fraco sem opções avançadas segura em 32 MB.',
             style: TextStyle(fontSize: 12),
           ),
         ],
-        if (mode != TorrentMode.off) ...[
+        ...[
           const SizedBox(height: PoteSpace.md),
           _sectionHeader(
             Icons.tune_outlined,
@@ -18349,9 +18351,15 @@ class _SettingsPageState extends State<SettingsPage> {
               (10, '10 GB'),
               (20, '20 GB'),
               (50, '50 GB'),
+              (0, 'Ilimitado'),
             ],
             appSettings.torrentMaxSizeGb,
             appSettings.setTorrentMaxSizeGb,
+          ),
+          const Text(
+            'Ilimitado vale em aparelho forte; aparelho fraco '
+            'sem opções avançadas segura o teto em 20 GB.',
+            style: TextStyle(fontSize: 12),
           ),
           const SizedBox(height: PoteSpace.sm),
           _fieldLabel('Tempo máximo de espera'),
@@ -18362,6 +18370,7 @@ class _SettingsPageState extends State<SettingsPage> {
               (5, '5 min'),
               (10, '10 min'),
               (20, '20 min'),
+              (30, '30 min'),
             ],
             appSettings.torrentWaitMinutes,
             appSettings.setTorrentWaitMinutes,
@@ -18374,11 +18383,15 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
           const SizedBox(height: PoteSpace.sm),
           Text(
-            appSettings.torrentEnabled
+            appSettings.torrentMode == TorrentMode.off
+                ? 'Desligado: fontes P2P não aparecem na folha de '
+                      'Fontes e nenhum motor roda.'
+                : appSettings.torrentReady
                 ? 'Pronto: fontes P2P aparecem na folha de Fontes, '
                       'marcadas como P2P, pra você escolher na mão.'
-                : 'Ainda não está pronto: complete o modo acima. '
-                      'Enquanto isso, fonte P2P não aparece.',
+                : 'Suporte ligado: fontes P2P aparecem na folha de '
+                      'Fontes. Complete o modo acima pra tocar; sem '
+                      'completar, o clique explica o que falta.',
             style: const TextStyle(fontSize: 12),
           ),
         ],
@@ -23116,8 +23129,8 @@ class _DetailPageState extends State<DetailPage> {
             appSettings.torrentEnabled
                 ? 'Só fontes P2P aqui — escolha uma na mão em Fontes '
                       '(o automático nunca escolhe P2P sozinho).'
-                : 'Só fontes P2P aqui e Torrent/P2P está desligado. '
-                      'Ligue em Configurações → Torrent/P2P se quiser usar.',
+                : 'Só fontes P2P aqui, mas elas não estão disponíveis '
+                      'neste perfil/aparelho.',
           );
           if (appSettings.torrentEnabled) await _showSources(target);
         } else {
@@ -23495,16 +23508,13 @@ class _DetailPageState extends State<DetailPage> {
                 tv: tvLayout,
               ),
             ),
-            // PC: halo de contraste em todo texto sobre a
-            // arte (título/meta/sinopse/seções), sem
-            // camada cobrindo o banner.
-            if (pcThreeColumns || pcEpisodes)
-              DefaultTextStyle.merge(
-                style: TextStyle(shadows: _detailTextHalo(context)),
-                child: content,
-              )
-            else
-              content,
+            // Contraste do texto sobre a arte vem só do
+            // degradê do outdoor + mancha uniforme atrás
+            // do bloco (Leandro, 25/12/2026): sombra ou
+            // iluminação colada na letra criava
+            // manchinhas concentradas nas palavras,
+            // perceptíveis sobretudo no tema claro.
+            content,
           ],
         ),
       ),
@@ -23807,36 +23817,12 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
-  /// Halo de contraste pros textos sobre a arte do
-  /// Detalhe (pedido Leandro 24/12/2026): brilho claro
-  /// atrás do texto escuro no tema claro, sombra escura
-  /// atrás do texto claro no tema escuro — legibilidade
-  /// sem camada cobrindo o banner.
-  List<Shadow> _detailTextHalo(BuildContext context, {bool strong = false}) {
-    final light = Theme.of(context).brightness == Brightness.light;
-    final glow = light ? Colors.white : Colors.black;
-    if (strong) {
-      // Sombra contida (Leandro, 25/12/2026): quem dá o
-      // contraste é a mancha larga atrás do bloco de
-      // texto; sombra densa colada na letra agrupava
-      // manchas nas junções de palavras/números.
-      return [
-        Shadow(color: glow.withValues(alpha: 0.45), blurRadius: 3),
-        Shadow(color: glow.withValues(alpha: 0.3), blurRadius: 10),
-      ];
-    }
-    return [
-      Shadow(color: glow.withValues(alpha: 0.55), blurRadius: 6),
-      Shadow(color: glow.withValues(alpha: 0.35), blurRadius: 14),
-    ];
-  }
-
   /// Mancha única larga e suave atrás de título, meta e
   /// sinopse (Leandro, 25/12/2026, foto na TCL): uma
   /// elipse só, estendida de ponta a ponta do bloco de
   /// texto e dissolvendo pras bordas, em vez de duas
-  /// manchas concentradas (título/meta e sinopse) mais
-  /// sombra densa na letra. Transborda sem empurrar
+  /// manchas concentradas (título/meta e sinopse) sem sombra
+  /// na letra. Transborda sem empurrar
   /// layout e o outdoor segue visível ao redor — véu no
   /// banner todo continua rejeitado.
   Widget _detailTextScrim(BuildContext context, Widget child) {
@@ -23860,7 +23846,7 @@ class _DetailPageState extends State<DetailPage> {
             // sinopse inteiros e só dissolve fora do
             // bloco, em qualquer largura.
             child: CustomPaint(
-              painter: _DetailTextScrimPainter(page.withValues(alpha: 0.44)),
+              painter: _DetailTextScrimPainter(page.withValues(alpha: 0.52)),
             ),
           ),
         ),
@@ -24203,7 +24189,6 @@ class _DetailPageState extends State<DetailPage> {
                               style: theme.textTheme.headlineMedium?.copyWith(
                                 color: theme.colorScheme.onSurface,
                                 fontWeight: FontWeight.w700,
-                                shadows: _detailTextHalo(context, strong: true),
                               ),
                             ),
                             const SizedBox(height: PoteSpace.xs),
@@ -24214,7 +24199,6 @@ class _DetailPageState extends State<DetailPage> {
                                   alpha: 0.88,
                                 ),
                                 fontWeight: FontWeight.w600,
-                                shadows: _detailTextHalo(context, strong: true),
                               ),
                             ),
                             const SizedBox(height: PoteSpace.lg),
@@ -24223,22 +24207,13 @@ class _DetailPageState extends State<DetailPage> {
                               style: theme.textTheme.titleMedium?.copyWith(
                                 color: theme.colorScheme.onSurface,
                                 fontWeight: FontWeight.w700,
-                                shadows: _detailTextHalo(context, strong: true),
                               ),
                             ),
                             const SizedBox(height: PoteSpace.xs),
                             ConstrainedBox(
                               key: const ValueKey('detail-synopsis-pc'),
                               constraints: const BoxConstraints(maxWidth: 680),
-                              child: DefaultTextStyle.merge(
-                                style: TextStyle(
-                                  shadows: _detailTextHalo(
-                                    context,
-                                    strong: true,
-                                  ),
-                                ),
-                                child: _synopsis(context, true),
-                              ),
+                              child: _synopsis(context, true),
                             ),
                           ],
                         ),
@@ -24464,7 +24439,7 @@ class _DetailPageState extends State<DetailPage> {
                           // Mancha única larga atrás de
                           // título, meta e sinopse (Leandro,
                           // 25/12/2026): contraste espalhado
-                          // e suave, sombra da letra contida.
+                          // e suave, sem sombra na letra.
                           Flexible(
                             child: _detailTextScrim(
                               context,
@@ -24483,10 +24458,6 @@ class _DetailPageState extends State<DetailPage> {
                                               .colorScheme
                                               .onSurface,
                                           fontWeight: FontWeight.w700,
-                                          shadows: _detailTextHalo(
-                                            context,
-                                            strong: true,
-                                          ),
                                         ),
                                   ),
                                   const SizedBox(height: PoteSpace.xs),
@@ -24501,10 +24472,6 @@ class _DetailPageState extends State<DetailPage> {
                                           .withValues(alpha: 0.88),
                                       fontSize: 14,
                                       fontWeight: FontWeight.w600,
-                                      shadows: _detailTextHalo(
-                                        context,
-                                        strong: true,
-                                      ),
                                     ),
                                   ),
                                   const SizedBox(height: PoteSpace.sm),
@@ -24513,18 +24480,10 @@ class _DetailPageState extends State<DetailPage> {
                                       constraints: const BoxConstraints(
                                         maxWidth: 920,
                                       ),
-                                      child: DefaultTextStyle.merge(
-                                        style: TextStyle(
-                                          shadows: _detailTextHalo(
-                                            context,
-                                            strong: true,
-                                          ),
-                                        ),
-                                        child: _synopsis(
-                                          context,
-                                          wide,
-                                          maxLines: 4,
-                                        ),
+                                      child: _synopsis(
+                                        context,
+                                        wide,
+                                        maxLines: 4,
                                       ),
                                     ),
                                   ),
@@ -24568,7 +24527,6 @@ class _DetailPageState extends State<DetailPage> {
                             ?.copyWith(
                               color: Theme.of(context).colorScheme.onSurface,
                               fontWeight: FontWeight.w700,
-                              shadows: _detailTextHalo(context, strong: true),
                             ),
                       ),
                       const SizedBox(height: PoteSpace.xs),
@@ -24579,16 +24537,10 @@ class _DetailPageState extends State<DetailPage> {
                               .withValues(alpha: 0.88),
                           fontSize: 14,
                           fontWeight: FontWeight.w600,
-                          shadows: _detailTextHalo(context, strong: true),
                         ),
                       ),
                       const SizedBox(height: PoteSpace.sm),
-                      DefaultTextStyle.merge(
-                        style: TextStyle(
-                          shadows: _detailTextHalo(context, strong: true),
-                        ),
-                        child: _synopsis(context, wide, maxLines: 4),
-                      ),
+                      _synopsis(context, wide, maxLines: 4),
                     ],
                   ),
                 ),
@@ -29998,9 +29950,9 @@ class _SourcesPanelState extends State<SourcesPanel> {
   }
 
   Widget _buildPanel(BuildContext context) {
-    // Torrent/P2P desligado: fonte P2P nem aparece (nem na
-    // contagem/filtro). Ligado e pronto, aparece pra escolha
-    // manual — o automático continua só HTTP.
+    // Perfil infantil ou motor local em TV: fonte P2P nem aparece
+    // (nem na contagem/filtro). Suporte ligado aparece pra
+    // escolha manual — o automático continua só HTTP.
     final sources = appSettings.torrentEnabled
         ? _entry.sources
         : _entry.sources.where((src) => !src.isP2p).toList();
@@ -30366,6 +30318,10 @@ class _SourcesPanelState extends State<SourcesPanel> {
   /// só com opções avançadas ligadas. Acima da tela/decoder,
   /// avançado desligado bloqueia de verdade.
   Future<bool> _confirmSource(StreamSource s) async {
+    // Popup de torrent fraco mostra RAM de agora, não a da
+    // abertura do app.
+    if (s.isP2p) await refreshDeviceMemory();
+    if (!mounted) return false;
     final locked = appSettings.qualityLockedByDevice(s.quality);
     final assessment = AppSettings.weakTv
         ? weakTvSourceAssessment(
@@ -30376,25 +30332,61 @@ class _SourcesPanelState extends State<SourcesPanel> {
         : null;
     final high = assessment?.risk == WeakTvSourceRisk.high;
     final caution = assessment?.risk == WeakTvSourceRisk.caution;
-    if (!locked && !high && !caution) return true;
+    // Motor local ligado de fábrica não pode estrear sem a
+    // pessoa ver o custo de privacidade uma vez.
+    final localPrivacy =
+        s.isP2p &&
+        appSettings.torrentMode == TorrentMode.local &&
+        !appSettings.torrentLocalAcknowledged;
+    final torrentWeak =
+        s.isP2p &&
+        (AppSettings.weakDevice ||
+            AppSettings.weakTv ||
+            AppSettings.memoryTight);
+    if (!locked && !high && !caution && !localPrivacy && !torrentWeak) {
+      return true;
+    }
     final blocked = locked || (high && !appSettings.advancedSettingsVisible);
     final reasons = [
       if (locked)
         'acima da resolução do aparelho '
             '(${appSettings.deviceResolutionCeilingHeight}p)',
       ...?assessment?.reasons,
+      if (localPrivacy)
+        'motor P2P neste aparelho expõe seu IP a peers/trackers, '
+            'envia os pedaços já baixados enquanto assiste e pode '
+            'tentar abrir porta no roteador',
     ].join(' · ');
+    if (torrentWeak) {
+      final ok = await showTorrentWeakDevicePopup(
+        context,
+        mode: appSettings.torrentMode,
+        freeRamMb: AppSettings.deviceAvailableMemoryMb,
+        totalRamMb: AppSettings.deviceTotalMemoryMb,
+        blocked: blocked,
+        extraReason: reasons.isEmpty ? null : '$reasons.',
+      );
+      if (ok && localPrivacy) appSettings.acknowledgeTorrentLocal();
+      return ok;
+    }
     final ok = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: Text(
-          blocked ? 'Fonte bloqueada nesta TV' : 'Fonte pesada pra esta TV',
+          blocked
+              ? 'Fonte bloqueada nesta TV'
+              : localPrivacy && !high && !caution
+              ? 'Usar torrent neste aparelho?'
+              : 'Fonte pesada pra esta TV',
         ),
         content: Text(
           blocked
               ? '$reasons. Pra liberar na mão, ligue as opções '
                     'avançadas e marque a qualidade em Player e '
                     'fontes. O caminho seguro aqui é 720p AVC.'
+              : localPrivacy && !high && !caution
+              ? '$reasons. O motor só roda enquanto esta fonte '
+                    'toca e é encerrado ao fechar o player.'
               : '$reasons. Nesta TV isso já engasgou e pode '
                     'reiniciar o aparelho. O caminho seguro é '
                     '720p AVC; tocar mesmo assim é escolha sua.',
@@ -30408,11 +30400,18 @@ class _SourcesPanelState extends State<SourcesPanel> {
           if (!blocked)
             TextButton(
               onPressed: () => Navigator.of(dialogContext).pop(true),
-              child: const Text('Tocar mesmo assim'),
+              child: Text(
+                localPrivacy && !high && !caution
+                    ? 'Entendi, tocar'
+                    : 'Tocar mesmo assim',
+              ),
             ),
         ],
       ),
     );
+    if (ok == true && localPrivacy) {
+      appSettings.acknowledgeTorrentLocal();
+    }
     return ok ?? false;
   }
 
@@ -30638,8 +30637,8 @@ Future<EpisodeItem?> _openPlayerInner(
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
               content: Text(
-                'Torrent/P2P está desligado. Ligue em Configurações '
-                '→ Torrent/P2P se quiser usar esta fonte.',
+                'Fonte P2P indisponível neste perfil/aparelho. '
+                'Confira Configurações → Torrent/P2P.',
               ),
             ),
           );
@@ -30822,7 +30821,7 @@ Future<EpisodeItem?> _openPlayerInner(
                       )
                     : ordered,
                 hierarchy: appSettings.sourceHierarchy,
-            heavyCodecLast: AppSettings.deviceIsTv,
+                heavyCodecLast: AppSettings.deviceIsTv,
                 languagePrimary: appSettings.audioPrimary,
                 languageSecondary:
                     appSettings.audioSecondary ?? appSettings.subPrimary,
@@ -31016,7 +31015,7 @@ Future<void> openLiveExtensionItem(BuildContext context, MediaItem item) async {
       fallbackSources: orderSourceAttempts(
         autoOrdered.where((s) => !identical(s, chosen)).toList(),
         hierarchy: appSettings.sourceHierarchy,
-            heavyCodecLast: AppSettings.deviceIsTv,
+        heavyCodecLast: AppSettings.deviceIsTv,
         languagePrimary: appSettings.audioPrimary,
         languageSecondary: appSettings.audioSecondary ?? appSettings.subPrimary,
       ),

@@ -142,10 +142,17 @@ void main() {
         expect(lista.top, greaterThan(poster.bottom));
       } else {
         // PC: ações sob o pôster na esquerda fixa;
-        // gêneros/tags na central depois da sinopse.
+        // gêneros/tags na central depois da sinopse, que
+        // agora mora logo abaixo de título/meta (sem
+        // caixa), podendo nascer acima das ações.
         expect(lista.left, lessThan(poster.right));
         expect(lista.top, greaterThan(poster.bottom));
-        expect(lista.top, lessThan(genero!.top));
+        expect(
+          genero!.top,
+          greaterThan(
+            tester.getRect(find.byKey(const ValueKey('detail-synopsis-pc'))).top,
+          ),
+        );
       }
       // Celular: botão dividido com seta. PC: status em
       // ícone com legenda, sem seta.

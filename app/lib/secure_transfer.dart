@@ -11,7 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'config_transfer.dart';
 import 'profiles.dart';
 import 'settings.dart';
-import 'tv_add_extension.dart' show pickLanIpv4;
+import 'tv_add_extension.dart' show rankLanIpv4Candidates;
 
 /// Transferência segura app↔app na rede local (Leandro,
 /// 24/12/2026): perfis, configurações e logins via QR dentro
@@ -348,8 +348,11 @@ class SecureTransferLink {
     required this.key,
     required this.code,
     required this.scannerSends,
+    this.alternateHosts = const [],
   });
   final String host;
+  final List<String> alternateHosts;
+  List<String> get hosts => [host, ...alternateHosts];
   final int port;
   final List<int> key;
   final String code;
@@ -376,6 +379,7 @@ class SecureTransferLink {
       'port': '$port',
       'key': base64Url.encode(key),
       'code': code,
+      if (alternateHosts.isNotEmpty) 'hosts': hosts.join(','),
     },
   ).toString();
 
@@ -385,9 +389,17 @@ class SecureTransferLink {
       return null;
     }
     final host = uri.queryParameters['host'] ?? '';
+    final hosts = (uri.queryParameters['hosts'] ?? host)
+        .split(',')
+        .map((h) => h.trim())
+        .where((h) => h.isNotEmpty)
+        .toList();
     final port = int.tryParse(uri.queryParameters['port'] ?? '');
     final code = uri.queryParameters['code'] ?? '';
     if (!isPrivateLanIp(host) ||
+        hosts.isEmpty ||
+        hosts.first != host ||
+        hosts.any((h) => !isPrivateLanIp(h)) ||
         port == null ||
         port <= 0 ||
         code.length != 6) {
@@ -402,6 +414,7 @@ class SecureTransferLink {
         key: key,
         code: code,
         scannerSends: uri.queryParameters['mode'] == 'send',
+        alternateHosts: hosts.skip(1).toList(),
       );
     } catch (_) {
       return null;
@@ -445,18 +458,22 @@ class SecureTransferServer extends ChangeNotifier {
   int _manualWrongCodes = 0;
 
   Future<bool> start({String? hostOverride}) async {
-    var ip = hostOverride;
-    if (ip == null) {
+    var candidates = hostOverride == null ? <String>[] : [hostOverride];
+    if (hostOverride == null) {
       final interfaces = await NetworkInterface.list(
         type: InternetAddressType.IPv4,
         includeLoopback: false,
       );
-      ip = pickLanIpv4([
+      candidates = rankLanIpv4Candidates([
         for (final i in interfaces)
-          for (final a in i.addresses) a.address,
+          for (final a in i.addresses)
+            (interfaceName: i.name, address: a.address),
       ]);
     }
-    if (ip == null || !isPrivateLanIp(ip)) return false;
+    if (candidates.isEmpty || !isPrivateLanIp(candidates.first)) {
+      return false;
+    }
+    final ip = candidates.first;
     final rnd = Random.secure();
     final key = List.generate(32, (_) => rnd.nextInt(256));
     final code = List.generate(6, (_) => rnd.nextInt(10)).join();
@@ -467,6 +484,7 @@ class SecureTransferServer extends ChangeNotifier {
       key: key,
       code: code,
       scannerSends: role == SecureTransferServerRole.receiver,
+      alternateHosts: candidates.skip(1).take(4).toList(),
     );
     expiresAt = DateTime.now().add(secureTransferTimeout);
     _timer = Timer(secureTransferTimeout, () {
@@ -787,18 +805,29 @@ setInterval(async () => {
 class SecureTransferClient {
   SecureTransferClient(this.link);
   final SecureTransferLink link;
+  String? _workingHost;
 
-  Uri _uri(String path) =>
-      Uri(scheme: 'http', host: link.host, port: link.port, path: path);
+  Uri _uri(String path, String host) =>
+      Uri(scheme: 'http', host: host, port: link.port, path: path);
+
+  String _unreachable(Iterable<String> tried) =>
+      'Não consegui falar com o outro aparelho '
+      '(${tried.map((h) => '$h:${link.port}').join(', ')}). '
+      'Confira: os dois no mesmo Wi-Fi/rede, a tela de pareamento '
+      'aberta no outro aparelho e, no PC, o firewall liberando o '
+      'PotePlay na rede privada. VPN ou rede virtual no PC também '
+      'pode esconder o endereço certo; gere um QR novo e tente de novo.';
 
   Future<Map<String, dynamic>> _request(
     String method,
     String path, [
     Object? body,
+    String? host,
   ]) async {
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 5);
+    final target = host ?? _workingHost ?? link.host;
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 3);
     try {
-      final req = await client.openUrl(method, _uri(path));
+      final req = await client.openUrl(method, _uri(path, target));
       req.headers.set('x-proof', link.proof);
       if (body != null) {
         req.headers.contentType = ContentType.json;
@@ -807,17 +836,40 @@ class SecureTransferClient {
       final res = await req.close().timeout(const Duration(seconds: 10));
       final text = await utf8.decoder.bind(res).join();
       if (res.statusCode != HttpStatus.ok) {
-        throw const FormatException(
-          'O outro aparelho recusou ou a sessão expirou.',
-        );
+        throw SecureTransferHttpException(res.statusCode);
       }
+      _workingHost = target;
       return (jsonDecode(text) as Map).cast<String, dynamic>();
+    } on SocketException {
+      throw FormatException(_unreachable([target]));
+    } on TimeoutException {
+      throw FormatException(_unreachable([target]));
     } finally {
       client.close(force: true);
     }
   }
 
-  Future<void> claim() => _request('POST', '/claim');
+  Future<void> claim() async {
+    Object? lastError;
+    for (final host in link.hosts) {
+      try {
+        await _request('POST', '/claim', null, host);
+        return;
+      } on SecureTransferHttpException catch (e) {
+        // Chegou no servidor certo e ele recusou (sessão usada):
+        // outro endereço não muda a resposta.
+        if (e.statusCode == HttpStatus.conflict) rethrow;
+        lastError = e;
+      } catch (e) {
+        lastError = e;
+      }
+    }
+    if (link.hosts.length > 1) {
+      throw FormatException(_unreachable(link.hosts));
+    }
+    throw lastError ?? FormatException(_unreachable(link.hosts));
+  }
+
   Future<SecureTransferState> status() async {
     final body = await _request('GET', '/status');
     return SecureTransferState.values.firstWhere(
@@ -831,4 +883,10 @@ class SecureTransferClient {
   Future<void> uploadEnvelope(String envelope) =>
       _request('POST', '/payload', {'envelope': envelope});
   Future<void> ack() => _request('POST', '/ack');
+}
+
+class SecureTransferHttpException extends FormatException {
+  const SecureTransferHttpException(this.statusCode)
+    : super('O outro aparelho recusou ou a sessão expirou.');
+  final int statusCode;
 }

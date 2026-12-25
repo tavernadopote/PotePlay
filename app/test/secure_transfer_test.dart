@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:poteplay/secure_transfer.dart';
+import 'package:poteplay/tv_add_extension.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:poteplay/profiles.dart';
 import 'package:poteplay/settings.dart';
@@ -51,6 +52,63 @@ void main() {
         link.encode().replaceFirst('192.168.1.20', '8.8.8.8'),
       ),
       isNull,
+    );
+  });
+
+  test('candidatos LAN: físico antes de virtual/VPN', () {
+    expect(
+      rankLanIpv4Candidates([
+        (interfaceName: 'docker0', address: '172.17.0.1'),
+        (interfaceName: 'ztabc', address: '10.147.0.2'),
+        (interfaceName: 'wlp2s0', address: '192.168.0.12'),
+        (interfaceName: 'enp3s0', address: '192.168.0.20'),
+        (interfaceName: 'wlp2s0', address: '192.168.0.12'),
+        (interfaceName: 'lo', address: '127.0.0.1'),
+      ]),
+      ['192.168.0.12', '192.168.0.20', '10.147.0.2', '172.17.0.1'],
+    );
+  });
+
+  test('link leva endereços alternativos e recusa público neles', () {
+    final link = SecureTransferLink(
+      host: '192.168.0.12',
+      alternateHosts: const ['10.0.0.5'],
+      port: 1234,
+      key: List.filled(32, 7),
+      code: '123456',
+      scannerSends: true,
+    );
+    expect(SecureTransferLink.tryParse(link.encode())?.hosts, [
+      '192.168.0.12',
+      '10.0.0.5',
+    ]);
+    expect(
+      SecureTransferLink.tryParse(
+        link.encode().replaceFirst('10.0.0.5', '8.8.8.8'),
+      ),
+      isNull,
+    );
+  });
+
+  test('timeout/recusa vira diagnóstico amigável, sem exceção crua', () async {
+    final client = SecureTransferClient(
+      SecureTransferLink(
+        host: '127.0.0.1',
+        port: 1,
+        key: List.filled(32, 7),
+        code: '123456',
+        scannerSends: true,
+      ),
+    );
+    await expectLater(
+      client.claim(),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'message',
+          allOf(contains('firewall'), isNot(contains('SocketException'))),
+        ),
+      ),
     );
   });
 

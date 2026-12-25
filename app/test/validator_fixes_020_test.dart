@@ -260,7 +260,7 @@ void main() {
     final first = store.allChannels;
     expect(identical(first, store.allChannels), isTrue);
     expect(store.sportsCount, 1);
-    expect(store.groupCountsOf(first), {'Esporte': 1, 'Geral': 1});
+    expect(store.groupCountsOf(first), {'Esportes': 1, 'Geral': 1});
     expect(store.indexByKey.length, 2);
 
     store.playlists.add(

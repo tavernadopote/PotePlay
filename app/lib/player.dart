@@ -21,6 +21,7 @@ import 'settings.dart';
 import 'settings/design_system.dart';
 import 'simkl.dart';
 import 'skip_segments.dart';
+import 'text_context_menu.dart';
 import 'torrent.dart';
 
 export 'skip_segments.dart' show SkipSegment, SkipSegmentKind;
@@ -3405,8 +3406,8 @@ class _PlayerPageState extends State<PlayerPage> {
         if (mounted) {
           setState(() {
             _error =
-                'Torrent/P2P está desligado. Ligue em Configurações → '
-                'Torrent/P2P se quiser usar esta fonte.';
+                'Fonte P2P indisponível neste perfil/aparelho. '
+                'Confira Configurações → Torrent/P2P.';
             _opened = false;
             _buffering = false;
           });
@@ -7555,6 +7556,7 @@ class _PlayerPageState extends State<PlayerPage> {
             FakeGlassSurface(
               radius: PoteRadius.field(appSettings.geometry.radii),
               child: TextField(
+                contextMenuBuilder: poteTextContextMenu(),
                 controller: _gotoController,
                 keyboardType: TextInputType.text,
                 style: const TextStyle(color: Colors.white),

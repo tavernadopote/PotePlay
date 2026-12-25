@@ -38,6 +38,75 @@ String? pickLanIpv4(List<String> addresses) {
   return null;
 }
 
+/// Endereços privados candidatos, do mais provável pro menos:
+/// interface física (Wi-Fi/cabo) antes de virtual/VPN/container,
+/// que no PC costuma anunciar IP inalcançável pro celular.
+List<String> rankLanIpv4Candidates(
+  Iterable<({String interfaceName, String address})> entries,
+) {
+  bool isPrivate(String ip) {
+    final p = ip.split('.').map(int.tryParse).toList();
+    if (p.length != 4 || p.any((e) => e == null)) return false;
+    return p[0] == 192 && p[1] == 168 ||
+        p[0] == 10 ||
+        (p[0] == 172 && p[1]! >= 16 && p[1]! <= 31);
+  }
+
+  int interfaceScore(String raw) {
+    final name = raw.toLowerCase();
+    const virtual = [
+      'docker',
+      'veth',
+      'virbr',
+      'tun',
+      'tap',
+      'zt',
+      'tailscale',
+      'vmnet',
+      'vbox',
+      'virtual',
+      'wg',
+      'hamachi',
+      'zerotier',
+    ];
+    if (virtual.any(name.contains) || name.startsWith('br-')) return 2;
+    const physical = [
+      'wlan',
+      'wifi',
+      'wi-fi',
+      'eth',
+      'enp',
+      'eno',
+      'ens',
+      'wlp',
+      'ethernet',
+    ];
+    return physical.any(name.contains) ? 0 : 1;
+  }
+
+  int addressScore(String ip) => ip.startsWith('192.168.')
+      ? 0
+      : ip.startsWith('10.')
+      ? 1
+      : 2;
+  final seen = <String>{};
+  final ranked = <({int score, int order, String address})>[];
+  var order = 0;
+  for (final e in entries) {
+    if (!isPrivate(e.address) || !seen.add(e.address)) continue;
+    ranked.add((
+      score: interfaceScore(e.interfaceName) * 10 + addressScore(e.address),
+      order: order++,
+      address: e.address,
+    ));
+  }
+  ranked.sort((a, b) {
+    final byScore = a.score.compareTo(b.score);
+    return byScore != 0 ? byScore : a.order.compareTo(b.order);
+  });
+  return [for (final e in ranked) e.address];
+}
+
 String _newToken() {
   final rnd = Random.secure();
   return List.generate(
@@ -48,7 +117,8 @@ String _newToken() {
 
 /// Página local que o celular abre: campo do link (com a
 /// configuração embutida, se houver) e botão de enviar.
-String tvExtensionFormPage(String token) => '''
+String tvExtensionFormPage(String token) =>
+    '''
 <!doctype html>
 <html lang="pt-BR"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">

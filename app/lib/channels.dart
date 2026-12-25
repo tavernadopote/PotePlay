@@ -18,6 +18,7 @@ import 'settings.dart';
 import 'settings/design_system.dart';
 import 'simkl.dart';
 import 'smart_logo.dart';
+import 'text_context_menu.dart';
 
 /// Canais ao vivo das listas do próprio usuário (M3U/M3U8).
 /// O PotePlay não embute lista nenhuma: quem adiciona é o usuário,
@@ -42,6 +43,8 @@ class Channel {
     this.sourceType,
     this.sourceId,
     this.isSports = false,
+    this.mergedVariants = const [],
+    this.keyOverride,
   });
   final String name;
   final String url;
@@ -94,6 +97,19 @@ class Channel {
   /// categoria Esportes mesmo sem palavra-chave no nome.
   final bool isSports;
 
+  /// Mesmo canal em outras variantes (qualidade/codec/fonte),
+  /// já na ordem de tentativa: este canal é o representante
+  /// mesclado que a lista mostra um só, e as variantes viram
+  /// a fila de fallback automática se a primeira cair
+  /// (Leandro, 25/12/2026). Vazio = canal comum, sem mescla.
+  /// Não persiste: a mescla é derivada das listas a cada vez.
+  final List<Channel> mergedVariants;
+
+  /// Chave estável herdada da variante representante: o nome
+  /// exibido limpo (sem "Full HD"/"4K") não pode mudar a
+  /// identidade de favorito/recente/numeração.
+  final String? keyOverride;
+
   Channel withUrl(String newUrl) => Channel(
     name: name,
     url: newUrl,
@@ -112,6 +128,8 @@ class Channel {
     sourceType: sourceType,
     sourceId: sourceId,
     isSports: isSports,
+    mergedVariants: mergedVariants,
+    keyOverride: keyOverride,
   );
 
   Channel withPlaylistId(String id) => Channel(
@@ -132,12 +150,14 @@ class Channel {
     sourceType: sourceType,
     sourceId: sourceId,
     isSports: isSports,
+    mergedVariants: mergedVariants,
+    keyOverride: keyOverride,
   );
 
   /// Identidade estável do canal: a URL NÃO serve — listas
   /// geradas (Pluto e afins) trocam o token da URL a cada
   /// atualização, e favorito/numeração sumiriam junto.
-  String get key => _channelKeyCache[this] ??= _computeKey();
+  String get key => keyOverride ?? (_channelKeyCache[this] ??= _computeKey());
 
   String _computeKey() {
     // Id do canal no caminho da URL (Pluto: /channel/<id>/)
@@ -276,6 +296,485 @@ bool _channelLooksSports(Channel c) {
     'brasileirao',
   ];
   return words.any((w) => text.contains(' $w ') || text.contains(' $w'));
+}
+
+/// ---------- Mescla do mesmo canal (variantes) ----------
+///
+/// O mesmo canal aparece repetido nas listas/extensões como
+/// variantes de qualidade, codec e fonte ("Pluto TV Esporte",
+/// "Pluto TV Esporte Full HD", "Pluto TV Esporte 4K",
+/// "Pluto TV Esporte H265", o mesmo canal de outra extensão).
+/// Igual à página de mídia que mescla Simkl/TMDB/AniList, a
+/// lista mostra UM canal só: as variantes viram a fila de
+/// tentativa — se a primeira fonte cair, o player desce pra
+/// próxima do mesmo canal sozinho. Resolução acima do teto
+/// do aparelho fica fora da fila (e canal só com variante
+/// acima do teto some da lista) enquanto as opções
+/// avançadas estiverem desligadas; ligando o avançado, a
+/// pessoa libera qualidade maior na mão, mesmo desenho do
+/// teto das fontes de episódio (Leandro, 25/12/2026).
+
+/// Tokens de variante que não fazem parte do nome do canal:
+/// qualidade, codec e selos de lista. Número do canal NÃO é
+/// token ("Esporte 2" é outro canal, não variante).
+final _variantToken = RegExp(
+  r'\b(2160p?|1440p?|1080[pi]?|720[pi]?|576[pi]?|540[pi]?|480[pi]?|'
+  r'360[pi]?|270[pi]?|240[pi]?|4k|2k|uhd|qhd|fhd|full[ -]?hd|hd|sd|'
+  r'ultra[ -]?hd|h\.?26[45]|x26[45]|hevc|avc|av1|vp9|vp8|10[ -]?bit|'
+  r'hdr10\+?|hdr|dolby[ -]?vision|raw|backup|alternativo|alt)\b',
+  caseSensitive: false,
+);
+
+String _stripAccentsLower(String v) {
+  const accents = {
+    'á': 'a',
+    'à': 'a',
+    'â': 'a',
+    'ã': 'a',
+    'ä': 'a',
+    'é': 'e',
+    'è': 'e',
+    'ê': 'e',
+    'ë': 'e',
+    'í': 'i',
+    'ì': 'i',
+    'î': 'i',
+    'ó': 'o',
+    'ò': 'o',
+    'ô': 'o',
+    'õ': 'o',
+    'ö': 'o',
+    'ú': 'u',
+    'ù': 'u',
+    'û': 'u',
+    'ü': 'u',
+    'ç': 'c',
+    'ñ': 'n',
+  };
+  final buf = StringBuffer();
+  for (final ch in v.toLowerCase().split('')) {
+    buf.write(accents[ch] ?? ch);
+  }
+  return buf.toString();
+}
+
+/// Nome base normalizado do canal, sem os tokens de variante
+/// nem selos entre colchetes/parênteses: é a identidade da
+/// mescla entre listas e extensões.
+String channelBaseName(String name) {
+  var t = _stripAccentsLower(name);
+  t = t.replaceAll(RegExp(r'[\[\(][^\]\)]*[\]\)]'), ' ');
+  t = t.replaceAll(_variantToken, ' ');
+  t = t.replaceAll(RegExp(r'[^a-z0-9]+'), ' ');
+  return t.replaceAll(RegExp(r'\s+'), ' ').trim();
+}
+
+/// Nome exibido do canal mesclado: o nome da variante sem os
+/// tokens de qualidade/codec, preservando a caixa original.
+String channelDisplayName(String name) {
+  var t = name.replaceAll(RegExp(r'[\[\(][^\]\)]*[\]\)]'), ' ');
+  t = t.replaceAll(_variantToken, ' ');
+  t = t.replaceAll(RegExp(r'[\s\-–—|:·]+$'), '');
+  t = t.replaceAll(RegExp(r'\s+'), ' ').trim();
+  return t.isEmpty ? name.trim() : t;
+}
+
+/// Altura declarada da variante pelo nome (0 = não declara).
+int channelVariantHeight(Channel c) => detectSourceQuality(c.name).height;
+
+/// Codec de vídeo declarado da variante como MIME (null =
+/// não declara; desconhecido nunca condena).
+String? channelVariantCodecMime(Channel c) {
+  final t = _stripAccentsLower(c.name);
+  if (RegExp(r'\b(h\.?265|x265|hevc)\b').hasMatch(t)) return 'video/hevc';
+  if (RegExp(r'\bav1\b').hasMatch(t)) return 'video/av01';
+  if (RegExp(r'\bvp9\b').hasMatch(t)) return 'video/x-vnd.on2.vp9';
+  if (RegExp(r'\b(h\.?264|x264|avc)\b').hasMatch(t)) return 'video/avc';
+  return null;
+}
+
+/// Chave de mescla: nome base; tvg-id só desempata quando o
+/// nome base é vazio (nome só de tokens).
+String channelMergeKey(Channel c) {
+  final base = channelBaseName(c.name);
+  if (base.isNotEmpty) return 'nome:$base';
+  final tvg = (c.tvgId ?? '').trim().toLowerCase();
+  return tvg.isNotEmpty ? 'id:$tvg' : 'key:${c.key}';
+}
+
+/// Mescla [channels] em um representante por canal, com as
+/// variantes utilizáveis em [Channel.mergedVariants] na
+/// ordem de tentativa: melhor qualidade dentro do teto
+/// primeiro, codec leve (AVC) antes do pesado em TV, ordem
+/// original da lista como desempate estável.
+///
+/// Teto: variante com altura conhecida acima de
+/// [ceilingHeight] fica fora da fila enquanto
+/// [advancedUnlocked] é falso; canal cujas variantes estão
+/// TODAS acima do teto some da lista (avançado ligado
+/// devolve). Altura desconhecida nunca é cortada. Codec sem
+/// decoder no aparelho ([caps] conhecido) vai pro fim da
+/// fila, não pra fora — se for a única variante, o erro do
+/// player nomeia o problema em vez de o canal sumir calado.
+List<Channel> mergeChannelVariants(
+  List<Channel> channels, {
+  int ceilingHeight = 0,
+  bool advancedUnlocked = false,
+  bool preferLightCodec = false,
+  Set<String>? supportedCodecMimes,
+}) {
+  final groups = <String, List<(int, Channel)>>{};
+  for (var i = 0; i < channels.length; i++) {
+    groups.putIfAbsent(channelMergeKey(channels[i]), () => []).add((
+      i,
+      channels[i],
+    ));
+  }
+  bool aboveCeiling(Channel c) =>
+      !advancedUnlocked &&
+      ceilingHeight > 0 &&
+      channelVariantHeight(c) > ceilingHeight;
+  int codecRank(Channel c) {
+    if (!preferLightCodec) return 0;
+    return switch (channelVariantCodecMime(c)) {
+      'video/avc' => 0,
+      null => 1,
+      'video/hevc' => 2,
+      'video/x-vnd.on2.vp9' => 3,
+      _ => 4,
+    };
+  }
+
+  final out = <Channel>[];
+  for (final group in groups.values) {
+    final usable = [
+      for (final e in group)
+        if (!aboveCeiling(e.$2)) e,
+    ];
+    // Todas acima do teto: o canal some até o avançado liberar.
+    if (usable.isEmpty) continue;
+    bool unsupported(Channel c) {
+      final mime = channelVariantCodecMime(c);
+      return mime != null &&
+          supportedCodecMimes != null &&
+          supportedCodecMimes.isNotEmpty &&
+          !supportedCodecMimes.contains(mime);
+    }
+
+    usable.sort((a, b) {
+      final bySupport = (unsupported(a.$2) ? 1 : 0).compareTo(
+        unsupported(b.$2) ? 1 : 0,
+      );
+      if (bySupport != 0) return bySupport;
+      final byQuality = detectSourceQuality(b.$2.name).rank
+          .compareTo(detectSourceQuality(a.$2.name).rank);
+      if (byQuality != 0) return byQuality;
+      final byCodec = codecRank(a.$2).compareTo(codecRank(b.$2));
+      if (byCodec != 0) return byCodec;
+      return a.$1.compareTo(b.$1);
+    });
+    final variants = [for (final e in usable) e.$2];
+    final rep = variants.first;
+    if (variants.length == 1) {
+      // Nome limpo também na variante única que sobrou do
+      // teto, sem mudar a identidade (keyOverride).
+      final display = channelDisplayName(rep.name);
+      out.add(
+        display == rep.name
+            ? rep
+            : Channel(
+                name: display,
+                url: rep.url,
+                logo: rep.logo,
+                group: rep.group,
+                tvgId: rep.tvgId,
+                number: rep.number,
+                playlistId: rep.playlistId,
+                cmd: rep.cmd,
+                streamId: rep.streamId,
+                httpHeaders: rep.httpHeaders,
+                catchupSource: rep.catchupSource,
+                catchupDays: rep.catchupDays,
+                catchupType: rep.catchupType,
+                addonId: rep.addonId,
+                sourceType: rep.sourceType,
+                sourceId: rep.sourceId,
+                isSports: rep.isSports,
+                mergedVariants: variants,
+                keyOverride: rep.key,
+              ),
+      );
+      continue;
+    }
+    String? firstLogo;
+    String? firstTvg;
+    int? firstNumber;
+    for (final v in variants) {
+      firstLogo ??= (v.logo?.isNotEmpty ?? false) ? v.logo : null;
+      firstTvg ??= (v.tvgId?.isNotEmpty ?? false) ? v.tvgId : null;
+      if (v.number != null &&
+          (firstNumber == null || v.number! < firstNumber)) {
+        firstNumber = v.number;
+      }
+    }
+    out.add(
+      Channel(
+        name: channelDisplayName(rep.name),
+        url: rep.url,
+        logo: firstLogo,
+        group: rep.group,
+        tvgId: firstTvg,
+        number: firstNumber,
+        playlistId: rep.playlistId,
+        cmd: rep.cmd,
+        streamId: rep.streamId,
+        httpHeaders: rep.httpHeaders,
+        catchupSource: rep.catchupSource,
+        catchupDays: rep.catchupDays,
+        catchupType: rep.catchupType,
+        addonId: rep.addonId,
+        sourceType: rep.sourceType,
+        sourceId: rep.sourceId,
+        isSports: variants.any((v) => v.isSports),
+        mergedVariants: variants,
+        keyOverride: rep.key,
+      ),
+    );
+  }
+  return out;
+}
+
+/// ---------- Mescla de categorias equivalentes ----------
+///
+/// Cada lista/extensão nomeia a pasta do seu jeito:
+/// "Esportes", "ESPORTES", "Esporte", "Sports", "[BR] Filmes",
+/// "BR | Movies", "Filmes HD". Na tela é UMA categoria só,
+/// igual ao canal mesclado (Leandro, 25/12/2026). A chave
+/// normaliza caixa/acento/selo e traduz sinônimo conhecido;
+/// categoria desconhecida mescla só com a grafia equivalente
+/// dela mesma, sem inventar parentesco.
+
+const _categorySynonyms = <String, String>{
+  'esporte': 'esportes',
+  'esportes': 'esportes',
+  'sport': 'esportes',
+  'sports': 'esportes',
+  'futebol': 'esportes',
+  'filme': 'filmes',
+  'filmes': 'filmes',
+  'movie': 'filmes',
+  'movies': 'filmes',
+  'cinema': 'filmes',
+  'serie': 'series',
+  'series': 'series',
+  'tv shows': 'series',
+  'shows': 'series',
+  'infantil': 'infantil',
+  'kids': 'infantil',
+  'criancas': 'infantil',
+  'desenho': 'desenhos',
+  'desenhos': 'desenhos',
+  'animacao': 'desenhos',
+  'noticia': 'noticias',
+  'noticias': 'noticias',
+  'news': 'noticias',
+  'jornalismo': 'noticias',
+  'musica': 'musica',
+  'music': 'musica',
+  'documentario': 'documentarios',
+  'documentarios': 'documentarios',
+  'documentary': 'documentarios',
+  'documentaries': 'documentarios',
+  'aberto': 'abertos',
+  'abertos': 'abertos',
+  'variedade': 'variedades',
+  'variedades': 'variedades',
+  'variety': 'variedades',
+  'religioso': 'religiosos',
+  'religiosos': 'religiosos',
+  'adulto': 'adultos',
+  'adultos': 'adultos',
+  'adult': 'adultos',
+  'destaque': 'destaques',
+  'destaques': 'destaques',
+  'highlight': 'destaques',
+  'highlights': 'destaques',
+  'featured': 'destaques',
+  'em alta': 'destaques',
+  'humor': 'humor',
+  'comedia': 'humor',
+  'comedy': 'humor',
+  'acao': 'acao',
+  'action': 'acao',
+  'terror': 'terror',
+  'horror': 'terror',
+  'romance': 'romance',
+  'drama': 'drama',
+  'anime': 'anime',
+  'animes': 'anime',
+  'cultura': 'cultura',
+  'culture': 'cultura',
+  'ciencia': 'ciencia',
+  'science': 'ciencia',
+  'natureza': 'natureza',
+  'nature': 'natureza',
+  'viagem': 'viagens',
+  'viagens': 'viagens',
+  'travel': 'viagens',
+  'culinaria': 'culinaria',
+  'cooking': 'culinaria',
+  'food': 'culinaria',
+  'children': 'infantil',
+  'child': 'infantil',
+  'geral': 'geral',
+  'general': 'geral',
+  'aberta': 'abertos',
+  'broadcast': 'abertos',
+  'news 24': 'noticias',
+  '24h': 'noticias',
+  '24 horas': 'noticias',
+};
+
+const _categoryLabels = <String, String>{
+  'esportes': 'Esportes',
+  'filmes': 'Filmes',
+  'series': 'Séries',
+  'infantil': 'Infantil',
+  'desenhos': 'Desenhos',
+  'noticias': 'Notícias',
+  'musica': 'Música',
+  'documentarios': 'Documentários',
+  'abertos': 'Abertos',
+  'variedades': 'Variedades',
+  'religiosos': 'Religiosos',
+  'adultos': 'Adultos',
+  'destaques': 'Destaques',
+  'humor': 'Humor',
+  'acao': 'Ação',
+  'terror': 'Terror',
+  'romance': 'Romance',
+  'drama': 'Drama',
+  'anime': 'Anime',
+  'cultura': 'Cultura',
+  'ciencia': 'Ciência',
+  'natureza': 'Natureza',
+  'viagens': 'Viagens',
+  'culinaria': 'Culinária',
+  'geral': 'Geral',
+};
+
+/// Chave da categoria mesclada a partir do grupo cru da
+/// lista/extensão. Vazia = sem categoria.
+String channelCategoryKey(String? group) {
+  if (group == null || group.trim().isEmpty) return '';
+  var t = _stripAccentsLower(group);
+  // Selo de país/fonte no começo: "[BR] Filmes", "BR | Filmes",
+  // "PT - Filmes". Só prefixo curto conhecido, pra não comer
+  // nome de verdade ("TV Filmes" continua tv filmes).
+  t = t.replaceAll(RegExp(r'^\s*[\[\(][^\]\)]*[\]\)]\s*'), '');
+  t = t.replaceAll(
+    RegExp(r'^\s*(br|pt|us|uk|es|mx|ar|latam|brazil|brasil)\s*[-|:·]\s*'),
+    '',
+  );
+  t = t.replaceAll(_variantToken, ' ');
+  t = t.replaceAll(RegExp(r'[^a-z0-9]+'), ' ');
+  t = t.replaceAll(RegExp(r'\s+'), ' ').trim();
+  if (t.isEmpty) return '';
+  final exact = _categorySynonyms[t];
+  if (exact != null) return exact;
+  // Dicionário dentro do nome da pasta: cada fonte organiza do
+  // seu jeito ("FonteX Destaques", "Pluto TV Documentários",
+  // "Movies", "Kids", "Music") e o intuito é o mesmo. A
+  // categoria conhecida costuma vir no fim, depois do nome da
+  // fonte; a palavra/frase conhecida no fim manda. Sem palavra
+  // conhecida, a pasta mescla só com a grafia equivalente.
+  final tokens = t.split(' ');
+  // Só no fim: "Anime & Geek" é categoria própria, não vira
+  // só Anime porque a primeira palavra é conhecida.
+  if (tokens.length >= 2) {
+    final phrase =
+        _categorySynonyms['${tokens[tokens.length - 2]} ${tokens.last}'];
+    if (phrase != null) return phrase;
+  }
+  return _categorySynonyms[tokens.last] ?? t;
+}
+
+/// Rótulo exibido da categoria mesclada.
+String channelCategoryLabel(String key, {String? fallback}) =>
+    _categoryLabels[key] ?? fallback ?? key;
+
+/// Categorias mescladas presentes em [channels], na ordem
+/// alfabética do rótulo, com contagem de canais (mesclado
+/// conta uma vez, mesmo com variantes em pastas diferentes).
+List<({String key, String label, int count})> mergedChannelCategories(
+  List<Channel> channels,
+) {
+  final counts = <String, int>{};
+  final labels = <String, String>{};
+  for (final c in channels) {
+    final keys = <String>{};
+    for (final v in [c, ...c.mergedVariants]) {
+      final key = channelCategoryKey(v.group);
+      if (key.isEmpty) continue;
+      keys.add(key);
+      labels.putIfAbsent(
+        key,
+        () => channelCategoryLabel(key, fallback: v.group!.trim()),
+      );
+    }
+    for (final key in keys) {
+      counts[key] = (counts[key] ?? 0) + 1;
+    }
+  }
+  final out = [
+    for (final e in counts.entries)
+      (key: e.key, label: labels[e.key]!, count: e.value),
+  ]..sort((a, b) => a.label.toLowerCase().compareTo(b.label.toLowerCase()));
+  return out;
+}
+
+/// O canal (ou qualquer variante dele) pertence à categoria?
+bool channelInCategory(Channel c, String categoryKey) =>
+    channelCategoryKey(c.group) == categoryKey ||
+    c.mergedVariants.any((v) => channelCategoryKey(v.group) == categoryKey);
+
+/// O canal mesclado visto de UMA fonte só: representante e
+/// fila de fallback só com as variantes daquela fonte, e as
+/// categorias dele são as pastas daquela fonte. Em Todos vale
+/// o mesclado inteiro (fallback dança entre fontes); clicando
+/// numa fonte, a pessoa vê os canais e as categorias só dela
+/// (Leandro, 25/12/2026). Null = a fonte não tem esse canal.
+Channel? channelForSource(Channel c, String sourceKey) {
+  final variants = [
+    for (final v in c.mergedVariants.isEmpty ? [c] : c.mergedVariants)
+      if (v.sourceKey == sourceKey) v,
+  ];
+  if (variants.isEmpty) return null;
+  if (variants.length == c.mergedVariants.length && c.sourceKey == sourceKey) {
+    return c;
+  }
+  final rep = variants.first;
+  return Channel(
+    name: channelDisplayName(rep.name),
+    url: rep.url,
+    logo: (rep.logo?.isNotEmpty ?? false) ? rep.logo : c.logo,
+    group: rep.group,
+    tvgId: rep.tvgId ?? c.tvgId,
+    number: rep.number ?? c.number,
+    playlistId: rep.playlistId,
+    cmd: rep.cmd,
+    streamId: rep.streamId,
+    httpHeaders: rep.httpHeaders,
+    catchupSource: rep.catchupSource,
+    catchupDays: rep.catchupDays,
+    catchupType: rep.catchupType,
+    addonId: rep.addonId,
+    sourceType: rep.sourceType,
+    sourceId: rep.sourceId,
+    isSports: variants.any((v) => v.isSports),
+    mergedVariants: variants,
+    keyOverride: rep.key,
+  );
 }
 
 Channel? _channelOrNull(Map<dynamic, dynamic> e) {
@@ -1115,6 +1614,8 @@ class ChannelStore extends ChangeNotifier {
     _indexByKeyCache = null;
     _sportsCountCache = null;
     _groupCountsCache = null;
+    _mergedChannelsCache = null;
+    _mergedChannelsCacheKey = null;
     super.notifyListeners();
   }
 
@@ -1123,7 +1624,7 @@ class ChannelStore extends ChangeNotifier {
   };
 
   int get sportsCount =>
-      _sportsCountCache ??= allChannels.where(channelLooksSports).length;
+      _sportsCountCache ??= mergedChannels.where(channelLooksSports).length;
 
   Map<String, int> groupCountsOf(List<Channel> channels) {
     if (identical(channels, allChannels)) {
@@ -1132,15 +1633,9 @@ class ChannelStore extends ChangeNotifier {
     return _countGroups(channels);
   }
 
-  Map<String, int> _countGroups(List<Channel> channels) {
-    final counts = <String, int>{};
-    for (final c in channels) {
-      if (c.group != null && c.group!.isNotEmpty) {
-        counts[c.group!] = (counts[c.group!] ?? 0) + 1;
-      }
-    }
-    return counts;
-  }
+  Map<String, int> _countGroups(List<Channel> channels) => {
+    for (final g in mergedChannelCategories(channels)) g.label: g.count,
+  };
 
   /// Casa de 1 GB: EPG/derivados residentes saem durante o
   /// vídeo na TV fraca; listas/favoritos/recentes ficam (são o
@@ -1154,6 +1649,8 @@ class ChannelStore extends ChangeNotifier {
     _indexByKeyCache = null;
     _sportsCountCache = null;
     _groupCountsCache = null;
+    _mergedChannelsCache = null;
+    _mergedChannelsCacheKey = null;
   }
 
   /// Todos os canais: listas próprias + extensões, sem duplicar
@@ -1168,6 +1665,41 @@ class ChannelStore extends ChangeNotifier {
         if (seen.add(ch.key)) ch,
     ];
   }();
+
+  List<Channel>? _mergedChannelsCache;
+  String? _mergedChannelsCacheKey;
+
+  /// Canais mesclados pra exibição: um representante por
+  /// canal, variantes de qualidade/codec/fonte na fila de
+  /// fallback, teto de resolução do aparelho valendo com
+  /// opções avançadas desligadas. A lista crua segue em
+  /// [allChannels] (favorito/recente/EPG por variante).
+  List<Channel> get mergedChannels {
+    final ceiling = appSettings.deviceResolutionCeilingHeight;
+    final advanced = appSettings.advancedSettingsVisible;
+    final caps = AppSettings.deviceCapabilities;
+    final cacheKey =
+        '$ceiling|$advanced|${AppSettings.deviceIsTv}|'
+        '${caps.videoCodecMaxHeight.length}';
+    if (_mergedChannelsCache != null && _mergedChannelsCacheKey == cacheKey) {
+      return _mergedChannelsCache!;
+    }
+    _mergedChannelsCacheKey = cacheKey;
+    return _mergedChannelsCache = mergeChannelVariants(
+      allChannels,
+      ceilingHeight: ceiling,
+      advancedUnlocked: advanced,
+      preferLightCodec: AppSettings.deviceIsTv,
+      supportedCodecMimes: caps.known
+          ? caps.videoCodecMaxHeight.keys.toSet()
+          : null,
+    );
+  }
+
+  /// Favorito vale pra qualquer variante do canal mesclado.
+  bool isFavorite(Channel channel) =>
+      favorites.contains(channel.key) ||
+      channel.mergedVariants.any((v) => favorites.contains(v.key));
 
   /// Fontes disponíveis pro filtro: cada lista própria e cada
   /// extensão com canais, com contagem. Ordem: listas na ordem
@@ -1698,9 +2230,14 @@ class ChannelStore extends ChangeNotifier {
   }
 
   Future<void> toggleFavorite(Channel channel) async {
-    favorites.contains(channel.key)
-        ? favorites.remove(channel.key)
-        : favorites.add(channel.key);
+    if (isFavorite(channel)) {
+      favorites.remove(channel.key);
+      for (final v in channel.mergedVariants) {
+        favorites.remove(v.key);
+      }
+    } else {
+      favorites.add(channel.key);
+    }
     await _save();
   }
 
@@ -2127,6 +2664,29 @@ class ChannelStore extends ChangeNotifier {
   /// multi-fonte desce pra próxima sozinho se a primeira cair.
   /// Lista própria tem uma URL só — fila de um item.
   Future<List<StreamSource>> resolveSources(Channel channel) async {
+    // Canal mesclado: resolve cada variante na ordem da fila
+    // e concatena — o player desce pra próxima fonte do
+    // MESMO canal sozinho se a primeira cair. Variante que
+    // falha ao resolver (sessão/link) é pulada, não derruba
+    // as outras; teto de variantes resolvidas pra lista
+    // gigante não virar enxurrada de create_link.
+    if (channel.mergedVariants.length > 1) {
+      final out = <StreamSource>[];
+      final seenUrls = <String>{};
+      Object? firstError;
+      for (final variant in channel.mergedVariants.take(8)) {
+        try {
+          for (final source in await resolveSources(variant)) {
+            final url = source.url ?? '';
+            if (url.isNotEmpty && seenUrls.add(url)) out.add(source);
+          }
+        } catch (e) {
+          firstError ??= e;
+        }
+      }
+      if (out.isEmpty && firstError != null) throw firstError;
+      return out;
+    }
     if (channel.isExtension && addonStore != null) {
       final addon = addonStore!.enabled
           .where((a) => a.manifest.id == channel.addonId)
@@ -2453,6 +3013,7 @@ Future<void> showPlaylistForm(
                 ),
                 const SizedBox(height: PoteSpace.sm),
                 TextField(
+                  contextMenuBuilder: poteTextContextMenu(),
                   controller: name,
                   decoration: const InputDecoration(
                     labelText: 'Nome da lista',
@@ -2472,6 +3033,7 @@ Future<void> showPlaylistForm(
                   ),
                   const SizedBox(height: PoteSpace.sm),
                   TextField(
+                    contextMenuBuilder: poteTextContextMenu(),
                     controller: source,
                     minLines: mode == 'text' ? 5 : 1,
                     maxLines: mode == 'text' ? 8 : 1,
@@ -2486,6 +3048,7 @@ Future<void> showPlaylistForm(
                   ),
                 ] else if (kind == 'xtream') ...[
                   TextField(
+                    contextMenuBuilder: poteTextContextMenu(),
                     controller: source,
                     decoration: const InputDecoration(
                       labelText: 'Servidor (ex.: http://servidor:8080)',
@@ -2494,6 +3057,7 @@ Future<void> showPlaylistForm(
                   ),
                   const SizedBox(height: PoteSpace.sm),
                   TextField(
+                    contextMenuBuilder: poteTextContextMenu(),
                     controller: user,
                     decoration: const InputDecoration(
                       labelText: 'Usuário',
@@ -2502,6 +3066,7 @@ Future<void> showPlaylistForm(
                   ),
                   const SizedBox(height: PoteSpace.sm),
                   TextField(
+                    contextMenuBuilder: poteTextContextMenu(obscureText: true),
                     controller: pass,
                     obscureText: true,
                     decoration: const InputDecoration(
@@ -2511,6 +3076,7 @@ Future<void> showPlaylistForm(
                   ),
                 ] else ...[
                   TextField(
+                    contextMenuBuilder: poteTextContextMenu(),
                     controller: source,
                     decoration: const InputDecoration(
                       labelText: 'Portal (ex.: http://portal/c/)',
@@ -2519,6 +3085,7 @@ Future<void> showPlaylistForm(
                   ),
                   const SizedBox(height: PoteSpace.sm),
                   TextField(
+                    contextMenuBuilder: poteTextContextMenu(),
                     controller: user,
                     decoration: const InputDecoration(
                       labelText: 'MAC (ex.: 00:1A:79:XX:XX:XX)',
@@ -2688,6 +3255,25 @@ class _ChannelsPageState extends State<ChannelsPage> {
     });
   }
 
+  /// Recentes na ordem assistida, já como canal mesclado:
+  /// recente gravado numa variante abre o representante, e
+  /// duas variantes do mesmo canal viram um recente só.
+  List<Channel> _mergedRecents(ChannelStore store, List<Channel> merged) {
+    final byAnyKey = <String, Channel>{};
+    for (final c in merged) {
+      byAnyKey[c.key] = c;
+      for (final v in c.mergedVariants) {
+        byAnyKey[v.key] = c;
+      }
+    }
+    final seen = <String>{};
+    return [
+      for (final raw in store.recentChannels)
+        if (byAnyKey[raw.key] != null && seen.add(byAnyKey[raw.key]!.key))
+          byAnyKey[raw.key]!,
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -2732,7 +3318,9 @@ class _ChannelsPageState extends State<ChannelsPage> {
               ),
             );
           }
-          final all = store.allChannels;
+          // Um canal só por mescla de variantes (qualidade/
+          // codec/fonte); teto do aparelho já aplicado.
+          final all = store.mergedChannels;
           // Filtro por fonte (item 6): combina com categoria,
           // busca, favoritos, esportes e recentes; última fonte
           // lembrada por perfil. Fonte que sumiu = todas.
@@ -2742,15 +3330,26 @@ class _ChannelsPageState extends State<ChannelsPage> {
               ? widget.settings.channelsSourceFilter
               : null;
           bool inSource(Channel c) =>
-              sourceFilter == null || c.sourceKey == sourceFilter;
-          final baseAll = [
-            for (final c in all)
-              if (inSource(c)) c,
+              sourceFilter == null || channelForSource(c, sourceFilter) != null;
+          bool matchesQuery(Channel c) =>
+              _query.isEmpty ||
+              c.name.toLowerCase().contains(_query.toLowerCase()) ||
+              c.mergedVariants.any(
+                (v) => v.name.toLowerCase().contains(_query.toLowerCase()),
+              );
+          // Todos: mesclado inteiro, categorias mescladas pelo
+          // dicionário e fallback entre fontes. Fonte clicada:
+          // só os canais/categorias/variantes daquela fonte.
+          final baseAll = sourceFilter == null
+              ? all
+              : [for (final c in all) ?channelForSource(c, sourceFilter)];
+          // Categorias equivalentes mescladas; Esportes sai
+          // daqui porque a linha agregadora Esportes já cobre
+          // (grupo + nome), sem duplicar na tela.
+          final groups = [
+            for (final g in mergedChannelCategories(baseAll))
+              if (g.key != 'esportes') g,
           ];
-          final groups = {
-            for (final c in baseAll)
-              if (c.group != null && c.group!.isNotEmpty) c.group!,
-          }.toList()..sort();
           // Índice de cada chave na lista inteira, só pros
           // recentes (a chave monta regex: nada de indexWhere
           // por canal numa lista grande de TV fraca).
@@ -2760,23 +3359,21 @@ class _ChannelsPageState extends State<ChannelsPage> {
                   // Recentes na ordem assistida (mais novo
                   // primeiro); o índice segue sendo o da lista
                   // inteira, pra numeração não mudar.
-                  for (final c in store.recentChannels)
-                    if (inSource(c) &&
-                        (_query.isEmpty ||
-                            c.name.toLowerCase().contains(
-                              _query.toLowerCase(),
-                            )))
-                      (index: indexByKey[c.key] ?? 0, channel: c),
+                  for (final c in _mergedRecents(store, all))
+                    if (inSource(c) && matchesQuery(c))
+                      (
+                        index: indexByKey[c.key] ?? 0,
+                        channel: sourceFilter == null
+                            ? c
+                            : channelForSource(c, sourceFilter)!,
+                      ),
                 ]
               : [
                   for (final c in baseAll)
-                    if ((_group == null || c.group == _group) &&
-                        (!_onlyFavorites || store.favorites.contains(c.key)) &&
+                    if ((_group == null || channelInCategory(c, _group!)) &&
+                        (!_onlyFavorites || store.isFavorite(c)) &&
                         (!_onlySports || channelLooksSports(c)) &&
-                        (_query.isEmpty ||
-                            c.name.toLowerCase().contains(
-                              _query.toLowerCase(),
-                            )))
+                        matchesQuery(c))
                       (index: indexByKey[c.key] ?? 0, channel: c),
                 ];
           // Tela inteira em colunas: categorias | canais | grade.
@@ -2791,7 +3388,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
                   Expanded(child: _channelList(filtered, mobile: !medium)),
                 ],
               );
-              if (!medium) return _mobileHome(groups, baseAll, filtered);
+              if (!medium) return _mobileHome(groups, baseAll, filtered, all);
               // Organização da referência (TV/PC): categorias 1/4
               // e, no restante, cada linha é o botão do canal
               // (1/4 da tela) com o EPG dele como continuação da
@@ -2801,7 +3398,10 @@ class _ChannelsPageState extends State<ChannelsPage> {
                 return Row(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Expanded(flex: 1, child: _categoryColumn(groups, baseAll)),
+                    Expanded(
+                      flex: 1,
+                      child: _categoryColumn(groups, baseAll, all),
+                    ),
                     const VerticalDivider(width: 1),
                     Expanded(flex: 3, child: _wideChannels(filtered)),
                   ],
@@ -2810,7 +3410,10 @@ class _ChannelsPageState extends State<ChannelsPage> {
               return Row(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Expanded(flex: 1, child: _categoryColumn(groups, baseAll)),
+                  Expanded(
+                    flex: 1,
+                    child: _categoryColumn(groups, baseAll, all),
+                  ),
                   const VerticalDivider(width: 1),
                   Expanded(flex: 2, child: channelsCol),
                 ],
@@ -2844,6 +3447,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
             child: FakeGlassSurface(
               radius: PoteRadius.field(context.geometry.radii),
               child: TextField(
+                contextMenuBuilder: poteTextContextMenu(),
                 controller: _searchController,
                 decoration: const InputDecoration(
                   labelText: 'Buscar canal',
@@ -2983,7 +3587,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
     String mobileTitle = 'Canais',
   }) {
     final store = widget.store;
-    final favorite = store.favorites.contains(channel.key);
+    final favorite = store.isFavorite(channel);
     final scheme = Theme.of(context).colorScheme;
     return Material(
       color: _selected?.key == channel.key
@@ -3055,7 +3659,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
     String mobileTitle = 'Canais',
   }) {
     final store = widget.store;
-    final favorite = store.favorites.contains(channel.key);
+    final favorite = store.isFavorite(channel);
     final epg = store.epg?.nowNext(channel);
     final short = store.shortEpg[channel.key];
     final nowLabel = epg?.now?.title ?? short?.now ?? channel.group;
@@ -3118,11 +3722,11 @@ class _ChannelsPageState extends State<ChannelsPage> {
   }
 
   Widget _mobileHome(
-    List<String> groups,
+    List<({String key, String label, int count})> groups,
     List<Channel> all,
     List<({int index, Channel channel})> filtered,
+    List<Channel> allMerged,
   ) {
-    final counts = widget.store.groupCountsOf(all);
     void openCategory(String title, List<Channel> channels) {
       if (channels.isEmpty) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -3160,12 +3764,8 @@ class _ChannelsPageState extends State<ChannelsPage> {
                 ),
               ),
               children: [
-                ChoiceChip(
-                  label: const Text('Todas as fontes'),
-                  selected: widget.settings.channelsSourceFilter == null,
-                  onSelected: (_) =>
-                      widget.settings.setChannelsSourceFilter(null),
-                ),
+                // Sem chip "Todas as fontes": a categoria Todos
+                // já é isso (e limpa o filtro de fonte).
                 for (final src in sources) ...[
                   const SizedBox(width: PoteSpace.xs),
                   ChoiceChip(
@@ -3185,37 +3785,33 @@ class _ChannelsPageState extends State<ChannelsPage> {
               : ListView(
                   padding: const EdgeInsets.symmetric(vertical: PoteSpace.xs),
                   children: [
-                    row(
-                      'Todos',
-                      all.length,
-                      Icons.live_tv_outlined,
-                      () => openCategory('Todos', all),
-                    ),
-                    if (widget.store.recentChannels.isNotEmpty)
+                    row('Todos', allMerged.length, Icons.live_tv_outlined, () {
+                      widget.settings.setChannelsSourceFilter(null);
+                      openCategory('Todos', allMerged);
+                    }),
+                    if (_mergedRecents(widget.store, all).isNotEmpty)
                       row(
                         'Recentes',
-                        widget.store.recentChannels.length,
+                        _mergedRecents(widget.store, all).length,
                         Icons.history,
                         () => openCategory(
                           'Recentes',
-                          widget.store.recentChannels,
+                          _mergedRecents(widget.store, all),
                         ),
                       ),
                     row(
                       'Favoritos',
-                      all
-                          .where((c) => widget.store.favorites.contains(c.key))
-                          .length,
+                      all.where((c) => widget.store.isFavorite(c)).length,
                       Icons.star_border,
                       () => openCategory('Favoritos', [
                         for (final c in all)
-                          if (widget.store.favorites.contains(c.key)) c,
+                          if (widget.store.isFavorite(c)) c,
                       ]),
                     ),
-                    if (widget.store.sportsCount > 0)
+                    if (all.any(channelLooksSports))
                       row(
                         'Esportes',
-                        widget.store.sportsCount,
+                        all.where(channelLooksSports).length,
                         Icons.sports_soccer_outlined,
                         () => openCategory('Esportes', [
                           for (final c in all)
@@ -3225,12 +3821,12 @@ class _ChannelsPageState extends State<ChannelsPage> {
                     if (groups.isNotEmpty) const Divider(height: 16),
                     for (final g in groups)
                       row(
-                        g,
-                        counts[g] ?? 0,
+                        g.label,
+                        g.count,
                         Icons.folder_outlined,
-                        () => openCategory(g, [
+                        () => openCategory(g.label, [
                           for (final c in all)
-                            if (c.group == g) c,
+                            if (channelInCategory(c, g.key)) c,
                         ]),
                       ),
                   ],
@@ -3240,8 +3836,11 @@ class _ChannelsPageState extends State<ChannelsPage> {
     );
   }
 
-  Widget _categoryColumn(List<String> groups, List<Channel> all) {
-    final counts = widget.store.groupCountsOf(all);
+  Widget _categoryColumn(
+    List<({String key, String label, int count})> groups,
+    List<Channel> all,
+    List<Channel> allMerged,
+  ) {
     Widget row(
       String label,
       int count,
@@ -3279,15 +3878,24 @@ class _ChannelsPageState extends State<ChannelsPage> {
         ),
         row(
           'Todos',
-          all.length,
-          _group == null && !_onlyFavorites && !_onlySports && !_onlyRecents,
-          _selectCategory,
+          allMerged.length,
+          _group == null &&
+              !_onlyFavorites &&
+              !_onlySports &&
+              !_onlyRecents &&
+              widget.settings.channelsSourceFilter == null,
+          () {
+            // Todos = todas as fontes também; sem linha
+            // duplicada "Todas as fontes" na coluna.
+            widget.settings.setChannelsSourceFilter(null);
+            _selectCategory();
+          },
           icon: Icons.live_tv_outlined,
         ),
-        if (widget.store.recentChannels.isNotEmpty)
+        if (_mergedRecents(widget.store, all).isNotEmpty)
           row(
             'Recentes',
-            widget.store.recentChannels.length,
+            _mergedRecents(widget.store, all).length,
             _onlyRecents,
             () => _onlyRecents
                 ? _selectCategory()
@@ -3298,17 +3906,17 @@ class _ChannelsPageState extends State<ChannelsPage> {
           'Favoritos',
           // Contagem = canais que a lista mostra (favorito de
           // lista removida não conta).
-          all.where((c) => widget.store.favorites.contains(c.key)).length,
+          all.where((c) => widget.store.isFavorite(c)).length,
           _onlyFavorites,
           () => _onlyFavorites
               ? _selectCategory()
               : _selectCategory(favorites: true),
           icon: Icons.star_border,
         ),
-        if (widget.store.sportsCount > 0)
+        if (all.any(channelLooksSports))
           row(
             'Esportes',
-            widget.store.sportsCount,
+            all.where(channelLooksSports).length,
             _onlySports,
             () =>
                 _onlySports ? _selectCategory() : _selectCategory(sports: true),
@@ -3328,13 +3936,6 @@ class _ChannelsPageState extends State<ChannelsPage> {
               style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
             ),
           ),
-          row(
-            'Todas as fontes',
-            widget.store.allChannels.length,
-            widget.settings.channelsSourceFilter == null,
-            () => widget.settings.setChannelsSourceFilter(null),
-            icon: Icons.layers_outlined,
-          ),
           for (final src in widget.store.channelSources)
             row(
               src.label,
@@ -3353,10 +3954,12 @@ class _ChannelsPageState extends State<ChannelsPage> {
         const Divider(height: 16),
         for (final g in groups)
           row(
-            g,
-            counts[g] ?? 0,
-            _group == g,
-            () => _group == g ? _selectCategory() : _selectCategory(group: g),
+            g.label,
+            g.count,
+            _group == g.key,
+            () => _group == g.key
+                ? _selectCategory()
+                : _selectCategory(group: g.key),
           ),
       ],
     );
@@ -3727,7 +4330,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
     String mobileTitle = 'Canais',
   }) {
     final store = widget.store;
-    final favorite = store.favorites.contains(channel.key);
+    final favorite = store.isFavorite(channel);
     final epg = store.epg?.nowNext(channel);
     final short = store.shortEpg[channel.key];
     String hhmm(DateTime d) =>
@@ -3870,14 +4473,17 @@ class _ChannelsPageState extends State<ChannelsPage> {
               title: title,
               playerBuilder:
                   widget.embeddedPlayerBuilder ??
-                  (context, ch) => _livePlayer(
-                    ch,
-                    embedded: true,
-                    store: widget.store,
-                    fallbackSources: ch.key == resolved.key
-                        ? resolvedAll.sources.skip(1).toList()
-                        : const [],
-                  ),
+                  (context, ch) =>
+                      _livePlayer(ch, embedded: true, store: widget.store),
+              initialFallbackSources: resolvedAll.sources.skip(1).toList(),
+              playerWithFallbackBuilder: widget.embeddedPlayerBuilder == null
+                  ? (context, ch, fallbacks) => _livePlayer(
+                      ch,
+                      embedded: true,
+                      store: widget.store,
+                      fallbackSources: fallbacks,
+                    )
+                  : null,
               onEditNumber: (ch) =>
                   _editNumber(ch, widget.store.indexByKey[ch.key] ?? 0),
             ),
@@ -3902,6 +4508,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
       builder: (context) => AlertDialog(
         title: Text('Número de ${channel.name}'),
         content: TextField(
+          contextMenuBuilder: poteTextContextMenu(),
           controller: controller,
           keyboardType: TextInputType.number,
           decoration: const InputDecoration(
@@ -4004,6 +4611,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
               const Text('Guia de programação (EPG XMLTV, opcional)'),
               const SizedBox(height: PoteSpace.xs),
               TextField(
+                contextMenuBuilder: poteTextContextMenu(),
                 controller: epgController,
                 decoration: const InputDecoration(
                   labelText: 'URL do EPG (.xml)',
@@ -4124,12 +4732,21 @@ class ChannelWatchPage extends StatefulWidget {
     required this.title,
     required this.playerBuilder,
     required this.onEditNumber,
+    this.initialFallbackSources = const [],
+    this.playerWithFallbackBuilder,
   });
   final ChannelStore store;
   final Channel initial;
   final List<Channel> channels;
   final String title;
   final Widget Function(BuildContext, Channel) playerBuilder;
+
+  /// Fila de fallback do canal inicial e builder que a
+  /// recebe: trocar de canal dentro da página resolve as
+  /// variantes do novo canal e a fila acompanha.
+  final List<StreamSource> initialFallbackSources;
+  final Widget Function(BuildContext, Channel, List<StreamSource>)?
+  playerWithFallbackBuilder;
   final void Function(Channel) onEditNumber;
 
   @override
@@ -4138,6 +4755,7 @@ class ChannelWatchPage extends StatefulWidget {
 
 class _ChannelWatchPageState extends State<ChannelWatchPage> {
   late Channel _current = widget.initial;
+  late List<StreamSource> _fallbacks = widget.initialFallbackSources;
   final _scroll = ScrollController();
   bool _switching = false;
 
@@ -4167,9 +4785,15 @@ class _ChannelWatchPageState extends State<ChannelWatchPage> {
     if (channel.key == _current.key || _switching) return;
     setState(() => _switching = true);
     try {
-      final url = await widget.store.resolveUrl(channel);
+      final sources = await widget.store.resolveSources(channel);
       if (!mounted) return;
-      setState(() => _current = channel.withUrl(url));
+      if (sources.isEmpty) {
+        throw Exception('Nenhuma fonte respondeu pra ${channel.name}.');
+      }
+      setState(() {
+        _current = channel.withUrl(sources.first.url!);
+        _fallbacks = sources.skip(1).toList();
+      });
       unawaited(widget.store.recordRecentChannel(channel));
       widget.store.loadShortEpg(_current);
     } catch (e) {
@@ -4196,7 +4820,13 @@ class _ChannelWatchPageState extends State<ChannelWatchPage> {
                   aspectRatio: 16 / 9,
                   child: KeyedSubtree(
                     key: ValueKey(_current.key),
-                    child: widget.playerBuilder(context, _current),
+                    child:
+                        widget.playerWithFallbackBuilder?.call(
+                          context,
+                          _current,
+                          _fallbacks,
+                        ) ??
+                        widget.playerBuilder(context, _current),
                   ),
                 ),
                 Positioned(
@@ -4229,7 +4859,7 @@ class _ChannelWatchPageState extends State<ChannelWatchPage> {
             ListenableBuilder(
               listenable: widget.store,
               builder: (context, _) {
-                final favorite = widget.store.favorites.contains(_current.key);
+                final favorite = widget.store.isFavorite(_current);
                 final epg = widget.store.epg?.nowNext(_current);
                 final short = widget.store.shortEpg[_current.key];
                 return Padding(

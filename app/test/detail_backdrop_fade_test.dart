@@ -85,14 +85,12 @@ void main() {
       expect(gradient.colors.first.a, 0);
       expect(gradient.colors.last.a, 1);
 
-      // Sombra contida no título (tema claro): quem dá
-      // o contraste é a mancha larga, não sombra densa
-      // agrupando nas junções de palavras (Leandro,
-      // 25/12/2026); título não desce da posição.
+      // Sem sombra/iluminação na letra (Leandro,
+      // 25/12/2026, tema claro): contraste só do
+      // degradê + mancha uniforme, sem manchinhas
+      // concentradas nas palavras; título não desce.
       final title = tester.widget<Text>(find.text('Série do Fundo'));
-      expect(title.style?.shadows, isNotEmpty);
-      expect(title.style!.shadows!.first.color.a, lessThan(0.5));
-      expect(title.style!.shadows!.length, lessThanOrEqualTo(2));
+      expect(title.style?.shadows, anyOf(isNull, isEmpty));
       expect(tester.getRect(find.text('Série do Fundo')).top, closeTo(120, 2));
       // Mancha única larga atrás de título, meta e
       // sinopse: dissolve pras bordas (alfa zero no fim),
@@ -114,7 +112,9 @@ void main() {
     });
   }
 
-  testWidgets('halo escuro atrás do texto claro (tema escuro)', (tester) async {
+  testWidgets('sem sombra na letra, mancha uniforme (tema escuro)', (
+    tester,
+  ) async {
     appSettings.layout = LayoutMode.pc;
     tester.view.physicalSize = const Size(1280, 800);
     tester.view.devicePixelRatio = 1;
@@ -135,8 +135,7 @@ void main() {
     );
     await tester.pump();
     final title = tester.widget<Text>(find.text('Série do Fundo'));
-    expect(title.style?.shadows, isNotEmpty);
-    expect(title.style!.shadows!.first.color.a, lessThan(0.5));
+    expect(title.style?.shadows, anyOf(isNull, isEmpty));
     expect(find.byKey(const ValueKey('detail-text-scrim')), findsOneWidget);
     await tester.pump(const Duration(milliseconds: 500));
   });
@@ -207,9 +206,12 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
 
-    // Painéis de leitura por seção, backdrop inteiro atrás.
+    // Painéis de leitura nas seções profundas, backdrop
+    // inteiro atrás. Sinopse não tem caixa (Leandro,
+    // 25/12/2026): mora no bloco título/meta sobre o
+    // degradê, legível pela mancha única.
+    expect(find.byKey(const ValueKey('detail-reading-sinopse')), findsNothing);
     for (final id in [
-      'sinopse',
       'generos',
       'informacoes',
       'titulos-alternativos',
@@ -232,8 +234,8 @@ void main() {
 
     // Ações na coluna esquerda fixa sob o pôster:
     // Continuar largura toda, Fontes/Assistindo ícones
-    // com legenda no tooltip; sinopse alinhada ao fundo
-    // do pôster.
+    // com legenda no tooltip; sinopse logo abaixo de
+    // título/meta, sem descer até a base do pôster.
     final posterRect = tester.getRect(
       find.byKey(const ValueKey('detail-poster')),
     );
@@ -250,12 +252,18 @@ void main() {
     }
     expect(find.byTooltip('Fontes'), findsOneWidget);
     final synopsisRect = tester.getRect(
-      find.byKey(const ValueKey('detail-reading-sinopse')),
+      find.byKey(const ValueKey('detail-synopsis-pc')),
+    );
+    final titleRect = tester.getRect(find.text('Série Legível'));
+    expect(
+      synopsisRect.left,
+      closeTo(titleRect.left, 2),
+      reason: 'sinopse alinhada com título/meta',
     );
     expect(
-      (synopsisRect.top - posterRect.bottom).abs(),
-      lessThan(48),
-      reason: 'sinopse alinhada ao fundo do pôster',
+      synopsisRect.top,
+      lessThan(posterRect.bottom - 40),
+      reason: 'sinopse não desce até a base do pôster',
     );
 
     // Título de seção solto ganha pill; dentro de painel
@@ -449,11 +457,9 @@ void main() {
     expect(backdropImage.fit, BoxFit.cover);
 
     // Mancha única atrás de título, meta e sinopse,
-    // sombra da letra contida (Leandro, 25/12/2026).
+    // sem sombra na letra (Leandro, 25/12/2026).
     final title = tester.widget<Text>(find.text('Série da TV'));
-    expect(title.style?.shadows, isNotEmpty);
-    expect(title.style!.shadows!.first.color.a, lessThan(0.5));
-    expect(title.style!.shadows!.length, lessThanOrEqualTo(2));
+    expect(title.style?.shadows, anyOf(isNull, isEmpty));
     final scrim = find.byKey(const ValueKey('detail-text-scrim'));
     expect(scrim, findsOneWidget);
     expect(

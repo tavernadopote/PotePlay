@@ -16,7 +16,9 @@ import 'settings.dart';
 /// Torrent/P2P opcional (0.1.7).
 ///
 /// Regras que este arquivo garante:
-/// - Nasce desligado; desligado, fonte P2P nem aparece.
+/// - Suporte nasce ligado, mas nenhum motor é residente:
+///   resolver só é chamado no clique manual e a sessão
+///   local é encerrada ao fechar/trocar a fonte.
 /// - Só entra por escolha manual: Assistir automático,
 ///   fallback e próximo episódio nunca escolhem P2P.
 /// - Nenhum conteúdo, extensão, tracker ou chave embutidos:
@@ -271,7 +273,13 @@ class TorrentResolver {
   final http.Client _client;
 
   Duration get _deadline => Duration(minutes: settings.torrentWaitMinutes);
-  int get _maxBytes => settings.torrentMaxSizeGb * 1024 * 1024 * 1024;
+  /// Null = Ilimitado valendo (aparelho forte ou avançado
+  /// ligado); aparelho fraco sem avançado já vem com teto
+  /// efetivo de 20 GB do settings.
+  int? get _maxBytes {
+    final gb = settings.effectiveTorrentMaxSizeGb;
+    return gb == null ? null : gb * 1024 * 1024 * 1024;
+  }
 
   Future<TorrentResolution> resolve(
     StreamSource source, {
@@ -281,16 +289,16 @@ class TorrentResolver {
       throw const TorrentException('Esta fonte não é P2P.');
     }
     final knownSize = source.sizeBytes;
-    if (knownSize != null && knownSize > _maxBytes) {
+    final maxBytes = _maxBytes;
+    if (knownSize != null && maxBytes != null && knownSize > maxBytes) {
       throw TorrentException(
         'Arquivo de ${(knownSize / (1024 * 1024 * 1024)).toStringAsFixed(1)} GB '
-        'passa do teto de ${settings.torrentMaxSizeGb} GB da pasta Torrent/P2P.',
+        'passa do teto de ${settings.effectiveTorrentMaxSizeGb} GB da pasta Torrent/P2P.',
       );
     }
     return switch (settings.torrentMode) {
       TorrentMode.off => throw const TorrentException(
-        'Torrent/P2P está desligado. Ligue em Configurações → Torrent/P2P '
-        'se quiser usar fontes P2P.',
+        'Torrent/P2P desligado. Ligue em Configurações → Torrent/P2P.',
       ),
       TorrentMode.debrid => _resolveDebrid(source, onProgress),
       TorrentMode.server => _resolveServer(source, onProgress),
@@ -299,10 +307,11 @@ class TorrentResolver {
   }
 
   void _checkChosenSize(TorrentFileChoice file) {
-    if (file.size > _maxBytes) {
+    final maxBytes = _maxBytes;
+    if (maxBytes != null && file.size > maxBytes) {
       throw TorrentException(
         'Arquivo de ${(file.size / (1024 * 1024 * 1024)).toStringAsFixed(1)} GB '
-        'passa do teto de ${settings.torrentMaxSizeGb} GB da pasta Torrent/P2P.',
+        'passa do teto de ${settings.effectiveTorrentMaxSizeGb} GB da pasta Torrent/P2P.',
       );
     }
   }
@@ -1100,8 +1109,9 @@ class TorrentResolver {
   // (upload) os pedaços já baixados enquanto assiste. O
   // pacote usado também tenta abrir porta no roteador
   // (UPnP/NAT-PMP), anuncia na rede local (LSD) e detecta o
-  // IP externo num serviço de eco — por isso o modo local é
-  // opt-in explícito, manual e fora da TV.
+  // IP externo num serviço de eco — por isso a primeira
+  // escolha manual local pede confirmação explícita do
+  // aviso, e o modo local nunca roda em TV.
 
   Future<TorrentResolution> _resolveLocal(
     StreamSource source,
@@ -1166,7 +1176,7 @@ class TorrentResolver {
           'Libera espaço ou usa Debrid/Servidor.',
         );
       }
-      final bufferBytes = settings.torrentLocalBufferMb * 1024 * 1024;
+      final bufferBytes = settings.effectiveTorrentLocalBufferMb * 1024 * 1024;
       task = TorrentTask.newTask(
         model,
         sessionDir.path,

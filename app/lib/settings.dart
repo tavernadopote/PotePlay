@@ -321,11 +321,15 @@ extension InternalPlayerEngineModeX on InternalPlayerEngineMode {
   };
 }
 
-/// Torrent/P2P (0.1.7): nasce DESLIGADO em todo perfil.
-/// Desligado, fonte P2P nem aparece na folha de Fontes e
-/// nenhum motor roda. Ligado, só entra por escolha manual
-/// da pessoa — Assistir automático, fallback e próximo
-/// episódio nunca escolhem P2P sozinhos.
+/// Torrent/P2P: suporte LIGADO de fábrica (Leandro,
+/// 25/12/2026), mas só sob demanda. Nenhum motor nasce ou
+/// fica residente: ele só é criado quando a pessoa escolhe
+/// uma fonte P2P na mão e morre ao fechar/trocar a fonte.
+/// Assistir automático, fallback e próximo episódio nunca
+/// escolhem P2P sozinhos. Modo desligado existe pra quem
+/// não quer P2P (Leandro, 25/12/2026: prefere painel com
+/// configuração a mais que faltando), mas o padrão é
+/// ligado neste aparelho. Perfil infantil nunca usa P2P.
 enum TorrentMode { off, debrid, server, local }
 
 extension TorrentModeX on TorrentMode {
@@ -911,9 +915,22 @@ class AppSettings extends ChangeNotifier {
   /// Null = todas as fontes.
   String? channelsSourceFilter;
 
-  // --- Torrent/P2P (pasta própria, padrão desligado) ---
+  // --- Torrent/P2P (pasta própria, suporte ligado) ---
 
-  TorrentMode torrentMode = TorrentMode.off;
+  /// Padrão por aparelho: fora da TV, motor local sob
+  /// demanda; em TV (fraca ou não), debrid como caminho
+  /// leve — o motor local nunca roda nela. Sem chave, a
+  /// fonte aparece e o clique pede completar a chave, em
+  /// vez de esconder o suporte como se não existisse.
+  static TorrentMode get defaultTorrentMode =>
+      deviceIsTv ? TorrentMode.debrid : TorrentMode.local;
+
+  TorrentMode torrentMode = defaultTorrentMode;
+
+  /// Aviso de privacidade do motor local já confirmado
+  /// neste perfil/aparelho (IP exposto, upload, UPnP/LSD).
+  /// Não exporta: consentimento não viaja pra outro aparelho.
+  bool torrentLocalAcknowledged = false;
   DebridProvider debridProvider = DebridProvider.realDebrid;
 
   /// Chave debrid do usuário, guardada só neste perfil/
@@ -925,8 +942,27 @@ class AppSettings extends ChangeNotifier {
   String torrentServerUrl = '';
 
   /// Teto de tamanho do arquivo escolhido (GB). Vale pros
-  /// três modos quando o tamanho é conhecido.
+  /// três modos quando o tamanho é conhecido. Zero =
+  /// Ilimitado (escolha manual; ver teto efetivo abaixo).
   int torrentMaxSizeGb = 20;
+
+  bool get torrentMaxSizeUnlimited => torrentMaxSizeGb == 0;
+
+  /// Teto que vale agora (GB); null = ilimitado de verdade.
+  /// Aparelho fraco sem opções avançadas: mesmo Ilimitado
+  /// (ou valor alto importado) segura em 20 GB — arquivo
+  /// gigante em debrid/servidor vira espera e em local
+  /// disputa disco/RAM; avançado ligado libera na mão,
+  /// mesmo desenho do teto de resolução. A preferência
+  /// salva não é apagada.
+  int? get effectiveTorrentMaxSizeGb {
+    if (weakDevice && !advancedSettingsVisible) {
+      return torrentMaxSizeGb == 0 || torrentMaxSizeGb > 20
+          ? 20
+          : torrentMaxSizeGb;
+    }
+    return torrentMaxSizeGb == 0 ? null : torrentMaxSizeGb;
+  }
 
   /// Tempo máximo esperando debrid/servidor/motor local
   /// preparar o vídeo antes de desistir com erro amigável.
@@ -937,19 +973,42 @@ class AppSettings extends ChangeNotifier {
   bool torrentRemoveFromDebrid = true;
 
   /// Buffer inicial do motor local (MB): zona crítica que
-  /// ele prioriza pra começar a tocar sem travar.
+  /// ele prioriza pra começar a tocar sem travar. Sem
+  /// Ilimitado de propósito: zona crítica gigante só
+  /// aumenta a espera do começo e a pressão de RAM/disco.
   int torrentLocalBufferMb = 64;
 
-  /// P2P pronto pra aparecer/tocar: modo ligado, completo
-  /// (chave/endereço) e — no modo local — fora de TV. Na
-  /// TCL fraca o motor local nunca roda; debrid/servidor
-  /// podem, porque o trabalho pesado é de outro aparelho.
-  bool get torrentEnabled => switch (torrentMode) {
-    TorrentMode.off => false,
-    TorrentMode.debrid => debridApiKey.trim().isNotEmpty,
-    TorrentMode.server => torrentServerUrl.trim().isNotEmpty,
-    TorrentMode.local => !deviceIsTv,
-  };
+  /// Buffer que vale agora: aparelho fraco sem avançado
+  /// segura em 32 MB mesmo com 128/256 salvo/importado.
+  int get effectiveTorrentLocalBufferMb =>
+      weakDevice && !advancedSettingsVisible && torrentLocalBufferMb > 32
+      ? 32
+      : torrentLocalBufferMb;
+
+  /// Suporte P2P ligado: fonte aparece pra escolha manual.
+  /// Não significa motor rodando — nada nasce antes do
+  /// clique. Perfil infantil e motor local em TV são
+  /// contenção dura, mesmo com modo salvo/importado.
+  bool get torrentSupportEnabled =>
+      torrentMode != TorrentMode.off &&
+      !activeProfileIsKid &&
+      !(torrentMode == TorrentMode.local && deviceIsTv);
+
+  /// Modo completo pra tocar agora (chave/endereço/local
+  /// fora da TV). Suporte ligado sem completar continua
+  /// visível; o clique explica o que falta.
+  bool get torrentReady =>
+      torrentSupportEnabled &&
+      switch (torrentMode) {
+        TorrentMode.off => false,
+        TorrentMode.debrid => debridApiKey.trim().isNotEmpty,
+        TorrentMode.server => torrentServerUrl.trim().isNotEmpty,
+        TorrentMode.local => !deviceIsTv,
+      };
+
+  /// Compatibilidade dos portões existentes: visibilidade
+  /// e resolvedor seguem o suporte, não a completude.
+  bool get torrentEnabled => torrentSupportEnabled;
 
   // --- Localização (categoria própria, 17/12/2026) ---
 
@@ -1215,7 +1274,8 @@ class AppSettings extends ChangeNotifier {
     channelsEnabled = true;
     channelsViewMode = ChannelsViewMode.list;
     channelsSourceFilter = null;
-    torrentMode = TorrentMode.off;
+    torrentMode = defaultTorrentMode;
+    torrentLocalAcknowledged = false;
     debridProvider = DebridProvider.realDebrid;
     debridApiKey = '';
     torrentServerUrl = '';
@@ -1388,12 +1448,18 @@ class AppSettings extends ChangeNotifier {
       _ => ChannelsViewMode.list,
     };
     channelsSourceFilter = p.getString('${keyPrefix}channels_source');
+    // Sem valor salvo: padrão do aparelho (neste aparelho
+    // fora da TV, debrid em TV). 'off' salvo é escolha da
+    // pessoa e é respeitado.
     torrentMode = switch (p.getString('${keyPrefix}torrent_mode')) {
+      'off' => TorrentMode.off,
       'debrid' => TorrentMode.debrid,
       'server' => TorrentMode.server,
       'local' => TorrentMode.local,
-      _ => TorrentMode.off,
+      _ => defaultTorrentMode,
     };
+    torrentLocalAcknowledged =
+        p.getBool('${keyPrefix}torrent_local_ack') ?? false;
     debridProvider = switch (p.getString('${keyPrefix}debrid_provider')) {
       'allDebrid' => DebridProvider.allDebrid,
       'torBox' => DebridProvider.torBox,
@@ -1405,7 +1471,7 @@ class AppSettings extends ChangeNotifier {
     torrentMaxSizeGb =
         ((p.get('${keyPrefix}torrent_max_size_gb') as num?) ?? 20)
             .toInt()
-            .clamp(1, 200);
+            .clamp(0, 200);
     torrentWaitMinutes =
         ((p.get('${keyPrefix}torrent_wait_minutes') as num?) ?? 5)
             .toInt()
@@ -2054,6 +2120,13 @@ class AppSettings extends ChangeNotifier {
     notifyListeners();
   }
 
+  void acknowledgeTorrentLocal() {
+    if (torrentLocalAcknowledged) return;
+    torrentLocalAcknowledged = true;
+    _save('torrent_local_ack', true);
+    notifyListeners();
+  }
+
   void setDebridProvider(DebridProvider v) {
     debridProvider = v;
     _save('debrid_provider', v.name);
@@ -2073,7 +2146,7 @@ class AppSettings extends ChangeNotifier {
   }
 
   void setTorrentMaxSizeGb(int v) {
-    torrentMaxSizeGb = v.clamp(1, 200);
+    torrentMaxSizeGb = v.clamp(0, 200);
     _save('torrent_max_size_gb', torrentMaxSizeGb);
     notifyListeners();
   }
@@ -2842,7 +2915,7 @@ class AppSettings extends ChangeNotifier {
     boolKey('channels_enabled');
     enumKey('torrent_mode', {for (final m in TorrentMode.values) m.name});
     enumKey('debrid_provider', {for (final d in DebridProvider.values) d.name});
-    numKey('torrent_max_size_gb', 1, 200);
+    numKey('torrent_max_size_gb', 0, 200);
     numKey('torrent_wait_minutes', 1, 30);
     boolKey('torrent_remove_debrid');
     numKey('torrent_local_buffer_mb', 8, 256);
