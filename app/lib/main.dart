@@ -944,6 +944,11 @@ final playerHouseActive = ValueNotifier<bool>(false);
 /// Detalhe); voltar remonta do cache em disco.
 final playerHouseFullActive = ValueNotifier<bool>(false);
 
+/// Detalhe aberto na TV fraca: catálogo atrás desmonta
+/// (troca de tela limpa a anterior; estado mínimo de
+/// retorno é a aba no Shell, listas remontam do disco).
+final detailHouseActive = ValueNotifier<int>(0);
+
 final playerHousekeeper = _configurePlayerHouse();
 
 PlayerHousekeeper _configurePlayerHouse() {
@@ -957,6 +962,12 @@ PlayerHousekeeper _configurePlayerHouse() {
       // disco restaura na volta, estado das abas fica.
       await localBase.releaseResident();
       channelStore.releaseResidentCaches();
+      // Fontes retidas de títulos anteriores saem: a fila
+      // atual já foi escolhida, lista velha só segura RAM.
+      for (final entry in _sourcesCache.values) {
+        entry.dispose();
+      }
+      _sourcesCache.clear();
     }
     ..suspendCatalog = () {
       playerHouseActive.value = true;
@@ -2442,10 +2453,22 @@ class _ShellState extends State<Shell> {
     _activatedTabs.add(effective);
     final body = ListenableBuilder(
       listenable: Listenable.merge(
-        [playerHouseActive, playerHouseFullActive],
+        [playerHouseActive, playerHouseFullActive, detailHouseActive],
       ),
-      builder: (context, _) => playerHouseFullActive.value
+      builder: (context, _) =>
+          playerHouseFullActive.value ||
+              (AppSettings.weakTv && detailHouseActive.value > 0)
           ? const ColoredBox(color: Color(0xFF000000))
+          // TV fraca: só a aba atual montada — trocar de
+          // tela desmonta a anterior (imagens/listas saem
+          // da RAM; retorno remonta do cache em disco,
+          // aba guardada aqui). Aparelho forte mantém
+          // IndexedStack com estado/rolagem de todas.
+          : AppSettings.weakTv
+          ? TickerMode(
+              enabled: !playerHouseActive.value,
+              child: pages[effective],
+            )
           : IndexedStack(
         key: _bodyKey,
         index: effective,
@@ -21381,6 +21404,9 @@ class _DetailPageState extends State<DetailPage> {
 
   @override
   void dispose() {
+    if (AppSettings.weakTv && detailHouseActive.value > 0) {
+      detailHouseActive.value--;
+    }
     _countDebounce?.cancel();
     _countController.dispose();
     _countFocusNode.dispose();
@@ -21400,6 +21426,12 @@ class _DetailPageState extends State<DetailPage> {
   @override
   void initState() {
     super.initState();
+    // TV fraca: catálogo atrás desmonta e imagens da
+    // tela anterior saem — RAM é da tela atual.
+    if (AppSettings.weakTv) {
+      detailHouseActive.value++;
+      clearLightSessionCache();
+    }
     _userRating = _item.userRating;
     if (_originSource != null) _sourceItems[_originSource] = widget.item;
     _load();

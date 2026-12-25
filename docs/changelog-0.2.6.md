@@ -13,6 +13,12 @@ TV, degradê do outdoor e mancha de leitura do Detalhe.
   variante adaptativa e reduz o teto de buffer. É contenção
   de segurança: menos peso de decodificador e RAM na abertura.
 
+- **RAM é da tela atual na TV fraca:** trocar de aba desmonta
+  a tela anterior, abrir o Detalhe desmonta o catálogo atrás
+  dele e entrar no player solta também as listas de fontes
+  retidas. Antes de o decodificador nascer, a abertura espera
+  a RAM livre subir até a meta de 220 MB (com teto de espera)
+  e o diagnóstico mostra o número alcançado contra a meta.
 - **Diálogo "Continuar de onde parou?" toma a navegação na
   TV:** antes ele abria sem destaque e o controle continuava
   navegando nos botões atrás dele, então não dava para

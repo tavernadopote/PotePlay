@@ -50,7 +50,7 @@ void main() {
     );
     expect(restored, 1);
     expect(report, contains('antes 98/917MB'));
-    expect(report, contains('liberado 240/917MB'));
+    expect(report, contains('liberado (meta 220MB) 240/917MB'));
     expect(report, contains('durante 210/917MB'));
     expect(report, contains('depois 260/917MB'));
     expect(lastMemoryHouseReport, report);

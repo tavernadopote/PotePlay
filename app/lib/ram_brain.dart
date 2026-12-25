@@ -398,7 +398,22 @@ class PlayerHouseCoordinator {
         // (0.2.5b abria pausado travando a TV inteira).
         await WidgetsBinding.instance.endOfFrame;
         releaseLightCaches();
-        housekeeper.released(await DeviceBridge.memoryInfo());
+        // Meta mensurável antes do decoder (TV fraca):
+        // RAM livre alvo 220 MB. Espera curta relendo e
+        // soltando de novo; sem atingir, segue mesmo
+        // assim (não trava a abertura) e o diagnóstico
+        // mostra o número alcançado contra a meta.
+        var freed = await DeviceBridge.memoryInfo();
+        for (
+          var i = 0;
+          i < 6 && freed.totalMb > 0 && freed.availableMb < 220;
+          i++
+        ) {
+          await Future<void>.delayed(const Duration(milliseconds: 250));
+          releaseLightCaches();
+          freed = await DeviceBridge.memoryInfo();
+        }
+        housekeeper.released(freed);
         // Respiro pra memória solta voltar de verdade antes do
         // decoder+buffer alocarem (regressão 0.2.4/0.2.5 na
         // TCL: abrir mídia travava/fechava com a casa cheia).

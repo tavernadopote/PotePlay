@@ -113,8 +113,8 @@ class PlayerHousekeeper {
   /// pro player, não só prometida.
   void released(DeviceMemory memory) {
     if (!_inside) return;
-    _snapshots.removeWhere((s) => s.label == 'liberado');
-    _snapshots.add(MemorySnapshot('liberado', memory));
+    _snapshots.removeWhere((s) => s.label.startsWith('liberado'));
+    _snapshots.add(MemorySnapshot('liberado (meta 220MB)', memory));
   }
 
   /// Foto durante a reprodução (depois do arranque, quando
