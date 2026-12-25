@@ -155,10 +155,11 @@ RamPlan decideRamPlan({
     // 24 MiB de buffer + decoder + composição afogavam a
     // abertura (regressão 0.2.4/0.2.5). Janela em segundos
     // segue folgada; quem manda no peso é o teto em bytes.
-    bufferTarget = ((memory.availableMb << 20) ~/ 6).clamp(
-      8 << 20,
-      12 << 20,
-    );
+    // 6–10 MiB: a 8 Mbps são ~6–10 s de vídeo, folga de
+    // arranque/retomada sem disputar com decoder 1080p,
+    // superfícies e composição híbrida (engasgo/reinício
+    // em fonte manual 1080p, 25/12/2026).
+    bufferTarget = ((memory.availableMb << 20) ~/ 8).clamp(6 << 20, 10 << 20);
   } else if (memory.totalMb > 0) {
     bufferTarget = ((memory.totalMb << 20) ~/ 18).clamp(24 << 20, 64 << 20);
   } else {
@@ -309,15 +310,16 @@ class RamBrain {
         return RamAction.releaseLightCaches;
       }
       if (_criticalStreak >= 2) {
-        _log('crítico sustentado: sugerir fonte mais leve');
+        if (_criticalStreak == 2) {
+          _log('crítico sustentado: sugerir fonte mais leve');
+        }
         return RamAction.suggestLighterSource;
       }
       return RamAction.pauseBackground;
     }
     _criticalStreak = 0;
     if (_degraded &&
-        (_pressure == RamPressure.folga ||
-            _pressure == RamPressure.normal)) {
+        (_pressure == RamPressure.folga || _pressure == RamPressure.normal)) {
       _degraded = false;
       _log('folga durante o vídeo: restaurar');
       return RamAction.recover;
@@ -334,7 +336,6 @@ class RamBrain {
 /// dado pessoal), lido pelo diagnóstico copiável.
 final ramBrain = RamBrain();
 String? lastRamBrainReport;
-
 
 /// Sugestão de fonte mais leve durante o vídeo (pressão
 /// crítica sustentada). O player escuta e mostra o aviso;
@@ -414,6 +415,17 @@ class PlayerHouseCoordinator {
           freed = await DeviceBridge.memoryInfo();
         }
         housekeeper.released(freed);
+        // O plano inicial nasceu da leitura ANTES de soltar
+        // a casa. Recalcular com a leitura pós-limpeza: se
+        // a RAM subiu, buffer/qualidade usam o número real;
+        // se ficou em ~80 MB (log 0.2.6), o plano crítico
+        // (720p, buffer mínimo) é o que nasce — nunca o
+        // plano otimista da leitura anterior.
+        ramBrain.observe(
+          freed,
+          weakTv: weakTv,
+          performanceMode: performanceMode,
+        );
         // Respiro pra memória solta voltar de verdade antes do
         // decoder+buffer alocarem (regressão 0.2.4/0.2.5 na
         // TCL: abrir mídia travava/fechava com a casa cheia).
@@ -425,7 +437,11 @@ class PlayerHouseCoordinator {
       _duringTimer = Timer(const Duration(seconds: 5), () async {
         housekeeper.during(await DeviceBridge.memoryInfo());
       });
-      _monitorTimer = Timer.periodic(const Duration(seconds: 20), (_) async {
+      // TV fraca: 5 s — 20 s era tarde demais pra reagir a
+      // engasgo de RAM antes do aparelho reiniciar.
+      _monitorTimer = Timer.periodic(Duration(seconds: weakTv ? 5 : 20), (
+        _,
+      ) async {
         final action = ramBrain.observeDuringPlayback(
           await DeviceBridge.memoryInfo(),
           weakTv: weakTv,
@@ -466,8 +482,7 @@ class PlayerHouseCoordinator {
         _duringTimer = null;
         _monitorTimer = null;
         ramLighterSourceSuggestion.value = false;
-        if (_suspendedByMonitor &&
-            housekeeper.level != PlayerHouseLevel.full) {
+        if (_suspendedByMonitor && housekeeper.level != PlayerHouseLevel.full) {
           restoreCatalog();
         }
         _suspendedByMonitor = false;

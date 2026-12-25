@@ -33,21 +33,22 @@ void main() {
     expect(PoteType.clampFontScale(9), 1.4);
     expect(PoteType.clampFontScale(double.nan), 1);
     expect(PoteType.clampUiScale(0.1), 0.8);
-    expect(PoteType.clampUiScale(9), 1.3);
+    expect(PoteType.clampUiScale(9), 1.5);
     final t = PoteType.textTheme(0.8);
     expect(t.labelSmall!.fontSize, 12);
     expect(t.bodyMedium!.fontSize, 12);
     expect(t.titleLarge!.fontSize, 16);
-    // Raiz: 0,8 × 0,8 não derruba literal 12 pra 7,7.
-    final scaler = PoteTextScaler(fontScale: 0.8, uiScale: 0.8);
+    // Raiz: fonte 0,8 não derruba literal 12 pra 9,6.
+    // Escala da interface é densidade (viewport), não texto.
+    final scaler = PoteTextScaler(fontScale: 0.8);
     expect(scaler.scale(12), 12);
-    expect(scaler.scale(20), closeTo(12.8, 0.001));
-    final big = PoteTextScaler(fontScale: 1.4, uiScale: 1.3);
-    expect(big.scale(12), closeTo(21.84, 0.001));
+    expect(scaler.scale(20), closeTo(16, 0.001));
+    final big = PoteTextScaler(fontScale: 1.4);
+    expect(big.scale(12), closeTo(16.8, 0.001));
     appSettings.setFontScale(0.1);
     expect(appSettings.fontScale, 0.8);
     appSettings.setUiScale(9);
-    expect(appSettings.uiScale, 1.3);
+    expect(appSettings.uiScale, 1.5);
   });
 
   test('vidro 0.72 fonte única tema/fingido/real', () {

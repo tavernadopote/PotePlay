@@ -618,8 +618,7 @@ class AppSettings extends ChangeNotifier {
   /// Capacidade real de mídia (decoder/HDR) lida na abertura:
   /// teto de qualidade e tecnologia da fila automática e das
   /// opções. Desconhecida não corta nada.
-  static DeviceCapabilities deviceCapabilities =
-      const DeviceCapabilities();
+  static DeviceCapabilities deviceCapabilities = const DeviceCapabilities();
 
   /// Capacidade real: TV fraca é RAM total pequena/lowRam
   /// (TCL 917 MB), não qualquer TV. Desconhecido não condena.
@@ -748,10 +747,32 @@ class AppSettings extends ChangeNotifier {
   bool get effectiveVolumeNormalization =>
       volumeNormalization && !performanceMode;
 
-  /// Qualidades de fonte que aparecem (cada uma liga/desliga
-  /// sozinha; padrão tudo ligado — teto de resolução é só
-  /// desmarcar as maiores, ex.: TV 1080p desmarca 4K).
+  /// Qualidades salvas pela pessoa (cada uma liga/desliga
+  /// sozinha). A preferência NÃO é apagada pelo teto do
+  /// aparelho: com opções avançadas desligadas vale
+  /// [effectiveAllowedQualities]; ligando o avançado, a
+  /// pessoa pode liberar qualidade maior na mão.
   Set<SourceQuality> allowedQualities = {...SourceQuality.values};
+
+  /// Teto padrão de resolução: tela/decoder do aparelho.
+  /// Zero = sem leitura, sem teto presumido.
+  int get deviceResolutionCeilingHeight =>
+      deviceCapabilities.resolutionCeilingHeight;
+
+  /// Qualidade acima do aparelho e ainda travada: avançado
+  /// desligado (ou perfil infantil) não libera.
+  bool qualityLockedByDevice(SourceQuality quality) =>
+      !advancedSettingsVisible &&
+      deviceResolutionCeilingHeight > 0 &&
+      quality.height > deviceResolutionCeilingHeight;
+
+  /// Qualidades que valem agora: avançado desligado limita
+  /// pela resolução do aparelho; avançado ligado devolve a
+  /// escolha manual salva, inclusive acima da tela.
+  Set<SourceQuality> get effectiveAllowedQualities => {
+    for (final q in allowedQualities)
+      if (!qualityLockedByDevice(q)) q,
+  };
 
   /// Ordem das fontes ligadas: melhor qualidade ou melhor sinal.
   /// Legado: a hierarquia abaixo manda; este fica pra migrar e
@@ -2979,12 +3000,18 @@ class AppSettings extends ChangeNotifier {
       VideoQuality.alta => 'Alta',
       VideoQuality.leve => 'Leve',
     };
-    final qualities = allowedQualities.isEmpty
+    final effectiveQualities = effectiveAllowedQualities;
+    final qualities = effectiveQualities.isEmpty
         ? 'nenhuma ligada'
         : [
             for (final q in SourceQuality.values)
-              if (allowedQualities.contains(q)) q.label,
+              if (effectiveQualities.contains(q)) q.label,
           ].join(', ');
+    final ceiling = deviceResolutionCeilingHeight;
+    final ceilingLine = ceiling > 0
+        ? 'Teto de resolução do aparelho: ${ceiling}p · '
+              'opções avançadas ${advancedSettingsVisible ? 'ligadas (qualidade maior liberável na mão)' : 'desligadas (teto valendo)'}'
+        : 'Teto de resolução do aparelho: sem leitura';
     return [
       'PotePlay $appVersion (beta) — diagnóstico',
       engineInfo,
@@ -2996,6 +3023,7 @@ class AppSettings extends ChangeNotifier {
       'Diagnóstico sobre o vídeo: ${playbackDiagnostic ? 'ligado' : 'desligado'}',
       'Fontes: qualidades ligadas [$qualities] · hierarquia '
           '${sourceHierarchy.map((c) => c.label).join(' > ')}',
+      ceilingLine,
       'Última reprodução: ${lastPlaybackDiagnostic ?? 'nenhuma ainda'}',
       'Memória: ${lastMemoryHouseReport ?? 'sem foto ainda'}',
       'RAM: ${lastRamBrainReport ?? 'cérebro sem leitura ainda'}',

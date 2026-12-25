@@ -18,7 +18,9 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
+import androidx.media3.decoder.ffmpeg.FfmpegLibrary
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
@@ -28,6 +30,8 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.dash.DashMediaSource
 import androidx.media3.exoplayer.dash.DefaultDashChunkSource
 import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.rtsp.RtspMediaSource
+import androidx.media3.exoplayer.smoothstreaming.SsMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
@@ -90,6 +94,7 @@ private class Media3PlayerPlatformView(
 ) : PlatformView, MethodChannel.MethodCallHandler, EventChannel.StreamHandler,
     Player.Listener {
 
+    private val appContext = context.applicationContext
     private val handler = Handler(Looper.getMainLooper())
     private var eventSink: EventChannel.EventSink? = null
     private var disposed = false
@@ -155,8 +160,8 @@ private class Media3PlayerPlatformView(
             // só sem plano (0), senão diagnóstico divergia.
             bufferTargetBytes = if (bufferTargetBytesPlan > 0) {
                 bufferTargetBytesPlan.coerceIn(
-                    8 * 1024 * 1024,
-                    64 * 1024 * 1024
+                    6 * 1024 * 1024,
+                    12 * 1024 * 1024
                 )
             } else if (weakTv && mem.availMem > 0) {
                 (mem.availMem / 4).coerceIn(
@@ -418,9 +423,18 @@ private class Media3PlayerPlatformView(
         // "alta" libera 4K (decoder da TCL não aguenta).
         val preferredMaxHeight =
             (args["preferredMaxHeight"] as? Number)?.toInt() ?: 0
+        val declaredSourceHeight =
+            (args["declaredSourceHeight"] as? Number)?.toInt() ?: 0
         val maxWidth: Int
         val maxHeight: Int
         when {
+            // Manual 1080p confirmado na TV fraca: o teto
+            // adaptativo acompanha a fonte escolhida, mas
+            // bitrate/fps abaixo continuam duros. Automático
+            // nunca chega aqui acima de 720p (fila Dart).
+            weakTv && declaredSourceHeight in 721..1080 -> {
+                maxWidth = 1920; maxHeight = 1080
+            }
             quality == "leve" || preferredMaxHeight in 1..720 -> {
                 maxWidth = 1280; maxHeight = 720
             }
@@ -445,6 +459,11 @@ private class Media3PlayerPlatformView(
                 if (weakTv) 8_000_000 else Int.MAX_VALUE
             )
             .setMaxVideoFrameRate(if (weakTv) 30 else Int.MAX_VALUE)
+            // Limite duro na TV fraca: sem isto o Media3 pode
+            // exceder tamanho/bitrate/fps "se necessário" e a
+            // variante pesada entra mesmo com teto declarado —
+            // erro/troca de fonte é melhor que reiniciar a TV.
+            .setExceedVideoConstraintsIfNecessary(!weakTv)
             .setPreferredAudioLanguage(args["audioLanguage"] as? String)
             .setPreferredTextLanguage(args["subtitleLanguage"] as? String)
             .build()
@@ -471,12 +490,19 @@ private class Media3PlayerPlatformView(
                 headerMap[name] = value.toString()
             }
         }
-        val dataSourceFactory = DefaultHttpDataSource.Factory()
+        val httpFactory = DefaultHttpDataSource.Factory()
             .setUserAgent(userAgent ?: "PotePlay")
             .setDefaultRequestProperties(headerMap)
             .setConnectTimeoutMs(15_000)
             .setReadTimeoutMs(15_000)
             .setAllowCrossProtocolRedirects(true)
+        // DefaultDataSource roteia http/https pro factory acima
+        // e file/content/asset pro leitor interno do Media3:
+        // mídia local também não depende de player do aparelho.
+        val dataSourceFactory = DefaultDataSource.Factory(
+            appContext,
+            httpFactory
+        )
         val mediaItem = MediaItem.Builder()
             .setUri(Uri.parse(url))
             .setSubtitleConfigurations(
@@ -509,6 +535,15 @@ private class Media3PlayerPlatformView(
         val loadErrorPolicy =
             DefaultLoadErrorHandlingPolicy(if (weakTv) 1 else 3)
         return when {
+            lower.startsWith("rtsp://") || lower.startsWith("rtsps://") ->
+                RtspMediaSource.Factory()
+                    .setTimeoutMs(15_000)
+                    .createMediaSource(mediaItem)
+            lower.endsWith(".ism") || lower.endsWith(".isml") ||
+                lower.contains(".ism/") || lower.contains(".isml/") ->
+                SsMediaSource.Factory(dataSourceFactory)
+                    .setLoadErrorHandlingPolicy(loadErrorPolicy)
+                    .createMediaSource(mediaItem)
             lower.endsWith(".m3u8") ->
                 HlsMediaSource.Factory(dataSourceFactory)
                     .setAllowChunklessPreparation(true)
@@ -659,20 +694,20 @@ private class Media3PlayerPlatformView(
     private var audioCodecsCache: String? = null
     private fun audioCodecsReport(): String {
         audioCodecsCache?.let { return it }
+        // Referência direta (não reflexão): a classe entra
+        // no dex por uso real e o diagnóstico separa classe
+        // presente de .so que não carregou nesta ABI.
         val ffmpeg = try {
-            val cls = Class.forName(
-                "androidx.media3.decoder.ffmpeg.FfmpegLibrary"
-            )
-            val available = cls.getMethod("isAvailable")
-                .invoke(null) as? Boolean ?: false
-            val version = if (available) {
-                cls.getMethod("getVersion").invoke(null) as? String
-            } else null
-            if (available) "FFmpeg do pacote disponível" +
-                (version?.let { " ($it)" } ?: "")
-            else "FFmpeg do pacote INDISPONÍVEL nesta ABI"
-        } catch (_: Exception) {
-            "FFmpeg do pacote ausente"
+            if (FfmpegLibrary.isAvailable()) {
+                "FFmpeg do pacote disponível" +
+                    (FfmpegLibrary.getVersion()?.let { " ($it)" } ?: "")
+            } else {
+                "FFmpeg do pacote INDISPONÍVEL nesta ABI " +
+                    "(classe presente, libffmpegJNI não carregou)"
+            }
+        } catch (e: Throwable) {
+            "FFmpeg do pacote erro ao carregar: " +
+                e.javaClass.simpleName
         }
         val aac = try {
             MediaCodecSelector.PREFER_SOFTWARE.getDecoderInfos(

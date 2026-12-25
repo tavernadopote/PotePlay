@@ -120,7 +120,7 @@ void main() {
   });
 
   test('escala: sistema multiplica app, piso 12, card acompanha', () {
-    final scaler = PoteTextScaler(fontScale: 1, uiScale: 1, systemScale: 1.5);
+    final scaler = PoteTextScaler(fontScale: 1, systemScale: 1.5);
     expect(scaler.scale(14), closeTo(21, 0.001));
     expect(scaler.scale(8), PoteType.minSize);
     final base = posterCardHeight(150, CardImageFormat.poster, compact: false);
@@ -216,11 +216,16 @@ void main() {
       capSourcesForWeakTv(mixed, preferredMaxHeight: 720).map((s) => s.name),
       ['720p'],
     );
-    // Sem 720, a 1080 conhecida vence a desconhecida.
+    // Sem 720, teto é teto: 1080 não sobe sozinha; a
+    // desconhecida sem sinal pesado é a única automática.
     final mixed2 = [src('sem qualidade'), src('1080p')];
     expect(
       capSourcesForWeakTv(mixed2, preferredMaxHeight: 720).map((s) => s.name),
-      ['1080p'],
+      ['sem qualidade'],
+    );
+    expect(
+      capSourcesForWeakTv([src('1080p')], preferredMaxHeight: 720),
+      isEmpty,
     );
   });
 
@@ -419,11 +424,7 @@ void main() {
         theme: appSettings.theme(Brightness.dark),
         builder: (context, child) => MediaQuery(
           data: MediaQuery.of(context).copyWith(
-            textScaler: PoteTextScaler(
-              fontScale: 1.4,
-              uiScale: 1.3,
-              systemScale: 1.3,
-            ),
+            textScaler: PoteTextScaler(fontScale: 1.4, systemScale: 1.3),
           ),
           child: child!,
         ),

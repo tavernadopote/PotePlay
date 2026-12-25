@@ -113,6 +113,16 @@ class DeviceCapabilities {
     this.videoCodecMaxHeight = const {},
     this.audioCodecs = const {},
     this.hdrTypes = const {},
+    this.displayWidth = 0,
+    this.displayHeight = 0,
+    this.decoderDetails = const [],
+    this.displayModes = const [],
+    this.hdrDetails = '',
+    this.apiLevel = 0,
+    this.abis = const [],
+    this.ramTotalMb = 0,
+    this.ramAvailableMb = 0,
+    this.lowRamDevice = false,
   });
 
   /// MIME de vídeo -> altura máxima do decoder (ex.:
@@ -123,13 +133,53 @@ class DeviceCapabilities {
   /// 'hdr10', 'dolbyVision', 'hlg', 'hdr10Plus'.
   final Set<String> hdrTypes;
 
-  bool get known => videoCodecMaxHeight.isNotEmpty;
+  /// Resolução física máxima da tela, lida dos modos do
+  /// display Android. Zero = sem leitura (PC/falha): não corta.
+  final int displayWidth;
+  final int displayHeight;
+
+  /// Leitura completa, uma linha por decoder/MIME, montada no
+  /// nativo sem instanciar decoder: nome, hw/sw/vendor,
+  /// perfil/nível, resolução, fps, bitrate, instâncias, cor,
+  /// recursos e limites de áudio. É diagnóstico e base pra
+  /// decidir o que falta trazer dentro do app; a decisão
+  /// rápida continua nos mapas resumidos acima.
+  final List<String> decoderDetails;
+  final List<String> displayModes;
+  final String hdrDetails;
+  final int apiLevel;
+  final List<String> abis;
+  final int ramTotalMb;
+  final int ramAvailableMb;
+  final bool lowRamDevice;
+
+  bool get known => videoCodecMaxHeight.isNotEmpty || displayHeight > 0;
 
   /// Maior altura que algum decoder de vídeo aguenta.
-  int get maxVideoHeight => videoCodecMaxHeight.values.fold(
-    0,
-    (a, b) => b > a ? b : a,
-  );
+  int get maxVideoHeight =>
+      videoCodecMaxHeight.values.fold(0, (a, b) => b > a ? b : a);
+
+  /// Altura útil de vídeo da tela: o lado menor. Numa TV
+  /// 1920×1080 são 1080; num celular 1080×2400 deitado,
+  /// também 1080 — a altura do vídeo é o lado curto.
+  int get displayVideoHeight {
+    if (displayWidth <= 0 || displayHeight <= 0) return 0;
+    return displayWidth < displayHeight ? displayWidth : displayHeight;
+  }
+
+  /// Teto padrão de resolução (Leandro, 25/12/2026): a tela
+  /// manda — fonte acima dela não ganha nada e só pesa. Se o
+  /// decoder aguenta menos que a tela, ele vira o teto. Sem
+  /// leitura nenhuma, zero = sem teto. Opções avançadas
+  /// desbloqueiam ligar qualidade maior na mão.
+  int get resolutionCeilingHeight {
+    final display = displayVideoHeight;
+    final decoder = maxVideoHeight;
+    if (display > 0 && decoder > 0) {
+      return display < decoder ? display : decoder;
+    }
+    return display > 0 ? display : decoder;
+  }
 
   bool supportsVideoCodec(String mime) =>
       !known || videoCodecMaxHeight.containsKey(mime);
@@ -138,12 +188,38 @@ class DeviceCapabilities {
   bool get supportsDolbyVision => hdrTypes.contains('dolbyVision');
 
   String get line {
-    if (!known) return 'capacidade de mídia: sem leitura';
+    if (!known && decoderDetails.isEmpty && apiLevel <= 0) {
+      return 'capacidade de mídia: sem leitura';
+    }
     final codecs = videoCodecMaxHeight.entries
         .map((e) => '${e.key.replaceFirst('video/', '')} até ${e.value}p')
         .join(', ');
     final hdr = hdrTypes.isEmpty ? 'sem HDR' : hdrTypes.join('/');
-    return 'capacidade de mídia: $codecs · $hdr';
+    final display = displayWidth > 0 && displayHeight > 0
+        ? 'tela ${displayWidth}x$displayHeight · '
+              'teto padrão ${resolutionCeilingHeight}p · '
+        : '';
+    final lines = <String>['capacidade de mídia: $display$codecs · $hdr'];
+    if (apiLevel > 0 || abis.isNotEmpty || ramTotalMb > 0) {
+      lines.add(
+        'aparelho: API $apiLevel · ABI ${abis.join(', ')} · '
+        'RAM $ramAvailableMb/$ramTotalMb MB livres'
+        '${lowRamDevice ? ' · low-RAM' : ''}',
+      );
+    }
+    if (displayModes.isNotEmpty) {
+      lines.add('tela modos: ${displayModes.join(', ')}');
+    }
+    if (hdrDetails.isNotEmpty) lines.add('HDR tela: $hdrDetails');
+    if (audioCodecs.isNotEmpty) {
+      final audio = audioCodecs.toList()..sort();
+      lines.add('áudio aparelho: ${audio.join(', ')}');
+    }
+    if (decoderDetails.isNotEmpty) {
+      lines.add('decoders do aparelho (${decoderDetails.length}):');
+      lines.addAll(decoderDetails.map((d) => '- $d'));
+    }
+    return lines.join('\n');
   }
 }
 
@@ -151,8 +227,9 @@ extension DeviceBridgeCapabilities on DeviceBridge {
   static Future<DeviceCapabilities> mediaCapabilities() async {
     if (!Platform.isAndroid) return const DeviceCapabilities();
     try {
-      final m = await DeviceBridge._channel
-          .invokeMapMethod<String, dynamic>('mediaCapabilities');
+      final m = await DeviceBridge._channel.invokeMapMethod<String, dynamic>(
+        'mediaCapabilities',
+      );
       if (m == null) return const DeviceCapabilities();
       final video = <String, int>{};
       final rawVideo = m['videoCodecs'];
@@ -162,12 +239,31 @@ extension DeviceBridgeCapabilities on DeviceBridge {
         });
       }
       Set<String> strings(Object? raw) => raw is List
-          ? {for (final e in raw) if (e is String) e}
+          ? {
+              for (final e in raw)
+                if (e is String) e,
+            }
           : const {};
+      List<String> stringList(Object? raw) => raw is List
+          ? [
+              for (final e in raw)
+                if (e is String && e.isNotEmpty) e,
+            ]
+          : const [];
       return DeviceCapabilities(
         videoCodecMaxHeight: video,
         audioCodecs: strings(m['audioCodecs']),
         hdrTypes: strings(m['hdrTypes']),
+        displayWidth: (m['displayWidth'] as num?)?.toInt() ?? 0,
+        displayHeight: (m['displayHeight'] as num?)?.toInt() ?? 0,
+        decoderDetails: stringList(m['decoderDetails']),
+        displayModes: stringList(m['displayModes']),
+        hdrDetails: m['hdrDetails'] as String? ?? '',
+        apiLevel: (m['apiLevel'] as num?)?.toInt() ?? 0,
+        abis: stringList(m['abis']),
+        ramTotalMb: (m['ramTotalMb'] as num?)?.toInt() ?? 0,
+        ramAvailableMb: (m['ramAvailableMb'] as num?)?.toInt() ?? 0,
+        lowRamDevice: m['lowRamDevice'] == true,
       );
     } catch (_) {
       return const DeviceCapabilities();

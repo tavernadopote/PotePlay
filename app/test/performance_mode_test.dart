@@ -79,6 +79,14 @@ void main() {
     expect(media3LikelyUnsupported(avi), isTrue);
     expect(media3LikelyUnsupported(mkv), isFalse);
     expect(media3LikelyUnsupported(unknown), isFalse);
+    // Extractor interno do Media3: não cortar da fila.
+    for (final ext in ['flv', 'mpg', 'mpeg', 'f4v', '3gp']) {
+      expect(
+        media3LikelyUnsupported(src('720p', filename: 'ep.$ext')),
+        isFalse,
+        reason: ext,
+      );
+    }
     expect(capSourcesForWeakTv([avi, mkv]), [mkv]);
     expect(capSourcesForWeakTv([avi]), isEmpty);
   });

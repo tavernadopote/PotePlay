@@ -164,8 +164,55 @@ void main() {
     await tester.pump();
     final fixed = tester.getRect(find.byKey(const ValueKey('top-nav-fixed')));
     expect(fixed.width, 1280);
-    expect(fixed.height, 52);
+    expect(fixed.height, 44);
     expect(find.byKey(const ValueKey('top-nav-island')), findsNothing);
+  });
+
+  // Leandro, 25/12/2026 (foto Configurações TV): busca e
+  // ícones de topo nasciam sob a dock flutuante. A ilha
+  // publica inset dinâmico: cabeçalho fixo reposiciona,
+  // corpo rolável continua tela cheia por baixo dela.
+  testWidgets('ilha no topo: busca da AppBar nasce abaixo dela', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: appSettings.theme(Brightness.dark),
+        home: Scaffold(
+          body: NavShell(
+            placement: NavPlacement.top,
+            nav: TvTopNavBar(
+              selectedIndex: 5,
+              onSelect: (_) {},
+              onProfile: () {},
+            ),
+            body: Scaffold(
+              appBar: AppBar(
+                title: const TextField(
+                  key: ValueKey('busca-topo'),
+                  decoration: InputDecoration(hintText: 'Buscar'),
+                ),
+              ),
+              body: const SizedBox.expand(key: ValueKey('corpo-cheio')),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    final island = tester.getRect(find.byKey(const ValueKey('top-nav-island')));
+    final search = tester.getRect(find.byKey(const ValueKey('busca-topo')));
+    expect(search.top, greaterThanOrEqualTo(island.bottom));
+    expect(search.overlaps(island), isFalse);
+    // Sem espaço dedicado: corpo segue tela cheia.
+    expect(
+      tester.getRect(find.byKey(const ValueKey('corpo-cheio'))).height,
+      greaterThanOrEqualTo(600),
+    );
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('auto-oculta após foco sair e reaparece ao navegar pra ela', (
@@ -238,7 +285,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
     final island = find.byKey(const ValueKey('side-nav-island'));
-    expect(tester.getRect(island).width, 60);
+    expect(tester.getRect(island).width, 48);
     // Selecionado (Início) não estica: nome, se aparece,
     // é só a legenda do foco inicial, fora da ilha.
     if (find.text('Início').evaluate().isNotEmpty) {
@@ -247,7 +294,7 @@ void main() {
         greaterThan(tester.getRect(island).right),
       );
     }
-    expect(tester.getRect(find.byKey(const ValueKey('top-nav-0'))).width, 48);
+    expect(tester.getRect(find.byKey(const ValueKey('top-nav-0'))).width, 40);
     // Foco: legenda ao lado, fora da ilha, largura igual.
     shellNavFocusNodes[1].requestFocus();
     await tester.pump();
@@ -257,8 +304,8 @@ void main() {
       tester.getRect(find.text('Descobrir')).left,
       greaterThan(tester.getRect(island).right),
     );
-    expect(tester.getRect(island).width, 60);
-    expect(tester.getRect(find.byKey(const ValueKey('top-nav-1'))).width, 48);
+    expect(tester.getRect(island).width, 48);
+    expect(tester.getRect(find.byKey(const ValueKey('top-nav-1'))).width, 40);
     // Hover do mouse também mostra a legenda.
     final gesture = await tester.createGesture(kind: PointerDeviceKind.mouse);
     await gesture.addPointer(location: Offset.zero);
@@ -269,7 +316,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('Calendário'), findsOneWidget);
-    expect(tester.getRect(island).width, 60);
+    expect(tester.getRect(island).width, 48);
     expect(tester.takeException(), isNull);
   });
 

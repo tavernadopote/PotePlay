@@ -2143,7 +2143,7 @@ class ChannelStore extends ChangeNotifier {
         if (http.isNotEmpty) {
           final ordered = filterAndSortSources(
             http,
-            allowed: appSettings.allowedQualities,
+            allowed: appSettings.effectiveAllowedQualities,
             hierarchy: appSettings.sourceHierarchy,
             languagePrimary: appSettings.audioPrimary,
             languageSecondary: appSettings.audioSecondary,
@@ -2155,10 +2155,11 @@ class ChannelStore extends ChangeNotifier {
                     ordered.visible,
                     availableMemoryMb: AppSettings.deviceAvailableMemoryMb,
                     preferredMaxHeight: ramBrain.plan?.preferredMaxHeight,
-                  caps: AppSettings.deviceCapabilities,
+                    caps: AppSettings.deviceCapabilities,
                   )
                 : ordered.visible,
             hierarchy: appSettings.sourceHierarchy,
+            heavyCodecLast: AppSettings.deviceIsTv,
             languagePrimary: appSettings.audioPrimary,
             languageSecondary: appSettings.audioSecondary,
           );

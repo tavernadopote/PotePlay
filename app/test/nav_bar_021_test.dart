@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:poteplay/main.dart';
 import 'package:poteplay/settings.dart';
+import 'package:poteplay/settings/design_system.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -51,31 +52,27 @@ void main() {
     await tester.pump();
 
     final bar = find.byType(TvTopNavBar);
-    expect(tester.getSize(bar).height, 64);
+    expect(tester.getSize(bar).height, PoteDock.horizontalInset);
     expect(tester.getSize(bar).width, 1280);
 
     // Ilha central solta: não encosta nas pontas, destinos
     // dentro dela, Configurações fora à direita.
-    final island = tester.getRect(
-      find.byKey(const ValueKey('top-nav-island')),
-    );
+    final island = tester.getRect(find.byKey(const ValueKey('top-nav-island')));
     expect(island.left, greaterThan(200));
     expect(island.right, lessThan(1080));
-    expect(island.height, 52);
-    final settings = tester.getRect(
-      find.byKey(const ValueKey('top-nav-5')),
-    );
+    expect(island.height, PoteDock.islandHeight);
+    final settings = tester.getRect(find.byKey(const ValueKey('top-nav-5')));
     expect(settings.left, greaterThan(island.right));
     final home = tester.getRect(find.byKey(const ValueKey('top-nav-0')));
     expect(home.left, greaterThan(island.left));
     expect(home.right, lessThan(island.right));
 
-    // Botão sem nome continua círculo perfeito, agora 40.
+    // Botão sem nome continua círculo perfeito, agora 36.
     final icon = find.byIcon(Icons.explore_outlined);
     final box = tester.getSize(
       find.ancestor(of: icon, matching: find.byType(AnimatedContainer)).first,
     );
-    expect(box, const Size(40, 40));
+    expect(box, const Size(PoteDock.button, PoteDock.button));
 
     final golden = File('test/goldens/barra-tv-1280.png');
     if (golden.existsSync()) {
@@ -87,7 +84,7 @@ void main() {
   });
 
   for (final w in [400.0, 1920.0]) {
-    testWidgets('barra TV ${w.toInt()}: altura 64 sem estourar', (
+    testWidgets('barra TV ${w.toInt()}: dock mínima sem estourar', (
       tester,
     ) async {
       tester.view.physicalSize = Size(w, 800);
@@ -111,7 +108,10 @@ void main() {
         ),
       );
       await tester.pump();
-      expect(tester.getSize(find.byType(TvTopNavBar)).height, 64);
+      expect(
+        tester.getSize(find.byType(TvTopNavBar)).height,
+        PoteDock.horizontalInset,
+      );
       expect(tester.takeException(), isNull);
     });
   }
@@ -150,11 +150,11 @@ void main() {
         .opacity;
 
     // Início selecionado expandido; Descobrir..Canais e
-    // Configurações são bolinhas de 40 só com ícone.
-    expect(nav(0).width, greaterThan(96));
+    // Configurações são bolinhas de 36 só com ícone.
+    expect(nav(0).width, greaterThan(88));
     expect(opacity('Início'), 1);
     for (var i = 1; i <= 5; i++) {
-      expect(nav(i).width, 40, reason: 'destino $i');
+      expect(nav(i).width, PoteDock.button, reason: 'destino $i');
       if (i < 5) {
         expect(nav(i).top, nav(0).top, reason: 'destino $i');
       }
@@ -167,19 +167,19 @@ void main() {
     // Início segue expandido por estar selecionado.
     shellNavFocusNodes[1].requestFocus();
     await tester.pumpAndSettle();
-    expect(nav(1).width, greaterThan(96));
+    expect(nav(1).width, greaterThan(88));
     expect(opacity('Descobrir'), 1);
-    expect(nav(0).width, greaterThan(96));
-    expect(nav(5).width, 40);
+    expect(nav(0).width, greaterThan(88));
+    expect(nav(5).width, PoteDock.button);
     expect(tester.takeException(), isNull);
 
     // Foco em Configurações: ilha de canto é só ícone,
     // nome na legenda — nunca expande (25/12/2026).
     shellNavFocusNodes[5].requestFocus();
     await tester.pumpAndSettle();
-    expect(nav(5).width, 40);
+    expect(nav(5).width, PoteDock.button);
     expect(opacity('Configurações'), 0);
-    expect(nav(1).width, 40);
+    expect(nav(1).width, PoteDock.button);
     expect(tester.takeException(), isNull);
   });
 

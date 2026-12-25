@@ -151,6 +151,32 @@ abstract final class PoteSpace {
   static const double dialogMaxWidth = 520;
 }
 
+/// Dock de navegação minimalista (Leandro, 25/12/2026):
+/// flutuante ou fixada, ela consumia faixa demais do topo.
+/// Base menor em qualquer estilo/posição — quem quer maior
+/// sobe a escala da interface, que agora é densidade real.
+/// Ilha horizontal 44 de altura (era 52 + respiros = 64 de
+/// inset), lateral 48 de largura (era 60 + margem = 76),
+/// celular fixada 56 (era 64). Foco do controle continua
+/// pintado na forma exata; alvo de 36/40 basta pra D-pad e
+/// mouse, e o dedo do celular fica nos 40 da ilha/56 fixada.
+abstract final class PoteDock {
+  static const double button = 36;
+  static const double sideButton = 40;
+  static const double icon = 18;
+  static const double padding = 4;
+  static const double gap = 4;
+  static const double islandHeight = button + padding * 2;
+  static const double fixedHeight = islandHeight;
+  static const double sideWidth = sideButton + padding * 2;
+  static const double phoneFixedHeight = 56;
+
+  /// Respiro que a ilha publica no MediaQuery pra elemento
+  /// fixo nascer fora dela (sem espaço dedicado atrás).
+  static const double horizontalInset = 52;
+  static const double sideInset = 56;
+}
+
 /// Raios semânticos. Quem manda continua sendo a Geometria
 /// escolhida pela pessoa (`GeometryPreset.radii` em
 /// settings.dart: button/chip/card/field/panel) — este token
@@ -292,7 +318,7 @@ abstract final class PoteType {
   static const double fontScaleMin = 0.8;
   static const double fontScaleMax = 1.4;
   static const double uiScaleMin = 0.8;
-  static const double uiScaleMax = 1.3;
+  static const double uiScaleMax = 1.5;
 
   static double clampFontScale(double v) =>
       v.isFinite ? v.clamp(fontScaleMin, fontScaleMax) : 1.0;
@@ -330,21 +356,18 @@ abstract final class PoteType {
   }
 }
 
-/// Escala de texto única da raiz: fontScale × uiScale
-/// com piso de 12. Antes o tema multiplicava fontScale,
-/// a raiz multiplicava só uiScale e o fontSize literal
-/// das telas ignorava a fonte escolhida (e 0,8×0,8
-/// derrubava legenda pra ~7,7). Agora tema nasce na base
-/// e TODA fonte — tema ou literal — passa por aqui.
+/// Escala de texto única da raiz: fontScale × sistema,
+/// com piso de 12. A escala da INTERFACE não entra aqui:
+/// ela é densidade de verdade ([PoteUiScaleViewport] muda
+/// o tamanho lógico da janela e escala todos os elementos
+/// juntos); multiplicar também no texto contaria duas
+/// vezes. Tema nasce na base e TODA fonte — tema ou
+/// literal — passa por aqui.
 class PoteTextScaler extends TextScaler {
-  PoteTextScaler({
-    required double fontScale,
-    required double uiScale,
-    double systemScale = 1,
-  }) : factor =
-           PoteType.clampFontScale(fontScale) *
-           PoteType.clampUiScale(uiScale) *
-           (systemScale.isFinite ? systemScale.clamp(0.8, 2.0) : 1.0);
+  PoteTextScaler({required double fontScale, double systemScale = 1})
+    : factor =
+          PoteType.clampFontScale(fontScale) *
+          (systemScale.isFinite ? systemScale.clamp(0.8, 2.0) : 1.0);
   final double factor;
   @override
   double scale(double fontSize) =>
@@ -357,6 +380,75 @@ class PoteTextScaler extends TextScaler {
       other is PoteTextScaler && other.factor == factor;
   @override
   int get hashCode => factor.hashCode;
+}
+
+/// Densidade verdadeira da interface (Leandro, 25/12/2026):
+/// escala não é só texto — é como mudar a resolução lógica
+/// do aparelho. Em 80% a janela lógica cresce (1920 vira
+/// 2400) e cabe mais conteúdo com tudo menor; em 150% ela
+/// encolhe (1920 vira 1280) e botões, dock, cards, campos,
+/// espaçamentos e texto crescem juntos. Breakpoints leem o
+/// tamanho lógico novo, então grade/colunas acompanham.
+///
+/// Implementação: filho nasce no tamanho lógico inverso e
+/// o [FittedBox] encaixa na janela real (toque/foco seguem
+/// a transformação). Padding/insets do sistema são
+/// divididos pela escala pra SafeArea/teclado continuarem
+/// no lugar físico certo, e o devicePixelRatio multiplica
+/// pra imagem decodificar no pixel físico, sem borrão nem
+/// desperdício de RAM.
+class PoteUiScaleViewport extends StatelessWidget {
+  const PoteUiScaleViewport({
+    super.key,
+    required this.scale,
+    required this.child,
+  });
+
+  final double scale;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = PoteType.clampUiScale(scale);
+    if (s == 1) return child;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (!constraints.hasBoundedWidth || !constraints.hasBoundedHeight) {
+          return child;
+        }
+        final logical = Size(
+          constraints.maxWidth / s,
+          constraints.maxHeight / s,
+        );
+        final mq = MediaQuery.of(context);
+        EdgeInsets divide(EdgeInsets v) => EdgeInsets.fromLTRB(
+          v.left / s,
+          v.top / s,
+          v.right / s,
+          v.bottom / s,
+        );
+        return FittedBox(
+          fit: BoxFit.fill,
+          alignment: Alignment.topLeft,
+          child: SizedBox(
+            width: logical.width,
+            height: logical.height,
+            child: MediaQuery(
+              data: mq.copyWith(
+                size: logical,
+                padding: divide(mq.padding),
+                viewPadding: divide(mq.viewPadding),
+                viewInsets: divide(mq.viewInsets),
+                systemGestureInsets: divide(mq.systemGestureInsets),
+                devicePixelRatio: mq.devicePixelRatio * s,
+              ),
+              child: child,
+            ),
+          ),
+        );
+      },
+    );
+  }
 }
 
 /// Decoração de vidro fingido a partir do esquema do tema:
@@ -855,9 +947,7 @@ class PoteStateView extends StatelessWidget {
               Semantics(
                 liveRegion: true,
                 label: message,
-                child: ExcludeSemantics(
-                  child: _loadingIndicator(context),
-                ),
+                child: ExcludeSemantics(child: _loadingIndicator(context)),
               )
             else if (icon != null)
               Icon(icon, size: 40, color: theme.colorScheme.onSurfaceVariant),
@@ -905,8 +995,7 @@ class _PoteLoadingIndicator extends StatefulWidget {
   const _PoteLoadingIndicator();
 
   @override
-  State<_PoteLoadingIndicator> createState() =>
-      _PoteLoadingIndicatorState();
+  State<_PoteLoadingIndicator> createState() => _PoteLoadingIndicatorState();
 }
 
 class _PoteLoadingIndicatorState extends State<_PoteLoadingIndicator>

@@ -3,6 +3,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:poteplay/main.dart';
 import 'package:poteplay/media3_player.dart';
+import 'package:poteplay/device.dart';
+import 'package:poteplay/extensions.dart';
 import 'package:poteplay/settings.dart';
 
 void main() {
@@ -50,6 +52,30 @@ void main() {
       expect(appSettings.advancedSettingsVisible, isFalse);
       expect(appSettings.effectiveTvForceHardwareAudio, isFalse);
       expect(currentTvPlayerAdvancedTweaks().forceHardwareAudio, isFalse);
+    });
+
+    test('teto da tela vale sem avançado e libera com avançado', () {
+      final previous = AppSettings.deviceCapabilities;
+      addTearDown(() => AppSettings.deviceCapabilities = previous);
+      AppSettings.deviceCapabilities = const DeviceCapabilities(
+        videoCodecMaxHeight: {'video/avc': 2048},
+        displayWidth: 1920,
+        displayHeight: 1080,
+      );
+      // Preferência salva inclui 4K, mas o efetivo limita.
+      expect(appSettings.allowedQualities, contains(SourceQuality.q2160));
+      expect(
+        appSettings.effectiveAllowedQualities,
+        isNot(contains(SourceQuality.q2160)),
+      );
+      expect(appSettings.qualityLockedByDevice(SourceQuality.q2160), isTrue);
+      expect(appSettings.qualityLockedByDevice(SourceQuality.q1080), isFalse);
+      appSettings.setAdvancedSettingsEnabled(true);
+      expect(
+        appSettings.effectiveAllowedQualities,
+        contains(SourceQuality.q2160),
+      );
+      expect(appSettings.qualityLockedByDevice(SourceQuality.q2160), isFalse);
     });
 
     test('persiste por perfil e perfil novo nasce no padrão', () async {

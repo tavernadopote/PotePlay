@@ -3532,6 +3532,7 @@ class _PlayerPageState extends State<PlayerPage> {
               live: widget.item.isLive,
               weakTv: AppSettings.weakDevice,
               quality: appSettings.videoQuality.name,
+              declaredSourceHeight: _source.quality.height,
               speed: _speed,
               volume: _pairedVolume ? 100 : _volume,
               subtitles: [

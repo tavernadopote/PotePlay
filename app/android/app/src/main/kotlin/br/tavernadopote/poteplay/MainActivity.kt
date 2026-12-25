@@ -227,36 +227,84 @@ class MainActivity : FlutterActivity() {
     // resolução/codecs/HDR que o decoder aguenta de verdade, pra
     // opção acima do aparelho nascer desativada e fonte
     // automática não tentar tecnologia sem suporte. Leitura
-    // única na abertura, sem instanciar decoder nenhum.
+    // única na abertura, sem instanciar decoder nenhum. O
+    // diagnóstico leva a leitura completa por decoder (nome,
+    // hw/sw/vendor, perfil/nível, resolução, fps, bitrate,
+    // instâncias, cor/recursos e limites de áudio), tela/HDR,
+    // API/ABI/RAM: é com isso que se decide o que falta trazer
+    // dentro do app em vez de presumir o aparelho.
     private fun mediaCapabilities(): Map<String, Any> {
         val video = mutableMapOf<String, Int>()
         val audio = mutableSetOf<String>()
+        val decoderDetails = mutableListOf<String>()
         try {
             val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
             for (info in list.codecInfos) {
                 if (info.isEncoder) continue
                 for (mime in info.supportedTypes) {
                     val lower = mime.lowercase()
-                    when {
-                        lower.startsWith("video/") -> {
-                            val caps = try {
-                                info.getCapabilitiesForType(mime).videoCapabilities
-                            } catch (_: Exception) { null }
-                            val h = caps?.supportedHeights?.upper ?: 0
-                            if (h > (video[lower] ?: 0)) video[lower] = h
-                        }
-                        lower.startsWith("audio/") -> audio.add(lower)
+                    if (!lower.startsWith("video/") &&
+                        !lower.startsWith("audio/")
+                    ) continue
+                    val caps = try {
+                        info.getCapabilitiesForType(mime)
+                    } catch (_: Exception) { null }
+                    if (lower.startsWith("video/")) {
+                        val h = caps?.videoCapabilities
+                            ?.supportedHeights?.upper ?: 0
+                        if (h > (video[lower] ?: 0)) video[lower] = h
+                    } else {
+                        audio.add(lower)
                     }
+                    decoderDetails.add(decoderDetail(info, lower, caps))
                 }
             }
         } catch (_: Exception) {
         }
+        decoderDetails.sortWith(
+            compareBy<String> { if (it.contains(" video/")) 0 else 1 }
+                .thenBy { it }
+        )
         val hdr = mutableListOf<String>()
+        val displayModes = mutableListOf<String>()
+        var hdrDetails = ""
+        var displayWidth = 0
+        var displayHeight = 0
         try {
             @Suppress("DEPRECATION")
             val display = windowManager.defaultDisplay
-            val types = display?.hdrCapabilities?.supportedHdrTypes
-                ?: IntArray(0)
+            // Resolução física máxima da tela (modos do display):
+            // teto padrão de qualidade é a tela, não o decoder
+            // mais otimista. Lado menor manda no Dart (celular
+            // deitado também). Sem leitura, zero = não corta.
+            val modes = display?.supportedModes
+            if (modes != null) {
+                for (mode in modes) {
+                    displayModes.add(
+                        "${mode.physicalWidth}x${mode.physicalHeight}" +
+                            "@${trimNumber(mode.refreshRate)}Hz"
+                    )
+                    val shortSide = minOf(mode.physicalWidth, mode.physicalHeight)
+                    val currentShort = minOf(displayWidth, displayHeight)
+                    if (shortSide > currentShort ||
+                        (shortSide == currentShort &&
+                            mode.physicalWidth * mode.physicalHeight >
+                            displayWidth * displayHeight)
+                    ) {
+                        displayWidth = mode.physicalWidth
+                        displayHeight = mode.physicalHeight
+                    }
+                }
+            }
+            if (displayWidth <= 0 || displayHeight <= 0) {
+                val metrics = android.util.DisplayMetrics()
+                @Suppress("DEPRECATION")
+                display?.getRealMetrics(metrics)
+                displayWidth = metrics.widthPixels
+                displayHeight = metrics.heightPixels
+            }
+            val hdrCaps = display?.hdrCapabilities
+            val types = hdrCaps?.supportedHdrTypes ?: IntArray(0)
             for (t in types) {
                 hdr.add(
                     when (t) {
@@ -268,14 +316,153 @@ class MainActivity : FlutterActivity() {
                     }
                 )
             }
+            if (hdrCaps != null) {
+                hdrDetails = "tipos ${if (hdr.isEmpty()) "nenhum" else hdr.joinToString("/")}" +
+                    " · luminância desejada máx ${trimNumber(hdrCaps.desiredMaxLuminance)}" +
+                    " · média máx ${trimNumber(hdrCaps.desiredMaxAverageLuminance)}" +
+                    " · mínima ${trimNumber(hdrCaps.desiredMinLuminance)} nits"
+            }
         } catch (_: Exception) {
         }
+        val mem = memoryInfo()
         return mapOf(
             "videoCodecs" to video,
             "audioCodecs" to audio.toList(),
-            "hdrTypes" to hdr
+            "hdrTypes" to hdr,
+            "displayWidth" to displayWidth,
+            "displayHeight" to displayHeight,
+            "decoderDetails" to decoderDetails.distinct(),
+            "displayModes" to displayModes.distinct(),
+            "hdrDetails" to hdrDetails,
+            "apiLevel" to Build.VERSION.SDK_INT,
+            "abis" to Build.SUPPORTED_ABIS.toList(),
+            "ramTotalMb" to (mem["totalMb"] as? Int ?: 0),
+            "ramAvailableMb" to (mem["availableMb"] as? Int ?: 0),
+            "lowRamDevice" to (mem["lowRamDevice"] as? Boolean ?: false)
         )
     }
+
+    private fun decoderDetail(
+        info: android.media.MediaCodecInfo,
+        mime: String,
+        caps: android.media.MediaCodecInfo.CodecCapabilities?
+    ): String {
+        val kind = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            listOfNotNull(
+                if (info.isHardwareAccelerated) "hw" else null,
+                if (info.isSoftwareOnly) "sw" else null,
+                if (info.isVendor) "vendor" else null
+            ).joinToString("+").ifEmpty { "hw/sw?" }
+        } else {
+            // Antes da API 29 não há hw/sw/vendor oficiais: o nome
+            // costuma denunciar (c2.android.* = software do sistema).
+            if (info.name.startsWith("c2.android.") ||
+                info.name.startsWith("OMX.google.")
+            ) "sw?" else "hw?"
+        }
+        val parts = mutableListOf("${info.name} [$kind] $mime")
+        if (caps == null) {
+            parts.add("capacidades ilegíveis")
+            return parts.joinToString(" · ")
+        }
+        val profiles = caps.profileLevels
+            ?.map { "p${it.profile}/l${it.level}" }
+            ?.distinct()
+            .orEmpty()
+        if (profiles.isNotEmpty()) {
+            parts.add("perfil/nível ${profiles.joinToString(",")}")
+        }
+        try {
+            val instances = caps.maxSupportedInstances
+            if (instances > 0) parts.add("instâncias $instances")
+        } catch (_: Exception) {
+        }
+        val features = listOf(
+            android.media.MediaCodecInfo.CodecCapabilities
+                .FEATURE_AdaptivePlayback to "adaptive",
+            android.media.MediaCodecInfo.CodecCapabilities
+                .FEATURE_TunneledPlayback to "tunneling",
+            android.media.MediaCodecInfo.CodecCapabilities
+                .FEATURE_SecurePlayback to "secure"
+        ).filter { (feature, _) ->
+            try { caps.isFeatureSupported(feature) } catch (_: Exception) { false }
+        }.map { it.second }
+        if (features.isNotEmpty()) {
+            parts.add("recursos ${features.joinToString(",")}")
+        }
+        val colors = caps.colorFormats?.map { colorFormatName(it) }
+            ?.distinct().orEmpty()
+        if (colors.isNotEmpty()) {
+            parts.add("cor ${colors.joinToString(",")}")
+        }
+        val vc = caps.videoCapabilities
+        if (vc != null) {
+            val widths = vc.supportedWidths
+            val heights = vc.supportedHeights
+            val unreal = (heights?.upper ?: 0) > 4320
+            parts.add(
+                "resolução ${widths?.lower}-${widths?.upper}x" +
+                    "${heights?.lower}-${heights?.upper}" +
+                    if (unreal) " (declarado irreal)" else ""
+            )
+            vc.supportedFrameRates?.let {
+                parts.add("fps ${it.lower}-${it.upper}")
+            }
+            // fps na resolução que importa (720p/1080p), quando o
+            // decoder declara: teto genérico esconde o limite real.
+            for ((w, h) in listOf(1280 to 720, 1920 to 1080)) {
+                try {
+                    val fps = vc.getSupportedFrameRatesFor(w, h)
+                    if (fps != null) {
+                        parts.add("fps@${h}p ${trimNumber(fps.lower)}-" +
+                            trimNumber(fps.upper))
+                    }
+                } catch (_: Exception) {
+                }
+            }
+            vc.bitrateRange?.let {
+                parts.add("bitrate ${it.lower}-${it.upper} bps")
+            }
+            parts.add(
+                "alinhamento ${vc.widthAlignment}x${vc.heightAlignment}"
+            )
+        }
+        val ac = caps.audioCapabilities
+        if (ac != null) {
+            if (ac.maxInputChannelCount > 0) {
+                parts.add("canais até ${ac.maxInputChannelCount}")
+            }
+            val rates = ac.supportedSampleRateRanges
+                ?.map { "${it.lower}-${it.upper}Hz" }
+                ?.distinct().orEmpty()
+            if (rates.isNotEmpty()) {
+                parts.add("taxas ${rates.joinToString(",")}")
+            }
+            ac.bitrateRange?.let {
+                parts.add("bitrate ${it.lower}-${it.upper} bps")
+            }
+        }
+        return parts.joinToString(" · ")
+    }
+
+    private fun colorFormatName(value: Int): String = when (value) {
+        android.media.MediaCodecInfo.CodecCapabilities
+            .COLOR_FormatYUV420Planar -> "YUV420P"
+        android.media.MediaCodecInfo.CodecCapabilities
+            .COLOR_FormatYUV420SemiPlanar -> "YUV420SP"
+        android.media.MediaCodecInfo.CodecCapabilities
+            .COLOR_FormatYUV420Flexible -> "YUV420Flex"
+        android.media.MediaCodecInfo.CodecCapabilities
+            .COLOR_FormatYUVP010 -> "P010(10-bit)"
+        android.media.MediaCodecInfo.CodecCapabilities
+            .COLOR_FormatSurface -> "Surface"
+        else -> "fmt$value"
+    }
+
+    private fun trimNumber(value: Float): String =
+        if (value == value.toInt().toFloat()) value.toInt().toString()
+        else String.format(java.util.Locale.US, "%.2f", value)
+            .trimEnd('0').trimEnd('.')
 
     private fun audioManager(): AudioManager? =
         getSystemService(Context.AUDIO_SERVICE) as? AudioManager

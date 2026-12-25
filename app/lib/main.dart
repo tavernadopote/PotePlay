@@ -1681,8 +1681,9 @@ class PotePlayApp extends StatelessWidget {
             data: mq.copyWith(
               textScaler: PoteTextScaler(
                 fontScale: appSettings.fontScale,
-                uiScale: appSettings.uiScale,
                 // Fonte grande do Android/TV multiplica, não some.
+                // Escala da interface é densidade (viewport
+                // abaixo), não entra no texto pra não dobrar.
                 systemScale: mq.textScaler.scale(1),
               ),
               disableAnimations: !appSettings.effectiveAnimations,
@@ -1714,7 +1715,17 @@ class PotePlayApp extends StatelessWidget {
                   },
                   child: TvIdleSessionGuard(
                     child: TvGlobalFocusRing(
-                      child: TextFieldEscape(child: child!),
+                      child: TextFieldEscape(
+                        // Densidade de verdade: 80% = janela
+                        // lógica maior e tudo menor; 150% =
+                        // janela menor e tudo maior (dock,
+                        // botões, cards, texto). Vale pra
+                        // rotas e diálogos (builder da raiz).
+                        child: PoteUiScaleViewport(
+                          scale: appSettings.uiScale,
+                          child: child!,
+                        ),
+                      ),
                     ),
                   ),
                 ),
@@ -2452,9 +2463,11 @@ class _ShellState extends State<Shell> {
         : visible.first;
     _activatedTabs.add(effective);
     final body = ListenableBuilder(
-      listenable: Listenable.merge(
-        [playerHouseActive, playerHouseFullActive, detailHouseActive],
-      ),
+      listenable: Listenable.merge([
+        playerHouseActive,
+        playerHouseFullActive,
+        detailHouseActive,
+      ]),
       builder: (context, _) =>
           playerHouseFullActive.value ||
               (AppSettings.weakTv && detailHouseActive.value > 0)
@@ -2470,27 +2483,27 @@ class _ShellState extends State<Shell> {
               child: pages[effective],
             )
           : IndexedStack(
-        key: _bodyKey,
-        index: effective,
-        children: [
-          for (var i = 0; i < pages.length; i++)
-            // Ticker só na aba visível e fora da casa do player:
-            // aba escondida não anima, não segura blur de vidro
-            // nem gasta quadro na TV fraca.
-            TickerMode(
-              enabled: i == effective && !playerHouseActive.value,
-              child: ExcludeFocus(
-                excluding: i != effective,
-                child: ExcludeSemantics(
-                  excluding: i != effective,
-                  child: _activatedTabs.contains(i)
-                      ? pages[i]
-                      : const SizedBox.shrink(),
-                ),
-              ),
+              key: _bodyKey,
+              index: effective,
+              children: [
+                for (var i = 0; i < pages.length; i++)
+                  // Ticker só na aba visível e fora da casa do player:
+                  // aba escondida não anima, não segura blur de vidro
+                  // nem gasta quadro na TV fraca.
+                  TickerMode(
+                    enabled: i == effective && !playerHouseActive.value,
+                    child: ExcludeFocus(
+                      excluding: i != effective,
+                      child: ExcludeSemantics(
+                        excluding: i != effective,
+                        child: _activatedTabs.contains(i)
+                            ? pages[i]
+                            : const SizedBox.shrink(),
+                      ),
+                    ),
+                  ),
+              ],
             ),
-        ],
-      ),
     );
     return PopScope(
       canPop: false,
@@ -2532,7 +2545,7 @@ class _ShellState extends State<Shell> {
                     Positioned(
                       left: 0,
                       right: 0,
-                      bottom: MediaQuery.paddingOf(context).bottom + 12,
+                      bottom: MediaQuery.paddingOf(context).bottom + 8,
                       child: AnimatedSlide(
                         offset: phoneNavShown
                             ? Offset.zero
@@ -2553,7 +2566,9 @@ class _ShellState extends State<Shell> {
                                   appSettings.geoRadius(32),
                                 ),
                                 child: Padding(
-                                  padding: const EdgeInsets.all(6),
+                                  padding: const EdgeInsets.all(
+                                    PoteDock.padding,
+                                  ),
                                   child: Row(
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
@@ -2572,7 +2587,7 @@ class _ShellState extends State<Shell> {
                                               effective == i
                                                   ? shellDestinations[i].$2
                                                   : shellDestinations[i].$1,
-                                              size: 22,
+                                              size: PoteDock.icon,
                                             ),
                                           ),
                                         ),
@@ -2620,7 +2635,7 @@ class _ShellState extends State<Shell> {
                   // Só ícones também na fixada (Leandro,
                   // 25/12/2026): nome só na semântica.
                   labelBehavior: NavigationDestinationLabelBehavior.alwaysHide,
-                  height: 64,
+                  height: PoteDock.phoneFixedHeight,
                   selectedIndex: navIndices.indexOf(effective),
                   onDestinationSelected: (pos) => _select(navIndices[pos]),
                   destinations: [
@@ -2681,7 +2696,7 @@ class _ShellState extends State<Shell> {
           onTap: () => _select(i),
           child: Icon(
             effective == i ? shellDestinations[i].$2 : shellDestinations[i].$1,
-            size: 20,
+            size: PoteDock.icon,
           ),
         ),
       );
@@ -2697,10 +2712,13 @@ class _ShellState extends State<Shell> {
         strong: true,
         shadow: true,
         radius: BorderRadius.circular(appSettings.geoRadius(28)),
-        child: Padding(padding: const EdgeInsets.all(6), child: child),
+        child: Padding(
+          padding: const EdgeInsets.all(PoteDock.padding),
+          child: child,
+        ),
       );
       return Padding(
-        padding: const EdgeInsets.symmetric(vertical: 12),
+        padding: const EdgeInsets.symmetric(vertical: 8),
         child: Column(
           children: [
             smallIsland(
@@ -2715,7 +2733,7 @@ class _ShellState extends State<Shell> {
                   onTap: () => _openProfiles(context),
                   child: Text(
                     profileStore.active.emoji,
-                    style: const TextStyle(fontSize: 18),
+                    style: const TextStyle(fontSize: 16),
                   ),
                 ),
               ),
@@ -2728,12 +2746,12 @@ class _ShellState extends State<Shell> {
               shadow: true,
               radius: BorderRadius.circular(appSettings.geoRadius(28)),
               child: Padding(
-                padding: const EdgeInsets.all(6),
+                padding: const EdgeInsets.all(PoteDock.padding),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     for (final (pos, i) in visible.indexed) ...[
-                      if (pos > 0) const SizedBox(height: 6),
+                      if (pos > 0) const SizedBox(height: PoteDock.gap),
                       button(i),
                     ],
                   ],
@@ -2751,11 +2769,11 @@ class _ShellState extends State<Shell> {
       strong: true,
       radius: BorderRadius.zero,
       child: SizedBox(
-        width: 64,
+        width: 56,
         child: Column(
           children: [
             const SizedBox(height: PoteSpace.md),
-            Image.asset('assets/logo-mark.png', width: 36),
+            Image.asset('assets/logo-mark.png', width: 30),
             const SizedBox(height: PoteSpace.sm),
             ListenableBuilder(
               listenable: profileStore,
@@ -2767,7 +2785,7 @@ class _ShellState extends State<Shell> {
                 onTap: () => _openProfiles(context),
                 child: Text(
                   profileStore.active.emoji,
-                  style: const TextStyle(fontSize: 22),
+                  style: const TextStyle(fontSize: 18),
                 ),
               ),
             ),
@@ -2912,8 +2930,8 @@ class _SideNavButtonState extends State<_SideNavButton> {
                 duration: appSettings.isTvLayout
                     ? Duration.zero
                     : const Duration(milliseconds: 150),
-                width: 48,
-                height: 48,
+                width: PoteDock.sideButton,
+                height: PoteDock.sideButton,
                 alignment: Alignment.center,
                 decoration: BoxDecoration(
                   color: _focused
@@ -2927,6 +2945,7 @@ class _SideNavButtonState extends State<_SideNavButton> {
                 ),
                 child: IconTheme(
                   data: IconThemeData(
+                    size: PoteDock.icon,
                     color: widget.selected
                         ? scheme.primary
                         : scheme.onSurfaceVariant,
@@ -3088,10 +3107,30 @@ class _NavShellState extends State<NavShell> {
     // Ilha é sempre flutuante sobre o conteúdo, sem respiro
     // reservado atrás em qualquer posição/visibilidade: o
     // conteúdo aproveita a tela toda e passa por baixo dela
-    // ao rolar (Leandro, 24/12/2026).
+    // ao rolar (Leandro, 24/12/2026). Mas elemento FIXO de
+    // topo (busca, título, ícones de ação) não pode nascer
+    // sob ela (foto Configurações TV, 25/12/2026): a ilha
+    // publica seu respiro como inset dinâmico no MediaQuery
+    // da borda onde flutua — AppBar/SafeArea/cabeçalhos se
+    // reposicionam sozinhos, e o rolável continua tela
+    // cheia por baixo, sem espaço dedicado.
+    final mq = MediaQuery.of(context);
+    final islandInset = switch (placement) {
+      NavPlacement.top => const EdgeInsets.only(top: PoteDock.horizontalInset),
+      NavPlacement.bottom => const EdgeInsets.only(
+        bottom: PoteDock.horizontalInset,
+      ),
+      NavPlacement.left => const EdgeInsets.only(left: PoteDock.sideInset),
+      NavPlacement.right => const EdgeInsets.only(right: PoteDock.sideInset),
+    };
     return Stack(
       children: [
-        Positioned.fill(child: widget.body),
+        Positioned.fill(
+          child: MediaQuery(
+            data: mq.copyWith(padding: mq.padding + islandInset),
+            child: widget.body,
+          ),
+        ),
         Positioned(
           top: placement == NavPlacement.bottom ? null : 0,
           bottom: placement == NavPlacement.top ? null : 0,
@@ -3105,8 +3144,8 @@ class _NavShellState extends State<NavShell> {
                       : Alignment.centerRight,
                   child: Padding(
                     padding: EdgeInsets.only(
-                      left: placement == NavPlacement.left ? 12 : 0,
-                      right: placement == NavPlacement.right ? 12 : 0,
+                      left: placement == NavPlacement.left ? 8 : 0,
+                      right: placement == NavPlacement.right ? 8 : 0,
                     ),
                     child: animatedNav,
                   ),
@@ -3168,7 +3207,7 @@ class TvTopNavBar extends StatelessWidget {
       label: shellDestinations[i].$3,
       leading: Icon(
         selectedIndex == i ? shellDestinations[i].$2 : shellDestinations[i].$1,
-        size: 20,
+        size: PoteDock.icon,
       ),
       selected: selectedIndex == i,
       compact: compact,
@@ -3183,7 +3222,7 @@ class TvTopNavBar extends StatelessWidget {
         label: profileStore.active.name,
         leading: Text(
           profileStore.active.emoji,
-          style: const TextStyle(fontSize: 18),
+          style: const TextStyle(fontSize: 16),
         ),
         selected: false,
         compact: compact,
@@ -3196,7 +3235,7 @@ class TvTopNavBar extends StatelessWidget {
         for (final (pos, i)
             in (visibleIndices ?? [for (var j = 0; j < last; j++) j])
                 .indexed) ...[
-          if (pos > 0) const SizedBox(width: 6),
+          if (pos > 0) const SizedBox(width: PoteDock.gap),
           islandButton(i),
         ],
       ],
@@ -3211,11 +3250,11 @@ class TvTopNavBar extends StatelessWidget {
         subtle: true,
         radius: BorderRadius.zero,
         child: SizedBox(
-          height: 52,
+          height: PoteDock.fixedHeight,
           child: Padding(
             padding: EdgeInsets.symmetric(
               horizontal: width >= 1200 ? 24 : (width < 640 ? 8 : PoteSpace.md),
-              vertical: 6,
+              vertical: PoteDock.padding,
             ),
             child: Row(
               children: [
@@ -3232,9 +3271,9 @@ class TvTopNavBar extends StatelessWidget {
     return Padding(
       padding: EdgeInsets.fromLTRB(
         width >= 1200 ? 24 : (width < 640 ? 8 : PoteSpace.md),
-        bottom ? PoteSpace.xxs : PoteSpace.xs,
+        bottom ? 2 : 6,
         width >= 1200 ? 24 : (width < 640 ? 8 : PoteSpace.md),
-        bottom ? PoteSpace.xs : PoteSpace.xxs,
+        bottom ? 6 : 2,
       ),
       child: Row(
         children: [
@@ -3252,7 +3291,7 @@ class TvTopNavBar extends StatelessWidget {
             shadow: true,
             radius: BorderRadius.circular(appSettings.geoRadius(28)),
             child: Padding(
-              padding: const EdgeInsets.all(6),
+              padding: const EdgeInsets.all(PoteDock.padding),
               child: profileBtn(iconOnly: true),
             ),
           ),
@@ -3265,10 +3304,7 @@ class TvTopNavBar extends StatelessWidget {
                 shadow: true,
                 radius: BorderRadius.circular(appSettings.geoRadius(28)),
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 6,
-                    vertical: 6,
-                  ),
+                  padding: const EdgeInsets.all(PoteDock.padding),
                   child: destinations,
                 ),
               ),
@@ -3280,7 +3316,7 @@ class TvTopNavBar extends StatelessWidget {
             shadow: true,
             radius: BorderRadius.circular(appSettings.geoRadius(28)),
             child: Padding(
-              padding: const EdgeInsets.all(6),
+              padding: const EdgeInsets.all(PoteDock.padding),
               child: islandButton(last, iconOnly: true),
             ),
           ),
@@ -3336,9 +3372,9 @@ class _HeaderNavButtonState extends State<_HeaderNavButton> {
     // ações do Detalhe TV.
     final expanded = !widget.iconOnly && (widget.selected || _focused);
     final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
-    final expandedWidth = (56 + widget.label.length * 8.0 * scale).clamp(
-      96.0,
-      widget.compact ? 128.0 : 208.0,
+    final expandedWidth = (48 + widget.label.length * 8.0 * scale).clamp(
+      88.0,
+      widget.compact ? 120.0 : 192.0,
     );
     final duration = appSettings.effectiveAnimations
         ? const Duration(milliseconds: 160)
@@ -3375,8 +3411,10 @@ class _HeaderNavButtonState extends State<_HeaderNavButton> {
                 child: AnimatedContainer(
                   duration: duration,
                   curve: Curves.easeOutCubic,
-                  width: expanded ? expandedWidth : (widget.compact ? 32 : 40),
-                  height: 40,
+                  width: expanded
+                      ? expandedWidth
+                      : (widget.compact ? 30 : PoteDock.button),
+                  height: PoteDock.button,
                   clipBehavior: Clip.antiAlias,
                   decoration: BoxDecoration(
                     color: widget.selected
@@ -3394,7 +3432,7 @@ class _HeaderNavButtonState extends State<_HeaderNavButton> {
                       width: expandedWidth,
                       child: Row(
                         children: [
-                          SizedBox(width: widget.compact ? 6 : 10),
+                          SizedBox(width: widget.compact ? 5 : 8),
                           IconTheme(
                             data: IconThemeData(color: fg),
                             child: widget.leading,
@@ -3444,10 +3482,11 @@ class NoClientBanner extends StatelessWidget {
         if (simklAuth.isLoggedIn) return const SizedBox.shrink();
         return Card(
           color: Theme.of(context).colorScheme.surfaceContainerHigh,
-          margin: const EdgeInsets.fromLTRB(
-            PoteSpace.sm,
-            PoteSpace.sm,
-            PoteSpace.sm,
+          // Fora da borda da ilha flutuante (inset dinâmico).
+          margin: EdgeInsets.fromLTRB(
+            PoteSpace.sm + MediaQuery.paddingOf(context).left,
+            PoteSpace.sm + MediaQuery.paddingOf(context).top,
+            PoteSpace.sm + MediaQuery.paddingOf(context).right,
             PoteSpace.xxs,
           ),
           child: ListTile(
@@ -3484,10 +3523,10 @@ class LoginInvite extends StatelessWidget {
         if (simklAuth.isLoggedIn) return const SizedBox.shrink();
         return Card(
           color: Theme.of(context).colorScheme.surfaceContainerHigh,
-          margin: const EdgeInsets.fromLTRB(
-            PoteSpace.sm,
-            PoteSpace.sm,
-            PoteSpace.sm,
+          margin: EdgeInsets.fromLTRB(
+            PoteSpace.sm + MediaQuery.paddingOf(context).left,
+            PoteSpace.sm + MediaQuery.paddingOf(context).top,
+            PoteSpace.sm + MediaQuery.paddingOf(context).right,
             PoteSpace.xxs,
           ),
           child: Padding(
@@ -9187,8 +9226,17 @@ class ContentPageHeader extends StatelessWidget {
       width: MediaQuery.sizeOf(context).width,
       tv: appSettings.isTvLayout,
     );
+    // Inset dinâmico da ilha flutuante: cabeçalho fixo
+    // reposiciona pra fora da borda dela; conteúdo rolável
+    // segue tela cheia por baixo (25/12/2026).
+    final inset = MediaQuery.paddingOf(context);
     return Padding(
-      padding: EdgeInsets.fromLTRB(margin, PoteSpace.xs, margin, PoteSpace.xxs),
+      padding: EdgeInsets.fromLTRB(
+        margin + inset.left,
+        PoteSpace.xs + inset.top,
+        margin + inset.right,
+        PoteSpace.xxs,
+      ),
       child: LayoutBuilder(
         builder: (context, c) {
           if (c.maxWidth < 760) {
@@ -13026,7 +13074,14 @@ class _DiscoverPageState extends State<DiscoverPage> {
                               'dele e sincroniza sua lista.',
                   ),
                 Padding(
-                  padding: EdgeInsets.fromLTRB(pad, 10, pad, 10),
+                  // Busca fixa fora da borda da ilha
+                  // flutuante (inset dinâmico do NavShell).
+                  padding: EdgeInsets.fromLTRB(
+                    pad + MediaQuery.paddingOf(context).left,
+                    10 + MediaQuery.paddingOf(context).top,
+                    pad + MediaQuery.paddingOf(context).right,
+                    10,
+                  ),
                   child: Row(
                     children: [
                       if (!widget.embedded)
@@ -16013,8 +16068,10 @@ class _SettingsPageState extends State<SettingsPage> {
       }
       final first = isBoundary(i, -1);
       Widget child = item;
+      // Rótulo de slider é "Nome: 100%"; texto explicativo
+      // com dois-pontos não vira selo gigante estourando.
       bool isSliderLabel(Widget w) =>
-          w is Text && (w.data?.contains(': ') ?? false);
+          w is Text && RegExp(r': \d+%$').hasMatch(w.data ?? '');
       if (item is _SettingsFieldLabel &&
           i + 2 < items.length &&
           isSliderLabel(items[i + 1]) &&
@@ -17731,11 +17788,17 @@ class _SettingsPageState extends State<SettingsPage> {
         ),
         const SizedBox(height: PoteSpace.sm),
         Text('Escala da interface: ${(appSettings.uiScale * 100).round()}%'),
+        const Text(
+          'Densidade de tudo: 80% cabe mais na tela com '
+          'elementos menores; 150% deixa tudo maior e cabe '
+          'menos — como mudar a resolução lógica do aparelho.',
+          style: TextStyle(fontSize: 12),
+        ),
         TvSafeSlider(
           value: appSettings.uiScale,
-          min: 0.8,
-          max: 1.3,
-          divisions: 10,
+          min: PoteType.uiScaleMin,
+          max: PoteType.uiScaleMax,
+          divisions: 14,
           onChanged: appSettings.setUiScale,
         ),
         const SizedBox(height: PoteSpace.md),
@@ -18484,14 +18547,18 @@ class _SettingsPageState extends State<SettingsPage> {
         const ShortcutSettingsContent(),
         const SizedBox(height: PoteSpace.sm),
         _fieldLabel('Qualidades das fontes'),
-        const Text(
-          'Cada qualidade liga e desliga sozinha — o app não impõe '
-          'teto nenhum. TV 1080p? Desmarca 4K e ela nem aparece. '
-          'TV 4K? Mantém tudo ligado e usa a hierarquia abaixo. '
-          'Desligar quase tudo é escolha sua; se o filtro esconder '
-          'todas as fontes de um título, a folha de Fontes avisa e '
-          'o Assistir usa a melhor disponível.',
-          style: TextStyle(fontSize: 12),
+        Text(
+          appSettings.deviceResolutionCeilingHeight > 0
+              ? 'Padrão seguro: reprodução limitada à resolução '
+                    'do aparelho (${appSettings.deviceResolutionCeilingHeight}p). '
+                    'Qualidade maior só libera ligando as opções '
+                    'avançadas e marcando ela aqui na mão. Na TV '
+                    'fraca, o automático fica em até 720p mesmo '
+                    'com 1080p liberado.'
+              : 'Cada qualidade liga e desliga sozinha. Sem '
+                    'leitura da resolução do aparelho, nenhum teto '
+                    'é presumido.',
+          style: const TextStyle(fontSize: 12),
         ),
         const SizedBox(height: PoteSpace.xs),
         // Chips compactos lado a lado (8 linhas de switch ocupavam
@@ -18503,20 +18570,13 @@ class _SettingsPageState extends State<SettingsPage> {
           children: [
             for (final q in SourceQuality.values)
               FilterChip(
-                // Qualidade acima do decoder do aparelho nasce
-                // desativada (capacidade real lida na abertura);
-                // sem leitura, nada é cortado.
-                tooltip:
-                    AppSettings.deviceCapabilities.known &&
-                        switch (q) {
-                              SourceQuality.q2160 => 2160,
-                              SourceQuality.q1440 => 1440,
-                              SourceQuality.q1080 => 1080,
-                              SourceQuality.q720 => 720,
-                              _ => 0,
-                            } >
-                            AppSettings.deviceCapabilities.maxVideoHeight
-                    ? 'Este aparelho não decodifica esta qualidade'
+                // Acima da tela/decoder: travada com avançado
+                // desligado; avançado ligado libera marcar na
+                // mão (a preferência salva não é apagada).
+                tooltip: appSettings.qualityLockedByDevice(q)
+                    ? 'Acima da resolução do aparelho '
+                          '(${appSettings.deviceResolutionCeilingHeight}p). '
+                          'Ligue as opções avançadas pra liberar.'
                     : null,
                 label: Text(switch (q) {
                   SourceQuality.q2160 => '4K',
@@ -18528,17 +18588,8 @@ class _SettingsPageState extends State<SettingsPage> {
                   SourceQuality.cam => 'CAM/TS',
                   SourceQuality.unknown => 'Sem informação',
                 }),
-                selected: appSettings.allowedQualities.contains(q),
-                onSelected:
-                    AppSettings.deviceCapabilities.known &&
-                        switch (q) {
-                              SourceQuality.q2160 => 2160,
-                              SourceQuality.q1440 => 1440,
-                              SourceQuality.q1080 => 1080,
-                              SourceQuality.q720 => 720,
-                              _ => 0,
-                            } >
-                            AppSettings.deviceCapabilities.maxVideoHeight
+                selected: appSettings.effectiveAllowedQualities.contains(q),
+                onSelected: appSettings.qualityLockedByDevice(q)
                     ? null
                     : (v) => appSettings.setQualityAllowed(q, v),
               ),
@@ -22729,7 +22780,7 @@ class _DetailPageState extends State<DetailPage> {
         } else {
           var ordered = filterAndSortSources(
             http,
-            allowed: appSettings.allowedQualities,
+            allowed: appSettings.effectiveAllowedQualities,
             hierarchy: appSettings.sourceHierarchy,
             languagePrimary: appSettings.audioPrimary,
             languageSecondary:
@@ -22738,7 +22789,7 @@ class _DetailPageState extends State<DetailPage> {
           if (ordered.visible.isEmpty) {
             ordered = filterAndSortSources(
               http,
-              allowed: appSettings.allowedQualities,
+              allowed: appSettings.effectiveAllowedQualities,
               hierarchy: appSettings.sourceHierarchy,
               languagePrimary: appSettings.audioPrimary,
               languageSecondary:
@@ -23028,6 +23079,10 @@ class _DetailPageState extends State<DetailPage> {
           identical(exactChoice, lastChoice) &&
           exactChoice.playable &&
           exactChoice.url != null &&
+          // Reuso automático não fura o teto da TV fraca:
+          // fonte manual 1080p guardada não volta sozinha no
+          // próximo Assistir (reinício TCL 25/12/2026).
+          (!AppSettings.weakTv || exactChoice.quality.height <= 720) &&
           exactChoice.isFresh(const Duration(hours: 2))) {
         if (userCancelled || generation != _playGeneration) return;
         closeLoading();
@@ -23083,7 +23138,7 @@ class _DetailPageState extends State<DetailPage> {
         } else {
           var ordered = filterAndSortSources(
             http,
-            allowed: appSettings.allowedQualities,
+            allowed: appSettings.effectiveAllowedQualities,
             hierarchy: appSettings.sourceHierarchy,
             languagePrimary: appSettings.audioPrimary,
             languageSecondary:
@@ -23092,7 +23147,7 @@ class _DetailPageState extends State<DetailPage> {
           if (ordered.visible.isEmpty) {
             ordered = filterAndSortSources(
               http,
-              allowed: appSettings.allowedQualities,
+              allowed: appSettings.effectiveAllowedQualities,
               hierarchy: appSettings.sourceHierarchy,
               languagePrimary: appSettings.audioPrimary,
               languageSecondary:
@@ -23109,7 +23164,8 @@ class _DetailPageState extends State<DetailPage> {
                   ordered.visible,
                   availableMemoryMb: AppSettings.deviceAvailableMemoryMb,
                   preferredMaxHeight: ramBrain.plan?.preferredMaxHeight,
-                caps: AppSettings.deviceCapabilities,
+                  runtimeMinutes: target?.runtime ?? _item.runtime,
+                  caps: AppSettings.deviceCapabilities,
                 )
               : ordered.visible;
           final chosen = autoVisible.isEmpty
@@ -23128,6 +23184,7 @@ class _DetailPageState extends State<DetailPage> {
           final attemptsAll = orderSourceAttempts(
             autoVisible.where((s) => !identical(s, chosen)).toList(),
             hierarchy: appSettings.sourceHierarchy,
+            heavyCodecLast: AppSettings.deviceIsTv,
             languagePrimary: appSettings.audioPrimary,
             languageSecondary:
                 appSettings.audioSecondary ?? appSettings.subPrimary,
@@ -23348,7 +23405,7 @@ class _DetailPageState extends State<DetailPage> {
           pcThreeColumns &&
               appSettings.navPlacement == NavPlacement.top &&
               appSettings.navStyle == NavStyle.island
-          ? 72
+          ? 60
           : PoteSpace.md,
       headerActions: pcThreeColumns
           ? [
@@ -23403,9 +23460,9 @@ class _DetailPageState extends State<DetailPage> {
           surfaceTintColor: Colors.transparent,
           elevation: 0,
           scrolledUnderElevation: 0,
-          leadingWidth: navTopIsland ? 144 : null,
+          leadingWidth: navTopIsland ? 128 : null,
           leading: Padding(
-            padding: EdgeInsets.only(left: navTopIsland ? 88 : 0),
+            padding: EdgeInsets.only(left: navTopIsland ? 80 : 0),
             child: _detailTopButton(
               context,
               icon: Icons.arrow_back,
@@ -23432,7 +23489,7 @@ class _DetailPageState extends State<DetailPage> {
                         : 'Na minha lista: ${_listLabel(_listStatus!)}',
                     onPressed: _busyList ? null : _toggleSaved,
                   ),
-                  SizedBox(width: navTopIsland ? 88 : PoteSpace.xs),
+                  SizedBox(width: navTopIsland ? 80 : PoteSpace.xs),
                 ],
         ),
         bottomNavigationBar: wide ? null : _detailBottomBar(context),
@@ -23689,9 +23746,7 @@ class _DetailPageState extends State<DetailPage> {
                   // esticado na TV era o borrão relatado.
                   // Celular segue 256.
                   cacheWidth: atmospheric ? 960 : (tv ? 640 : 256),
-                  filterQuality: tv
-                      ? FilterQuality.medium
-                      : FilterQuality.low,
+                  filterQuality: tv ? FilterQuality.medium : FilterQuality.low,
                   errorBuilder: (_, _, _) =>
                       ColoredBox(color: context.tokens.page),
                 ),
@@ -23820,9 +23875,7 @@ class _DetailPageState extends State<DetailPage> {
             // sinopse inteiros e só dissolve fora do
             // bloco, em qualquer largura.
             child: CustomPaint(
-              painter: _DetailTextScrimPainter(
-                page.withValues(alpha: 0.44),
-              ),
+              painter: _DetailTextScrimPainter(page.withValues(alpha: 0.44)),
             ),
           ),
         ),
@@ -27548,7 +27601,9 @@ class _DetailPageState extends State<DetailPage> {
                           : Image.network(
                               imgUrl,
                               fit: BoxFit.cover,
-                              cacheWidth: appSettings.performanceMode ? 320 : 420,
+                              cacheWidth: appSettings.performanceMode
+                                  ? 320
+                                  : 420,
                               errorBuilder: (_, _, _) =>
                                   Center(child: Text('${ep.number}')),
                             ),
@@ -27845,7 +27900,9 @@ class DetailTvEpisodes extends StatelessWidget {
                             : Image.network(
                                 imgUrl,
                                 fit: BoxFit.cover,
-                                cacheWidth: appSettings.performanceMode ? 320 : 420,
+                                cacheWidth: appSettings.performanceMode
+                                    ? 320
+                                    : 420,
                                 errorBuilder: (_, _, _) =>
                                     Center(child: Text('${ep.number}')),
                               ),
@@ -29970,7 +30027,7 @@ class _SourcesPanelState extends State<SourcesPanel> {
     // conforme as extensões respondem.
     final ordered = filterAndSortSources(
       byAddon,
-      allowed: appSettings.allowedQualities,
+      allowed: appSettings.effectiveAllowedQualities,
       hierarchy: appSettings.sourceHierarchy,
       languagePrimary: appSettings.audioPrimary,
       languageSecondary: appSettings.audioSecondary ?? appSettings.subPrimary,
@@ -30314,6 +30371,62 @@ class _SourcesPanelState extends State<SourcesPanel> {
     );
   }
 
+  /// Contenção manual na TV fraca (reinício em fonte manual
+  /// 1080p, 25/12/2026): automático já fica em 720p; manual
+  /// 1080p pede confirmação com o motivo, combinação pesada
+  /// só com opções avançadas ligadas. Acima da tela/decoder,
+  /// avançado desligado bloqueia de verdade.
+  Future<bool> _confirmSource(StreamSource s) async {
+    final locked = appSettings.qualityLockedByDevice(s.quality);
+    final assessment = AppSettings.weakTv
+        ? weakTvSourceAssessment(
+            s,
+            runtimeMinutes: widget.episode?.runtime ?? widget.item.runtime,
+            caps: AppSettings.deviceCapabilities,
+          )
+        : null;
+    final high = assessment?.risk == WeakTvSourceRisk.high;
+    final caution = assessment?.risk == WeakTvSourceRisk.caution;
+    if (!locked && !high && !caution) return true;
+    final blocked = locked || (high && !appSettings.advancedSettingsVisible);
+    final reasons = [
+      if (locked)
+        'acima da resolução do aparelho '
+            '(${appSettings.deviceResolutionCeilingHeight}p)',
+      ...?assessment?.reasons,
+    ].join(' · ');
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(
+          blocked ? 'Fonte bloqueada nesta TV' : 'Fonte pesada pra esta TV',
+        ),
+        content: Text(
+          blocked
+              ? '$reasons. Pra liberar na mão, ligue as opções '
+                    'avançadas e marque a qualidade em Player e '
+                    'fontes. O caminho seguro aqui é 720p AVC.'
+              : '$reasons. Nesta TV isso já engasgou e pode '
+                    'reiniciar o aparelho. O caminho seguro é '
+                    '720p AVC; tocar mesmo assim é escolha sua.',
+        ),
+        actions: [
+          TextButton(
+            autofocus: true,
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Voltar'),
+          ),
+          if (!blocked)
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('Tocar mesmo assim'),
+            ),
+        ],
+      ),
+    );
+    return ok ?? false;
+  }
+
   Widget _sourceTile(
     BuildContext context,
     StreamSource s, {
@@ -30333,8 +30446,19 @@ class _SourcesPanelState extends State<SourcesPanel> {
         s.url == widget.current!.url &&
         s.addonId == widget.current!.addonId;
     final isLastUsed = _lastUsed?.matches(s) ?? false;
+    final weakRisk = AppSettings.weakTv
+        ? weakTvSourceAssessment(
+            s,
+            runtimeMinutes: widget.episode?.runtime ?? widget.item.runtime,
+            caps: AppSettings.deviceCapabilities,
+          )
+        : null;
     final meta = [
       if (isCurrent) '▶ tocando agora',
+      if (weakRisk?.risk == WeakTvSourceRisk.high)
+        'risco alto nesta TV'
+      else if (weakRisk?.risk == WeakTvSourceRisk.caution)
+        'cautela nesta TV',
       if (isLastUsed && !isCurrent) '↩ última fonte usada',
       s.addonName,
       s.quality.label,
@@ -30418,18 +30542,22 @@ class _SourcesPanelState extends State<SourcesPanel> {
               ),
             ],
           ),
-          onTap: () {
+          onTap: () async {
             if (s.isP2p && !appSettings.torrentEnabled) {
               showSourceData(context, s);
-            } else if (_tapHandled) {
-              // Clique duplo/repetido não abre dois players.
               return;
-            } else if (widget.onChosen != null) {
-              _tapHandled = true;
+            }
+            if (_tapHandled) return;
+            _tapHandled = true;
+            if (!await _confirmSource(s)) {
+              _tapHandled = false;
+              return;
+            }
+            if (!mounted || !context.mounted) return;
+            if (widget.onChosen != null) {
               // Dentro do player: troca sem sair do vídeo.
               widget.onChosen!(s);
             } else {
-              _tapHandled = true;
               // Devolve a fonte: quem chamou abre o player (com
               // episódios/próximo) e trata o retorno dele.
               Navigator.of(context).pop(s);
@@ -30687,7 +30815,7 @@ Future<EpisodeItem?> _openPlayerInner(
               final http = result.sources.where((src) => !src.isP2p).toList();
               final ordered = filterAndSortSources(
                 http,
-                allowed: appSettings.allowedQualities,
+                allowed: appSettings.effectiveAllowedQualities,
                 hierarchy: appSettings.sourceHierarchy,
                 languagePrimary: appSettings.audioPrimary,
                 languageSecondary:
@@ -30700,10 +30828,12 @@ Future<EpisodeItem?> _openPlayerInner(
                         ordered,
                         availableMemoryMb: AppSettings.deviceAvailableMemoryMb,
                         preferredMaxHeight: ramBrain.plan?.preferredMaxHeight,
-                      caps: AppSettings.deviceCapabilities,
+                        runtimeMinutes: episode?.runtime ?? item.runtime,
+                        caps: AppSettings.deviceCapabilities,
                       )
                     : ordered,
                 hierarchy: appSettings.sourceHierarchy,
+            heavyCodecLast: AppSettings.deviceIsTv,
                 languagePrimary: appSettings.audioPrimary,
                 languageSecondary:
                     appSettings.audioSecondary ?? appSettings.subPrimary,
@@ -30863,7 +30993,7 @@ Future<void> openLiveExtensionItem(BuildContext context, MediaItem item) async {
     }
     final ordered = filterAndSortSources(
       all,
-      allowed: appSettings.allowedQualities,
+      allowed: appSettings.effectiveAllowedQualities,
       hierarchy: appSettings.sourceHierarchy,
       languagePrimary: appSettings.audioPrimary,
       languageSecondary: appSettings.audioSecondary ?? appSettings.subPrimary,
@@ -30874,7 +31004,7 @@ Future<void> openLiveExtensionItem(BuildContext context, MediaItem item) async {
             ordered,
             availableMemoryMb: AppSettings.deviceAvailableMemoryMb,
             preferredMaxHeight: ramBrain.plan?.preferredMaxHeight,
-          caps: AppSettings.deviceCapabilities,
+            caps: AppSettings.deviceCapabilities,
           )
         : ordered;
     final chosen = autoOrdered.isEmpty ? null : autoOrdered.first;
@@ -30897,6 +31027,7 @@ Future<void> openLiveExtensionItem(BuildContext context, MediaItem item) async {
       fallbackSources: orderSourceAttempts(
         autoOrdered.where((s) => !identical(s, chosen)).toList(),
         hierarchy: appSettings.sourceHierarchy,
+            heavyCodecLast: AppSettings.deviceIsTv,
         languagePrimary: appSettings.audioPrimary,
         languageSecondary: appSettings.audioSecondary ?? appSettings.subPrimary,
       ),

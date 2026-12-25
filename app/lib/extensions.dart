@@ -385,6 +385,18 @@ enum SourceQuality {
     SourceQuality.q360OrLess => 1,
     SourceQuality.cam => 0,
   };
+
+  /// Altura declarada; zero quando a fonte não declara
+  /// resolução aproveitável (CAM/desconhecida não fingem leve).
+  int get height => switch (this) {
+    SourceQuality.q2160 => 2160,
+    SourceQuality.q1440 => 1440,
+    SourceQuality.q1080 => 1080,
+    SourceQuality.q720 => 720,
+    SourceQuality.q480 => 480,
+    SourceQuality.q360OrLess => 360,
+    SourceQuality.cam || SourceQuality.unknown => 0,
+  };
 }
 
 /// Como ordenar as fontes que passaram no filtro de qualidade.
@@ -1058,26 +1070,24 @@ String? sourceContainerOf(StreamSource source) {
 /// Formato que o Media3 da TV comprovadamente não abre
 /// (diagnóstico TCL 23/12/2026: ERROR_CODE_PARSING_CONTAINER_
 /// UNSUPPORTED repetido 3x gastando RAM/tempo). Só o certo:
-/// contêiner sem extractor no ExoPlayer (avi/wmv/flv/rm/vob/
-/// iso/divx/mpg) e codec de vídeo sem decoder Android comum
+/// contêiner sem extractor no Media3 (avi/wmv/rm/vob/iso/
+/// divx/asf) e codec de vídeo sem decoder Android comum
 /// declarado no texto (xvid/divx/wmv/vc-1). MKV/MP4/WebM/TS/
-/// HLS e desconhecido NÃO são cortados — quem decide é a
+/// FLV/MPG/MPEG/F4V/3GP têm extractor interno do pacote
+/// (auditoria 25/12/2026) e NÃO são cortados; HLS/DASH/
+/// SmoothStreaming/RTSP idem. Desconhecido também passa —
+/// quem decide é a
 /// tentativa, e o erro marca a assinatura pra não repetir.
 bool media3LikelyUnsupported(StreamSource source) {
   const badContainers = {
     'avi',
     'wmv',
-    'flv',
     'rm',
     'rmvb',
     'vob',
     'iso',
     'divx',
-    'mpg',
-    'mpeg',
     'asf',
-    'f4v',
-    '3gp',
   };
   if (badContainers.contains(sourceContainerOf(source))) return true;
   final text = source.fullText.toLowerCase();
@@ -1118,10 +1128,7 @@ bool media3CleartextBlocked(Object error) =>
 /// por software quando falta hardware. Capacidade desconhecida
 /// não condena; fonte sem declaração de codec passa (quem
 /// decide é a tentativa, com erro marcado pra não repetir).
-bool sourceTechUnsupported(
-  StreamSource source,
-  DeviceCapabilities caps,
-) {
+bool sourceTechUnsupported(StreamSource source, DeviceCapabilities caps) {
   if (!caps.known) return false;
   final text = source.fullText.toLowerCase();
   bool declared(String pattern) => RegExp(pattern).hasMatch(text);
@@ -1150,74 +1157,184 @@ bool sourceTechUnsupported(
 bool sourceIsCleartextHttp(StreamSource source) =>
     (source.url ?? '').toLowerCase().startsWith('http://');
 
-/// Teto automático pra TV fraca: se existe fonte até 1080p,
-/// 1440p/4K saem da fila automática (decode, rede e textura
-/// pesados demais pra TCL de 1 GB). A lista manual de Fontes
-/// continua mostrando tudo — quem escolhe na mão manda. Sem
-/// alternativa até 1080p, devolve a lista como veio.
+/// Risco de uma fonte na TV fraca (reinícios TCL 25/12/2026,
+/// inclusive fonte manual 1080p com engasgos): resolução
+/// sozinha não conta a história — codec pesado, 10-bit, HDR,
+/// 60 fps e bitrate estimado pelo tamanho/duração decidem se
+/// 1080p é só cautela ou combinação pra bloquear sem o
+/// desbloqueio avançado. Sem declaração, não inventa: 1080p
+/// desconhecido é cautela, nunca "seguro" presumido.
+enum WeakTvSourceRisk { safe, caution, high }
+
+class WeakTvSourceAssessment {
+  const WeakTvSourceAssessment(
+    this.risk,
+    this.reasons,
+    this.bitrateMbps, {
+    this.codecOnlyHighRisk = false,
+  });
+  final WeakTvSourceRisk risk;
+  final List<String> reasons;
+
+  /// Alto risco só pela combinação resolução + codec pesado/
+  /// 10-bit declarados. Na fila automática isso vai pro FIM,
+  /// não pra fora (25/12/2026): aparelho com decoder HEVC
+  /// tenta por último; sem decoder, [sourceTechUnsupported]
+  /// já cortou antes. HDR, 50/60 fps, bitrate alto ou acima
+  /// de 1080p continuam fora do automático.
+  final bool codecOnlyHighRisk;
+
+  /// Declarado no texto ou estimado por tamanho ÷ duração.
+  final double? bitrateMbps;
+}
+
+WeakTvSourceAssessment weakTvSourceAssessment(
+  StreamSource source, {
+  int? runtimeMinutes,
+  DeviceCapabilities caps = const DeviceCapabilities(),
+}) {
+  final text = source.fullText.toLowerCase();
+  bool declared(String pattern) => RegExp(pattern).hasMatch(text);
+  final reasons = <String>[];
+  var score = 0;
+  var hardFactor = false;
+
+  final height = source.quality.height;
+  if (height > 1080) {
+    hardFactor = true;
+    score += 3;
+    reasons.add('${height}p acima do teto da TV fraca');
+  } else if (height == 1080) {
+    score += 1;
+    reasons.add('1080p na TV de ~1 GB');
+  }
+
+  final heavyCodec = declared(r'\b(hevc|h\.?265|x265|av1|vp9)\b');
+  if (heavyCodec) {
+    score += height >= 1080 ? 2 : 1;
+    reasons.add('codec pesado declarado (HEVC/AV1/VP9)');
+  }
+  if (declared(r'\b10[ -]?bit\b')) {
+    score += 2;
+    reasons.add('10-bit declarado');
+  }
+  if (declared(r'\b(hdr10\+?|hdr|dolby[ -]?vision|dovi)\b')) {
+    hardFactor = true;
+    score += 2;
+    reasons.add('HDR/Dolby Vision declarado');
+  }
+  if (declared(r'\b(50|60)\s?fps\b')) {
+    hardFactor = true;
+    score += 2;
+    reasons.add('50/60 fps declarado');
+  }
+  if (sourceTechUnsupported(source, caps)) {
+    hardFactor = true;
+    score += 3;
+    reasons.add('tecnologia sem suporte no aparelho');
+  }
+  if (source.notWebReady) {
+    score += 1;
+    reasons.add('fonte marcada como não pronta pra web');
+  }
+
+  double? bitrateMbps;
+  final declaredBitrate = RegExp(
+    r'(\d+(?:[.,]\d+)?)\s?(mbps|mbit/s|kbps|kbit/s)\b',
+  ).firstMatch(text);
+  if (declaredBitrate != null) {
+    final value = double.parse(declaredBitrate.group(1)!.replaceAll(',', '.'));
+    bitrateMbps = declaredBitrate.group(2)!.startsWith('k')
+        ? value / 1000
+        : value;
+  } else if (source.sizeBytes != null &&
+      runtimeMinutes != null &&
+      runtimeMinutes > 0) {
+    bitrateMbps = source.sizeBytes! * 8 / (runtimeMinutes * 60) / 1000000;
+  }
+  if (bitrateMbps != null) {
+    if (bitrateMbps > 12) {
+      hardFactor = true;
+      score += 3;
+      reasons.add('bitrate estimado ${bitrateMbps.toStringAsFixed(1)} Mbps');
+    } else if (bitrateMbps > 8) {
+      hardFactor = true;
+      score += 2;
+      reasons.add('bitrate estimado ${bitrateMbps.toStringAsFixed(1)} Mbps');
+    } else if (height >= 1080 && bitrateMbps > 6) {
+      score += 1;
+      reasons.add('bitrate estimado ${bitrateMbps.toStringAsFixed(1)} Mbps');
+    }
+  } else if (height >= 1080 && !declared(r'\b(avc|h\.?264|x264)\b')) {
+    reasons.add('codec/bitrate não declarados');
+  }
+
+  final risk = score >= 3
+      ? WeakTvSourceRisk.high
+      : score >= 1
+      ? WeakTvSourceRisk.caution
+      : WeakTvSourceRisk.safe;
+  return WeakTvSourceAssessment(
+    risk,
+    reasons,
+    bitrateMbps,
+    codecOnlyHighRisk:
+        risk == WeakTvSourceRisk.high && heavyCodec && !hardFactor,
+  );
+}
+
+/// Teto automático pra TV fraca: teto é teto, não preferência.
+/// Sem fonte dentro dele a fila volta vazia e a pessoa escolhe
+/// na mão com aviso — o automático nunca sobe pra 1080p/4K só
+/// porque não achou 720p (reinício TCL em fonte 1080p,
+/// 25/12/2026). Desconhecida sem sinal pesado pode entrar
+/// atrás das conhecidas; HEVC/AV1/VP9/10-bit suportado vai
+/// pro fim da fila, não pra fora — fora só sem decoder no
+/// aparelho, HDR, 50/60 fps, bitrate alto ou acima do teto.
 List<StreamSource> capSourcesForWeakTv(
   List<StreamSource> sources, {
   int availableMemoryMb = 0,
   int? preferredMaxHeight,
+  int? runtimeMinutes,
   DeviceCapabilities caps = const DeviceCapabilities(),
 }) {
-  // Formato que o Media3 não abre sai da fila automática antes
-  // de gastar RAM tentando (a lista manual de Fontes continua
-  // mostrando tudo). Só sobrou incompatível: fila vazia e o
-  // automático avisa com honestidade em vez de repetir o erro.
-  final compatible = sources
-      .where(
-        (s) =>
-            !media3LikelyUnsupported(s) && !sourceTechUnsupported(s, caps),
-      )
-      .toList();
+  final compatible = sources.where((s) {
+    if (media3LikelyUnsupported(s) || sourceTechUnsupported(s, caps)) {
+      return false;
+    }
+    final assessment = weakTvSourceAssessment(
+      s,
+      runtimeMinutes: runtimeMinutes,
+      caps: caps,
+    );
+    return assessment.risk != WeakTvSourceRisk.high ||
+        assessment.codecOnlyHighRisk;
+  }).toList();
   if (compatible.isEmpty) return const [];
-  // Adaptativo por RAM livre: apertado agora (<180 MB, TCL
-  // mediu 98) prefere até 720p se existir; com folga, 1080p
-  // segue normal. Gerenciar, não capar tudo.
-  // Consumidor do RamPlan.preferredMaxHeight (onda 1): o
-  // cérebro de RAM decide 720/1080; sem plano, vale a
-  // leitura crua de memória livre como antes.
+
   var ceiling = preferredMaxHeight != null
       ? (preferredMaxHeight <= 720 ? SourceQuality.q720 : SourceQuality.q1080)
       : (availableMemoryMb > 0 && availableMemoryMb < 180)
       ? SourceQuality.q720
       : SourceQuality.q1080;
-  // Teto do aparelho: decoder que só aguenta 720p não recebe
-  // fonte 1080p na fila automática, mesmo com RAM de folga.
-  if (caps.known && caps.maxVideoHeight > 0) {
-    final deviceCeiling = caps.maxVideoHeight <= 720
+  // Teto do aparelho: tela/decoder que só aguenta 720p não
+  // recebe fonte 1080p na fila automática, mesmo com RAM.
+  final deviceCeilingHeight = caps.resolutionCeilingHeight;
+  if (deviceCeilingHeight > 0) {
+    final deviceCeiling = deviceCeilingHeight <= 720
         ? SourceQuality.q720
         : SourceQuality.q1080;
     if (deviceCeiling.rank < ceiling.rank) ceiling = deviceCeiling;
   }
-  bool known(StreamSource s) => s.quality != SourceQuality.unknown;
-  // Qualidade desconhecida não finge ser leve: pode ser 4K
-  // disfarçado. Conhecida até o teto primeiro, conhecida até
-  // 1080 depois, desconhecida atrás das conhecidas e acima de
-  // 1080 só se não houver mais nada. Ordem interna preservada.
-  final tiers = <List<StreamSource>>[
-    compatible
-        .where((s) => known(s) && s.quality.rank <= ceiling.rank)
-        .toList(),
-    compatible
-        .where(
-          (s) =>
-              known(s) &&
-              s.quality.rank > ceiling.rank &&
-              s.quality.rank <= SourceQuality.q1080.rank,
-        )
-        .toList(),
-    compatible.where((s) => !known(s)).toList(),
-    compatible
-        .where((s) => known(s) && s.quality.rank > SourceQuality.q1080.rank)
-        .toList(),
-  ];
-  // Codec leve primeiro dentro do degrau (reinício da
-  // TCL em anime, 25/12/2026): AVC/H.264 declarado na
-  // frente, sem declaração no meio, HEVC/AV1/VP9 atrás —
-  // decoder pesado de anime 1080p/10-bit é o caminho do
-  // reinício em TV de 1 GB. Ordem interna preservada.
+
+  bool known(StreamSource s) => s.quality.height > 0;
+  final within = compatible
+      .where((s) => known(s) && s.quality.rank <= ceiling.rank)
+      .toList();
+  final unknown = compatible.where((s) => !known(s)).toList();
+
+  // Codec leve primeiro dentro do degrau: AVC/H.264 declarado
+  // na frente, sem declaração no meio, HEVC/AV1/VP9 atrás.
   int codecRank(StreamSource s) {
     final text = '${s.name} ${s.title} ${s.filename ?? ''}'.toLowerCase();
     if (RegExp(r'\b(hevc|h\.?265|x265|av1|vp9|10[ -]?bit)\b').hasMatch(text)) {
@@ -1236,10 +1353,9 @@ List<StreamSource> capSourcesForWeakTv(
     return [for (final e in indexed) e.$2];
   }
 
-  for (final tier in tiers) {
-    if (tier.isNotEmpty) return byCodec(tier);
-  }
-  return byCodec(compatible);
+  if (within.isNotEmpty) return byCodec(within);
+  if (unknown.isNotEmpty) return byCodec(unknown);
+  return const [];
 }
 
 /// Pontos de uma fonte na hierarquia da pessoa (Leandro,
@@ -1296,6 +1412,13 @@ int sourceAttemptScore(
 /// ordenadas pelos pontos da hierarquia, sem as mortas da
 /// sessão, com limite de tentativas. Empate mantém a ordem de
 /// chegada (hierarquia das extensões).
+/// Codec pesado declarado (HEVC/AV1/VP9/10-bit): na TV fraca
+/// tenta por último, nunca some da fila automática se o
+/// aparelho decodifica.
+bool sourceHeavyCodecDeclared(StreamSource s) => RegExp(
+  r'\b(hevc|h\.?265|x265|av1|vp9|10[ -]?bit)\b',
+).hasMatch(s.fullText.toLowerCase());
+
 List<StreamSource> orderSourceAttempts(
   List<StreamSource> sources, {
   required List<SourceCriterion> hierarchy,
@@ -1305,6 +1428,7 @@ List<StreamSource> orderSourceAttempts(
   Set<String>? deadKeys,
   Set<String>? skipFormatSignatures,
   bool includeP2p = false,
+  bool heavyCodecLast = false,
 }) {
   final dead = deadKeys ?? deadSourceKeys;
   final indexed = sources.indexed
@@ -1318,6 +1442,12 @@ List<StreamSource> orderSourceAttempts(
       )
       .toList();
   indexed.sort((x, y) {
+    if (heavyCodecLast) {
+      final byCodec = (sourceHeavyCodecDeclared(x.$2) ? 1 : 0).compareTo(
+        sourceHeavyCodecDeclared(y.$2) ? 1 : 0,
+      );
+      if (byCodec != 0) return byCodec;
+    }
     final byScore =
         sourceAttemptScore(
           y.$2,

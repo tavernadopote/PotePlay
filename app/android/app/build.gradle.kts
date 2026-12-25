@@ -79,6 +79,18 @@ android {
         }
     }
 
+    packaging {
+        jniLibs {
+            // TCL Android 11/armeabi-v7a (log 0.2.6): o
+            // FFmpeg do pacote constava indisponível e o
+            // áudio caía no MediaCodec que já falhara.
+            // Extrair as .so na instalação tira a dependência
+            // de mmap/alinhamento direto do APK nesta TV
+            // antiga; custo é só espaço de instalação.
+            useLegacyPackaging = true
+        }
+    }
+
     buildTypes {
         release {
             // Com secrets: sempre a MESMA chave (atualiza por cima).
@@ -122,14 +134,24 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer:$media3Version")
     implementation("androidx.media3:media3-exoplayer-hls:$media3Version")
     implementation("androidx.media3:media3-exoplayer-dash:$media3Version")
+    // Auditoria autossuficiente 25/12/2026: SmoothStreaming e
+    // RTSP também dentro do pacote (módulos Java pequenos, sem
+    // lib nativa nem custo residente) — canal/fonte nesses
+    // protocolos não depende de player do aparelho.
+    implementation(
+        "androidx.media3:media3-exoplayer-smoothstreaming:$media3Version"
+    )
+    implementation("androidx.media3:media3-exoplayer-rtsp:$media3Version")
     implementation("androidx.media3:media3-ui:$media3Version")
     // Extensao FFmpeg de audio do Media3 (modelo Just Player):
     // AC3/EAC3/DTS/TrueHD por software quando a TV nao tem
     // decoder de hardware. Artefato Jellyfin GPL-3.0 (compativel
     // com o GPL-3.0 do PotePlay), construido contra Media3 1.9.0
     // e compativel em binario com 1.11.x; Google nao publica
-    // esse modulo. So audio, entra depois do hardware
-    // (EXTENSION_RENDERER_MODE_ON), nao pesa residente: a lib
+    // esse modulo. So audio: na TV fraca entra PRIMEIRO
+    // (EXTENSION_RENDERER_MODE_PREFER, AAC/MP3/AC3/EAC3/DTS/
+    // TrueHD/ALAC/FLAC/MLP/PCM por software do pacote), fora
+    // dela depois do hardware (ON). Nao pesa residente: a lib
     // nativa so carrega quando uma faixa precisa dela.
     implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.9.0+1")
     // Chromecast sender (Default Media Receiver do Google:

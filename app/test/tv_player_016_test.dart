@@ -51,11 +51,11 @@ void main() {
       expect(cap.height, 540);
     });
 
-    test('automático prefere até 1080p, sem esconder se só houver 4K', () {
+    test('automático prefere até 1080p e teto não sobe sozinho', () {
       final mixed = [source('2160p'), source('1080p'), source('720p')];
       expect(capSourcesForWeakTv(mixed).map((s) => s.name), ['1080p', '720p']);
-      final only4k = [source('2160p')];
-      expect(capSourcesForWeakTv(only4k), only4k);
+      // Só 4K: fila automática vazia, escolha manual com aviso.
+      expect(capSourcesForWeakTv([source('2160p')]), isEmpty);
     });
 
     test('normalização na TV usa filtro leve', () {
