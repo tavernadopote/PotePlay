@@ -189,13 +189,6 @@ private class Media3PlayerPlatformView(
         player = ExoPlayer.Builder(context)
             .setTrackSelector(trackSelector)
             .setLoadControl(loadControl)
-            // TV fraca: 1 retry de carga e desce pra próxima
-            // fonte — insistir na fonte morta segurava a tela
-            // congelada (análise 25/12/2026). Tunneling segue
-            // desligado (padrão; nunca foi ligado aqui).
-            .setLoadErrorHandlingPolicy(
-                DefaultLoadErrorHandlingPolicy(if (weakTv) 1 else 3)
-            )
             .setRenderersFactory(
                 DefaultRenderersFactory(context)
                     .setExtensionRendererMode(
@@ -476,22 +469,33 @@ private class Media3PlayerPlatformView(
             }
             .build()
         val lower = url.lowercase().substringBefore('?')
+        // TV fraca: 1 retry de carga e desce pra próxima fonte —
+        // insistir na fonte morta segurava a tela congelada
+        // (análise 25/12/2026). A política mora na fábrica de
+        // MediaSource nesta versão do Media3, não no Builder do
+        // ExoPlayer (CI 143). Tunneling segue desligado (padrão;
+        // nunca foi ligado aqui).
+        val loadErrorPolicy =
+            DefaultLoadErrorHandlingPolicy(if (weakTv) 1 else 3)
         return when {
             lower.endsWith(".m3u8") ->
                 HlsMediaSource.Factory(dataSourceFactory)
                     .setAllowChunklessPreparation(true)
+                    .setLoadErrorHandlingPolicy(loadErrorPolicy)
                     .createMediaSource(mediaItem)
             lower.endsWith(".mpd") ->
                 DashMediaSource.Factory(
                     DefaultDashChunkSource.Factory(dataSourceFactory),
                     dataSourceFactory
-                ).createMediaSource(mediaItem)
+                ).setLoadErrorHandlingPolicy(loadErrorPolicy)
+                    .createMediaSource(mediaItem)
             else ->
                 ProgressiveMediaSource.Factory(
                     dataSourceFactory,
                     DefaultExtractorsFactory()
                         .setConstantBitrateSeekingEnabled(true)
-                ).createMediaSource(mediaItem)
+                ).setLoadErrorHandlingPolicy(loadErrorPolicy)
+                    .createMediaSource(mediaItem)
         }
     }
 

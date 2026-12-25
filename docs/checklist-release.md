@@ -73,3 +73,4 @@ antes de cada push com `[publicar ...]`.
   teste de versão confere o pubspec pela base sem a letra.
 
 - Golden novo em teste da CI: usar `expectPoteGolden` (pula sem PNG no repo), nunca `matchesGoldenFile` direto — falhou a 0.2.5 duas vezes (CI 140/141).
+- Kotlin novo sem compilar local derruba a CI: API do Media3 muda de lugar entre versões (CI 143: `setLoadErrorHandlingPolicy` não existe no `ExoPlayer.Builder`, mora nas fábricas de MediaSource). Mexeu em `.kt`, conferir a API na versão do `build.gradle.kts` e, quando der, compilar o Android local antes do push; sem SDK local, tratar a primeira CI como prova e corrigir o conjunto de uma vez.
