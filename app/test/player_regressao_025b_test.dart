@@ -123,7 +123,8 @@ void main() {
       src('720p'),
       src('720p x264'),
     ], preferredMaxHeight: 720);
-    expect(queue.map((e) => e.name), ['720p x264', '720p', '720p HEVC 10bit']);
+    // Hierarquia preservada dentro da metade leve; pesado no fim.
+    expect(queue.map((e) => e.name), ['720p', '720p x264', '720p HEVC 10bit']);
   });
 
   test('casa do player respira antes de abrir o vídeo', () {

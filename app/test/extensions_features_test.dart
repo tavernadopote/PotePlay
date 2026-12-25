@@ -500,7 +500,7 @@ void main() {
           url: 'https://exemplo/b1.mp4',
         ),
         _source(
-          title: 'Grupo X ep2',
+          title: 'Grupo X 1080p ep2',
           bingeGroup: 'grupo-x',
           url: 'https://exemplo/a1.mp4',
         ),

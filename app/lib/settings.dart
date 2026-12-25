@@ -1376,8 +1376,10 @@ class AppSettings extends ChangeNotifier {
     sourceMode = p.getString('${keyPrefix}source_mode') == 'sequential'
         ? SourceSearchMode.sequential
         : SourceSearchMode.simultaneous;
+    // Payload importado pode gravar número como double.
     sourceSearchConcurrency =
-        (p.getInt('${keyPrefix}source_search_concurrency') ?? 4).clamp(2, 8);
+        ((p.get('${keyPrefix}source_search_concurrency') as num?)?.toInt() ?? 4)
+            .clamp(2, 8);
     autoPlayEpisode = p.getBool('${keyPrefix}auto_play_episode') ?? true;
     cardShadows = p.getBool('${keyPrefix}card_shadows') ?? true;
     contentViewMode = switch (p.getString('${keyPrefix}content_view_mode')) {
