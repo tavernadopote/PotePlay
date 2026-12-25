@@ -81,3 +81,9 @@ antes de cada push com `[publicar ...]`.
   0.2.7 (FFmpeg empacotamento + barra TV) com 1005 testes
   verdes. Guarda de empacotamento fica no gradle/Kotlin;
   golden de layout mudado vira asserção funcional.
+- CI 155 (0.2.7): APK, AppImage e Windows falharam juntos
+  com analyze limpo e build Linux local verde — três jobs
+  independentes caindo ao mesmo tempo é infraestrutura/
+  concorrência até prova em contrário; republicar a mesma
+  versão e ler as anotações da rodada nova antes de mexer
+  em código que já provou local.
