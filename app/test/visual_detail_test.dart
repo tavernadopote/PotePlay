@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:poteplay/main.dart';
+import 'visual_fonts.dart';
 import 'package:poteplay/settings.dart';
 import 'package:poteplay/simkl.dart';
 
@@ -161,10 +162,7 @@ void main() {
         w >= 900 ? findsNothing : findsOneWidget,
       );
       expect(find.text('Episódios:'), findsNothing); // popup de rastreio
-      await expectLater(
-        find.byKey(const ValueKey('shot')),
-        matchesGoldenFile('goldens/detalhe-${w.toInt()}.png'),
-      );
+      await expectPoteGolden(find.byKey(const ValueKey('shot')), 'detalhe-027-${w.toInt()}.png');
       // Segunda foto rolada: notas/comunidade/informações.
       // PC rola só a central; esquerda/episódios parados.
       final scrollFinder = w >= 900
@@ -185,10 +183,7 @@ void main() {
       }
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
-      await expectLater(
-        find.byKey(const ValueKey('shot')),
-        matchesGoldenFile('goldens/detalhe-${w.toInt()}-baixo.png'),
-      );
+      await expectPoteGolden(find.byKey(const ValueKey('shot')), 'detalhe-027-${w.toInt()}-baixo.png');
       // Seta abre as opções de escolha única, com Não adicionado.
       await tester.drag(scrollFinder, const Offset(0, 900));
       await tester.pump();

@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:poteplay/main.dart';
+import 'visual_fonts.dart';
 import 'package:poteplay/settings.dart';
 import 'package:poteplay/simkl.dart';
 
@@ -85,10 +86,7 @@ void main() {
       final title = tester.getRect(find.textContaining('Laid-Off'));
       expect(title.top, greaterThan(banner.top));
       expect(title.bottom, lessThan(banner.bottom));
-      await expectLater(
-        find.byKey(const ValueKey('shot')),
-        matchesGoldenFile('goldens/banner-home-${w.toInt()}.png'),
-      );
+      await expectPoteGolden(find.byKey(const ValueKey('shot')), 'banner-home-027-${w.toInt()}.png');
     });
   }
 }

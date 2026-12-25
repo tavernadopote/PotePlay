@@ -11,6 +11,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:poteplay/main.dart';
+import 'visual_fonts.dart';
 import 'package:poteplay/settings.dart';
 import 'package:poteplay/simkl.dart';
 
@@ -101,10 +102,7 @@ void main() {
       final config = tester.getCenter(find.byTooltip('Configurações'));
       expect(config.dy, greaterThan(canais.dy));
       expect(find.byKey(const ValueKey('side-nav-island')), findsOneWidget);
-      await expectLater(
-        find.byKey(const ValueKey('shot-side')),
-        matchesGoldenFile('goldens/nav-coluna-${w.toInt()}.png'),
-      );
+      await expectPoteGolden(find.byKey(const ValueKey('shot-side')), 'nav-027-coluna-${w.toInt()}.png');
     });
 
     testWidgets('visual cabeçalho TV ${w.toInt()}', (tester) async {
@@ -165,10 +163,7 @@ void main() {
       expect(config.dx, greaterThan(w - 220));
       // Meio de verdade: bloco de destinos centrado.
       expect((inicio.dx + canais.dx) / 2, closeTo(w / 2, 90));
-      await expectLater(
-        find.byKey(const ValueKey('shot-top')),
-        matchesGoldenFile('goldens/nav-cabecalho-${w.toInt()}.png'),
-      );
+      await expectPoteGolden(find.byKey(const ValueKey('shot-top')), 'nav-027-cabecalho-${w.toInt()}.png');
     });
   }
 
@@ -208,10 +203,7 @@ void main() {
     expect(find.byIcon(Icons.calendar_month_outlined), findsWidgets);
     expect(find.byTooltip('Atualizar'), findsNothing);
     expect(find.byTooltip('Busca'), findsNothing);
-    await expectLater(
-      find.byKey(const ValueKey('shot-phone')),
-      matchesGoldenFile('goldens/nav-celular-400.png'),
-    );
+    await expectPoteGolden(find.byKey(const ValueKey('shot-phone')), 'nav-027-celular-400.png');
   });
 
   testWidgets('celular auto-ocultar: some, volta na borda e no toque', (
@@ -320,9 +312,6 @@ void main() {
     await tester.tap(find.text('Esquerda'));
     await tester.pump();
     expect(appSettings.navPlacement, NavPlacement.left);
-    await expectLater(
-      find.byKey(const ValueKey('shot-aparencia-nav')),
-      matchesGoldenFile('goldens/aparencia-navegacao-tv.png'),
-    );
+    await expectPoteGolden(find.byKey(const ValueKey('shot-aparencia-nav')), 'aparencia-027-navegacao-tv.png');
   });
 }
