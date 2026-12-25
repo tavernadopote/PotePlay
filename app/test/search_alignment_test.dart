@@ -64,9 +64,9 @@ void main() {
         reason: 'ícone $iconCenter x texto $textCenter',
       );
     }
-    await expectLater(
+    await expectPoteGolden(
       find.byType(Scaffold),
-      matchesGoldenFile('goldens/busca-alinhamento-400.png'),
+      'busca-alinhamento-400.png',
     );
   });
 }

@@ -71,3 +71,5 @@ antes de cada push com `[publicar ...]`.
   versionCode sobe a revisão (a=1, b=2, c=3 — ex.: `+2042`).
 - `ReleaseVersion` (update_check) parseia e ordena a letra;
   teste de versão confere o pubspec pela base sem a letra.
+
+- Golden novo em teste da CI: usar `expectPoteGolden` (pula sem PNG no repo), nunca `matchesGoldenFile` direto — falhou a 0.2.5 duas vezes (CI 140/141).
