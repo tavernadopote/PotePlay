@@ -224,4 +224,20 @@ void main() {
       expect(src, contains('focusNode: _nextErrorNode()'));
     });
   });
+
+  group('diálogo continuar toma a navegação (25/12/2026)', () {
+    final src = File('lib/player.dart').readAsStringSync();
+    test('foco inicial pedido explicitamente no Continuar', () {
+      expect(src, contains('_resumeContinueFocusNode.requestFocus()'));
+      expect(src, contains('focusNode: _resumeContinueFocusNode'));
+      expect(src, contains('focusNode: _resumeRestartFocusNode'));
+    });
+    test('HUD fora da travessia e setas presas no diálogo', () {
+      expect(src, contains('excluding: _resumePromptAt != null'));
+      expect(src, contains('_resumeRestartFocusNode.requestFocus()'));
+    });
+    test('voltar com pergunta aberta sai do player', () {
+      expect(src, contains('canPop:\n            _resumePromptAt != null'));
+    });
+  });
 }

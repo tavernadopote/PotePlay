@@ -2089,6 +2089,18 @@ class _PlayerPageState extends State<PlayerPage> {
   final _skipFocusNode = FocusNode(debugLabel: 'player-skip');
   final _nextCardFocusNode = FocusNode(debugLabel: 'player-next-card');
   final _ramNoticeFocusNode = FocusNode(debugLabel: 'player-ram-notice');
+
+  /// Diálogo continuar/começar: nós próprios com pedido
+  /// explícito de foco. Só `autofocus` não rouba o foco já
+  /// preso num botão do HUD atrás do diálogo — na TCL o
+  /// Continuar nascia sem destaque e o controle não chegava
+  /// nele (Leandro, 25/12/2026).
+  final _resumeContinueFocusNode = FocusNode(
+    debugLabel: 'player-resume-continue',
+  );
+  final _resumeRestartFocusNode = FocusNode(
+    debugLabel: 'player-resume-restart',
+  );
   final Map<int, FocusNode> _errorNodes = {};
   List<FocusNode> _errorOrder = [];
   int _errorSlot = 0;
@@ -3623,6 +3635,15 @@ class _PlayerPageState extends State<PlayerPage> {
                   _buffering = false;
                   _controlsVisible = true;
                 });
+                // Foco inicial no Continuar, pedido explícito
+                // depois do frame que monta o diálogo: o HUD
+                // atrás já tinha foco e o autofocus sozinho
+                // não tomava a navegação pra si.
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (mounted && _resumePromptAt != null) {
+                    _resumeContinueFocusNode.requestFocus();
+                  }
+                });
               }
               keep = await choice.future;
               _resumeChoice = null;
@@ -4336,6 +4357,8 @@ class _PlayerPageState extends State<PlayerPage> {
     _skipFocusNode.dispose();
     _nextCardFocusNode.dispose();
     _ramNoticeFocusNode.dispose();
+    _resumeContinueFocusNode.dispose();
+    _resumeRestartFocusNode.dispose();
     for (final node in _errorNodes.values) {
       node.dispose();
     }
@@ -5051,7 +5074,11 @@ class _PlayerPageState extends State<PlayerPage> {
         (event.logicalKey == LogicalKeyboardKey.goBack ||
             event.logicalKey == LogicalKeyboardKey.browserBack ||
             event.logicalKey == LogicalKeyboardKey.escape)) {
-      if (_pendingSeekTarget != null) {
+      if (_resumePromptAt != null) {
+        // Pergunta aberta: voltar sai do player, nunca só
+        // esconde o HUD atrás do diálogo.
+        Navigator.of(context).maybePop();
+      } else if (_pendingSeekTarget != null) {
         _cancelPendingSeek();
       } else if (_panel != _PlayerPanel.none) {
         _closePanel();
@@ -5275,9 +5302,11 @@ class _PlayerPageState extends State<PlayerPage> {
         // esconde a interface (vídeo continua) e o segundo
         // sai. Fora da TV, voltar sai como sempre.
         canPop:
-            _pendingSeekTarget == null &&
-            _panel == _PlayerPanel.none &&
-            !(appSettings.effectiveLayout == LayoutMode.tv && _controlsVisible),
+            _resumePromptAt != null ||
+            (_pendingSeekTarget == null &&
+                _panel == _PlayerPanel.none &&
+                !(appSettings.effectiveLayout == LayoutMode.tv &&
+                    _controlsVisible)),
         onPopInvokedWithResult: (didPop, _) {
           if (didPop) return;
           if (_pendingSeekTarget != null) {
@@ -5475,24 +5504,31 @@ class _PlayerPageState extends State<PlayerPage> {
                         (_spinnerShown || (!_opened && _buffering)))
                       Center(child: CircularProgressIndicator(color: accent)),
                     if (_error != null) _errorBox(),
-                    AnimatedOpacity(
-                      opacity: _controlsVisible && _resumePromptAt == null
-                          ? 1
-                          : 0,
-                      duration: appSettings.effectiveLayout == LayoutMode.tv
-                          ? Duration.zero
-                          : const Duration(milliseconds: 250),
-                      child: IgnorePointer(
-                        ignoring: !_controlsVisible || _resumePromptAt != null,
-                        child: Column(
-                          children: [
-                            _topBar(accent),
-                            const Spacer(),
-                            if (_panel != _PlayerPanel.none &&
-                                !_fullScreenPanels)
-                              _panelBox(accent),
-                            _bottomBar(accent),
-                          ],
+                    // Diálogo de continuar aberto: HUD fora da
+                    // travessia de foco (IgnorePointer só bloqueia
+                    // toque; o controle continuava preso atrás).
+                    ExcludeFocus(
+                      excluding: _resumePromptAt != null,
+                      child: AnimatedOpacity(
+                        opacity: _controlsVisible && _resumePromptAt == null
+                            ? 1
+                            : 0,
+                        duration: appSettings.effectiveLayout == LayoutMode.tv
+                            ? Duration.zero
+                            : const Duration(milliseconds: 250),
+                        child: IgnorePointer(
+                          ignoring:
+                              !_controlsVisible || _resumePromptAt != null,
+                          child: Column(
+                            children: [
+                              _topBar(accent),
+                              const Spacer(),
+                              if (_panel != _PlayerPanel.none &&
+                                  !_fullScreenPanels)
+                                _panelBox(accent),
+                              _bottomBar(accent),
+                            ],
+                          ),
                         ),
                       ),
                     ),
@@ -5843,57 +5879,101 @@ class _PlayerPageState extends State<PlayerPage> {
             constraints: const BoxConstraints(
               maxWidth: PoteSpace.dialogMaxWidth,
             ),
-            child: Card(
-              margin: const EdgeInsets.all(20),
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(22, 20, 22, 18),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Row(
-                      children: [
-                        Icon(Icons.history, color: accent, size: 26),
-                        const SizedBox(width: 12),
-                        const Expanded(
-                          child: Text(
-                            'Continuar de onde parou?',
-                            style: TextStyle(
-                              fontSize: 18,
-                              fontWeight: FontWeight.w700,
+            // Setas alternam os dois botões e nunca escapam
+            // pro HUD atrás; OK ativa o focado (botão nativo).
+            child: Focus(
+              canRequestFocus: false,
+              onKeyEvent: (node, event) {
+                if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+                  return KeyEventResult.ignored;
+                }
+                final key = event.logicalKey;
+                if (key == LogicalKeyboardKey.arrowDown ||
+                    key == LogicalKeyboardKey.arrowRight) {
+                  _resumeRestartFocusNode.requestFocus();
+                  return KeyEventResult.handled;
+                }
+                if (key == LogicalKeyboardKey.arrowUp ||
+                    key == LogicalKeyboardKey.arrowLeft) {
+                  _resumeContinueFocusNode.requestFocus();
+                  return KeyEventResult.handled;
+                }
+                return KeyEventResult.ignored;
+              },
+              child: Card(
+                margin: const EdgeInsets.all(20),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(22, 20, 22, 18),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(Icons.history, color: accent, size: 26),
+                          const SizedBox(width: 12),
+                          const Expanded(
+                            child: Text(
+                              'Continuar de onde parou?',
+                              style: TextStyle(
+                                fontSize: 18,
+                                fontWeight: FontWeight.w700,
+                              ),
                             ),
                           ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        'Você parou em ${formatResumeTime(at)}'
+                        '${_duration > Duration.zero ? ' de ${formatResumeTime(_duration)}' : ''}.',
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
                         ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      'Você parou em ${formatResumeTime(at)}'
-                      '${_duration > Duration.zero ? ' de ${formatResumeTime(_duration)}' : ''}.',
-                      style: TextStyle(
-                        color: Theme.of(context).colorScheme.onSurfaceVariant,
                       ),
-                    ),
-                    const SizedBox(height: 16),
-                    FilledButton.icon(
-                      autofocus: true,
-                      style: FilledButton.styleFrom(
-                        minimumSize: const Size(0, 52),
+                      const SizedBox(height: 16),
+                      FilledButton.icon(
+                        focusNode: _resumeContinueFocusNode,
+                        autofocus: true,
+                        style:
+                            FilledButton.styleFrom(
+                              minimumSize: const Size(0, 52),
+                            ).copyWith(
+                              side: WidgetStateProperty.resolveWith(
+                                (states) => states.contains(WidgetState.focused)
+                                    ? const BorderSide(
+                                        color: Colors.white,
+                                        width: 3,
+                                      )
+                                    : null,
+                              ),
+                            ),
+                        onPressed: () => choose(true),
+                        icon: const Icon(Icons.play_arrow),
+                        label: Text('Continuar em ${formatResumeTime(at)}'),
                       ),
-                      onPressed: () => choose(true),
-                      icon: const Icon(Icons.play_arrow),
-                      label: Text('Continuar em ${formatResumeTime(at)}'),
-                    ),
-                    const SizedBox(height: 12),
-                    OutlinedButton.icon(
-                      style: OutlinedButton.styleFrom(
-                        minimumSize: const Size(0, 52),
+                      const SizedBox(height: 12),
+                      OutlinedButton.icon(
+                        focusNode: _resumeRestartFocusNode,
+                        style:
+                            OutlinedButton.styleFrom(
+                              minimumSize: const Size(0, 52),
+                            ).copyWith(
+                              side: WidgetStateProperty.resolveWith(
+                                (states) => states.contains(WidgetState.focused)
+                                    ? const BorderSide(
+                                        color: Colors.white,
+                                        width: 3,
+                                      )
+                                    : null,
+                              ),
+                            ),
+                        onPressed: () => choose(false),
+                        icon: const Icon(Icons.replay),
+                        label: const Text('Começar do início'),
                       ),
-                      onPressed: () => choose(false),
-                      icon: const Icon(Icons.replay),
-                      label: const Text('Começar do início'),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),

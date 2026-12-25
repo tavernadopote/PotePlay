@@ -21111,6 +21111,32 @@ class _TvExpandingPillState extends State<_TvExpandingPill> {
   }
 }
 
+/// Mancha de leitura do Detalhe: retângulo da cor da
+/// página com borrão nas bordas, uniforme por dentro —
+/// cobre o bloco de texto inteiro em qualquer largura,
+/// dissolvendo só fora dele.
+class _DetailTextScrimPainter extends CustomPainter {
+  const _DetailTextScrimPainter(this.color);
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 32);
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        (Offset.zero & size).deflate(24),
+        const Radius.circular(48),
+      ),
+      paint,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_DetailTextScrimPainter old) => old.color != color;
+}
+
 class DetailPage extends StatefulWidget {
   const DetailPage({
     super.key,
@@ -23541,10 +23567,15 @@ class _DetailPageState extends State<DetailPage> {
         : tv
         ? 56 + tvPosterH + PoteSpace.sm
         : (size.height * 1.18).clamp(720.0, 1120.0);
-    // PC: fanart 960px pro outdoor 16:9 aparecer digno;
-    // demais layouts mantêm a variante leve de 320px.
+    // Outdoor é fanart de verdade, nunca pôster quando
+    // ela existe (suspeita Leandro 25/12/2026 na TCL:
+    // fundo borrado igual à capa). PC usa fanart 960;
+    // TV também busca a fanart cheia (960/TMDB w780) e
+    // só limita o decode (abaixo) — a variante thumb
+    // de 320px esticada em 1920 virava borrão. Celular
+    // mantém thumb leve, tela estreita não pede mais.
     final url =
-        (atmospheric ? _item.fanartUrl : _item.fanartThumbUrl) ??
+        (atmospheric || tv ? _item.fanartUrl : _item.fanartThumbUrl) ??
         _item.posterUrl;
     // Prazo de validade do outdoor no PC (decisão
     // 24/12/2026, opinião profissional aceita pelo
@@ -23605,15 +23636,27 @@ class _DetailPageState extends State<DetailPage> {
                   // cortar; abaixo dela o fundo da
                   // página cola como um fundo só.
                   // Arte 16:9 cobre o espaço inteiro.
-                  fit: url.contains('anilist.co')
+                  // TV: cover sempre — faixa AniList em
+                  // fitWidth terminava antes do fim do
+                  // degradê e a borda inferior da arte
+                  // cortava seca sobre o fundo (foto
+                  // Leandro TCL 25/12/2026). Cobrindo a
+                  // caixa inteira, o degradê sempre fecha
+                  // a arte no fundo do tema, qualquer
+                  // formato (fanart 16:9 ou faixa AniList).
+                  fit: !tv && url.contains('anilist.co')
                       ? BoxFit.fitWidth
                       : BoxFit.cover,
                   alignment: Alignment.topCenter,
-                  // 256px reconhece a arte sem pesar
-                  // (TV fraca inclusa); PC ganha 960
-                  // pela área maior do outdoor.
-                  cacheWidth: atmospheric ? 960 : 256,
-                  filterQuality: FilterQuality.low,
+                  // Decode: PC 960; TV 640 (640x360
+                  // ~0,9 MB residente, liberado ao entrar
+                  // no player pela casa de 1 GB) — 256
+                  // esticado na TV era o borrão relatado.
+                  // Celular segue 256.
+                  cacheWidth: atmospheric ? 960 : (tv ? 640 : 256),
+                  filterQuality: tv
+                      ? FilterQuality.medium
+                      : FilterQuality.low,
                   errorBuilder: (_, _, _) =>
                       ColoredBox(color: context.tokens.page),
                 ),
@@ -23637,8 +23680,10 @@ class _DetailPageState extends State<DetailPage> {
                   end: Alignment.bottomCenter,
                   colors: [
                     context.tokens.page.withValues(alpha: 0),
+                    context.tokens.page.withValues(alpha: 0.55),
                     context.tokens.page,
                   ],
+                  stops: const [0, 0.55, 1],
                 ),
               ),
             ),
@@ -23712,23 +23757,22 @@ class _DetailPageState extends State<DetailPage> {
       clipBehavior: Clip.none,
       children: [
         Positioned(
-          left: -72,
-          right: -72,
-          top: -36,
-          bottom: -36,
+          left: -56,
+          right: -56,
+          top: -28,
+          bottom: -28,
           child: IgnorePointer(
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: RadialGradient(
-                  center: Alignment.center,
-                  radius: 1.0,
-                  colors: [
-                    page.withValues(alpha: 0.38),
-                    page.withValues(alpha: 0.2),
-                    page.withValues(alpha: 0),
-                  ],
-                  stops: const [0, 0.55, 1],
-                ),
+            // Retângulo borrado, não elipse radial: o
+            // raio radial é relativo ao lado curto e
+            // morria antes das pontas de um bloco largo
+            // e baixo (foto Leandro TCL 25/12/2026,
+            // sinopse longa sem contraste nas pontas).
+            // Borrão uniforme cobre título, meta e
+            // sinopse inteiros e só dissolve fora do
+            // bloco, em qualquer largura.
+            child: CustomPaint(
+              painter: _DetailTextScrimPainter(
+                page.withValues(alpha: 0.44),
               ),
             ),
           ),

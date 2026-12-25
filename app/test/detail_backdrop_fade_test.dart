@@ -99,15 +99,12 @@ void main() {
       // alfa contido e outdoor segue inteiro ao redor.
       final scrim = find.byKey(const ValueKey('detail-text-scrim'));
       expect(scrim, findsOneWidget);
-      final scrimBox = tester.widget<DecoratedBox>(
-        find
-            .descendant(of: scrim, matching: find.byType(DecoratedBox))
-            .first,
+      // Retângulo borrado uniforme (não elipse radial,
+      // que morria antes das pontas do bloco largo).
+      expect(
+        find.descendant(of: scrim, matching: find.byType(CustomPaint)),
+        findsWidgets,
       );
-      final scrimGradient =
-          (scrimBox.decoration as BoxDecoration).gradient! as RadialGradient;
-      expect(scrimGradient.colors.first.a, inInclusiveRange(0.3, 0.4));
-      expect(scrimGradient.colors.last.a, 0);
       expect(
         find.descendant(of: scrim, matching: find.text('Sinopse')),
         findsOneWidget,
@@ -426,6 +423,16 @@ void main() {
     expect(fadeRect.height, greaterThan(150));
     expect(cleanRect.top, closeTo(fadeRect.bottom, 2));
     expect(cleanRect.bottom, closeTo(540, 2));
+    // Arte cobre a caixa inteira na TV (faixa AniList
+    // inclusive): degradê sempre fecha no fundo do
+    // tema, sem borda seca da imagem.
+    final backdropImage = tester.widget<Image>(
+      find.descendant(
+        of: find.byKey(const ValueKey('detail-backdrop-image')),
+        matching: find.byType(Image),
+      ),
+    );
+    expect(backdropImage.fit, BoxFit.cover);
 
     // Mancha única atrás de título, meta e sinopse,
     // sombra da letra contida (Leandro, 25/12/2026).
