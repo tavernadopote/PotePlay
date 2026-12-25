@@ -2338,24 +2338,28 @@ class _ShellState extends State<Shell> {
           .push(fadeSlideRoute(builder: (_) => const ProfilesPage()));
 
   /// Coluna lateral (esquerda ou direita): fixada ocupa a
-  /// altura toda só com ícones; ilha é pílula vertical
-  /// flutuante com nome só no selecionado/focado.
+  /// altura toda e ilha é pílula vertical flutuante. Nas
+  /// duas, só ícone — nome nunca estica o botão lateral
+  /// (sobreposição desbalanceada, Leandro 24/12/2026);
+  /// aparece como legenda ao lado no hover/foco.
   Widget _sideNav(BuildContext context, List<int> visible, int effective) {
     final last = shellDestinations.length - 1;
+    final right = appSettings.navPlacement == NavPlacement.right;
     if (appSettings.navStyle == NavStyle.island) {
-      Widget button(int i) => _HeaderNavButton(
-        focusNode: shellNavFocusNodes[i],
-        tooltip: shellDestinations[i].$3,
+      Widget button(int i) => KeyedSubtree(
         key: ValueKey('top-nav-$i'),
-        label: shellDestinations[i].$3,
-        leading: Icon(
-          effective == i ? shellDestinations[i].$2 : shellDestinations[i].$1,
-          size: 20,
+        child: _SideNavButton(
+          focusNode: shellNavFocusNodes[i],
+          tooltip: shellDestinations[i].$3,
+          legendOnRight: !right,
+          selected: effective == i,
+          onTap: () => _select(i),
+          child: Icon(
+            effective == i ? shellDestinations[i].$2 : shellDestinations[i].$1,
+            size: 20,
+          ),
         ),
-        selected: effective == i,
-        onTap: () => _select(i),
       );
-      final right = appSettings.navPlacement == NavPlacement.right;
       return FrostedSurface(
         key: const ValueKey('side-nav-island'),
         blurPriority: 10,
@@ -2366,22 +2370,19 @@ class _ShellState extends State<Shell> {
           padding: const EdgeInsets.all(6),
           child: Column(
             mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: right
-                ? CrossAxisAlignment.end
-                : CrossAxisAlignment.start,
             children: [
               ListenableBuilder(
                 listenable: profileStore,
-                builder: (context, _) => _HeaderNavButton(
+                builder: (context, _) => _SideNavButton(
                   focusNode: shellProfileFocusNode,
                   tooltip: 'Perfil: ${profileStore.active.name}',
-                  label: profileStore.active.name,
-                  leading: Text(
+                  legendOnRight: !right,
+                  selected: false,
+                  onTap: () => _openProfiles(context),
+                  child: Text(
                     profileStore.active.emoji,
                     style: const TextStyle(fontSize: 18),
                   ),
-                  selected: false,
-                  onTap: () => _openProfiles(context),
                 ),
               ),
               const SizedBox(height: 6),
@@ -2411,6 +2412,7 @@ class _ShellState extends State<Shell> {
               builder: (context, _) => _SideNavButton(
                 focusNode: shellProfileFocusNode,
                 tooltip: 'Perfil: ${profileStore.active.name}',
+                legendOnRight: !right,
                 selected: false,
                 onTap: () => _openProfiles(context),
                 child: Text(
@@ -2426,6 +2428,7 @@ class _ShellState extends State<Shell> {
                 child: _SideNavButton(
                   focusNode: shellNavFocusNodes[i],
                   tooltip: shellDestinations[i].$3,
+                  legendOnRight: !right,
                   selected: effective == i,
                   onTap: () => _select(i),
                   child: Icon(
@@ -2441,6 +2444,7 @@ class _ShellState extends State<Shell> {
               child: _SideNavButton(
                 focusNode: shellNavFocusNodes.last,
                 tooltip: shellDestinations.last.$3,
+                legendOnRight: !right,
                 selected: effective == last,
                 onTap: () => _select(last),
                 child: Icon(
@@ -2458,9 +2462,10 @@ class _ShellState extends State<Shell> {
   }
 }
 
-/// Botão da coluna lateral: mesmo destaque de foco do
-/// banner/cabeçalho (borda forte + fundo), nunca ícone
-/// invisível pro controle da TV (Leandro, 20/12/2026).
+/// Botão da coluna lateral: só ícone, largura fixa —
+/// nome não estica nem sobrepõe desbalanceado (Leandro,
+/// 24/12/2026). O nome é legenda ao lado do botão,
+/// mostrada no hover (mouse) e no foco (controle/teclado).
 class _SideNavButton extends StatefulWidget {
   const _SideNavButton({
     required this.focusNode,
@@ -2468,23 +2473,45 @@ class _SideNavButton extends StatefulWidget {
     required this.selected,
     required this.onTap,
     required this.child,
+    this.legendOnRight = true,
   });
   final FocusNode focusNode;
   final String tooltip;
   final bool selected;
   final VoidCallback onTap;
   final Widget child;
+
+  /// Legenda pro lado de dentro da tela: barra à esquerda
+  /// mostra à direita do botão; à direita, à esquerda.
+  final bool legendOnRight;
   @override
   State<_SideNavButton> createState() => _SideNavButtonState();
 }
 
 class _SideNavButtonState extends State<_SideNavButton> {
   bool _focused = false;
+  final _tooltipKey = GlobalKey<TooltipState>();
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return Tooltip(
+      key: _tooltipKey,
       message: widget.tooltip,
+      waitDuration: Duration.zero,
+      // Legenda colada ao lado do botão, centrada nele —
+      // nunca dentro da barra nem esticando o botão.
+      positionDelegate: (context) {
+        final x = widget.legendOnRight
+            ? context.target.dx + context.targetSize.width / 2 + PoteSpace.xs
+            : context.target.dx -
+                  context.targetSize.width / 2 -
+                  PoteSpace.xs -
+                  context.tooltipSize.width;
+        final y = (context.target.dy - context.tooltipSize.height / 2)
+            .clamp(0.0, context.overlaySize.height - context.tooltipSize.height)
+            .toDouble();
+        return Offset(x, y);
+      },
       child: Semantics(
         button: true,
         selected: widget.selected,
@@ -2498,7 +2525,16 @@ class _SideNavButtonState extends State<_SideNavButton> {
             borderRadius: BorderRadius.circular(appSettings.geoRadius(24)),
             hoverColor: scheme.primary.withValues(alpha: 0.12),
             focusColor: Colors.transparent,
-            onFocusChange: (f) => setState(() => _focused = f),
+            onFocusChange: (f) {
+              setState(() => _focused = f);
+              // Foco do controle/teclado mostra a legenda;
+              // sair do botão esconde (hover já é do Tooltip).
+              if (f) {
+                _tooltipKey.currentState?.ensureTooltipVisible();
+              } else {
+                Tooltip.dismissAllToolTips();
+              }
+            },
             onTap: widget.onTap,
             child: CustomPaint(
               foregroundPainter: _focused
@@ -2542,11 +2578,15 @@ class _SideNavButtonState extends State<_SideNavButton> {
 }
 
 /// Casca da barra de navegação: posição (esquerda/direita/
-/// topo/inferior), estilo (ilha flutuante sobre o conteúdo
-/// com respiro reservado, ou fixada ocupando a tela no
-/// fluxo) e visibilidade (sempre, ou auto-oculta 3–5 s
-/// depois que o foco sai dela; navegar de volta pra ela —
-/// foco ou mouse — reaparece na hora). Leandro, 24/12/2026.
+/// topo/inferior), estilo e visibilidade são eixos
+/// separados (Leandro, 24/12/2026). Ilha é sempre flutuante
+/// sobre o conteúdo, sem espaço reservado atrás em qualquer
+/// posição ou visibilidade — conteúdo aproveita a tela toda
+/// e passa por baixo dela ao rolar. Não-ilha (fixada) ocupa
+/// a tela no fluxo e reserva seu espaço, mesmo auto-oculta.
+/// Visibilidade: sempre, ou auto-oculta 3–5 s depois que o
+/// foco sai dela; navegar de volta pra ela — foco ou mouse
+/// — reaparece na hora.
 class NavShell extends StatefulWidget {
   const NavShell({
     super.key,
@@ -2627,24 +2667,46 @@ class _NavShellState extends State<NavShell> {
         ),
       ),
     );
-    // Fixada e sempre visível: ocupa a tela no fluxo.
-    if (!island && !_autoHide) {
+    final slide = switch (placement) {
+      NavPlacement.top => const Offset(0, -0.4),
+      NavPlacement.bottom => const Offset(0, 0.4),
+      NavPlacement.left => const Offset(-0.4, 0),
+      NavPlacement.right => const Offset(0.4, 0),
+    };
+    final animatedNav = AnimatedSlide(
+      duration: appSettings.effectiveAnimations
+          ? const Duration(milliseconds: 220)
+          : Duration.zero,
+      offset: _visible ? Offset.zero : slide,
+      child: AnimatedOpacity(
+        key: const ValueKey('nav-shell-opacity'),
+        duration: appSettings.effectiveAnimations
+            ? const Duration(milliseconds: 220)
+            : Duration.zero,
+        opacity: _visible ? 1 : 0,
+        child: nav,
+      ),
+    );
+    // Não-ilha é fixada: ocupa a tela no fluxo e reserva o
+    // espaço em qualquer visibilidade. Auto-ocultar só some
+    // com a pintura, sem fazer o conteúdo pular de lugar.
+    if (!island) {
       return switch (placement) {
         NavPlacement.top => Column(
           children: [
-            nav,
+            animatedNav,
             Expanded(child: widget.body),
           ],
         ),
         NavPlacement.bottom => Column(
           children: [
             Expanded(child: widget.body),
-            nav,
+            animatedNav,
           ],
         ),
         NavPlacement.left => Row(
           children: [
-            nav,
+            animatedNav,
             const VerticalDivider(width: 1),
             Expanded(child: widget.body),
           ],
@@ -2653,66 +2715,37 @@ class _NavShellState extends State<NavShell> {
           children: [
             Expanded(child: widget.body),
             const VerticalDivider(width: 1),
-            nav,
+            animatedNav,
           ],
         ),
       };
     }
-    // Ilha (ou auto-oculta): flutua sobre o conteúdo; o
-    // respiro reservado some junto quando ela oculta.
-    final reserve = switch (placement) {
-      NavPlacement.top => const EdgeInsets.only(top: 64),
-      NavPlacement.bottom => const EdgeInsets.only(bottom: 64),
-      NavPlacement.left => const EdgeInsets.only(left: 76),
-      NavPlacement.right => const EdgeInsets.only(right: 76),
-    };
-    final slide = switch (placement) {
-      NavPlacement.top => const Offset(0, -0.4),
-      NavPlacement.bottom => const Offset(0, 0.4),
-      NavPlacement.left => const Offset(-0.4, 0),
-      NavPlacement.right => const Offset(0.4, 0),
-    };
+    // Ilha é sempre flutuante sobre o conteúdo, sem respiro
+    // reservado atrás em qualquer posição/visibilidade: o
+    // conteúdo aproveita a tela toda e passa por baixo dela
+    // ao rolar (Leandro, 24/12/2026).
     return Stack(
       children: [
-        AnimatedPadding(
-          duration: appSettings.effectiveAnimations
-              ? const Duration(milliseconds: 220)
-              : Duration.zero,
-          padding: _visible ? reserve : EdgeInsets.zero,
-          child: widget.body,
-        ),
+        Positioned.fill(child: widget.body),
         Positioned(
           top: placement == NavPlacement.bottom ? null : 0,
           bottom: placement == NavPlacement.top ? null : 0,
           left: placement == NavPlacement.right ? null : 0,
           right: placement == NavPlacement.left ? null : 0,
-          child: AnimatedSlide(
-            duration: appSettings.effectiveAnimations
-                ? const Duration(milliseconds: 220)
-                : Duration.zero,
-            offset: _visible ? Offset.zero : slide,
-            child: AnimatedOpacity(
-              key: const ValueKey('nav-shell-opacity'),
-              duration: appSettings.effectiveAnimations
-                  ? const Duration(milliseconds: 220)
-                  : Duration.zero,
-              opacity: _visible ? 1 : 0,
-              child: placement.horizontal
-                  ? nav
-                  : Align(
-                      alignment: placement == NavPlacement.left
-                          ? Alignment.centerLeft
-                          : Alignment.centerRight,
-                      child: Padding(
-                        padding: EdgeInsets.only(
-                          left: placement == NavPlacement.left ? 12 : 0,
-                          right: placement == NavPlacement.right ? 12 : 0,
-                        ),
-                        child: nav,
-                      ),
+          child: placement.horizontal
+              ? animatedNav
+              : Align(
+                  alignment: placement == NavPlacement.left
+                      ? Alignment.centerLeft
+                      : Alignment.centerRight,
+                  child: Padding(
+                    padding: EdgeInsets.only(
+                      left: placement == NavPlacement.left ? 12 : 0,
+                      right: placement == NavPlacement.right ? 12 : 0,
                     ),
-            ),
-          ),
+                    child: animatedNav,
+                  ),
+                ),
         ),
       ],
     );
@@ -17330,9 +17363,10 @@ class _SettingsPageState extends State<SettingsPage> {
         _sectionHeader(Icons.tv_outlined, 'Navegação no PC e na TV'),
         const Text(
           'No PC e na TV, onde fica a barra de navegação: '
-          'esquerda, direita, topo ou inferior; ilha '
-          'flutuante ou fixada ocupando a tela; sempre '
-          'visível ou auto-oculta depois que o foco sai dela. '
+          'esquerda, direita, topo ou inferior. Ilha fica '
+          'flutuando sobre o conteúdo, sem reservar espaço; '
+          'fixada ocupa seu espaço na tela. Sempre visível '
+          'ou auto-oculta depois que o foco sai dela. '
           'Celular mantém a barra inferior.',
           style: TextStyle(fontSize: 12),
         ),
@@ -22879,7 +22913,7 @@ class _DetailPageState extends State<DetailPage> {
                     : pcEpisodes
                     ? episodeColumnWidth + 1 + PoteSpace.lg
                     : 0,
-                atmospheric: pcThreeColumns,
+                atmospheric: pcThreeColumns || pcEpisodes,
               ),
             ),
             content,
@@ -22982,11 +23016,19 @@ class _DetailPageState extends State<DetailPage> {
     // perto do fim, sem faixa cortada no topo (relato PC
     // 24/12/2026 — quanto mais largo, mais estreito/cortado
     // parecia).
-    // 3 colunas PC: backdrop atmosférico ~48% da janela
-    // atrás de esquerda+central, dissolvendo pro fundo do
-    // tema; demais layouts mantêm o limite bem abaixo.
+    // PC: outdoor com o dobro da altura anterior (~96% da
+    // janela, atrás de esquerda+central), ocupando muito
+    // mais do fundo; demais layouts mantêm o limite bem
+    // abaixo. Relato Leandro 24/12/2026: a faixa estreita
+    // de ~48% cortava o outdoor da obra cedo demais.
+    // Outdoor é fundo (Positioned, nunca empurra o
+    // conteúdo) e respeita o formato ~16:9 da arte:
+    // altura derivada da largura disponível, sem esticar
+    // nem cortar a imagem numa faixa indigna; teto de
+    // 96% da janela em telas muito largas.
+    final backdropWidth = size.width - rightInset;
     final backdropHeight = atmospheric
-        ? (size.height * 0.48).clamp(360.0, 560.0)
+        ? (backdropWidth * 9 / 16).clamp(0.0, size.height * 0.96)
         : (size.height * 1.18).clamp(720.0, 1120.0);
     final url = _item.fanartThumbUrl ?? _item.posterUrl;
     return IgnorePointer(
@@ -23021,29 +23063,34 @@ class _DetailPageState extends State<DetailPage> {
                         url,
                         fit: BoxFit.cover,
                         // 256px reconhece a arte sem pesar
-                        // (TV fraca inclusa); PC 3 colunas
-                        // ganha 640 pela largura maior.
+                        // (TV fraca inclusa); PC ganha 640
+                        // pela área maior do outdoor.
                         cacheWidth: atmospheric ? 640 : 256,
                         filterQuality: FilterQuality.low,
                         errorBuilder: (_, _, _) =>
                             ColoredBox(color: context.tokens.page),
                       ),
+                      // Sem véu sobre a arte (relato Leandro
+                      // 24/12/2026, print PC tema claro): o
+                      // gradiente da cor da página por cima
+                      // da imagem inteira lavava a capa e
+                      // criava a faixa/camada na frente do
+                      // título. Só a dissolução natural na
+                      // borda final do outdoor (últimos
+                      // ~16% no PC), transparente até lá.
                       DecoratedBox(
+                        key: const ValueKey('detail-backdrop-fade'),
                         decoration: BoxDecoration(
                           gradient: LinearGradient(
                             begin: Alignment.topCenter,
                             end: Alignment.bottomCenter,
                             colors: [
-                              context.tokens.page.withValues(
-                                alpha: context.tokens.fadeStartAlpha,
-                              ),
-                              context.tokens.page.withValues(
-                                alpha: context.tokens.fadeMidAlpha,
-                              ),
+                              Colors.transparent,
+                              Colors.transparent,
                               context.tokens.page,
                             ],
                             stops: atmospheric
-                                ? const [0, 0.62, 1]
+                                ? const [0, 0.84, 1]
                                 : const [0, 0.72, 1],
                           ),
                         ),
@@ -23051,34 +23098,6 @@ class _DetailPageState extends State<DetailPage> {
                     ],
                   ),
           ),
-          // PC 3 colunas: sombra/gradiente escuro nas
-          // bordas de cima e de baixo do hero, por cima do
-          // fade e independente do tema (claro inclusive),
-          // realçando voltar/título/informações sobre a
-          // capa — sem faixa sólida atrás do título.
-          if (atmospheric)
-            Positioned(
-              top: 0,
-              left: 0,
-              right: rightInset,
-              height: backdropHeight,
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [
-                      Colors.black.withValues(alpha: 0.38),
-                      Colors.transparent,
-                      Colors.transparent,
-                      Colors.black.withValues(alpha: 0.2),
-                      Colors.transparent,
-                    ],
-                    stops: const [0, 0.3, 0.62, 0.88, 1],
-                  ),
-                ),
-              ),
-            ),
         ],
       ),
     );

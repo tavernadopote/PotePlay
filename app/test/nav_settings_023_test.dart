@@ -3,6 +3,8 @@
 // ou fixada ocupando a tela, sempre visível ou auto-oculta
 // 3–5 s após o foco sair (reaparece ao navegar pra ela),
 // tudo persistido por perfil.
+import 'dart:ui' show PointerDeviceKind;
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -10,10 +12,8 @@ import 'package:poteplay/main.dart';
 import 'package:poteplay/settings.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-Widget _shell() => MaterialApp(
-  theme: appSettings.theme(Brightness.dark),
-  home: const Shell(),
-);
+Widget _shell() =>
+    MaterialApp(theme: appSettings.theme(Brightness.dark), home: const Shell());
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -173,4 +173,139 @@ void main() {
     await tester.pump();
     expect(opacity(), 1);
   });
+
+  // Leandro, 24/12/2026 (print PC): na barra lateral o nome
+  // expandindo sobrepunha desbalanceado. Lateral é só ícone,
+  // largura fixa; nome é legenda ao lado no hover/foco.
+  testWidgets('lateral ilha: só ícone, legenda no foco sem esticar', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    appSettings.navPlacement = NavPlacement.left;
+    await tester.pumpWidget(_shell());
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    final island = find.byKey(const ValueKey('side-nav-island'));
+    expect(tester.getRect(island).width, 60);
+    // Selecionado (Início) não estica: nome, se aparece,
+    // é só a legenda do foco inicial, fora da ilha.
+    if (find.text('Início').evaluate().isNotEmpty) {
+      expect(
+        tester.getRect(find.text('Início').first).left,
+        greaterThan(tester.getRect(island).right),
+      );
+    }
+    expect(tester.getRect(find.byKey(const ValueKey('top-nav-0'))).width, 48);
+    // Foco: legenda ao lado, fora da ilha, largura igual.
+    shellNavFocusNodes[1].requestFocus();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Descobrir'), findsOneWidget);
+    expect(
+      tester.getRect(find.text('Descobrir')).left,
+      greaterThan(tester.getRect(island).right),
+    );
+    expect(tester.getRect(island).width, 60);
+    expect(tester.getRect(find.byKey(const ValueKey('top-nav-1'))).width, 48);
+    // Hover do mouse também mostra a legenda.
+    final gesture = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await gesture.addPointer(location: Offset.zero);
+    addTearDown(gesture.removePointer);
+    await gesture.moveTo(
+      tester.getCenter(find.byKey(const ValueKey('top-nav-3'))),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Calendário'), findsOneWidget);
+    expect(tester.getRect(island).width, 60);
+    expect(tester.takeException(), isNull);
+  });
+
+  // Estilo manda no espaço, visibilidade não (Leandro,
+  // 24/12/2026): ilha é sempre flutuante sobre o conteúdo,
+  // sem faixa reservada atrás em qualquer posição e mesmo
+  // sempre visível; não-ilha fixada reserva seu espaço no
+  // fluxo, inclusive quando auto-oculta e some da pintura.
+  for (final placement in NavPlacement.values) {
+    for (final visibility in NavVisibility.values) {
+      for (final style in NavStyle.values) {
+        testWidgets('${style.name} ${placement.name} ${visibility.name}: '
+            '${style == NavStyle.island ? 'sem reserva' : 'reserva espaço'}', (
+          tester,
+        ) async {
+          tester.view.physicalSize = const Size(1280, 720);
+          tester.view.devicePixelRatio = 1.0;
+          addTearDown(tester.view.reset);
+          appSettings.navPlacement = placement;
+          appSettings.navStyle = style;
+          appSettings.navVisibility = visibility;
+          appSettings.navAutoHideSeconds = 3;
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: appSettings.theme(Brightness.dark),
+              home: Scaffold(
+                body: NavShell(
+                  placement: placement,
+                  nav: const SizedBox(width: 48, height: 48),
+                  body: Container(key: const ValueKey('conteudo-cheio')),
+                ),
+              ),
+            ),
+          );
+          await tester.pump();
+          final expected = switch ((style, placement)) {
+            (NavStyle.island, _) => const Rect.fromLTWH(0, 0, 1280, 720),
+            (NavStyle.fixed, NavPlacement.top) => const Rect.fromLTWH(
+              0,
+              48,
+              1280,
+              672,
+            ),
+            (NavStyle.fixed, NavPlacement.bottom) => const Rect.fromLTWH(
+              0,
+              0,
+              1280,
+              672,
+            ),
+            (NavStyle.fixed, NavPlacement.left) => const Rect.fromLTWH(
+              49,
+              0,
+              1231,
+              720,
+            ),
+            (NavStyle.fixed, NavPlacement.right) => const Rect.fromLTWH(
+              0,
+              0,
+              1231,
+              720,
+            ),
+          };
+          expect(
+            tester.getRect(find.byKey(const ValueKey('conteudo-cheio'))),
+            expected,
+          );
+          if (visibility == NavVisibility.autoHide) {
+            // Some da pintura sem mudar o espaço: ilha segue
+            // sobre tela cheia; fixada segue reservando.
+            await tester.pump(const Duration(seconds: 4));
+            expect(
+              tester
+                  .widget<AnimatedOpacity>(
+                    find.byKey(const ValueKey('nav-shell-opacity')),
+                  )
+                  .opacity,
+              0,
+            );
+            expect(
+              tester.getRect(find.byKey(const ValueKey('conteudo-cheio'))),
+              expected,
+            );
+          }
+          expect(tester.takeException(), isNull);
+        });
+      }
+    }
+  }
 }

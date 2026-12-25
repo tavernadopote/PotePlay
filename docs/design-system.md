@@ -186,10 +186,19 @@ Título de tela não repete o destino que a barra já mostra
 expandido (Configurações ao lado da busca removido na TV/
 cabeçalho; fica na coluna lateral e no celular).
 
-Atualização 0.2.3: a coluna lateral também vira ilha
-flutuante expansível quando a barra está em ilha (esquerda/
-direita/topo/inferior, por perfil; fixada ocupa a tela;
-auto-ocultar 3–5s após o foco sair, reaparece ao navegar de
-volta). Foco TV: preenchimento leve (alfa 0,14) + borda
-interna sólida de 2px, uma pintura só. Rastreio não é card
-fixo do Detalhe: popup central pelo botão de status.
+Atualização 0.2.3: a barra vira ilha flutuante quando o
+estilo é ilha (esquerda/direita/topo/inferior, por perfil;
+fixada ocupa a tela; auto-ocultar 3–5s após o foco sair,
+reaparece ao navegar de volta). Exceção lateral (Leandro,
+24/12/2026, print PC): coluna esquerda/direita nunca
+expande — nome esticando sobrepunha desbalanceado. Lateral
+é só ícone em largura fixa, nome como legenda ao lado do
+botão no hover/foco. Estilo manda no espaço, visibilidade
+não: ilha é sempre flutuante sobre o conteúdo, sem faixa
+reservada atrás em qualquer posição/visibilidade (conteúdo
+aproveita a tela toda e passa por baixo ao rolar); barra
+não-ilha fixada reserva seu espaço no fluxo, inclusive
+auto-oculta.
+Foco TV: preenchimento leve (alfa 0,14) + borda interna
+sólida de 2px, uma pintura só. Rastreio não é card fixo do
+Detalhe: popup central pelo botão de status.

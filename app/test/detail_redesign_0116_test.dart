@@ -57,14 +57,19 @@ void main() {
 
       expect(find.byKey(const ValueKey('detail-backdrop')), findsOneWidget);
       if (w >= 900) {
-        // PC 3 colunas (24/12): backdrop cobre esquerda+
-        // central (~48% da altura) e para nos episódios.
+        // PC 3 colunas (24/12): outdoor cobre esquerda+
+        // central com ~96% da altura (dobro dos ~48%
+        // anteriores) e para nos episódios.
         final backdrop = tester.getRect(
           find.byKey(const ValueKey('detail-backdrop-image')),
         );
         final episodeColumn = (w * 0.28).clamp(340.0, 380.0);
         expect(backdrop.right, closeTo(w - episodeColumn - 1, 2));
-        expect(backdrop.height, closeTo(h * 0.48, 2));
+        // Fundo sem empurrar conteúdo, formato ~16:9.
+        expect(
+          backdrop.height,
+          closeTo((backdrop.width * 9 / 16).clamp(0.0, h * 0.96), 2),
+        );
         expect(
           find.byKey(const ValueKey('detail-pc-three-columns')),
           findsOneWidget,
