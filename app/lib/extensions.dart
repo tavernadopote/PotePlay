@@ -1213,10 +1213,33 @@ List<StreamSource> capSourcesForWeakTv(
         .where((s) => known(s) && s.quality.rank > SourceQuality.q1080.rank)
         .toList(),
   ];
-  for (final tier in tiers) {
-    if (tier.isNotEmpty) return tier;
+  // Codec leve primeiro dentro do degrau (reinício da
+  // TCL em anime, 25/12/2026): AVC/H.264 declarado na
+  // frente, sem declaração no meio, HEVC/AV1/VP9 atrás —
+  // decoder pesado de anime 1080p/10-bit é o caminho do
+  // reinício em TV de 1 GB. Ordem interna preservada.
+  int codecRank(StreamSource s) {
+    final text = '${s.name} ${s.title} ${s.filename ?? ''}'.toLowerCase();
+    if (RegExp(r'\b(hevc|h\.?265|x265|av1|vp9|10[ -]?bit)\b').hasMatch(text)) {
+      return 2;
+    }
+    if (RegExp(r'\b(avc|h\.?264|x264)\b').hasMatch(text)) return 0;
+    return 1;
   }
-  return compatible;
+
+  List<StreamSource> byCodec(List<StreamSource> tier) {
+    final indexed = tier.indexed.toList()
+      ..sort((a, b) {
+        final r = codecRank(a.$2).compareTo(codecRank(b.$2));
+        return r != 0 ? r : a.$1.compareTo(b.$1);
+      });
+    return [for (final e in indexed) e.$2];
+  }
+
+  for (final tier in tiers) {
+    if (tier.isNotEmpty) return byCodec(tier);
+  }
+  return byCodec(compatible);
 }
 
 /// Pontos de uma fonte na hierarquia da pessoa (Leandro,

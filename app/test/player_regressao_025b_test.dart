@@ -88,6 +88,24 @@ void main() {
     );
   });
 
+  test('fila automática TV fraca: AVC antes de HEVC/10-bit', () {
+    StreamSource src(String name) => StreamSource(
+      addonId: 'a',
+      addonName: 'A',
+      name: name,
+      url: 'https://x/ep.mkv',
+    );
+    final queue = capSourcesForWeakTv(
+      [src('720p HEVC 10bit'), src('720p'), src('720p x264')],
+      preferredMaxHeight: 720,
+    );
+    expect(queue.map((e) => e.name), [
+      '720p x264',
+      '720p',
+      '720p HEVC 10bit',
+    ]);
+  });
+
   test('casa do player respira antes de abrir o vídeo', () {
     final src = File('lib/ram_brain.dart').readAsStringSync();
     expect(src.contains('Duration(milliseconds: 150)'), isTrue);

@@ -5,6 +5,14 @@ TV, degradê do outdoor e mancha de leitura do Detalhe.
 
 ## Correções
 
+- **Player da TV fraca mais seguro:** reproduzir anime chegou
+  a reiniciar a TV na 0.2.5c. A fila automática da TV fraca
+  agora tem teto de 720p sempre (1080p só por escolha manual
+  na lista de Fontes), prefere fonte AVC/H.264 antes de
+  HEVC/AV1/10-bit, limita bitrate e quadros por segundo da
+  variante adaptativa e reduz o teto de buffer. É contenção
+  de segurança: menos peso de decodificador e RAM na abertura.
+
 - **Diálogo "Continuar de onde parou?" toma a navegação na
   TV:** antes ele abria sem destaque e o controle continuava
   navegando nos botões atrás dele, então não dava para

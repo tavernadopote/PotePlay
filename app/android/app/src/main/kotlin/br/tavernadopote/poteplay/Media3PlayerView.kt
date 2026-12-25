@@ -435,8 +435,16 @@ private class Media3PlayerPlatformView(
             .clearOverrides()
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
             .setMaxVideoSize(maxWidth, maxHeight)
-            .setMaxVideoBitrate(Int.MAX_VALUE)
-            .setMaxVideoFrameRate(Int.MAX_VALUE)
+            // TV fraca: teto de bitrate/fps na variante
+            // adaptativa (reinício da TCL em anime
+            // 25/12/2026) — 1080p de bitrate alto/60fps
+            // estoura decoder e RAM mesmo "cabendo" no
+            // tamanho. Fonte progressiva única segue a
+            // escolha da fila automática (720p/AVC).
+            .setMaxVideoBitrate(
+                if (weakTv) 8_000_000 else Int.MAX_VALUE
+            )
+            .setMaxVideoFrameRate(if (weakTv) 30 else Int.MAX_VALUE)
             .setPreferredAudioLanguage(args["audioLanguage"] as? String)
             .setPreferredTextLanguage(args["subtitleLanguage"] as? String)
             .build()

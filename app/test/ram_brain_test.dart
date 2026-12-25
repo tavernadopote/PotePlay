@@ -24,6 +24,16 @@ void main() {
     expect(plan.animations, isFalse);
   });
 
+  test('TV fraca com folga: automática segue 720p (reinício TCL)', () {
+    final plan = decideRamPlan(
+      memory: const DeviceMemory(totalMb: 917, availableMb: 500),
+      weakTv: true,
+      performanceMode: true,
+    );
+    expect(plan.preferredMaxHeight, 720);
+    expect(plan.bufferTargetBytes, lessThanOrEqualTo(12 << 20));
+  });
+
   test('folga em aparelho forte: nada cortado', () {
     final plan = decideRamPlan(
       memory: const DeviceMemory(totalMb: 4096, availableMb: 2000),

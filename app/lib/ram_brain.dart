@@ -155,9 +155,9 @@ RamPlan decideRamPlan({
     // 24 MiB de buffer + decoder + composição afogavam a
     // abertura (regressão 0.2.4/0.2.5). Janela em segundos
     // segue folgada; quem manda no peso é o teto em bytes.
-    bufferTarget = ((memory.availableMb << 20) ~/ 4).clamp(
+    bufferTarget = ((memory.availableMb << 20) ~/ 6).clamp(
       8 << 20,
-      16 << 20,
+      12 << 20,
     );
   } else if (memory.totalMb > 0) {
     bufferTarget = ((memory.totalMb << 20) ~/ 18).clamp(24 << 20, 64 << 20);
@@ -175,7 +175,13 @@ RamPlan decideRamPlan({
       _ => 30000,
     },
     bufferTargetBytes: bufferTarget,
-    preferredMaxHeight: tight ? 720 : 1080,
+    // TV fraca: teto automático 720p sempre (reinício da
+    // TCL reproduzindo anime na 0.2.5c, 25/12/2026).
+    // 1080p só por escolha manual na lista de Fontes —
+    // decoder/superfícies 1080p + buffer + composição
+    // híbrida não cabem com folga em 917 MB. Aparelho
+    // forte segue 1080 com folga, 720 apertado.
+    preferredMaxHeight: weakTv || tight ? 720 : 1080,
     imageCacheCount: switch (pressure) {
       RamPressure.critico => 8,
       RamPressure.apertado => 16,
