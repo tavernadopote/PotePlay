@@ -2724,7 +2724,7 @@ class ChannelStore extends ChangeNotifier {
           if (url.isNotEmpty && seenUrls.add(url)) out.add(source);
         }
       }
-      if (out.isEmpty && firstError != null) throw firstError;
+      if (out.isEmpty && firstError != null) throw firstError!;
       // Fontes resolvidas das variantes seguem a mesma
       // hierarquia estrita (chegar de outra variante antes
       // não fura grupo), com codec pesado por último na TV.
