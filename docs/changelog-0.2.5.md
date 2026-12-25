@@ -18,6 +18,10 @@ três antes de virar estável.
 - **AniList nos dois sentidos:** progresso dela soma ao local
   ao abrir o Detalhe, e assistir/marcar envia de volta sem
   nunca baixar o progresso que já está lá.
+- **Popup de rastreamento com rascunho:** mexer em status,
+  contagem de episódios e nota dentro do popup acumula local e
+  aplica uma vez só ao fechar (X, voltar ou tocar fora), numa
+  única sincronização com a nuvem.
 - **Fila offline:** edição feita sem rede vale no Local na hora
   e sobe sozinha na próxima abertura (Simkl já tinha fila
   própria; AniList e Trakt ganharam a delas). O modo privado

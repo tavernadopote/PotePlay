@@ -248,15 +248,19 @@ void main() {
     await tester.pump(const Duration(seconds: 6));
     await tester.pump(const Duration(milliseconds: 600));
     expect(find.text('Entrar no Simkl'), findsOneWidget);
-    // Barra inferior: só o destino ativo ganha rótulo
-    // (remaquiagem 0.2; 6 rótulos comprimiam).
-    final bar = tester.widget<NavigationBar>(find.byType(NavigationBar));
-    expect(
-      bar.labelBehavior,
-      NavigationDestinationLabelBehavior.onlyShowSelected,
-    );
-    // Calendário virou destino: 6 no total.
-    expect(bar.destinations.length, 6);
+    // Barra inferior virou ilha só de ícones (0.2.5): sem
+    // NavigationBar nem rótulo embaixo, nome na legenda.
+    expect(find.byType(NavigationBar), findsNothing);
+    for (final label in [
+      'Início',
+      'Descobrir',
+      'Minha Lista',
+      'Calendário',
+      'Canais',
+      'Configurações',
+    ]) {
+      expect(find.byTooltip(label), findsWidgets, reason: label);
+    }
     // Dispara o timer de salvamento da base local (2 s).
     await tester.pump(const Duration(seconds: 3));
   });
@@ -1185,10 +1189,10 @@ void main() {
     await tester.pump();
     final canais = tester.getCenter(find.byTooltip('Canais'));
     final config = tester.getCenter(find.byTooltip('Configurações'));
-    // Ilha vertical (0.2.3): Configurações é o último item,
-    // logo abaixo dos destinos, ilha centrada na tela.
+    // Ilhas próprias (0.2.5): Configurações na ilha do canto
+    // de baixo, destinos na ilha central.
     expect(config.dy, greaterThan(canais.dy));
-    expect(config.dy - canais.dy, lessThan(200));
+    expect(config.dy - canais.dy, lessThan(320));
   });
 
   testWidgets('troca de aba mantém o estado (sem recarregar a página)', (

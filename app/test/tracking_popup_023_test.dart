@@ -96,8 +96,10 @@ void main() {
       ]) {
         expect(find.text(label), findsWidgets, reason: label);
       }
-      // Nota e episódios dentro do popup.
-      expect(find.byKey(const ValueKey('detail-rating-star')), findsOneWidget);
+      // Nota e episódios dentro do popup, como rascunho local:
+      // aplica uma vez só ao fechar.
+      expect(find.text('Sua nota'), findsOneWidget);
+      expect(find.text('As alterações aplicam ao fechar.'), findsOneWidget);
       expect(find.textContaining('de 12'), findsWidgets);
       expect(tester.takeException(), isNull);
 

@@ -264,7 +264,7 @@ Future<List<PendingDestinationSync>> _loadDestinationQueue() async {
     if (raw == null) return [];
     return [
       for (final e in (jsonDecode(raw) as List))
-        if (PendingDestinationSync.fromJson(e) case final p?) p,
+        ?PendingDestinationSync.fromJson(e),
     ];
   } catch (_) {
     return [];
@@ -25099,18 +25099,26 @@ class _DetailPageState extends State<DetailPage> {
   /// todos os aparelhos — opções de status, nota, episódios
   /// e Disponível em/Salva em. Sem card fixo no Detalhe.
   Future<void> _showTrackingPopup() async {
+    // Alterações locais acumuladas (Leandro, 25/12/2026):
+    // mexer em status/contagem/nota dentro do popup não
+    // sincroniza a cada toque — o rascunho aplica uma vez
+    // só ao fechar (X, voltar ou tocar fora), numa única
+    // sincronização com a nuvem.
+    var draftStatus = _listStatus ?? 'none';
+    var draftCount = _isSeries ? _watchedRegularCount() : 0;
+    var draftRating = _userRating;
+    final total = _regularEpisodes.length;
     await showDialog<void>(
       context: context,
-      builder: (dialogContext) => Dialog(
-        key: const ValueKey('detail-tracking-popup'),
-        child: ConstrainedBox(
-          constraints: BoxConstraints(
-            maxWidth: 540,
-            maxHeight: MediaQuery.sizeOf(dialogContext).height * 0.88,
-          ),
-          child: ValueListenableBuilder<int>(
-            valueListenable: _trackingRevision,
-            builder: (context, _, _) => SingleChildScrollView(
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDraft) => Dialog(
+          key: const ValueKey('detail-tracking-popup'),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: 540,
+              maxHeight: MediaQuery.sizeOf(dialogContext).height * 0.88,
+            ),
+            child: SingleChildScrollView(
               padding: const EdgeInsets.all(PoteSpace.lg),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -25126,7 +25134,7 @@ class _DetailPageState extends State<DetailPage> {
                         ),
                       ),
                       IconButton(
-                        tooltip: 'Fechar',
+                        tooltip: 'Fechar e aplicar',
                         onPressed: () => Navigator.of(dialogContext).pop(),
                         icon: const Icon(Icons.close),
                       ),
@@ -25155,27 +25163,101 @@ class _DetailPageState extends State<DetailPage> {
                           child: ChoiceChip(
                             key: ValueKey('tracking-status-$value'),
                             label: Text(text),
-                            selected: (_listStatus ?? 'none') == value,
-                            // Foco inicial no status atual (TV).
-                            autofocus: (_listStatus ?? 'none') == value,
-                            onSelected: _busyList
-                                ? null
-                                : (_) async {
-                                    if (value == 'none') {
-                                      if (_listStatus != null) {
-                                        await _removeFromLibrary();
-                                      }
-                                    } else {
-                                      await _setStatus(value, text);
-                                    }
-                                    _bumpTracking();
-                                  },
+                            selected: draftStatus == value,
+                            autofocus: draftStatus == value,
+                            onSelected: (_) => setDraft(() {
+                              draftStatus = value;
+                              if (value == 'completed' && total > 0) {
+                                draftCount = total;
+                              }
+                            }),
                           ),
                         ),
                     ],
                   ),
                   const SizedBox(height: PoteSpace.md),
-                  _trackingCard(context, fullWidth: true, plain: true),
+                  _trackerDestinationsRow(context),
+                  if (_isSeries) ...[
+                    const SizedBox(height: PoteSpace.md),
+                    _fieldLabelTracking(context, 'Episódios assistidos'),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        IconButton(
+                          tooltip: 'Um a menos',
+                          onPressed: draftCount <= 0
+                              ? null
+                              : () => setDraft(() => draftCount--),
+                          icon: const Icon(Icons.remove_circle_outline),
+                        ),
+                        Text(
+                          total > 0 ? '$draftCount de $total' : '$draftCount',
+                          style: Theme.of(context).textTheme.titleMedium,
+                        ),
+                        IconButton(
+                          tooltip: 'Um a mais',
+                          onPressed: total > 0 && draftCount >= total
+                              ? null
+                              : () => setDraft(() => draftCount++),
+                          icon: const Icon(Icons.add_circle_outline),
+                        ),
+                      ],
+                    ),
+                    if (total > 0)
+                      LinearProgressIndicator(
+                        value: (draftCount / total).clamp(0.0, 1.0),
+                        minHeight: 4,
+                      ),
+                  ],
+                  const SizedBox(height: PoteSpace.md),
+                  _fieldLabelTracking(context, 'Sua nota'),
+                  Wrap(
+                    key: const ValueKey('detail-rating-star'),
+                    spacing: PoteSpace.xs,
+                    runSpacing: PoteSpace.xs,
+                    children: [
+                      ChoiceChip(
+                        label: const Text('Sem nota'),
+                        selected: draftRating == null,
+                        onSelected: (_) => setDraft(() => draftRating = null),
+                      ),
+                      for (var n = 1; n <= 10; n++)
+                        ChoiceChip(
+                          label: Text('$n'),
+                          selected: draftRating == n,
+                          onSelected: (_) => setDraft(() => draftRating = n),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: PoteSpace.md),
+                  if (!_loggedIn) ...[
+                    Text(
+                      'Salvo neste aparelho. Conecte ao Simkl para '
+                      'salvar na nuvem e sincronizar entre aparelhos.',
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton.icon(
+                        onPressed: simklAuth.busy
+                            ? null
+                            : () => loginSimkl(context),
+                        icon: const Icon(Icons.key_outlined, size: 16),
+                        label: Text(
+                          simklAuth.busy ? 'Abrindo…' : 'Entrar no Simkl',
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: PoteSpace.xs),
+                  ],
+                  Text(
+                    'As alterações aplicam ao fechar.',
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -25183,7 +25265,124 @@ class _DetailPageState extends State<DetailPage> {
         ),
       ),
     );
+    await _applyTrackingDraft(
+      draftStatus: draftStatus,
+      draftCount: draftCount,
+      draftRating: draftRating,
+    );
     _bumpTracking();
+  }
+
+  /// Aplica o rascunho do popup uma vez só: Local primeiro,
+  /// depois uma única sincronização com os destinos.
+  Future<void> _applyTrackingDraft({
+    required String draftStatus,
+    required int draftCount,
+    required int? draftRating,
+  }) async {
+    final oldStatus = _listStatus;
+    final oldCount = _isSeries ? _watchedRegularCount() : 0;
+    final ratingChanged = draftRating != _userRating;
+    if (draftStatus == (oldStatus ?? 'none') &&
+        draftCount == oldCount &&
+        !ratingChanged) {
+      return;
+    }
+    setState(() => _busyList = true);
+    try {
+      if (draftStatus == 'none') {
+        await api.removeFromLibrary(_item, syncToSimkl: simklSyncs(_item));
+        final failed = await syncTrackingDestinations(
+          _item,
+          remove: true,
+          explicitReduction: true,
+        );
+        if (mounted) {
+          setState(() {
+            _listStatus = null;
+            _watched = {};
+            _userRating = null;
+            _countController.text = '0';
+          });
+        }
+        _snack('Removido da sua lista.${syncFailureNote(failed)}');
+        return;
+      }
+      final regular = _regularEpisodes;
+      final n = draftCount.clamp(0, regular.length);
+      final desired = regular.take(n).map((e) => e.key).toSet();
+      final toAdd = regular
+          .where((e) => desired.contains(e.key) && !_watched.contains(e.key))
+          .toList();
+      final toRemove = regular
+          .where((e) => !desired.contains(e.key) && _watched.contains(e.key))
+          .toList();
+      if (_isSeries) {
+        await api.setEpisodesWatched(
+          _item,
+          toAdd,
+          true,
+          syncToSimkl: simklSyncs(_item),
+        );
+        await api.setEpisodesWatched(
+          _item,
+          toRemove,
+          false,
+          syncToSimkl: simklSyncs(_item),
+        );
+      } else if (draftStatus == 'completed' && oldStatus != 'completed') {
+        await api.setMovieWatched(_item, true);
+      }
+      var status = draftStatus;
+      if (_isSeries && regular.isNotEmpty && n >= regular.length) {
+        status = 'completed';
+      } else if (_isSeries &&
+          n > 0 &&
+          status != 'hold' &&
+          status != 'dropped' &&
+          status != 'completed') {
+        status = 'watching';
+      }
+      if (status != oldStatus) {
+        await api.setListStatus(_item, status, syncToSimkl: simklSyncs(_item));
+      }
+      if (ratingChanged) {
+        await api.setUserRating(
+          _item,
+          draftRating,
+          syncToSimkl: simklSyncs(_item),
+        );
+      }
+      final failed = await syncTrackingDestinations(
+        _item,
+        status: status,
+        progress: _isSeries ? n : null,
+        episodesWatched: toAdd,
+        episodesUnwatched: toRemove,
+        rating: draftRating,
+        ratingSet: ratingChanged,
+        explicitReduction: n < oldCount,
+      );
+      if (mounted) {
+        setState(() {
+          _listStatus = status;
+          _userRating = draftRating;
+          if (_isSeries) {
+            _watched = {..._watched, ...desired}
+              ..removeWhere(
+                (k) => regular.any((e) => e.key == k) && !desired.contains(k),
+              );
+            _countController.text = '$n';
+          }
+        });
+      }
+      await _refreshEpisodeFractions();
+      _snack('Rastreamento salvo.${syncFailureNote(failed)}');
+    } catch (e) {
+      _snack(e.toString());
+    } finally {
+      if (mounted) setState(() => _busyList = false);
+    }
   }
 
   Widget _fieldLabelTracking(BuildContext context, String text) => Padding(
