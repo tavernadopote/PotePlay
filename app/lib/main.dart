@@ -23044,80 +23044,120 @@ class _DetailPageState extends State<DetailPage> {
     final url =
         (atmospheric ? _item.fanartUrl : _item.fanartThumbUrl) ??
         _item.posterUrl;
-    return IgnorePointer(
-      child: Stack(
-        key: const ValueKey('detail-backdrop'),
-        children: [
-          Positioned.fill(child: ColoredBox(color: context.tokens.page)),
+    // Prazo de validade do outdoor no PC (decisão
+    // 24/12/2026, opinião profissional aceita pelo
+    // Leandro): arte forte atrás de pôster/título/botões
+    // e dissolução completa antes do Elenco — abaixo,
+    // fundo limpo do tema, sem cartão único agrupando
+    // tudo nem texto brigando com a arte. Como a coluna
+    // central rola sobre um backdrop fixo, o outdoor
+    // acompanha a rolagem pra cima (sai de cena) e o
+    // degradê fecha em ~680px de conteúdo, antes das
+    // seções profundas. Painel só onde há texto corrido;
+    // carrosséis ficam soltos sobre o fundo limpo.
+    final fadeEnd = atmospheric
+        ? backdropHeight.clamp(0.0, 680.0)
+        : backdropHeight;
+    final fadeStart = atmospheric
+        ? (fadeEnd - 260).clamp(0.0, fadeEnd)
+        : backdropHeight * 0.84;
+    Widget layers(double scrollOffset) => Stack(
+      key: const ValueKey('detail-backdrop'),
+      children: [
+        Positioned.fill(child: ColoredBox(color: context.tokens.page)),
+        Positioned(
+          key: const ValueKey('detail-backdrop-image'),
+          top: -scrollOffset,
+          left: 0,
+          right: rightInset,
+          height: backdropHeight,
+          child: url == null
+              ? DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [context.tokens.raised, context.tokens.page],
+                    ),
+                  ),
+                )
+              // Nenhuma camada sobre a arte na área do
+              // título (relato Leandro 24/12/2026, print
+              // 0.2.4): o degradê da cor da página pintado
+              // por cima do banner cortava o outdoor no
+              // meio do título. Só a faixa inferior ganha
+              // degradê suave pra arte não pular de uma
+              // vez pro fundo (pedido 24/12/2026, depois
+              // do banner encaixar).
+              : Image.network(
+                  url,
+                  // Faixa do AniList (~1900x400) adapta
+                  // pela largura sem espremer nem
+                  // cortar; abaixo dela o fundo da
+                  // página cola como um fundo só.
+                  // Arte 16:9 cobre o espaço inteiro.
+                  fit: url.contains('anilist.co')
+                      ? BoxFit.fitWidth
+                      : BoxFit.cover,
+                  alignment: Alignment.topCenter,
+                  // 256px reconhece a arte sem pesar
+                  // (TV fraca inclusa); PC ganha 960
+                  // pela área maior do outdoor.
+                  cacheWidth: atmospheric ? 960 : 256,
+                  filterQuality: FilterQuality.low,
+                  errorBuilder: (_, _, _) =>
+                      ColoredBox(color: context.tokens.page),
+                ),
+        ),
+        // Dissolução do outdoor: degradê longo
+        // transparente -> fundo do tema fechando antes
+        // do Elenco no PC (borda inferior nos demais
+        // layouts), sem faixa cortando a arte no meio
+        // do título.
+        if (url != null)
           Positioned(
-            key: const ValueKey('detail-backdrop-image'),
-            top: 0,
+            key: const ValueKey('detail-backdrop-fade'),
+            top: fadeStart - scrollOffset,
             left: 0,
             right: rightInset,
-            height: backdropHeight,
-            child: url == null
-                ? DecoratedBox(
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        colors: [context.tokens.raised, context.tokens.page],
-                      ),
-                    ),
-                  )
-                // Nenhuma camada sobre a arte na área do
-                // título (relato Leandro 24/12/2026, print
-                // 0.2.4): o degradê da cor da página pintado
-                // por cima do banner cortava o outdoor no
-                // meio do título. Só a faixa inferior ganha
-                // degradê suave pra arte não pular de uma
-                // vez pro fundo (pedido 24/12/2026, depois
-                // do banner encaixar).
-                : Image.network(
-                    url,
-                    // Faixa do AniList (~1900x400) adapta
-                    // pela largura sem espremer nem
-                    // cortar; abaixo dela o fundo da
-                    // página cola como um fundo só.
-                    // Arte 16:9 cobre o espaço inteiro.
-                    fit: url.contains('anilist.co')
-                        ? BoxFit.fitWidth
-                        : BoxFit.cover,
-                    alignment: Alignment.topCenter,
-                    // 256px reconhece a arte sem pesar
-                    // (TV fraca inclusa); PC ganha 960
-                    // pela área maior do outdoor.
-                    cacheWidth: atmospheric ? 960 : 256,
-                    filterQuality: FilterQuality.low,
-                    errorBuilder: (_, _, _) =>
-                        ColoredBox(color: context.tokens.page),
-                  ),
-          ),
-          // Degradê só na borda inferior do banner
-          // (últimos ~16%): transparente -> fundo do
-          // tema, sem faixa cortando a arte no meio.
-          if (url != null)
-            Positioned(
-              key: const ValueKey('detail-backdrop-fade'),
-              top: backdropHeight * 0.84,
-              left: 0,
-              right: rightInset,
-              height: backdropHeight * 0.16,
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [
-                      context.tokens.page.withValues(alpha: 0),
-                      context.tokens.page,
-                    ],
-                  ),
+            height: fadeEnd - fadeStart,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    context.tokens.page.withValues(alpha: 0),
+                    context.tokens.page,
+                  ],
                 ),
               ),
             ),
-        ],
-      ),
+          ),
+        // Abaixo da dissolução, fundo limpo do tema: a
+        // arte não reaparece atrás das seções profundas.
+        if (atmospheric && backdropHeight > fadeEnd)
+          Positioned(
+            key: const ValueKey('detail-backdrop-clean'),
+            top: fadeEnd - scrollOffset,
+            left: 0,
+            right: rightInset,
+            bottom: 0,
+            child: ColoredBox(color: context.tokens.page),
+          ),
+      ],
+    );
+    return IgnorePointer(
+      child: atmospheric
+          ? AnimatedBuilder(
+              animation: _detailScrollController,
+              builder: (context, _) => layers(
+                _detailScrollController.hasClients
+                    ? _detailScrollController.offset.clamp(0.0, backdropHeight)
+                    : 0,
+              ),
+            )
+          : layers(0),
     );
   }
 
@@ -23134,6 +23174,43 @@ class _DetailPageState extends State<DetailPage> {
       Shadow(color: glow.withValues(alpha: 0.75), blurRadius: 12),
       Shadow(color: glow.withValues(alpha: 0.55), blurRadius: 24),
     ];
+  }
+
+  /// Superfície de leitura do Detalhe PC (relato Leandro
+  /// 24/12/2026, prints tema claro): seção de texto
+  /// corrido/tabela/rótulo sobre o outdoor ganha vidro
+  /// forte (blur + fundo 0,85; fallback 0,96 sem blur no
+  /// orçamento) com borda sutil, em vez de texto direto
+  /// sobre rosto/plaquinha da arte. Backdrop continua
+  /// inteiro ao redor; carrosséis de cards não mudam.
+  Widget _detailReadingPanel(
+    BuildContext context, {
+    required String id,
+    required List<Widget> children,
+  }) {
+    if (children.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(top: PoteSpace.md),
+      child: FrostedSurface(
+        key: ValueKey('detail-reading-$id'),
+        strong: true,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(
+            PoteSpace.lg,
+            PoteSpace.xs,
+            PoteSpace.lg,
+            PoteSpace.lg,
+          ),
+          child: SizedBox(
+            width: double.infinity,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: children,
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   /// Compartilhar/salvar no cabeçalho dos episódios (PC 3
@@ -23215,6 +23292,160 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
+  /// Ações do Detalhe PC na coluna esquerda fixa, sob o
+  /// pôster (pedido 24/12/2026): Continuar em destaque na
+  /// largura toda e Fontes/Trailer/Assistindo numa fileira
+  /// de ícones com legenda no tooltip — a coluna central
+  /// fica só com título/meta respirando sobre o outdoor.
+  Widget _pcLeftActions(BuildContext context) {
+    final tokens = context.tokens;
+    final statusLabel = _listStatus == null
+        ? 'Na minha lista'
+        : _listLabel(_listStatus!);
+    Widget iconAction({
+      required String key,
+      required IconData icon,
+      required String tooltip,
+      required VoidCallback? onPressed,
+      bool busy = false,
+    }) => Expanded(
+      child: Tooltip(
+        message: tooltip,
+        child: Semantics(
+          button: true,
+          label: tooltip,
+          onTap: onPressed,
+          child: ExcludeSemantics(
+            child: IconButton.filledTonal(
+              key: ValueKey(key),
+              onPressed: onPressed,
+              style: IconButton.styleFrom(
+                backgroundColor: tokens.accentContainer,
+                foregroundColor: tokens.onAccentContainer,
+                minimumSize: const Size(0, 48),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(
+                    appSettings.geoRadius(14),
+                  ),
+                ),
+              ),
+              icon: busy
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : Icon(icon, size: 20),
+            ),
+          ),
+        ),
+      ),
+    );
+    return Column(
+      key: const ValueKey('detail-pc-left-actions'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (showSourceButtons) ...[
+          Semantics(
+            button: true,
+            label: _isContinue
+                ? 'Continuar $_displayTitle'
+                      '${_continueDetail != null ? ', $_continueDetail' : ''}'
+                : 'Assistir $_displayTitle',
+            onTap: _busyPlay ? null : () => _play(),
+            child: ExcludeSemantics(
+              child: SizedBox(
+                height: 48,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    FilledButton.icon(
+                      key: const ValueKey('detail-pc-action-play'),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: tokens.accent,
+                        foregroundColor: tokens.onAccent,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(
+                            appSettings.geoRadius(14),
+                          ),
+                        ),
+                      ),
+                      onPressed: _busyPlay ? null : () => _play(),
+                      icon: _busyPlay
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.play_arrow, size: 20),
+                      label: Text(
+                        _busyPlay
+                            ? 'Procurando…'
+                            : (_isContinue ? 'Continuar' : 'Assistir'),
+                        maxLines: 1,
+                        softWrap: false,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    if (!_isSeries && _movieFraction != null)
+                      Positioned(
+                        left: 12,
+                        right: 12,
+                        bottom: 4,
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(2),
+                          child: EpisodeProgressBar(
+                            key: const ValueKey('movie-progress'),
+                            fraction: _movieFraction!,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: PoteSpace.xs),
+        ],
+        Row(
+          children: [
+            if (showSourceButtons) ...[
+              iconAction(
+                key: 'detail-pc-action-sources',
+                icon: Icons.list,
+                tooltip: 'Fontes',
+                onPressed: () => _showSources(_targetEpisode),
+              ),
+              const SizedBox(width: PoteSpace.xs),
+            ],
+            if (_item.trailers.isNotEmpty) ...[
+              iconAction(
+                key: 'detail-pc-action-trailer',
+                icon: Icons.smart_display_outlined,
+                tooltip: 'Trailer',
+                onPressed: () => _showTrailers(),
+              ),
+              const SizedBox(width: PoteSpace.xs),
+            ],
+            iconAction(
+              key: 'detail-pc-action-list',
+              icon: _listStatus == null
+                  ? Icons.bookmark_outline
+                  : Icons.bookmark,
+              tooltip: '$statusLabel — abrir rastreamento',
+              busy: _busyList,
+              onPressed: _busyList ? null : _showTrackingPopup,
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
   /// Detalhe PC em 3 colunas (referência Gemini aprovada
   /// pelo Leandro, 24/12/2026): esquerda fixa sem rolagem
   /// (pôster + rastreio), central com rolagem própria
@@ -23232,9 +23463,21 @@ class _DetailPageState extends State<DetailPage> {
     // nunca estourar (sem rolagem nela, por desenho).
     // Reserva do rastreio: sem login ele ganha o aviso +
     // botão de entrar e fica bem mais alto.
-    const trackingReserve = 40.0; // rastreio virou popup, sem card fixo
-    final posterW = ((height - 72 - PoteSpace.md - trackingReserve) / 1.5)
-        .clamp(150.0, 232.0);
+    // Reserva sob o pôster: Continuar (48) + fileira de
+    // ícones (48) + pill do próximo episódio.
+    const actionsReserve = 176.0;
+    final posterW = ((height - 72 - PoteSpace.md - actionsReserve) / 1.5).clamp(
+      150.0,
+      232.0,
+    );
+    // Sinopse alinhada ao fundo do pôster: título/meta
+    // respiram sobre o outdoor (mais arte visível) e o
+    // painel de leitura nasce na linha da base do pôster.
+    final posterBottom = 72 + posterW * 1.5;
+    const centerTop = 120.0;
+    final synopsisSpacer =
+        (posterBottom - centerTop - 34 - PoteSpace.xs - 20 - PoteSpace.md)
+            .clamp(24.0, 240.0);
     final center = Scrollbar(
       controller: _detailScrollController,
       thumbVisibility: true,
@@ -23245,7 +23488,7 @@ class _DetailPageState extends State<DetailPage> {
           SliverPadding(
             padding: const EdgeInsets.fromLTRB(
               PoteSpace.lg,
-              96,
+              centerTop,
               PoteSpace.lg,
               PoteSpace.xl,
             ),
@@ -23272,23 +23515,44 @@ class _DetailPageState extends State<DetailPage> {
                           color: theme.colorScheme.onSurfaceVariant,
                         ),
                       ),
-                      const SizedBox(height: PoteSpace.md),
-                      _actionsRow(context),
-                      _sectionTitle(context, 'Sinopse'),
-                      ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 680),
-                        child: _synopsis(context, true),
+                      SizedBox(height: synopsisSpacer),
+                      _detailReadingPanel(
+                        context,
+                        id: 'sinopse',
+                        children: [
+                          _sectionTitle(context, 'Sinopse', onPanel: true),
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 680),
+                            child: _synopsis(context, true),
+                          ),
+                        ],
                       ),
-                      ..._detailChips(context),
+                      _detailReadingPanel(
+                        context,
+                        id: 'generos',
+                        children: _detailChips(context, solid: true),
+                      ),
                       if (_mergedCast.isNotEmpty) ...[
                         const SizedBox(height: PoteSpace.lg),
                         _castSection(context),
                       ],
                       ..._simklSections(context, only: const {'notas'}),
-                      ..._simklSections(context, only: const {'info'}),
-                      ..._simklSections(context, only: const {'alt'}),
+                      _detailReadingPanel(
+                        context,
+                        id: 'informacoes',
+                        children: _simklSections(context, only: const {'info'}),
+                      ),
+                      _detailReadingPanel(
+                        context,
+                        id: 'titulos-alternativos',
+                        children: _simklSections(context, only: const {'alt'}),
+                      ),
                       ..._simklSections(context, only: const {'related'}),
-                      ..._tmdbBottomSection(context),
+                      _detailReadingPanel(
+                        context,
+                        id: 'onde-assistir',
+                        children: _tmdbBottomSection(context),
+                      ),
                     ],
                   ),
                 ),
@@ -23316,12 +23580,32 @@ class _DetailPageState extends State<DetailPage> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 _detailPoster(context, posterW),
+                const SizedBox(height: PoteSpace.md),
+                _pcLeftActions(context),
                 if (_continueDetail != null) ...[
                   const SizedBox(height: PoteSpace.md),
-                  Text(
-                    _continueDetail!,
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  // Pill de leitura: "Próximo: T:E" apagava
+                  // sobre o fundo claro do outdoor.
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: FrostedSurface(
+                      key: const ValueKey('detail-next-pill'),
+                      strong: true,
+                      radius: PoteRadius.pill(appSettings.geometry.radii),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: PoteSpace.md,
+                          vertical: PoteSpace.xs,
+                        ),
+                        child: Text(
+                          _continueDetail!,
+                          style: Theme.of(context).textTheme.bodyMedium
+                              ?.copyWith(
+                                color: Theme.of(context).colorScheme.onSurface,
+                                fontWeight: FontWeight.w600,
+                              ),
+                        ),
+                      ),
                     ),
                   ),
                 ],
@@ -23663,7 +23947,7 @@ class _DetailPageState extends State<DetailPage> {
   /// rolagem interna (_CollapsibleChips). Tag adulta não
   /// aparece em perfil infantil; em perfil adulto o clique
   /// é o opt-in da página, mesmo com ocultar adulto ligado.
-  List<Widget> _detailChips(BuildContext context) {
+  List<Widget> _detailChips(BuildContext context, {bool solid = false}) {
     final kid = profileStore.active.kid;
     final genres = [
       for (final g in _item.genres)
@@ -23675,7 +23959,16 @@ class _DetailPageState extends State<DetailPage> {
     ];
     if (genres.isEmpty && tags.isEmpty) return const [];
     final fontSize = MediaQuery.sizeOf(context).width >= 900 ? 13.0 : 12.0;
+    final scheme = Theme.of(context).colorScheme;
     Widget chip(String label, {bool tag = false}) => ActionChip(
+      // PC sobre o outdoor: chip sólido (≥0,92) pra arte
+      // não vazar atrás do rótulo (relato 24/12/2026).
+      backgroundColor: solid
+          ? scheme.surfaceContainer.withValues(alpha: 0.94)
+          : null,
+      side: solid
+          ? BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.6))
+          : null,
       materialTapTargetSize: MaterialTapTargetSize.padded,
       key: tag ? ValueKey('detail-tag-$label') : null,
       avatar: tag ? const Icon(Icons.label_outline, size: 14) : null,
@@ -23713,7 +24006,10 @@ class _DetailPageState extends State<DetailPage> {
       ),
     );
     return [
-      const SizedBox(height: PoteSpace.md),
+      // Dentro do painel de leitura (PC sólido) o respiro
+      // vem do painel; fora dele, espaçamento de sempre.
+      if (!solid) const SizedBox(height: PoteSpace.md),
+      if (solid) const SizedBox(height: PoteSpace.sm),
       Text(
         'Gêneros e tags',
         style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
@@ -24938,12 +25234,42 @@ class _DetailPageState extends State<DetailPage> {
     final d => d ?? '',
   };
 
-  Widget _sectionTitle(BuildContext context, String title) => Padding(
-    padding: const EdgeInsets.only(top: PoteSpace.lg, bottom: PoteSpace.sm),
+  /// Pill de fundo do título de seção no Detalhe PC:
+  /// título solto sobre a arte (ou na transição dela pro
+  /// fundo limpo) não some na rolagem. Dentro de painel
+  /// de leitura não entra — seria superfície sobre
+  /// superfície.
+  Widget _detailSectionPill(BuildContext context, String title) => Container(
+    key: ValueKey('detail-section-pill-$title'),
+    padding: const EdgeInsets.symmetric(
+      horizontal: PoteSpace.sm + 2,
+      vertical: PoteSpace.xxs + 2,
+    ),
+    decoration: BoxDecoration(
+      color: context.tokens.page.withValues(alpha: 0.78),
+      borderRadius: PoteRadius.pill(appSettings.geometry.radii),
+    ),
     child: Text(
       title,
       style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
     ),
+  );
+
+  Widget _sectionTitle(
+    BuildContext context,
+    String title, {
+    bool onPanel = false,
+  }) => Padding(
+    padding: const EdgeInsets.only(top: PoteSpace.lg, bottom: PoteSpace.sm),
+    child: !onPanel && _pcDetailLayout(context)
+        ? Align(
+            alignment: Alignment.centerLeft,
+            child: _detailSectionPill(context, title),
+          )
+        : Text(
+            title,
+            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+          ),
   );
 
   /// Linhas da seção Informações (painel lateral TV e seção
@@ -25078,7 +25404,7 @@ class _DetailPageState extends State<DetailPage> {
                 _panelRow(context, e.value, _fmtCount(item.usersStats[e.key]!)),
           ],
           if (info.isNotEmpty) ...[
-            _sectionTitle(context, 'Informações'),
+            _sectionTitle(context, 'Informações', onPanel: true),
             for (final row in info) _panelRow(context, row.$1, row.$2),
           ],
         ],
@@ -25292,7 +25618,7 @@ class _DetailPageState extends State<DetailPage> {
             (wants('alt') && altTitles.isNotEmpty))) {
       final infoSection = <Widget>[
         if (wants('info') && !suppressPanelData)
-          _sectionTitle(context, 'Informações'),
+          _sectionTitle(context, 'Informações', onPanel: true),
       ];
       if (wants('info') && info.isNotEmpty) {
         infoSection.add(
@@ -25670,7 +25996,9 @@ class _DetailPageState extends State<DetailPage> {
     }
     final theme = Theme.of(context);
     final out = <Widget>[];
-    final infoOnly = <Widget>[_sectionTitle(context, 'Onde assistir e mais')];
+    final infoOnly = <Widget>[
+      _sectionTitle(context, 'Onde assistir e mais', onPanel: true),
+    ];
     if (ex?.tagline != null) {
       infoOnly.add(
         Text(
@@ -25940,10 +26268,13 @@ class _DetailPageState extends State<DetailPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Text(
-          'Elenco',
-          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-        ),
+        if (pcColumns)
+          _detailSectionPill(context, 'Elenco')
+        else
+          const Text(
+            'Elenco',
+            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+          ),
         const SizedBox(height: PoteSpace.sm),
         ArrowCarousel(
           height: pcColumns

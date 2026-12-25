@@ -37,7 +37,7 @@ static void my_application_activate(GApplication* application) {
 
   // Versão no título pra identificar a build ao abrir.
   // Manter em sincronia com lib/app_version.dart (appVersion).
-  gtk_window_set_title(window, "PotePlay 0.2.4b");
+  gtk_window_set_title(window, "PotePlay 0.2.4c");
 
   g_autoptr(FlDartProject) project = fl_dart_project_new();
   fl_dart_project_set_dart_entrypoint_arguments(

@@ -92,15 +92,21 @@ void main() {
         find.byKey(const ValueKey('detail-poster')),
       );
       if (w >= 900) {
-        // PC 3 colunas: pôster fixo à esquerda (232),
-        // título/botões na central, episódios à direita.
+        // PC 3 colunas: pôster fixo à esquerda (232) com
+        // ações sob ele, título na central, episódios à
+        // direita.
         expect(poster.left, closeTo(24, 1));
         expect(poster.width, 232);
         final title = tester.getRect(find.text('Série do Hero'));
-        final actions = tester.getRect(find.text('Continuar'));
+        final actions = tester.getRect(
+          find.byKey(const ValueKey('detail-pc-action-play')),
+        );
         expect(title.left, greaterThan(poster.right));
-        expect(actions.left, greaterThan(poster.right));
+        expect(actions.left, closeTo(poster.left, 2));
+        expect(actions.top, greaterThan(poster.bottom));
         expect(actions.bottom, lessThan(h));
+        expect(find.byTooltip('Fontes'), findsOneWidget);
+        expect(find.byTooltip('Trailer'), findsOneWidget);
         expect(find.byType(DetailEpisodeColumn), findsOneWidget);
       }
       if (w < 600) {
@@ -109,18 +115,21 @@ void main() {
           expect(find.text(label), findsOneWidget, reason: label);
         }
       }
-      for (final label in [
-        'Continuar',
-        'Fontes',
-        'Trailer',
-        'Na minha lista',
-      ]) {
-        expect(find.text(label), findsOneWidget, reason: label);
+      expect(find.text('Continuar'), findsOneWidget);
+      if (w < 900) {
+        for (final label in ['Fontes', 'Trailer', 'Na minha lista']) {
+          expect(find.text(label), findsOneWidget, reason: label);
+        }
       }
       // Rastreio virou popup pelo botão de status: nada de
       // Disponível/Salva/stepper/nota fixos no Detalhe.
       expect(find.text('Disponível em:'), findsNothing);
-      expect(find.byIcon(Icons.arrow_drop_down), findsOneWidget);
+      // PC: status é ícone com legenda sob o pôster, sem
+      // seta do botão dividido; celular mantém a seta.
+      expect(
+        find.byIcon(Icons.arrow_drop_down),
+        w >= 900 ? findsNothing : findsOneWidget,
+      );
       expect(find.byKey(const ValueKey('detail-rating-star')), findsNothing);
       expect(find.textContaining('Sinopse preservada'), findsOneWidget);
       expect(tester.takeException(), isNull);

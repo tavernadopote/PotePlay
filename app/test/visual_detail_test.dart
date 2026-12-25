@@ -129,7 +129,9 @@ void main() {
         expect(poster.center.dx, closeTo(w / 2, 1));
         expect(find.byType(DetailEpisodeColumn), findsNothing);
       }
-      final lista = tester.getRect(find.text('Na minha lista'));
+      final lista = w >= 900
+          ? tester.getRect(find.byKey(const ValueKey('detail-pc-action-list')))
+          : tester.getRect(find.text('Na minha lista'));
       // No celular o chip nasce abaixo da dobra (sliver não
       // construído): conferido depois de rolar, mais abaixo.
       final genero = w < 600 ? null : tester.getRect(find.text('Shounen'));
@@ -139,14 +141,18 @@ void main() {
         expect(lista.left, greaterThan(w / 2));
         expect(lista.top, greaterThan(poster.bottom));
       } else {
-        // PC como TV: pôster esquerda, ações à direita na
-        // primeira tela; gêneros/tags depois.
-        expect(lista.left, greaterThan(poster.right));
-        expect(lista.top, lessThan(poster.bottom));
+        // PC: ações sob o pôster na esquerda fixa;
+        // gêneros/tags na central depois da sinopse.
+        expect(lista.left, lessThan(poster.right));
+        expect(lista.top, greaterThan(poster.bottom));
         expect(lista.top, lessThan(genero!.top));
       }
-      // Botão dividido: estado à esquerda, seta à direita.
-      expect(find.byIcon(Icons.arrow_drop_down), findsOneWidget);
+      // Celular: botão dividido com seta. PC: status em
+      // ícone com legenda, sem seta.
+      expect(
+        find.byIcon(Icons.arrow_drop_down),
+        w >= 900 ? findsNothing : findsOneWidget,
+      );
       expect(find.text('Episódios:'), findsNothing); // popup de rastreio
       await expectLater(
         find.byKey(const ValueKey('shot')),
@@ -179,7 +185,11 @@ void main() {
       // Seta abre as opções de escolha única, com Não adicionado.
       await tester.drag(scrollFinder, const Offset(0, 900));
       await tester.pump();
-      await tester.tap(find.byIcon(Icons.arrow_drop_down));
+      await tester.tap(
+        w >= 900
+            ? find.byKey(const ValueKey('detail-pc-action-list'))
+            : find.byIcon(Icons.arrow_drop_down),
+      );
       await tester.pumpAndSettle();
       for (final label in [
         'Não adicionado',
