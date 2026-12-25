@@ -10,6 +10,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:poteplay/main.dart';
 import 'package:poteplay/settings.dart';
+import 'package:poteplay/simkl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 Widget _shell() =>
@@ -100,6 +101,55 @@ void main() {
           expect(find.byKey(const ValueKey('side-nav-island')), findsOneWidget);
         case NavPlacement.right:
           expect(bar.right, greaterThan(1260));
+      }
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  // Leandro, 24/12/2026 (print PC 0.2.4c): perfil e
+  // Configurações também têm ilha própria, separadas da
+  // central — antes eram bolinhas soltas sem fundo na
+  // horizontal e moravam dentro da ilha única na lateral.
+  for (final placement in NavPlacement.values) {
+    testWidgets('ilhas próprias ${placement.name}: perfil e '
+        'Configurações fora da central', (tester) async {
+      tester.view.physicalSize = const Size(1280, 720);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      appSettings.navPlacement = placement;
+      await tester.pumpWidget(_shell());
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      final profile = tester.getRect(
+        find.byKey(const ValueKey('profile-nav-island')),
+      );
+      final settings = tester.getRect(
+        find.byKey(const ValueKey('settings-nav-island')),
+      );
+      final central = tester.getRect(
+        find.byKey(
+          ValueKey(
+            placement.horizontal ? 'top-nav-island' : 'side-nav-island',
+          ),
+        ),
+      );
+      // Três superfícies distintas, nenhuma sobre a outra.
+      expect(profile.overlaps(central), isFalse);
+      expect(settings.overlaps(central), isFalse);
+      expect(profile.overlaps(settings), isFalse);
+      // Cantos opostos com a central no meio, no eixo da
+      // barra: horizontal perfil esquerda/Configurações
+      // direita; lateral perfil cima/Configurações baixo.
+      if (placement.horizontal) {
+        expect(profile.right, lessThan(central.left));
+        expect(settings.left, greaterThan(central.right));
+        expect(profile.height, central.height);
+        expect(settings.height, central.height);
+      } else {
+        expect(profile.bottom, lessThan(central.top));
+        expect(settings.top, greaterThan(central.bottom));
+        expect(profile.width, central.width);
+        expect(settings.width, central.width);
       }
       expect(tester.takeException(), isNull);
     });
@@ -307,5 +357,68 @@ void main() {
         });
       }
     }
+  }
+
+  // Leandro, 25/12/2026: ilha no topo ficava em cima de
+  // voltar/compartilhar/bandeira do Detalhe. Botões da
+  // página entram pra dentro dos cantos e ilhas de canto
+  // são só ícone (não expandem por cima), em toda posição.
+  for (final placement in NavPlacement.values) {
+    testWidgets('Detalhe ${placement.name}: ilhas sem cobrir '
+        'voltar/compartilhar/bandeira', (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      appSettings.layout = LayoutMode.pc;
+      addTearDown(() => appSettings.layout = LayoutMode.auto);
+      appSettings.navPlacement = placement;
+      appSettings.navStyle = NavStyle.island;
+      const item = MediaItem(
+        title: 'Filme dos Cantos',
+        year: 2026,
+        endpointType: 'movie',
+        simklId: 3,
+        overview: 'Sinopse.',
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: appSettings.theme(Brightness.dark),
+          home: const DetailPage(item: item),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      final pageButtons = [
+        tester.getRect(find.byTooltip('Voltar')),
+        tester.getRect(find.byTooltip('Compartilhar')),
+        tester.getRect(find.byTooltip('Salvar na minha lista')),
+      ];
+      for (final key in [
+        'profile-nav-island',
+        'settings-nav-island',
+        'top-nav-island',
+        'side-nav-island',
+      ]) {
+        final island = find.byKey(ValueKey(key));
+        if (island.evaluate().isEmpty) continue;
+        final rect = tester.getRect(island);
+        for (final button in pageButtons) {
+          expect(rect.overlaps(button), isFalse, reason: '$key x $button');
+        }
+      }
+      if (placement == NavPlacement.top) {
+        // Cantos só ícone: largura fixa de bolinha + respiro.
+        expect(
+          tester.getRect(find.byKey(const ValueKey('profile-nav-island'))).width,
+          lessThan(64),
+        );
+        expect(
+          tester.getRect(find.byKey(const ValueKey('settings-nav-island'))).width,
+          lessThan(64),
+        );
+      }
+      expect(tester.takeException(), isNull);
+      await tester.pump(const Duration(milliseconds: 500));
+    });
   }
 }

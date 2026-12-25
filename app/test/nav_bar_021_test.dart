@@ -173,11 +173,12 @@ void main() {
     expect(nav(5).width, 40);
     expect(tester.takeException(), isNull);
 
-    // Foco em Configurações: nome expande na ponta direita.
+    // Foco em Configurações: ilha de canto é só ícone,
+    // nome na legenda — nunca expande (25/12/2026).
     shellNavFocusNodes[5].requestFocus();
     await tester.pumpAndSettle();
-    expect(nav(5).width, greaterThan(120));
-    expect(opacity('Configurações'), 1);
+    expect(nav(5).width, 40);
+    expect(opacity('Configurações'), 0);
     expect(nav(1).width, 40);
     expect(tester.takeException(), isNull);
   });

@@ -155,7 +155,7 @@ void main() {
         expect(fontes.top, greaterThan(assistir.bottom));
         expect(trailer.top, closeTo(fontes.top, 0.5));
         expect(trailer.left, greaterThan(fontes.right));
-        expect(find.text('Na minha lista'), findsOneWidget);
+        expect(find.text('Adicionar'), findsOneWidget);
         expect(find.byKey(const ValueKey('detail-bottom-bar')), findsOneWidget);
       } else {
         // PC: Fontes/Trailer na fileira de ícones sob o
@@ -168,7 +168,7 @@ void main() {
           findsNothing,
         );
         expect(
-          find.byTooltip('Na minha lista — abrir rastreamento'),
+          find.byTooltip('Adicionar — abrir rastreamento'),
           findsOneWidget,
         );
       }

@@ -834,25 +834,13 @@ class PoteStateView extends StatelessWidget {
   }) : icon = Icons.error_outline,
        loading = false;
 
-  Widget _skeleton(
-    BuildContext context, {
-    required double width,
-    required double aspectRatio,
-  }) => SizedBox(
-    width: width,
-    child: AspectRatio(
-      aspectRatio: aspectRatio,
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          color: Theme.of(context).colorScheme.surfaceContainerLow,
-          borderRadius: PoteRadius.card(context.geometry.radii),
-          border: Border.all(
-            color: Theme.of(context).colorScheme.outlineVariant,
-          ),
-        ),
-      ),
-    ),
-  );
+  // Carregando é spinner Material respirando leve (Leandro,
+  // 25/12/2026, TV): os retângulos de esqueleto (pôster
+  // vertical + banner horizontal) não diziam "carregando"
+  // pra quem olha de longe. Um indicador só, barato pra TV
+  // fraca, sem shader nem lista de placeholders.
+  Widget _loadingIndicator(BuildContext context) =>
+      const _PoteLoadingIndicator();
 
   @override
   Widget build(BuildContext context) {
@@ -868,15 +856,7 @@ class PoteStateView extends StatelessWidget {
                 liveRegion: true,
                 label: message,
                 child: ExcludeSemantics(
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.end,
-                    children: [
-                      _skeleton(context, width: 72, aspectRatio: 2 / 3),
-                      const SizedBox(width: PoteSpace.sm),
-                      _skeleton(context, width: 128, aspectRatio: 16 / 9),
-                    ],
-                  ),
+                  child: _loadingIndicator(context),
                 ),
               )
             else if (icon != null)
@@ -912,6 +892,67 @@ class PoteStateView extends StatelessWidget {
           ),
         );
       },
+    );
+  }
+}
+
+/// Spinner de carregamento com respiro leve: escala
+/// 0,92↔1,0 devagar sobre o CircularProgressIndicator do
+/// Material. Com animações desligadas (sistema/modo
+/// desempenho), fica só o spinner padrão, sem controlador
+/// extra gastando quadro na TV fraca.
+class _PoteLoadingIndicator extends StatefulWidget {
+  const _PoteLoadingIndicator();
+
+  @override
+  State<_PoteLoadingIndicator> createState() =>
+      _PoteLoadingIndicatorState();
+}
+
+class _PoteLoadingIndicatorState extends State<_PoteLoadingIndicator>
+    with SingleTickerProviderStateMixin {
+  AnimationController? _pulse;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final animate = !MediaQuery.disableAnimationsOf(context);
+    if (animate && _pulse == null) {
+      _pulse = AnimationController(
+        vsync: this,
+        duration: const Duration(milliseconds: 900),
+      )..repeat(reverse: true);
+    } else if (!animate && _pulse != null) {
+      _pulse!.dispose();
+      _pulse = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    _pulse?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final spinner = SizedBox(
+      width: 40,
+      height: 40,
+      child: CircularProgressIndicator(
+        strokeWidth: 3.5,
+        color: Theme.of(context).colorScheme.primary,
+      ),
+    );
+    final pulse = _pulse;
+    if (pulse == null) return spinner;
+    return AnimatedBuilder(
+      animation: pulse,
+      builder: (context, child) => Transform.scale(
+        scale: 0.92 + 0.08 * Curves.easeInOut.transform(pulse.value),
+        child: child,
+      ),
+      child: spinner,
     );
   }
 }

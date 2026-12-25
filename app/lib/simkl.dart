@@ -1913,6 +1913,12 @@ class SimklApi {
   static final _libraries = <String, _PersonalLibrary>{};
   static final _librarySyncs = <String, Future<_PersonalLibrary>>{};
 
+  /// Escopos já conferidos NESTA abertura do app: o portão de
+  /// 15 min vale dentro da sessão, mas reabrir o app sempre
+  /// confere o Simkl uma vez (Leandro, 25/12/2026: episódio
+  /// marcado no celular ontem tem que aparecer na TV ao abrir).
+  static final _sessionSyncedScopes = <String>{};
+
   // Fila local de alterações pendentes (por conta/perfil): toda
   // edição do usuário vale na hora no aparelho (cópia local +
   // estado salvo) e, se o Simkl estiver indisponível (cota, rede,
@@ -2158,6 +2164,7 @@ class SimklApi {
     _discoverCache.clear();
     _libraries.clear();
     _librarySyncs.clear();
+    _sessionSyncedScopes.clear();
     _pendingQueues.clear();
     _pendingLoads.clear();
     _pendingFlushes.clear();
@@ -3994,10 +4001,11 @@ class SimklApi {
     final lib = await _loadLibrary();
     final checked = lib.checkedAt;
     if (!force &&
+        _sessionSyncedScopes.contains(_scope) &&
         lib.snapshot != null &&
         checked != null &&
         _clock().difference(checked) < _activitiesGateFor) {
-      return lib; // portão checado há pouco: 0 chamadas
+      return lib; // portão checado há pouco NESTA sessão: 0 chamadas
     }
     // Alteração pendente sobe ANTES de reler: o delta que volta já
     // reflete o que o usuário fez offline, sem sobrescrever o
@@ -4013,6 +4021,7 @@ class SimklApi {
       final after = activities.cast<String, dynamic>();
       if (lib.snapshot != null && !_libraryMoved(lib.snapshot, after)) {
         lib.checkedAt = _clock();
+        _sessionSyncedScopes.add(_scope);
         await _saveLibrary(lib);
         return lib; // nada mexeu: parou no portão (1 chamada)
       }
@@ -4073,6 +4082,7 @@ class SimklApi {
       // Snapshot novo só depois de tudo ter dado certo.
       lib.snapshot = after;
       lib.checkedAt = _clock();
+      _sessionSyncedScopes.add(_scope);
       await _saveLibrary(lib);
       return lib;
     } catch (_) {
@@ -4371,23 +4381,51 @@ class SimklApi {
   /// hora nas escritas próprias. Filme nem chama: o status sai da
   /// cópia local da biblioteca quando ela já existe.
   Future<WatchState> watchState(MediaItem item) async {
-    // Biblioteca local manda: é o que o usuário marcou aqui
-    // (com ou sem login) e nunca depende de cache/cota.
+    // Mescla ADITIVA local+Simkl (Leandro, 25/12/2026): o que
+    // foi marcado em outro aparelho entra, e o que já está
+    // aqui nunca diminui nem some porque o remoto veio menor
+    // ou vazio. Vence o maior progresso: união dos episódios
+    // assistidos e status do lado que assistiu mais.
     LocalLibraryEntry? localEntry;
     {
       final local = await _loadLocal();
       localEntry = findLocalEntry(local, item);
-      if (localEntry != null &&
-          (localEntry.status != null || localEntry.watched.isNotEmpty)) {
-        return WatchState(
-          list: localEntry.status,
-          watchedEpisodes: {...localEntry.watched},
-          userRating: localEntry.userRatingKnown
-              ? localEntry.userRating
-              : item.userRating,
-        );
-      }
     }
+    final localWatched = {...?localEntry?.watched};
+    final localStatus = localEntry?.status;
+    int statusRank(String? s) => switch (s) {
+      'completed' => 4,
+      'watching' => 3,
+      'hold' => 2,
+      'plantowatch' => 1,
+      _ => 0,
+    };
+    WatchState mergedWith(WatchState remote) {
+      final watched = {...localWatched, ...remote.watchedEpisodes};
+      final String? list;
+      if (remote.watchedEpisodes.length > localWatched.length) {
+        list = remote.list ?? localStatus;
+      } else if (localWatched.length > remote.watchedEpisodes.length) {
+        list = localStatus ?? remote.list;
+      } else {
+        list = statusRank(remote.list) >= statusRank(localStatus)
+            ? (remote.list ?? localStatus)
+            : localStatus;
+      }
+      return WatchState(
+        list: list,
+        watchedEpisodes: watched,
+        userRating: remote.userRating,
+      );
+    }
+
+    WatchState localOnly() => WatchState(
+      list: localStatus,
+      watchedEpisodes: localWatched,
+      userRating: localEntry?.userRatingKnown ?? false
+          ? localEntry!.userRating
+          : item.userRating,
+    );
     // Nota local conhecida (dada/apagada aqui, talvez ainda
     // pendente de subir) vence cache e resposta velha.
     final ratingKnown = localEntry?.userRatingKnown ?? false;
@@ -4401,12 +4439,18 @@ class SimklApi {
     // Sem ponte Simkl e sem entrada local: estado vazio, sem
     // rede — a edição nasce local via _afterWrite.
     if (!_loggedIn || (item.simklId == null && _idsPayload(item).isEmpty)) {
-      return withKnownRating(const WatchState());
+      return localOnly();
     }
+    // Abertura do app confere o Simkl uma vez: se o título
+    // mexeu em outro aparelho, o delta derruba o estado salvo
+    // dele e a leitura abaixo busca o progresso novo.
+    try {
+      await _ensureLibrary();
+    } catch (_) {}
     final key = _watchKey(item);
     final hit = _watchStateCache[key];
     if (hit != null && _clock().difference(hit.$1) < _watchStateFreshFor) {
-      return withKnownRating(hit.$2);
+      return withKnownRating(mergedWith(hit.$2));
     }
     WatchState? stale = hit?.$2;
     final disk = await diskCache.get(key);
@@ -4420,7 +4464,7 @@ class SimklApi {
         );
         _watchStateCache[key] = (disk.$2, stale);
         if (_clock().difference(disk.$2) < _watchStateFreshFor) {
-          return withKnownRating(stale);
+          return withKnownRating(mergedWith(stale));
         }
       } catch (_) {}
     }
@@ -4435,7 +4479,9 @@ class SimklApi {
             .firstOrNull;
         final remoteRating = entry?.$2.userRating;
         final state = withKnownRating(
-          WatchState(list: entry?.$2.status, userRating: remoteRating),
+          mergedWith(
+            WatchState(list: entry?.$2.status, userRating: remoteRating),
+          ),
         );
         await _saveWatchState(key, state);
         if (state.list != null || remoteRating != null) {
@@ -4465,7 +4511,7 @@ class SimklApi {
       );
       final data = jsonDecode(utf8.decode(res.bodyBytes));
       if (data is! List || data.isEmpty || data.first is! Map) {
-        final empty = withKnownRating(const WatchState());
+        final empty = withKnownRating(mergedWith(const WatchState()));
         await _saveWatchState(key, empty);
         return empty;
       }
@@ -4483,10 +4529,12 @@ class SimklApi {
         entry['user_rating'] ?? entry['userRating'],
       );
       final state = withKnownRating(
-        WatchState(
-          list: entry['list']?.toString(),
-          watchedEpisodes: watched,
-          userRating: remoteRating,
+        mergedWith(
+          WatchState(
+            list: entry['list']?.toString(),
+            watchedEpisodes: watched,
+            userRating: remoteRating,
+          ),
         ),
       );
       await _saveWatchState(key, state);
@@ -4504,7 +4552,7 @@ class SimklApi {
       }
       return state;
     } catch (_) {
-      if (stale != null) return withKnownRating(stale);
+      if (stale != null) return withKnownRating(mergedWith(stale));
       rethrow;
     }
   }

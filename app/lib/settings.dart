@@ -3289,6 +3289,22 @@ class AppSettings extends ChangeNotifier {
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
         fillColor: tokens.glass,
+        // Mesmo alinhamento do TvTextField pros campos crus
+        // (canais/player/transferência): padding simétrico e
+        // caixa de ícone de 48, texto centrado com o ícone.
+        isDense: true,
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 16,
+          vertical: 14,
+        ),
+        prefixIconConstraints: const BoxConstraints(
+          minWidth: 48,
+          minHeight: 48,
+        ),
+        suffixIconConstraints: const BoxConstraints(
+          minWidth: 48,
+          minHeight: 48,
+        ),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(geometry.radii.field),
           borderSide: BorderSide(color: tokens.glassBorder),

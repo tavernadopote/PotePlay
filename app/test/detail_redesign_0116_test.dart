@@ -117,7 +117,7 @@ void main() {
       }
       expect(find.text('Continuar'), findsOneWidget);
       if (w < 900) {
-        for (final label in ['Fontes', 'Trailer', 'Na minha lista']) {
+        for (final label in ['Fontes', 'Trailer', 'Adicionar']) {
           expect(find.text(label), findsOneWidget, reason: label);
         }
       }

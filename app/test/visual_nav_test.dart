@@ -33,12 +33,16 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     appSettings.layout = LayoutMode.auto;
     appSettings.navPlacement = NavPlacement.left;
+    appSettings.navStyle = NavStyle.island;
+    appSettings.navVisibility = NavVisibility.always;
     shellTabNotifier.value = 0;
     SimklApi.clearCachesForTest();
   });
   tearDown(() {
     appSettings.layout = LayoutMode.auto;
     appSettings.navPlacement = NavPlacement.left;
+    appSettings.navStyle = NavStyle.island;
+    appSettings.navVisibility = NavVisibility.always;
     shellTabNotifier.value = 0;
   });
 
@@ -96,10 +100,7 @@ void main() {
       // bolinha da ilha, abaixo dos destinos.
       final config = tester.getCenter(find.byTooltip('Configurações'));
       expect(config.dy, greaterThan(canais.dy));
-      expect(
-        find.byKey(const ValueKey('side-nav-island')),
-        findsOneWidget,
-      );
+      expect(find.byKey(const ValueKey('side-nav-island')), findsOneWidget);
       await expectLater(
         find.byKey(const ValueKey('shot-side')),
         matchesGoldenFile('goldens/nav-coluna-${w.toInt()}.png'),
@@ -171,13 +172,39 @@ void main() {
     });
   }
 
-  testWidgets('visual celular 400: barra inferior com Calendário', (
-    tester,
-  ) async {
+  testWidgets('visual celular 400: ilha flutuante só ícones', (tester) async {
     appSettings.layout = LayoutMode.phone;
     appSettings.navPlacement = NavPlacement.top; // não vale no celular
+    appSettings.navStyle = NavStyle.island;
     await pumpShell(tester, 400, 800, 'shot-phone');
-    expect(find.byType(NavigationBar), findsOneWidget);
+    // Ilha sobre o conteúdo, sem barra fixa nem texto
+    // embaixo de ícone nenhum (Leandro, 25/12/2026).
+    expect(find.byType(NavigationBar), findsNothing);
+    expect(find.byKey(const ValueKey('phone-nav-island')), findsOneWidget);
+    final island = tester.getRect(
+      find.byKey(const ValueKey('phone-nav-island')),
+    );
+    expect(island.bottom, lessThan(800));
+    expect(island.width, lessThan(400));
+    for (final label in [
+      'Início',
+      'Descobrir',
+      'Minha Lista',
+      'Calendário',
+      'Canais',
+      'Configurações',
+    ]) {
+      // Nome na legenda/semântica, nunca como texto visível.
+      expect(find.byTooltip(label), findsOneWidget, reason: label);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('phone-nav-island')),
+          matching: find.text(label),
+        ),
+        findsNothing,
+        reason: label,
+      );
+    }
     expect(find.byIcon(Icons.calendar_month_outlined), findsWidgets);
     expect(find.byTooltip('Atualizar'), findsNothing);
     expect(find.byTooltip('Busca'), findsNothing);
@@ -185,6 +212,42 @@ void main() {
       find.byKey(const ValueKey('shot-phone')),
       matchesGoldenFile('goldens/nav-celular-400.png'),
     );
+  });
+
+  testWidgets('celular auto-ocultar: some, volta na borda e no toque', (
+    tester,
+  ) async {
+    appSettings.layout = LayoutMode.phone;
+    appSettings.navStyle = NavStyle.island;
+    appSettings.navVisibility = NavVisibility.autoHide;
+    appSettings.navAutoHideSeconds = 3;
+    await pumpShell(tester, 400, 800, 'shot-phone-auto');
+    bool shown() =>
+        tester
+            .widget<AnimatedSlide>(
+              find.ancestor(
+                of: find.byKey(const ValueKey('phone-nav-island')),
+                matching: find.byType(AnimatedSlide),
+              ),
+            )
+            .offset ==
+        Offset.zero;
+    expect(shown(), isTrue);
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(shown(), isFalse);
+    expect(find.byKey(const ValueKey('phone-nav-edge')), findsOneWidget);
+    // Toque na borda inferior traz de volta.
+    await tester.tapAt(const Offset(200, 790));
+    await tester.pump();
+    expect(shown(), isTrue);
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(shown(), isFalse);
+    // Toque no conteúdo também.
+    await tester.tapAt(const Offset(200, 120));
+    await tester.pump();
+    expect(shown(), isTrue);
   });
 
   testWidgets('PC usa cabeçalho horizontal quando escolhido', (tester) async {

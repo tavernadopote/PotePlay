@@ -96,3 +96,99 @@ String? cannotTrackReason(TrackerKind kind, MediaItem item) {
                 'fica salvo no Local até parear.',
   };
 }
+
+/// Fila persistida de sincronização pros destinos externos
+/// sem fila própria (AniList/Trakt; Simkl já tem a dele):
+/// edição offline vale no Local na hora e sobe sozinha na
+/// próxima abertura/tentativa. Guarda só o mínimo do título
+/// (nome/tipo/IDs), nunca token nem dado pessoal extra.
+class PendingDestinationSync {
+  const PendingDestinationSync({
+    required this.kind,
+    required this.item,
+    this.status,
+    this.progress,
+    this.episodesWatched = const [],
+    this.episodesUnwatched = const [],
+    this.rating,
+    this.ratingSet = false,
+    this.remove = false,
+    this.explicitReduction = false,
+  });
+
+  final TrackerKind kind;
+  final MediaItem item;
+  final String? status;
+  final int? progress;
+  final List<EpisodeItem> episodesWatched;
+  final List<EpisodeItem> episodesUnwatched;
+  final int? rating;
+  final bool ratingSet;
+  final bool remove;
+
+  /// Redução só por ação manual explícita (remover/desmarcar/
+  /// baixar contagem): automático nunca reduz a nuvem.
+  final bool explicitReduction;
+
+  String get dedupeKey =>
+      '${kind.name}|${SimklApi.libraryKeyOf(item)}|'
+      '${remove ? 'remove' : 'edit'}';
+
+  Map<String, dynamic> toJson() => {
+    'kind': kind.name,
+    'title': item.title,
+    'endpointType': item.endpointType,
+    'simklId': item.simklId,
+    'year': item.year,
+    'ids': item.ids,
+    'status': status,
+    'progress': progress,
+    'watched': [
+      for (final e in episodesWatched) {'s': e.season, 'n': e.number},
+    ],
+    'unwatched': [
+      for (final e in episodesUnwatched) {'s': e.season, 'n': e.number},
+    ],
+    'rating': rating,
+    'ratingSet': ratingSet,
+    'remove': remove,
+    'explicitReduction': explicitReduction,
+  };
+
+  static PendingDestinationSync? fromJson(dynamic raw) {
+    if (raw is! Map) return null;
+    final j = raw.cast<String, dynamic>();
+    final kind = TrackerKind.values
+        .where((k) => k.name == j['kind'])
+        .firstOrNull;
+    if (kind == null) return null;
+    List<EpisodeItem> eps(String key) => [
+      for (final e in (j[key] as List? ?? const []).whereType<Map>())
+        EpisodeItem(
+          season: (e['s'] as num?)?.toInt(),
+          number: (e['n'] as num?)?.toInt() ?? 0,
+        ),
+    ];
+    return PendingDestinationSync(
+      kind: kind,
+      item: MediaItem(
+        title: '${j['title'] ?? ''}',
+        endpointType: '${j['endpointType'] ?? 'tv'}',
+        simklId: (j['simklId'] as num?)?.toInt(),
+        year: (j['year'] as num?)?.toInt(),
+        ids: {
+          for (final e in ((j['ids'] as Map?) ?? const {}).entries)
+            '${e.key}': '${e.value}',
+        },
+      ),
+      status: j['status']?.toString(),
+      progress: (j['progress'] as num?)?.toInt(),
+      episodesWatched: eps('watched'),
+      episodesUnwatched: eps('unwatched'),
+      rating: (j['rating'] as num?)?.toInt(),
+      ratingSet: j['ratingSet'] == true,
+      remove: j['remove'] == true,
+      explicitReduction: j['explicitReduction'] == true,
+    );
+  }
+}

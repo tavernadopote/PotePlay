@@ -160,7 +160,7 @@ void main() {
       find.bySemanticsLabel('Ver fontes de Série de Teste'),
       findsOneWidget,
     );
-    expect(find.bySemanticsLabel(RegExp('Minha lista:')), findsOneWidget);
+    expect(find.bySemanticsLabel(RegExp('Adicionar à minha lista')), findsOneWidget);
 
     // → Fontes expande e empurra; Continuar volta a bolinha.
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);

@@ -4,6 +4,7 @@ import 'dart:ui' show PlatformDispatcher;
 import 'dart:io' show Directory, Platform, Process;
 
 import 'package:flutter/gestures.dart' show PointerDeviceKind, kBackMouseButton;
+import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
@@ -111,13 +112,37 @@ Future<void> syncAnimeToAniList(
   int? progress,
   int? rating,
   bool clearRating = false,
+  bool explicitReduction = false,
 }) async {
   final id = int.tryParse(item.ids['anilist'] ?? '');
   if (id == null || !aniListAuth.isConnected) return;
+  var status = appStatus;
+  var sendProgress = progress;
+  if (!explicitReduction && (progress != null || status != null)) {
+    // União automática nunca reduz a nuvem: progresso e
+    // status enviados são o maior entre local e AniList.
+    // Redução só com explicitReduction (remover/desmarcar/
+    // baixar contagem na mão).
+    final remote = await AniListApi(token: aniListAuth.token).entryOf(id);
+    if (remote != null) {
+      if (sendProgress != null && remote.progress > sendProgress) {
+        sendProgress = remote.progress;
+      }
+      int rank(String? s) => switch (s) {
+        'completed' => 4,
+        'watching' => 3,
+        'hold' => 2,
+        'plantowatch' => 1,
+        _ => 0,
+      };
+      final remoteStatus = appStatusOfAniList(remote.status);
+      if (rank(remoteStatus) > rank(status)) status = remoteStatus;
+    }
+  }
   await AniListApi(token: aniListAuth.token).saveEntry(
     id,
-    status: aniListStatusOf(appStatus),
-    progress: progress,
+    status: aniListStatusOf(status),
+    progress: sendProgress,
     score: clearRating ? 0 : (rating == null ? null : rating * 10),
   );
 }
@@ -142,7 +167,12 @@ Future<List<String>> syncTrackingDestinations(
   int? rating,
   bool ratingSet = false,
   bool remove = false,
+  bool explicitReduction = false,
 }) async {
+  // Remover/desmarcar é sempre ação manual explícita: é o
+  // único caminho que pode reduzir a nuvem.
+  final reduction =
+      explicitReduction || remove || episodesUnwatched.isNotEmpty;
   final destinations = syncDestinationsFor(
     item,
     simklConnected: simklAuth.isLoggedIn,
@@ -151,57 +181,138 @@ Future<List<String>> syncTrackingDestinations(
   );
   final failed = <String>[];
   for (final kind in destinations) {
+    final pending = PendingDestinationSync(
+      kind: kind,
+      item: item,
+      status: status,
+      progress: progress,
+      episodesWatched: episodesWatched,
+      episodesUnwatched: episodesUnwatched,
+      rating: rating,
+      ratingSet: ratingSet,
+      remove: remove,
+      explicitReduction: reduction,
+    );
     try {
-      switch (kind) {
-        case TrackerKind.local:
-        case TrackerKind.simkl:
-          break; // já gravados por quem chamou
-        case TrackerKind.anilist:
-          if (remove) {
-            await AniListApi(token: aniListAuth.token)
-                .deleteEntry(int.parse(item.ids['anilist']!));
-          } else {
-            await syncAnimeToAniList(
-              item,
-              appStatus: status,
-              progress: progress,
-              rating: rating,
-              clearRating: ratingSet && rating == null,
-            );
-          }
-        case TrackerKind.trakt:
-          final trakt = TraktApi(
-            effectiveTraktClientId,
-            accessToken: traktAuth.accessToken,
-          );
-          if (remove) {
-            await trakt.removeFromLibrary(item);
-          } else {
-            if (episodesWatched.isNotEmpty) {
-              await trakt.setEpisodesWatched(item, [
-                for (final e in episodesWatched)
-                  (season: e.season ?? 1, episode: e.number),
-              ], true);
-            }
-            if (episodesUnwatched.isNotEmpty) {
-              await trakt.setEpisodesWatched(item, [
-                for (final e in episodesUnwatched)
-                  (season: e.season ?? 1, episode: e.number),
-              ], false);
-            }
-            // Trakt não tem Em pausa/Abandonado: os outros
-            // destinos recebem, ele fica como estava.
-            if (status != null && status != 'hold' && status != 'dropped') {
-              await trakt.setStatus(item, status);
-            }
-            if (ratingSet) await trakt.setRating(item, rating);
-          }
-      }
+      await _syncOneDestination(pending);
     } catch (_) {
+      // Offline/cota: vale no Local e entra na fila persistida
+      // pra subir sozinho na próxima abertura/tentativa.
+      await _enqueueDestinationSync(pending);
       failed.add(kind.label);
     }
   }
   return failed;
+}
+
+Future<void> _syncOneDestination(PendingDestinationSync pending) async {
+  final item = pending.item;
+  switch (pending.kind) {
+    case TrackerKind.local:
+    case TrackerKind.simkl:
+      break; // já gravados por quem chamou (Simkl tem fila própria)
+    case TrackerKind.anilist:
+      if (pending.remove) {
+        await AniListApi(token: aniListAuth.token)
+            .deleteEntry(int.parse(item.ids['anilist']!));
+      } else {
+        await syncAnimeToAniList(
+          item,
+          appStatus: pending.status,
+          progress: pending.progress,
+          rating: pending.rating,
+          clearRating: pending.ratingSet && pending.rating == null,
+          explicitReduction: pending.explicitReduction,
+        );
+      }
+    case TrackerKind.trakt:
+      final trakt = TraktApi(
+        effectiveTraktClientId,
+        accessToken: traktAuth.accessToken,
+      );
+      if (pending.remove) {
+        await trakt.removeFromLibrary(item);
+      } else {
+        if (pending.episodesWatched.isNotEmpty) {
+          await trakt.setEpisodesWatched(item, [
+            for (final e in pending.episodesWatched)
+              (season: e.season ?? 1, episode: e.number),
+          ], true);
+        }
+        if (pending.episodesUnwatched.isNotEmpty) {
+          await trakt.setEpisodesWatched(item, [
+            for (final e in pending.episodesUnwatched)
+              (season: e.season ?? 1, episode: e.number),
+          ], false);
+        }
+        if (pending.status != null &&
+            pending.status != 'hold' &&
+            pending.status != 'dropped') {
+          await trakt.setStatus(item, pending.status!);
+        }
+        if (pending.ratingSet) await trakt.setRating(item, pending.rating);
+      }
+  }
+}
+
+const _pendingDestinationKey = 'pending_destination_sync_v1';
+
+Future<List<PendingDestinationSync>> _loadDestinationQueue() async {
+  try {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_pendingDestinationKey);
+    if (raw == null) return [];
+    return [
+      for (final e in (jsonDecode(raw) as List))
+        if (PendingDestinationSync.fromJson(e) case final p?) p,
+    ];
+  } catch (_) {
+    return [];
+  }
+}
+
+Future<void> _saveDestinationQueue(List<PendingDestinationSync> queue) async {
+  try {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      _pendingDestinationKey,
+      jsonEncode([for (final p in queue) p.toJson()]),
+    );
+  } catch (_) {}
+}
+
+Future<void> _enqueueDestinationSync(PendingDestinationSync pending) async {
+  final queue = await _loadDestinationQueue();
+  queue.removeWhere((p) => p.dedupeKey == pending.dedupeKey);
+  queue.add(pending);
+  await _saveDestinationQueue(queue);
+}
+
+/// Reenvia a fila AniList/Trakt (abertura do app e antes de
+/// nova edição). Modo privado segura a fila: nada sobe
+/// enquanto ele estiver ligado.
+Future<void> flushPendingDestinationSync() async {
+  if (PrivacyGuard.privateMode) return;
+  final queue = await _loadDestinationQueue();
+  if (queue.isEmpty) return;
+  final remaining = <PendingDestinationSync>[];
+  for (final pending in queue) {
+    final connected = switch (pending.kind) {
+      TrackerKind.anilist => aniListAuth.isConnected,
+      TrackerKind.trakt => traktAuth.isConnected,
+      _ => false,
+    };
+    if (!connected) {
+      remaining.add(pending);
+      continue;
+    }
+    try {
+      await _syncOneDestination(pending);
+    } catch (_) {
+      remaining.add(pending);
+    }
+  }
+  await _saveDestinationQueue(remaining);
 }
 
 /// Aviso curto quando algum destino não acompanhou.
@@ -1965,11 +2076,31 @@ class _TvTextFieldState extends State<TvTextField> {
   @override
   Widget build(BuildContext context) {
     final tv = appSettings.effectiveLayout == LayoutMode.tv;
+    // Alinhamento único de campo (relato Leandro 25/12/2026:
+    // texto da busca acima do ícone): linha única centra na
+    // vertical, padding simétrico e ícone com caixa de 48 —
+    // sem isso cada tela herdava o padrão e desalinhava.
+    final baseDecoration = widget.decoration ?? const InputDecoration();
+    final alignedDecoration = widget.maxLines == 1
+        ? baseDecoration.copyWith(
+            isDense: true,
+            contentPadding:
+                baseDecoration.contentPadding ??
+                const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+            prefixIconConstraints:
+                baseDecoration.prefixIconConstraints ??
+                const BoxConstraints(minWidth: 48, minHeight: 48),
+            suffixIconConstraints:
+                baseDecoration.suffixIconConstraints ??
+                const BoxConstraints(minWidth: 48, minHeight: 48),
+          )
+        : baseDecoration;
     final field = TextField(
       controller: widget.controller,
+      textAlignVertical: widget.maxLines == 1 ? TextAlignVertical.center : null,
       decoration: tv
-          ? widget.decoration
-          : (widget.decoration ?? const InputDecoration()).copyWith(
+          ? alignedDecoration
+          : alignedDecoration.copyWith(
               filled: true,
               fillColor: Colors.transparent,
               // Vidro fingido já é a borda: InputDecoration com
@@ -2045,6 +2176,42 @@ class Shell extends StatefulWidget {
 class _ShellState extends State<Shell> {
   int _index = 0;
 
+  /// Ilha do celular auto-oculta (Leandro, 25/12/2026):
+  /// some após o tempo configurado e volta com toque no
+  /// conteúdo, rolagem pra cima ou toque na borda inferior.
+  bool _phoneNavVisible = true;
+  Timer? _phoneNavTimer;
+
+  bool get _phoneAutoHide =>
+      appSettings.navStyle == NavStyle.island &&
+      appSettings.navVisibility == NavVisibility.autoHide;
+
+  void _pokePhoneNav() {
+    _phoneNavTimer?.cancel();
+    if (!_phoneNavVisible && mounted) {
+      setState(() => _phoneNavVisible = true);
+    }
+    if (!_phoneAutoHide) return;
+    _phoneNavTimer = Timer(
+      Duration(seconds: appSettings.navAutoHideSeconds),
+      () {
+        if (mounted && _phoneAutoHide) {
+          setState(() => _phoneNavVisible = false);
+        }
+      },
+    );
+  }
+
+  void _hidePhoneNavSoon() {
+    if (!_phoneAutoHide || !_phoneNavVisible) return;
+    _phoneNavTimer?.cancel();
+    _phoneNavTimer = Timer(const Duration(milliseconds: 600), () {
+      if (mounted && _phoneAutoHide) {
+        setState(() => _phoneNavVisible = false);
+      }
+    });
+  }
+
   /// Abas já abertas: IndexedStack preguiçoso — Biblioteca e
   /// Canais não buscam/montam antes da primeira ativação
   /// (RAM e rede da TV fraca). Depois de aberta, estado fica.
@@ -2068,6 +2235,9 @@ class _ShellState extends State<Shell> {
     // sem escutar, o Shell só reconstruía quando o tema mudava
     // junto, e a troca parecia exigir sair e voltar do modo.
     appSettings.addListener(_onSettings);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _pokePhoneNav();
+    });
     // Foco inicial da TV: sem isto o Shell nascia sem foco
     // nenhum e a primeira seta só "acordava" a navegação.
     // Perfis na abertura têm o foco deles; não roubar.
@@ -2124,13 +2294,17 @@ class _ShellState extends State<Shell> {
 
   @override
   void dispose() {
+    _phoneNavTimer?.cancel();
     shellTabNotifier.removeListener(_onTabRequest);
     appSettings.removeListener(_onSettings);
     super.dispose();
   }
 
   void _onSettings() {
-    if (mounted) setState(() {});
+    if (mounted) {
+      setState(() {});
+      _pokePhoneNav();
+    }
   }
 
   void _onTabRequest() {
@@ -2157,6 +2331,7 @@ class _ShellState extends State<Shell> {
       _index = i;
       _activatedTabs.add(i);
     });
+    _pokePhoneNav();
   }
 
   bool _bottomBackStage = false;
@@ -2284,6 +2459,116 @@ class _ShellState extends State<Shell> {
       child: Builder(
         builder: (context) {
           if (!wide) {
+            // Celular: ilha flutuante também (Leandro,
+            // 25/12/2026) — pílula sobre o conteúdo, sem
+            // espaço reservado, só ícones (texto embaixo
+            // de um só desalinhava; ou todos ou nenhum, e
+            // nenhum cabe melhor). Nome vive na legenda
+            // (toque longo/hover) e na semântica.
+            if (appSettings.navStyle == NavStyle.island) {
+              final phoneNavShown = !_phoneAutoHide || _phoneNavVisible;
+              return Scaffold(
+                body: Stack(
+                  children: [
+                    Positioned.fill(
+                      child: NotificationListener<UserScrollNotification>(
+                        onNotification: (n) {
+                          // Rolar pra cima (de volta ao início)
+                          // traz a ilha; rolar pra baixo esconde.
+                          if (n.direction == ScrollDirection.reverse) {
+                            _pokePhoneNav();
+                          } else if (n.direction == ScrollDirection.forward) {
+                            _hidePhoneNavSoon();
+                          }
+                          return false;
+                        },
+                        child: Listener(
+                          onPointerDown: (_) => _pokePhoneNav(),
+                          child: SafeArea(bottom: false, child: body),
+                        ),
+                      ),
+                    ),
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: MediaQuery.paddingOf(context).bottom + 12,
+                      child: AnimatedSlide(
+                        offset: phoneNavShown
+                            ? Offset.zero
+                            : const Offset(0, 1.6),
+                        duration: const Duration(milliseconds: 220),
+                        curve: Curves.easeOut,
+                        child: IgnorePointer(
+                          ignoring: !phoneNavShown,
+                          child: ExcludeSemantics(
+                            excluding: !phoneNavShown,
+                            child: Center(
+                              child: FrostedSurface(
+                                key: const ValueKey('phone-nav-island'),
+                                blurPriority: 10,
+                                strong: true,
+                                shadow: true,
+                                radius: BorderRadius.circular(
+                                  appSettings.geoRadius(32),
+                                ),
+                                child: Padding(
+                                  padding: const EdgeInsets.all(6),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      for (final (pos, i)
+                                          in navIndices.indexed) ...[
+                                        if (pos > 0) const SizedBox(width: 4),
+                                        KeyedSubtree(
+                                          key: ValueKey('top-nav-$i'),
+                                          child: _SideNavButton(
+                                            focusNode: shellNavFocusNodes[i],
+                                            tooltip: shellDestinations[i].$3,
+                                            legendAbove: true,
+                                            selected: effective == i,
+                                            onTap: () => _select(i),
+                                            child: Icon(
+                                              effective == i
+                                                  ? shellDestinations[i].$2
+                                                  : shellDestinations[i].$1,
+                                              size: 22,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    // Borda inferior: com a ilha oculta, tocar
+                    // ou passar o mouse aqui traz ela de volta.
+                    if (!phoneNavShown)
+                      Positioned(
+                        left: 0,
+                        right: 0,
+                        bottom: 0,
+                        height: MediaQuery.paddingOf(context).bottom + 28,
+                        child: Semantics(
+                          button: true,
+                          label: 'Mostrar navegação',
+                          child: Listener(
+                            key: const ValueKey('phone-nav-edge'),
+                            behavior: HitTestBehavior.opaque,
+                            onPointerDown: (_) => _pokePhoneNav(),
+                            onPointerHover: (_) => _pokePhoneNav(),
+                            child: const SizedBox.expand(),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              );
+            }
             return Scaffold(
               body: SafeArea(child: body),
               bottomNavigationBar: FrostedSurface(
@@ -2291,11 +2576,10 @@ class _ShellState extends State<Shell> {
                 strong: true,
                 radius: BorderRadius.zero,
                 child: NavigationBar(
-                  // Só ícones: com 5 destinos o texto comprimia e
-                  // desalinhava no estreito (print do Leandro).
-                  labelBehavior:
-                      NavigationDestinationLabelBehavior.onlyShowSelected,
-                  height: 68,
+                  // Só ícones também na fixada (Leandro,
+                  // 25/12/2026): nome só na semântica.
+                  labelBehavior: NavigationDestinationLabelBehavior.alwaysHide,
+                  height: 64,
                   selectedIndex: navIndices.indexOf(effective),
                   onDestinationSelected: (pos) => _select(navIndices[pos]),
                   destinations: [
@@ -2360,17 +2644,26 @@ class _ShellState extends State<Shell> {
           ),
         ),
       );
-      return FrostedSurface(
-        key: const ValueKey('side-nav-island'),
-        blurPriority: 10,
+      // Três ilhas separadas (Leandro, 24/12/2026): perfil
+      // no canto de cima, destinos no centro e
+      // Configurações no canto de baixo — mesmo desenho
+      // da barra horizontal, girado. Ilhas pequenas são
+      // vidro fingido forte (mesma cor da central, custo
+      // zero de shader): três blurs reais estourariam o
+      // orçamento de 2 por tela e uma cairia opaca.
+      Widget smallIsland(String key, Widget child) => FakeGlassSurface(
+        key: ValueKey(key),
         strong: true,
         shadow: true,
         radius: BorderRadius.circular(appSettings.geoRadius(28)),
-        child: Padding(
-          padding: const EdgeInsets.all(6),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
+        child: Padding(padding: const EdgeInsets.all(6), child: child),
+      );
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 12),
+        child: Column(
+          children: [
+            smallIsland(
+              'profile-nav-island',
               ListenableBuilder(
                 listenable: profileStore,
                 builder: (context, _) => _SideNavButton(
@@ -2385,14 +2678,30 @@ class _ShellState extends State<Shell> {
                   ),
                 ),
               ),
-              const SizedBox(height: 6),
-              for (final i in visible) ...[
-                button(i),
-                const SizedBox(height: 6),
-              ],
-              button(last),
-            ],
-          ),
+            ),
+            const Spacer(),
+            FrostedSurface(
+              key: const ValueKey('side-nav-island'),
+              blurPriority: 10,
+              strong: true,
+              shadow: true,
+              radius: BorderRadius.circular(appSettings.geoRadius(28)),
+              child: Padding(
+                padding: const EdgeInsets.all(6),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    for (final (pos, i) in visible.indexed) ...[
+                      if (pos > 0) const SizedBox(height: 6),
+                      button(i),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+            const Spacer(),
+            smallIsland('settings-nav-island', button(last)),
+          ],
         ),
       );
     }
@@ -2474,6 +2783,7 @@ class _SideNavButton extends StatefulWidget {
     required this.onTap,
     required this.child,
     this.legendOnRight = true,
+    this.legendAbove = false,
   });
   final FocusNode focusNode;
   final String tooltip;
@@ -2484,6 +2794,9 @@ class _SideNavButton extends StatefulWidget {
   /// Legenda pro lado de dentro da tela: barra à esquerda
   /// mostra à direita do botão; à direita, à esquerda.
   final bool legendOnRight;
+
+  /// Ilha inferior do celular: legenda acima do botão.
+  final bool legendAbove;
   @override
   State<_SideNavButton> createState() => _SideNavButtonState();
 }
@@ -2501,6 +2814,17 @@ class _SideNavButtonState extends State<_SideNavButton> {
       // Legenda colada ao lado do botão, centrada nele —
       // nunca dentro da barra nem esticando o botão.
       positionDelegate: (context) {
+        if (widget.legendAbove) {
+          final x = (context.target.dx - context.tooltipSize.width / 2)
+              .clamp(0.0, context.overlaySize.width - context.tooltipSize.width)
+              .toDouble();
+          final y =
+              context.target.dy -
+              context.targetSize.height / 2 -
+              PoteSpace.xs -
+              context.tooltipSize.height;
+          return Offset(x, y.clamp(0.0, context.overlaySize.height));
+        }
         final x = widget.legendOnRight
             ? context.target.dx + context.targetSize.width / 2 + PoteSpace.xs
             : context.target.dx -
@@ -2792,10 +3116,11 @@ class TvTopNavBar extends StatelessWidget {
     // Ilha flutuante (conceito Gemini aprovado pelo Leandro,
     // 24/12/2026): destinos numa pílula central solta do
     // fundo, perfil à esquerda e Configurações à direita
-    // como bolinhas separadas. Nome só no selecionado ou
+    // cada um na sua própria ilha. Nome só no selecionado ou
     // focado (regra do botão expansível) — o conceito
     // mostrava todos os nomes, mas a lógica do app vence.
-    Widget islandButton(int i) => _HeaderNavButton(
+    Widget islandButton(int i, {bool iconOnly = false}) => _HeaderNavButton(
+      iconOnly: iconOnly,
       focusNode: focusNodes?[i],
       tooltip: shellDestinations[i].$3,
       key: ValueKey('top-nav-$i'),
@@ -2808,9 +3133,10 @@ class TvTopNavBar extends StatelessWidget {
       compact: compact,
       onTap: () => onSelect(i),
     );
-    final profileButton = ListenableBuilder(
+    Widget profileBtn({bool iconOnly = false}) => ListenableBuilder(
       listenable: profileStore,
       builder: (context, _) => _HeaderNavButton(
+        iconOnly: iconOnly,
         focusNode: focusNodes == null ? null : shellProfileFocusNode,
         tooltip: 'Perfil: ${profileStore.active.name}',
         label: profileStore.active.name,
@@ -2852,7 +3178,7 @@ class TvTopNavBar extends StatelessWidget {
             ),
             child: Row(
               children: [
-                profileButton,
+                profileBtn(),
                 Expanded(child: Center(child: destinations)),
                 islandButton(last),
               ],
@@ -2871,7 +3197,24 @@ class TvTopNavBar extends StatelessWidget {
       ),
       child: Row(
         children: [
-          profileButton,
+          // Perfil e Configurações têm ilha própria
+          // (Leandro, 24/12/2026), separadas da central —
+          // antes eram bolinhas soltas sem fundo sobre a
+          // arte. Vidro fingido forte: mesma cor da
+          // central sem gastar o orçamento de blur (2 por
+          // tela; três blurs reais derrubariam uma ilha
+          // pro fallback opaco). Expandem com o nome no
+          // foco/seleção igual aos destinos.
+          FakeGlassSurface(
+            key: const ValueKey('profile-nav-island'),
+            strong: true,
+            shadow: true,
+            radius: BorderRadius.circular(appSettings.geoRadius(28)),
+            child: Padding(
+              padding: const EdgeInsets.all(6),
+              child: profileBtn(iconOnly: true),
+            ),
+          ),
           Expanded(
             child: Center(
               child: FrostedSurface(
@@ -2890,7 +3233,16 @@ class TvTopNavBar extends StatelessWidget {
               ),
             ),
           ),
-          islandButton(last),
+          FakeGlassSurface(
+            key: const ValueKey('settings-nav-island'),
+            strong: true,
+            shadow: true,
+            radius: BorderRadius.circular(appSettings.geoRadius(28)),
+            child: Padding(
+              padding: const EdgeInsets.all(6),
+              child: islandButton(last, iconOnly: true),
+            ),
+          ),
         ],
       ),
     );
@@ -2909,6 +3261,7 @@ class _HeaderNavButton extends StatefulWidget {
     required this.selected,
     required this.onTap,
     this.compact = false,
+    this.iconOnly = false,
   });
   final FocusNode? focusNode;
   final String tooltip;
@@ -2920,6 +3273,11 @@ class _HeaderNavButton extends StatefulWidget {
   /// Barra estreita: bolinha menor e expansão com teto,
   /// pra regra não estourar a linha.
   final bool compact;
+
+  /// Ilha de canto (perfil/Configurações): só ícone, nome
+  /// na legenda — expandir invadiria os botões da página
+  /// nos cantos (voltar/compartilhar do Detalhe).
+  final bool iconOnly;
 
   @override
   State<_HeaderNavButton> createState() => _HeaderNavButtonState();
@@ -2935,7 +3293,7 @@ class _HeaderNavButtonState extends State<_HeaderNavButton> {
     // Selecionado ou focado expande com o nome; o resto é
     // bolinha de ícone (Leandro, 24/12/2026), igual às
     // ações do Detalhe TV.
-    final expanded = widget.selected || _focused;
+    final expanded = !widget.iconOnly && (widget.selected || _focused);
     final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
     final expandedWidth = (56 + widget.label.length * 8.0 * scale).clamp(
       96.0,
@@ -3969,6 +4327,15 @@ class _TvGlobalFocusRingState extends State<TvGlobalFocusRing> {
           // episódio TV e slider têm overlay exato próprio.
           if (e.widget is TvFocusFrame ||
               e.widget is FocusBorderInkWell ||
+              // Botões expansíveis têm pintor próprio que
+              // acompanha a animação de largura; o global
+              // media o retângulo antes de expandir e
+              // pintava uma segunda pílula deslocada por
+              // cima (foto Leandro na TCL 25/12/2026,
+              // Minha Lista/Descobrir duplicados).
+              e.widget is _HeaderNavButton ||
+              e.widget is _SideNavButton ||
+              e.widget is _TvExpandingPill ||
               e.widget is ButtonStyleButton ||
               e.widget is IconButton ||
               e.widget is SegmentedButton ||
@@ -3996,7 +4363,9 @@ class _TvGlobalFocusRingState extends State<TvGlobalFocusRing> {
           final focusRect = box.localToGlobal(Offset.zero) & box.size;
           void visitDesc(Element e) {
             if (framed) return;
-            if (e.widget is TvFocusFrame || e.widget is FocusBorderInkWell) {
+            if (e.widget is TvFocusFrame ||
+                e.widget is FocusBorderInkWell ||
+                e.widget is _TvPillSurface) {
               final b = e.findRenderObject();
               if (b is RenderBox && b.hasSize) {
                 final r = b.localToGlobal(Offset.zero) & b.size;
@@ -5864,6 +6233,8 @@ class _HomePageState extends State<HomePage> {
   Future<(HomeData, List<MediaItem>, List<MediaItem>)> _load({
     bool force = false,
   }) async {
+    // Abertura: fila AniList/Trakt sobe sozinha (retry offline).
+    unawaited(flushPendingDestinationSync());
     final home = await api.home(force: force);
     // Continuar/Minha Lista leem da união local+Simkl: funcionam
     // sem login (biblioteca local) e não gastam chamada própria
@@ -14607,6 +14978,8 @@ class _SettingsPageState extends State<SettingsPage> {
   final TextEditingController _torrentServerController =
       TextEditingController();
   final _searchController = TextEditingController();
+  final _searchFocusNode = FocusNode(debugLabel: 'settings-search');
+
   final _tmdbSaveFocusNode = FocusNode(debugLabel: 'settings-tmdb-save');
   final _categoryScrollController = ScrollController();
   final _contentScrollController = ScrollController();
@@ -14669,6 +15042,7 @@ class _SettingsPageState extends State<SettingsPage> {
       _query = '';
       _searchController.clear();
     });
+    _searchFocusNode.unfocus();
     for (final c in [_categoryScrollController, _contentScrollController]) {
       if (c.hasClients) c.jumpTo(0);
     }
@@ -14686,6 +15060,7 @@ class _SettingsPageState extends State<SettingsPage> {
     _debridKeyController.dispose();
     _torrentServerController.dispose();
     _searchController.dispose();
+    _searchFocusNode.dispose();
     _tmdbSaveFocusNode.dispose();
     _categoryScrollController.dispose();
     _contentScrollController.dispose();
@@ -15089,85 +15464,101 @@ class _SettingsPageState extends State<SettingsPage> {
 
   Widget _searchField({bool inTitleBar = false}) {
     final scheme = Theme.of(context).colorScheme;
-    // Busca e filtro na mesma linha do título "Configurações":
-    // na lateral da TV as linhas fixas comiam o espaço dos
-    // cards de categoria (Leandro, 21/12/2026). O filtro vira
-    // só ícone, com o nome no tooltip/semântica e estado pelo
-    // preenchimento.
+    // Busca é a ação principal das Configurações: campo
+    // sempre visível, nunca escondido atrás de ícone
+    // (decisão UX 25/12/2026 — ícone escondido cobra um
+    // toque e perde a descoberta de quem abre a tela).
+    // Celular: busca em largura total e, abaixo, linha
+    // compacta com chip Avançado + filtro de modificadas.
+    // Largo/TV: tudo numa linha só, busca na linha do
+    // título quando couber.
+    final narrow = !inTitleBar && MediaQuery.sizeOf(context).width < 700;
+    final searchInput = TvTextField(
+      controller: _searchController,
+      focusNode: _searchFocusNode,
+      decoration: InputDecoration(
+        hintText: 'Buscar (legenda, cache)',
+        prefixIcon: const Icon(Icons.search, size: 20),
+        suffixIcon: _query.isEmpty
+            ? null
+            : IconButton(
+                tooltip: 'Limpar busca',
+                icon: const Icon(Icons.close, size: 18),
+                onPressed: () {
+                  _searchController.clear();
+                  setState(() => _query = '');
+                },
+              ),
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
+        ),
+        isDense: true,
+      ),
+      onChanged: (v) => setState(() => _query = v),
+    );
+    final filterButton = TvFocusFrame(
+      exactRadius: appSettings.geoRadius(12),
+      child: IconButton(
+        tooltip: 'Só modificadas',
+        isSelected: _onlyModified,
+        icon: const Icon(Icons.tune_outlined, size: 20),
+        selectedIcon: const Icon(Icons.tune, size: 20),
+        style:
+            IconButton.styleFrom(
+              // Preenchimento leve igual aos cards; ligado,
+              // destaque pra ler o estado de longe na TV.
+              backgroundColor: _onlyModified
+                  ? scheme.primaryContainer
+                  : scheme.surfaceContainerLow,
+              foregroundColor: _onlyModified
+                  ? scheme.onPrimaryContainer
+                  : scheme.onSurfaceVariant,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
+              ),
+              fixedSize: const Size(
+                PoteSpace.controlHeight,
+                PoteSpace.controlHeight,
+              ),
+            ).copyWith(
+              // A moldura já pinta preenchimento + borda;
+              // overlay/borda do tema somavam por cima.
+              overlayColor: const WidgetStatePropertyAll(Colors.transparent),
+              side: const WidgetStatePropertyAll(
+                BorderSide(color: Colors.transparent, width: 4),
+              ),
+            ),
+        onPressed: () => setState(() => _onlyModified = !_onlyModified),
+      ),
+    );
     return Padding(
       padding: inTitleBar
           ? EdgeInsets.zero
           : const EdgeInsets.fromLTRB(PoteSpace.md, 10, PoteSpace.md, 6),
-      child: Row(
-        children: [
-          Expanded(
-            child: TvTextField(
-              controller: _searchController,
-              decoration: InputDecoration(
-                hintText: 'Buscar (legenda, cache)',
-                prefixIcon: const Icon(Icons.search, size: 20),
-                suffixIcon: _query.isEmpty
-                    ? null
-                    : IconButton(
-                        tooltip: 'Limpar busca',
-                        icon: const Icon(Icons.close, size: 18),
-                        onPressed: () {
-                          _searchController.clear();
-                          setState(() => _query = '');
-                        },
-                      ),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(
-                    appSettings.geoRadius(12),
-                  ),
+      child: narrow
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                searchInput,
+                const SizedBox(height: PoteSpace.xs),
+                Row(
+                  children: [
+                    _advancedChip(),
+                    const SizedBox(width: PoteSpace.xs),
+                    filterButton,
+                  ],
                 ),
-                isDense: true,
-              ),
-              onChanged: (v) => setState(() => _query = v),
+              ],
+            )
+          : Row(
+              children: [
+                Expanded(child: searchInput),
+                const SizedBox(width: PoteSpace.xs),
+                filterButton,
+                const SizedBox(width: PoteSpace.xs),
+                _advancedChip(),
+              ],
             ),
-          ),
-          const SizedBox(width: PoteSpace.xs),
-          TvFocusFrame(
-            exactRadius: appSettings.geoRadius(12),
-            child: IconButton(
-              tooltip: 'Só modificadas',
-              isSelected: _onlyModified,
-              icon: const Icon(Icons.tune_outlined, size: 20),
-              selectedIcon: const Icon(Icons.tune, size: 20),
-              style:
-                  IconButton.styleFrom(
-                    // Preenchimento leve igual aos cards; ligado,
-                    // destaque pra ler o estado de longe na TV.
-                    backgroundColor: _onlyModified
-                        ? scheme.primaryContainer
-                        : scheme.surfaceContainerLow,
-                    foregroundColor: _onlyModified
-                        ? scheme.onPrimaryContainer
-                        : scheme.onSurfaceVariant,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(
-                        appSettings.geoRadius(12),
-                      ),
-                    ),
-                    fixedSize: const Size(
-                      PoteSpace.controlHeight,
-                      PoteSpace.controlHeight,
-                    ),
-                  ).copyWith(
-                    // A moldura já pinta preenchimento + borda;
-                    // overlay/borda do tema somavam por cima.
-                    overlayColor: const WidgetStatePropertyAll(
-                      Colors.transparent,
-                    ),
-                    side: const WidgetStatePropertyAll(
-                      BorderSide(color: Colors.transparent, width: 4),
-                    ),
-                  ),
-              onPressed: () => setState(() => _onlyModified = !_onlyModified),
-            ),
-          ),
-        ],
-      ),
     );
   }
 
@@ -15223,35 +15614,24 @@ class _SettingsPageState extends State<SettingsPage> {
     ];
   }
 
-  /// Interruptor geral das configurações avançadas, no topo
-  /// da grade. Perfil infantil nem vê.
-  Widget _advancedMasterToggle() {
+  /// Interruptor geral das configurações avançadas como chip
+  /// compacto (25/12/2026): o card grande
+  /// comia uma faixa inteira da tela do celular. Estado pelo
+  /// preenchimento do chip, explicação no tooltip.
+  /// Perfil infantil nem vê.
+  Widget _advancedChip() {
     if (profileStore.active.kid) return const SizedBox.shrink();
-    return Padding(
-      padding: EdgeInsets.fromLTRB(
-        PoteSpace.pageMargin(
-          width: MediaQuery.sizeOf(context).width,
-          tv: appSettings.isTvLayout,
-        ),
-        PoteSpace.xs,
-        PoteSpace.pageMargin(
-          width: MediaQuery.sizeOf(context).width,
-          tv: appSettings.isTvLayout,
-        ),
-        0,
-      ),
-      child: Card(
-        margin: EdgeInsets.zero,
-        child: SwitchListTile(
-          title: const Text('Configurações avançadas'),
-          subtitle: const Text(
-            'Mostra a subcategoria Avançado dentro de cada '
-            'grupo. Desligado, ela nem aparece e tudo volta '
-            'ao padrão simples.',
-          ),
-          value: appSettings.advancedSettingsEnabled,
-          onChanged: appSettings.setAdvancedSettingsEnabled,
-        ),
+    final on = appSettings.advancedSettingsEnabled;
+    return Tooltip(
+      message:
+          'Configurações avançadas ${on ? 'ligadas' : 'desligadas'}: '
+          'mostra a subcategoria Avançado dentro de cada grupo',
+      child: FilterChip(
+        avatar: Icon(on ? Icons.build : Icons.build_outlined, size: 18),
+        label: const Text('Avançado'),
+        selected: on,
+        showCheckmark: false,
+        onSelected: appSettings.setAdvancedSettingsEnabled,
       ),
     );
   }
@@ -15382,7 +15762,6 @@ class _SettingsPageState extends State<SettingsPage> {
     return Column(
       children: [
         if (!searchInTitle) _searchField(),
-        _advancedMasterToggle(),
         Expanded(
           child: visible.isEmpty
               ? Padding(
@@ -21132,10 +21511,29 @@ class _DetailPageState extends State<DetailPage> {
         if (!mounted) return;
         if (entry != null) {
           setState(() {
-            _listStatus = appStatusOfAniList(entry.status) ?? _listStatus;
+            // União automática nunca reduz: progresso da
+            // AniList soma ao local, status é o de maior
+            // progresso/rank dos dois lados.
+            final remoteStatus = appStatusOfAniList(entry.status);
+            int rank(String? s) => switch (s) {
+              'completed' => 4,
+              'watching' => 3,
+              'hold' => 2,
+              'plantowatch' => 1,
+              _ => 0,
+            };
+            if (rank(remoteStatus) > rank(_listStatus)) {
+              _listStatus = remoteStatus;
+            }
             if (entry.progress > 0) {
-              _watched = {for (var n = 1; n <= entry.progress; n++) '1:$n'};
-              _countController.text = '${entry.progress}';
+              _watched = {
+                ..._watched,
+                for (var n = 1; n <= entry.progress; n++) '1:$n',
+              };
+              final current = int.tryParse(_countController.text) ?? 0;
+              if (entry.progress > current) {
+                _countController.text = '${entry.progress}';
+              }
             }
             if (entry.score != null && entry.score! > 0) {
               _userRating = (entry.score! / 10).round().clamp(1, 10);
@@ -22826,6 +23224,14 @@ class _DetailPageState extends State<DetailPage> {
       fractions: _episodeFractions,
       // 3 colunas: compartilhar/salvar moram no cabeçalho
       // dos episódios (referência Gemini), não na top bar.
+      // Ilha no topo: cabeçalho desce pra não ficar sob a
+      // ilha de Configurações no canto.
+      headerTopInset:
+          pcThreeColumns &&
+              appSettings.navPlacement == NavPlacement.top &&
+              appSettings.navStyle == NavStyle.island
+          ? 72
+          : PoteSpace.md,
       headerActions: pcThreeColumns
           ? [
               _detailHeaderButton(
@@ -22862,6 +23268,13 @@ class _DetailPageState extends State<DetailPage> {
             ),
           )
         : mainScroll;
+    // Ilha no topo: perfil/Configurações ocupam os cantos
+    // sobre o Detalhe — voltar/compartilhar entram pra
+    // dentro em vez de ficar embaixo das ilhas.
+    final navTopIsland =
+        wide &&
+        appSettings.navPlacement == NavPlacement.top &&
+        appSettings.navStyle == NavStyle.island;
     final scaffold = Theme(
       data: appSettings.theme(Theme.of(context).brightness),
       child: Scaffold(
@@ -22872,11 +23285,15 @@ class _DetailPageState extends State<DetailPage> {
           surfaceTintColor: Colors.transparent,
           elevation: 0,
           scrolledUnderElevation: 0,
-          leading: _detailTopButton(
-            context,
-            icon: Icons.arrow_back,
-            tooltip: 'Voltar',
-            onPressed: () => Navigator.of(context).maybePop(),
+          leadingWidth: navTopIsland ? 144 : null,
+          leading: Padding(
+            padding: EdgeInsets.only(left: navTopIsland ? 88 : 0),
+            child: _detailTopButton(
+              context,
+              icon: Icons.arrow_back,
+              tooltip: 'Voltar',
+              onPressed: () => Navigator.of(context).maybePop(),
+            ),
           ),
           actions: pcThreeColumns && _isSeries
               ? null
@@ -22897,7 +23314,7 @@ class _DetailPageState extends State<DetailPage> {
                         : 'Na minha lista: ${_listLabel(_listStatus!)}',
                     onPressed: _busyList ? null : _toggleSaved,
                   ),
-                  const SizedBox(width: PoteSpace.xs),
+                  SizedBox(width: navTopIsland ? 88 : PoteSpace.xs),
                 ],
         ),
         bottomNavigationBar: wide ? null : _detailBottomBar(context),
@@ -22914,6 +23331,8 @@ class _DetailPageState extends State<DetailPage> {
                     ? episodeColumnWidth + 1 + PoteSpace.lg
                     : 0,
                 atmospheric: pcThreeColumns || pcEpisodes,
+                phone: !wide,
+                tv: tvLayout,
               ),
             ),
             // PC: halo de contraste em todo texto sobre a
@@ -23018,6 +23437,8 @@ class _DetailPageState extends State<DetailPage> {
     BuildContext context, {
     double rightInset = 0,
     bool atmospheric = false,
+    bool phone = false,
+    bool tv = false,
   }) {
     final size = MediaQuery.sizeOf(context);
     // Limite bem mais abaixo que 3/4 da janela: a capa
@@ -23036,8 +23457,29 @@ class _DetailPageState extends State<DetailPage> {
     // nem cortar a imagem numa faixa indigna; teto de
     // 96% da janela em telas muito largas.
     final backdropWidth = size.width - rightInset;
+    // Celular (relato Leandro 25/12/2026, print): o
+    // outdoor termina logo abaixo do pôster (topo 64 +
+    // pôster 160x240 = fundo em ~304) e dissolve pro
+    // fundo do tema antes do título — título, meta,
+    // botões e sinopse nascem sobre fundo limpo, nunca
+    // texto claro sobre arte clara. Outdoor alto e fixo
+    // atrás de tudo deixava a leitura ilegível.
+    // TV (foto Leandro TCL 25/12/2026): mesmo prazo do
+    // celular/PC adaptado ao hero — arte forte atrás de
+    // pôster/título/meta, dissolução longa atravessando a
+    // sinopse e fechando na base do hero, antes dos
+    // episódios. Outdoor alto e fixo atrás de tudo
+    // deixava título/sinopse claros ilegíveis sobre arte
+    // clara e não saía de cena ao descer. Altura = topo
+    // 56 + pôster (mesma conta do hero TV) + respiro até
+    // o cabeçalho de episódios.
+    final tvPosterH = (size.height * 0.21).clamp(170.0, 228.0) * 1.5;
     final backdropHeight = atmospheric
         ? (backdropWidth * 9 / 16).clamp(0.0, size.height * 0.96)
+        : phone
+        ? 328.0
+        : tv
+        ? 56 + tvPosterH + PoteSpace.sm
         : (size.height * 1.18).clamp(720.0, 1120.0);
     // PC: fanart 960px pro outdoor 16:9 aparecer digno;
     // demais layouts mantêm a variante leve de 320px.
@@ -23060,6 +23502,13 @@ class _DetailPageState extends State<DetailPage> {
         : backdropHeight;
     final fadeStart = atmospheric
         ? (fadeEnd - 260).clamp(0.0, fadeEnd)
+        : phone
+        ? backdropHeight - 110
+        : tv
+        // Dissolução começa logo abaixo de título/meta e
+        // atravessa sinopse/ações: texto nasce sobre arte
+        // já dissolvendo pro fundo, episódios no limpo.
+        ? 56 + tvPosterH * 0.35
         : backdropHeight * 0.84;
     Widget layers(double scrollOffset) => Stack(
       key: const ValueKey('detail-backdrop'),
@@ -23136,7 +23585,7 @@ class _DetailPageState extends State<DetailPage> {
           ),
         // Abaixo da dissolução, fundo limpo do tema: a
         // arte não reaparece atrás das seções profundas.
-        if (atmospheric && backdropHeight > fadeEnd)
+        if ((atmospheric && backdropHeight > fadeEnd) || phone || tv)
           Positioned(
             key: const ValueKey('detail-backdrop-clean'),
             top: fadeEnd - scrollOffset,
@@ -23147,8 +23596,11 @@ class _DetailPageState extends State<DetailPage> {
           ),
       ],
     );
+    // Celular/TV: outdoor sobe junto com a rolagem (mesmo
+    // controller da página) e sai de cena; PC idem na
+    // coluna central.
     return IgnorePointer(
-      child: atmospheric
+      child: atmospheric || phone || tv
           ? AnimatedBuilder(
               animation: _detailScrollController,
               builder: (context, _) => layers(
@@ -23166,14 +23618,66 @@ class _DetailPageState extends State<DetailPage> {
   /// atrás do texto escuro no tema claro, sombra escura
   /// atrás do texto claro no tema escuro — legibilidade
   /// sem camada cobrindo o banner.
-  List<Shadow> _detailTextHalo(BuildContext context) {
+  List<Shadow> _detailTextHalo(BuildContext context, {bool strong = false}) {
     final light = Theme.of(context).brightness == Brightness.light;
     final glow = light ? Colors.white : Colors.black;
+    if (strong) {
+      // Título/meta sobre a arte: núcleo denso colado na
+      // letra + halo largo — contraste de verdade onde o
+      // rosto/plaquinha da arte disputa com o texto, sem
+      // camada sobre o banner inteiro.
+      return [
+        Shadow(color: glow, blurRadius: 2),
+        Shadow(color: glow.withValues(alpha: 0.95), blurRadius: 6),
+        Shadow(color: glow.withValues(alpha: 0.8), blurRadius: 14),
+        Shadow(color: glow.withValues(alpha: 0.55), blurRadius: 28),
+      ];
+    }
     return [
       Shadow(color: glow.withValues(alpha: 0.9), blurRadius: 4),
       Shadow(color: glow.withValues(alpha: 0.75), blurRadius: 12),
       Shadow(color: glow.withValues(alpha: 0.55), blurRadius: 24),
     ];
+  }
+
+  /// Scrim localizado atrás de título+meta do Detalhe PC:
+  /// elipse da cor da página dissolvendo pras bordas,
+  /// só atrás do texto (transborda sem empurrar layout —
+  /// título não desce, banner continua inteiro ao redor).
+  /// Halo sozinho não vencia arte muito ruidosa atrás da
+  /// letra; véu no banner todo foi rejeitado pelo
+  /// Leandro, então o contraste mora aqui, localizado.
+  Widget _detailTitleScrim(BuildContext context, Widget child) {
+    final page = context.tokens.page;
+    return Stack(
+      key: const ValueKey('detail-title-scrim'),
+      clipBehavior: Clip.none,
+      children: [
+        Positioned(
+          left: -36,
+          right: -36,
+          top: -22,
+          bottom: -22,
+          child: IgnorePointer(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: RadialGradient(
+                  center: Alignment.center,
+                  radius: 1.0,
+                  colors: [
+                    page.withValues(alpha: 0.45),
+                    page.withValues(alpha: 0.24),
+                    page.withValues(alpha: 0),
+                  ],
+                  stops: const [0, 0.6, 1],
+                ),
+              ),
+            ),
+          ),
+        ),
+        child,
+      ],
+    );
   }
 
   /// Superfície de leitura do Detalhe PC (relato Leandro
@@ -23300,7 +23804,7 @@ class _DetailPageState extends State<DetailPage> {
   Widget _pcLeftActions(BuildContext context) {
     final tokens = context.tokens;
     final statusLabel = _listStatus == null
-        ? 'Na minha lista'
+        ? 'Adicionar'
         : _listLabel(_listStatus!);
     Widget iconAction({
       required String key,
@@ -23501,18 +24005,31 @@ class _DetailPageState extends State<DetailPage> {
                     key: const ValueKey('detail-pc-center'),
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        _displayTitle,
-                        style: theme.textTheme.headlineMedium?.copyWith(
-                          color: theme.colorScheme.onSurface,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      const SizedBox(height: PoteSpace.xs),
-                      Text(
-                        _detailMeta,
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
+                      _detailTitleScrim(
+                        context,
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              _displayTitle,
+                              style: theme.textTheme.headlineMedium?.copyWith(
+                                color: theme.colorScheme.onSurface,
+                                fontWeight: FontWeight.w700,
+                                shadows: _detailTextHalo(context, strong: true),
+                              ),
+                            ),
+                            const SizedBox(height: PoteSpace.xs),
+                            Text(
+                              _detailMeta,
+                              style: theme.textTheme.bodyMedium?.copyWith(
+                                color: theme.colorScheme.onSurface.withValues(
+                                  alpha: 0.88,
+                                ),
+                                fontWeight: FontWeight.w600,
+                                shadows: _detailTextHalo(context, strong: true),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                       SizedBox(height: synopsisSpacer),
@@ -23745,35 +24262,74 @@ class _DetailPageState extends State<DetailPage> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(
-                            _displayTitle,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context).textTheme.headlineMedium
-                                ?.copyWith(
-                                  color: Theme.of(context)
-                                      .colorScheme
-                                      .onSurface,
-                                  fontWeight: FontWeight.w700,
+                          // Título/meta sobre a arte: halo forte
+                          // + scrim localizado (mesmo tratamento
+                          // do PC) — texto claro sobre arte
+                          // clara era ilegível na TCL.
+                          _detailTitleScrim(
+                            context,
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  _displayTitle,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .headlineMedium
+                                      ?.copyWith(
+                                        color: Theme.of(context)
+                                            .colorScheme
+                                            .onSurface,
+                                        fontWeight: FontWeight.w700,
+                                        shadows: _detailTextHalo(
+                                          context,
+                                          strong: true,
+                                        ),
+                                      ),
                                 ),
-                          ),
-                          const SizedBox(height: PoteSpace.xs),
-                          Text(
-                            _detailMeta,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: Theme.of(context)
-                                  .colorScheme
-                                  .onSurfaceVariant,
-                              fontSize: 14,
+                                const SizedBox(height: PoteSpace.xs),
+                                Text(
+                                  _detailMeta,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: Theme.of(context)
+                                        .colorScheme
+                                        .onSurface
+                                        .withValues(alpha: 0.88),
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w600,
+                                    shadows: _detailTextHalo(
+                                      context,
+                                      strong: true,
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
                           const SizedBox(height: PoteSpace.sm),
                           Flexible(
                             child: ConstrainedBox(
                               constraints: const BoxConstraints(maxWidth: 920),
-                              child: _synopsis(context, wide, maxLines: 4),
+                              // Sinopse sobre a dissolução do
+                              // outdoor: halo + scrim localizado
+                              // garantem leitura onde a arte ainda
+                              // aparece atrás da letra.
+                              child: _detailTitleScrim(
+                                context,
+                                DefaultTextStyle.merge(
+                                  style: TextStyle(
+                                    shadows: _detailTextHalo(
+                                      context,
+                                      strong: true,
+                                    ),
+                                  ),
+                                  child: _synopsis(context, wide, maxLines: 4),
+                                ),
+                              ),
                             ),
                           ),
                           const Spacer(),
@@ -23801,19 +24357,32 @@ class _DetailPageState extends State<DetailPage> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  _displayTitle,
-                  style: Theme.of(context).textTheme.headlineMedium?.copyWith(
-                    color: Theme.of(context).colorScheme.onSurface,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                const SizedBox(height: PoteSpace.xs),
-                Text(
-                  meta,
-                  style: TextStyle(
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                    fontSize: 14,
+                _detailTitleScrim(
+                  context,
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        _displayTitle,
+                        style: Theme.of(context).textTheme.headlineMedium
+                            ?.copyWith(
+                              color: Theme.of(context).colorScheme.onSurface,
+                              fontWeight: FontWeight.w700,
+                              shadows: _detailTextHalo(context, strong: true),
+                            ),
+                      ),
+                      const SizedBox(height: PoteSpace.xs),
+                      Text(
+                        meta,
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.onSurface
+                              .withValues(alpha: 0.88),
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          shadows: _detailTextHalo(context, strong: true),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
                 const SizedBox(height: PoteSpace.sm),
@@ -24260,6 +24829,10 @@ class _DetailPageState extends State<DetailPage> {
                 for (final (i, b) in buttons.skip(1).indexed) ...[
                   if (i > 0) const SizedBox(width: PoteSpace.xs),
                   Expanded(
+                    // Rastreio leva o rótulo mais longo
+                    // (Adicionar/Quero assistir): ganha mais
+                    // largura que Fontes/Trailer no celular.
+                    flex: i == buttons.length - 2 ? 4 : 2,
                     child: SizedBox(height: actionH, child: b),
                   ),
                 ],
@@ -24498,6 +25071,7 @@ class _DetailPageState extends State<DetailPage> {
       onPressed: null,
       style: FilledButton.styleFrom(
         minimumSize: const Size(0, 48),
+        padding: const EdgeInsets.symmetric(horizontal: PoteSpace.xs),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.horizontal(left: Radius.circular(radius)),
         ),
@@ -24510,7 +25084,12 @@ class _DetailPageState extends State<DetailPage> {
               height: 16,
               child: CircularProgressIndicator(strokeWidth: 2),
             )
-          : const Icon(Icons.bookmark_outline, size: 18),
+          : Icon(
+              _listStatus == null
+                  ? Icons.bookmark_add_outlined
+                  : Icons.bookmark_outline,
+              size: 18,
+            ),
       label: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
     );
   }
@@ -24622,9 +25201,7 @@ class _DetailPageState extends State<DetailPage> {
     bool tvExpanding = false,
   }) {
     final theme = Theme.of(context);
-    final label = _listStatus == null
-        ? 'Na minha lista'
-        : _listLabel(_listStatus!);
+    final label = _listStatus == null ? 'Adicionar' : _listLabel(_listStatus!);
     final radius = appSettings.geoRadius(20);
     // Foco visível na TV: os dois FilledButton internos são
     // desabilitados (só desenho) e cobrem o realce de foco do
@@ -24650,13 +25227,17 @@ class _DetailPageState extends State<DetailPage> {
               borderRadius: BorderRadius.circular(radius),
               child: Semantics(
                 button: true,
-                label: 'Minha lista: $label. Abrir rastreamento',
+                label: _listStatus == null
+                    ? 'Adicionar à minha lista. Abrir rastreamento'
+                    : 'Minha lista: $label. Abrir rastreamento',
                 child: ExcludeSemantics(
                   child: tvExpanding
                       ? _TvPillSurface(
                           key: const ValueKey('detail-tv-action-list'),
                           focused: _listButtonFocused,
-                          icon: Icons.bookmark_outline,
+                          icon: _listStatus == null
+                              ? Icons.bookmark_add_outlined
+                              : Icons.bookmark_outline,
                           label: label,
                           background: theme.colorScheme.secondaryContainer,
                           foreground: theme.colorScheme.onSecondaryContainer,
@@ -24681,8 +25262,10 @@ class _DetailPageState extends State<DetailPage> {
                               Flexible(
                                 child: _listStatusButton(theme, label, radius),
                               ),
-                            const SizedBox(width: 2),
-                            // Direita: seta pra baixo abre as opções.
+                            // Direita: seta colada na pílula, sem
+                            // vão entre as metades (relato 25/12/2026:
+                            // afastada parecia botão solto).
+                            // Seta pra baixo abre as opções.
                             FilledButton.tonal(
                               onPressed: null,
                               style: FilledButton.styleFrom(
@@ -24693,7 +25276,7 @@ class _DetailPageState extends State<DetailPage> {
                                   ),
                                 ),
                                 padding: const EdgeInsets.symmetric(
-                                  horizontal: PoteSpace.xs,
+                                  horizontal: 4,
                                 ),
                                 disabledBackgroundColor:
                                     theme.colorScheme.secondaryContainer,
@@ -27202,6 +27785,7 @@ class DetailEpisodeColumn extends StatefulWidget {
     this.error,
     this.emptyMessage,
     this.headerActions = const [],
+    this.headerTopInset = PoteSpace.md,
   });
 
   final List<EpisodeItem> episodes;
@@ -27214,6 +27798,10 @@ class DetailEpisodeColumn extends StatefulWidget {
 
   /// Compartilhar/salvar no cabeçalho (PC 3 colunas).
   final List<Widget> headerActions;
+
+  /// Respiro acima do cabeçalho: com ilha no topo, a ilha
+  /// de Configurações mora no canto sobre a coluna.
+  final double headerTopInset;
   final void Function(EpisodeItem, [Offset? point, Rect? anchor]) onTapEpisode;
   final void Function(EpisodeItem) onToggleEpisode;
   final void Function(EpisodeItem, Offset? point)? onLongPressEpisode;
@@ -27251,9 +27839,9 @@ class _DetailEpisodeColumnState extends State<DetailEpisodeColumn> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(
+          padding: EdgeInsets.fromLTRB(
             PoteSpace.md,
-            PoteSpace.md,
+            widget.headerTopInset,
             PoteSpace.xs,
             PoteSpace.xs,
           ),

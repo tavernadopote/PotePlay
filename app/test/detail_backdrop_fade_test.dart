@@ -85,17 +85,28 @@ void main() {
       expect(gradient.colors.first.a, 0);
       expect(gradient.colors.last.a, 1);
 
-      // Halo claro atrás do texto escuro (tema claro):
-      // título legível sobre a arte sem camada por cima.
+      // Halo forte localizado no título/meta (tema
+      // claro): núcleo denso branco colado na letra,
+      // título legível sobre a arte sem camada por cima
+      // do banner todo e sem descer da posição.
       final title = tester.widget<Text>(find.text('Série do Fundo'));
-      final shadows = DefaultTextStyle.of(
-        tester.element(find.text('Série do Fundo')),
-      ).style.shadows;
-      expect(title.style?.shadows ?? shadows, isNotEmpty);
-      expect(
-        (title.style?.shadows ?? shadows)!.first.color,
-        Colors.white.withValues(alpha: 0.9),
+      expect(title.style?.shadows, isNotEmpty);
+      expect(title.style!.shadows!.first.color, Colors.white);
+      expect(title.style!.shadows!.length, greaterThanOrEqualTo(4));
+      expect(tester.getRect(find.text('Série do Fundo')).top, closeTo(120, 2));
+      // Scrim elíptico só atrás de título+meta: dissolve
+      // pras bordas (alfa zero no fim) e é muito menor
+      // que o outdoor — banner segue inteiro ao redor.
+      final scrim = find.byKey(const ValueKey('detail-title-scrim'));
+      expect(scrim, findsOneWidget);
+      final scrimBox = tester.widget<DecoratedBox>(
+        find.descendant(of: scrim, matching: find.byType(DecoratedBox)),
       );
+      final scrimGradient =
+          (scrimBox.decoration as BoxDecoration).gradient! as RadialGradient;
+      expect(scrimGradient.colors.first.a, greaterThan(0.4));
+      expect(scrimGradient.colors.last.a, 0);
+      expect(tester.getRect(scrim).height, lessThan(backdropRect.height / 2));
       expect(tester.takeException(), isNull);
       await tester.pump(const Duration(milliseconds: 500));
     });
@@ -121,11 +132,10 @@ void main() {
       ),
     );
     await tester.pump();
-    final shadows = DefaultTextStyle.of(
-      tester.element(find.text('Série do Fundo')),
-    ).style.shadows;
-    expect(shadows, isNotEmpty);
-    expect(shadows!.first.color, Colors.black.withValues(alpha: 0.9));
+    final title = tester.widget<Text>(find.text('Série do Fundo'));
+    expect(title.style?.shadows, isNotEmpty);
+    expect(title.style!.shadows!.first.color, Colors.black);
+    expect(find.byKey(const ValueKey('detail-title-scrim')), findsOneWidget);
     await tester.pump(const Duration(milliseconds: 500));
   });
 
@@ -276,6 +286,157 @@ void main() {
     // "Próximo" em pill na coluna esquerda.
     expect(find.byKey(const ValueKey('detail-next-pill')), findsOneWidget);
     expect(find.text('Próximo: T1:E8'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pump(const Duration(milliseconds: 500));
+  });
+
+  testWidgets('celular 400: outdoor termina abaixo do pôster e sobe', (
+    tester,
+  ) async {
+    appSettings.layout = LayoutMode.phone;
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    const item = MediaItem(
+      title: 'Série do Celular',
+      year: 2026,
+      endpointType: 'tv',
+      simklId: 3,
+      epCount: 12,
+      posterPath: 'abc123',
+      overview: 'Sinopse legível sobre fundo limpo.',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: appSettings.theme(Brightness.dark),
+        home: DetailPage(
+          item: item,
+          initialEpisodes: [
+            for (var i = 1; i <= 12; i++)
+              EpisodeItem(number: i, season: 1, title: 'Episódio $i'),
+          ],
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+
+    final posterRect = tester.getRect(
+      find.byKey(const ValueKey('detail-poster')),
+    );
+    final backdropRect = tester.getRect(
+      find.byKey(const ValueKey('detail-backdrop-image')),
+    );
+    final fadeRect = tester.getRect(
+      find.byKey(const ValueKey('detail-backdrop-fade')),
+    );
+    final titleRect = tester.getRect(find.text('Série do Celular'));
+    // Outdoor curto: dissolve logo abaixo do pôster e
+    // fecha antes do título (fundo limpo pra leitura).
+    expect(backdropRect.height, closeTo(328, 2));
+    expect(fadeRect.bottom, closeTo(backdropRect.bottom, 2));
+    expect(fadeRect.bottom, lessThan(titleRect.top + 8));
+    expect(posterRect.bottom, lessThan(fadeRect.bottom));
+    final cleanRect = tester.getRect(
+      find.byKey(const ValueKey('detail-backdrop-clean')),
+    );
+    expect(cleanRect.top, closeTo(fadeRect.bottom, 2));
+
+    // Rolando, o outdoor sobe junto e sai de cena.
+    await tester.fling(
+      find.byKey(const ValueKey('detail-scroll')),
+      const Offset(0, -400),
+      1200,
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    final after = tester.getRect(
+      find.byKey(const ValueKey('detail-backdrop-image')),
+    );
+    expect(after.top, lessThan(backdropRect.top - 100));
+    expect(tester.takeException(), isNull);
+    await tester.pump(const Duration(milliseconds: 500));
+  });
+
+  testWidgets('TV: outdoor com prazo dissolve antes dos episódios e sobe', (
+    tester,
+  ) async {
+    appSettings.layout = LayoutMode.tv;
+    tester.view.physicalSize = const Size(1920, 540);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    const item = MediaItem(
+      title: 'Série da TV',
+      year: 2026,
+      endpointType: 'tv',
+      simklId: 4,
+      epCount: 12,
+      posterPath: 'abc123',
+      overview: 'Sinopse legível sobre a dissolução do outdoor.',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: appSettings.theme(Brightness.dark),
+        home: DetailPage(
+          item: item,
+          initialEpisodes: [
+            for (var i = 1; i <= 12; i++)
+              EpisodeItem(number: i, season: 1, title: 'Episódio $i'),
+          ],
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+
+    final heroRect = tester.getRect(
+      find.byKey(const ValueKey('detail-tv-hero')),
+    );
+    final backdropRect = tester.getRect(
+      find.byKey(const ValueKey('detail-backdrop-image')),
+    );
+    final fadeRect = tester.getRect(
+      find.byKey(const ValueKey('detail-backdrop-fade')),
+    );
+    final cleanRect = tester.getRect(
+      find.byKey(const ValueKey('detail-backdrop-clean')),
+    );
+    // Outdoor termina na base do hero (antes dos
+    // episódios), dissolução longa atravessando a
+    // sinopse e fundo limpo abaixo.
+    expect(backdropRect.bottom, closeTo(heroRect.bottom + 12, 2));
+    expect(fadeRect.bottom, closeTo(backdropRect.bottom, 2));
+    expect(fadeRect.top, lessThan(heroRect.center.dy));
+    expect(fadeRect.height, greaterThan(150));
+    expect(cleanRect.top, closeTo(fadeRect.bottom, 2));
+    expect(cleanRect.bottom, closeTo(540, 2));
+
+    // Título/meta com halo forte + scrim localizado
+    // (título e sinopse), texto legível sobre a arte.
+    final title = tester.widget<Text>(find.text('Série da TV'));
+    expect(title.style?.shadows, isNotEmpty);
+    expect(title.style!.shadows!.first.color, Colors.black);
+    expect(find.byKey(const ValueKey('detail-title-scrim')), findsNWidgets(2));
+
+    // Rolando pra baixo, o outdoor sobe junto e sai de
+    // cena (não fica fixo atrás das seções).
+    tester
+        .state<ScrollableState>(
+          find
+              .descendant(
+                of: find.byKey(const ValueKey('detail-scroll')),
+                matching: find.byType(Scrollable),
+              )
+              .first,
+        )
+        .position
+        .jumpTo(300);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    final after = tester.getRect(
+      find.byKey(const ValueKey('detail-backdrop-image')),
+    );
+    expect(after.top, lessThan(backdropRect.top - 100));
     expect(tester.takeException(), isNull);
     await tester.pump(const Duration(milliseconds: 500));
   });

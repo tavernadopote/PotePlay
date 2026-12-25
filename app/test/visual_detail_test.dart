@@ -131,7 +131,7 @@ void main() {
       }
       final lista = w >= 900
           ? tester.getRect(find.byKey(const ValueKey('detail-pc-action-list')))
-          : tester.getRect(find.text('Na minha lista'));
+          : tester.getRect(find.text('Adicionar'));
       // No celular o chip nasce abaixo da dobra (sliver não
       // construído): conferido depois de rolar, mais abaixo.
       final genero = w < 600 ? null : tester.getRect(find.text('Shounen'));

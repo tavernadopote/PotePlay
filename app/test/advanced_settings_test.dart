@@ -1,5 +1,7 @@
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:poteplay/main.dart';
 import 'package:poteplay/media3_player.dart';
 import 'package:poteplay/settings.dart';
 
@@ -40,8 +42,7 @@ void main() {
       expect(appSettings.effectiveTvAllowLibmpvFallback, isFalse);
     });
 
-    test('perfil infantil nunca vê nem vale, mesmo ligado no adulto',
-        () async {
+    test('perfil infantil nunca vê nem vale, mesmo ligado no adulto', () async {
       appSettings.setAdvancedSettingsEnabled(true);
       appSettings.setTvForceHardwareAudio(true);
       expect(appSettings.effectiveTvForceHardwareAudio, isTrue);
@@ -64,6 +65,53 @@ void main() {
       await other.loadForProfile('outro');
       expect(other.advancedSettingsEnabled, isFalse);
       expect(other.tvAllowLibmpvFallback, isFalse);
+    });
+
+    testWidgets('celular: busca visível largura total, chip Avançado e '
+        'filtro em linha compacta abaixo', (tester) async {
+      tester.view.physicalSize = const Size(400, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: appSettings.theme(Brightness.dark),
+          home: const SettingsPage(),
+        ),
+      );
+      await tester.pump();
+      // Sem card grande e sem busca escondida atrás de
+      // ícone: o campo nasce visível, ação principal.
+      expect(find.text('Configurações avançadas'), findsNothing);
+      expect(find.byTooltip('Buscar configurações'), findsNothing);
+      final field = find.byType(TvTextField);
+      expect(field, findsOneWidget);
+      // Largura total da tela (margens laterais só).
+      expect(tester.getSize(field).width, greaterThan(340));
+      final chip = find.widgetWithText(FilterChip, 'Avançado');
+      final filter = find.byTooltip('Só modificadas');
+      expect(chip, findsOneWidget);
+      expect(filter, findsOneWidget);
+      // Chip e filtro na mesma linha compacta, abaixo
+      // do campo de busca.
+      expect(
+        (tester.getCenter(chip).dy - tester.getCenter(filter).dy).abs(),
+        lessThan(8),
+      );
+      expect(
+        tester.getCenter(chip).dy,
+        greaterThan(tester.getBottomLeft(field).dy),
+      );
+      // Chip liga o avançado.
+      await tester.tap(chip);
+      await tester.pump();
+      expect(appSettings.advancedSettingsEnabled, isTrue);
+      // Busca funciona e limpar esvazia sem recolher.
+      await tester.enterText(field, 'legenda');
+      await tester.pump();
+      await tester.tap(find.byTooltip('Limpar busca'));
+      await tester.pump();
+      expect(find.byType(TvTextField), findsOneWidget);
+      expect(tester.widget<TvTextField>(field).controller!.text, isEmpty);
     });
   });
 }
