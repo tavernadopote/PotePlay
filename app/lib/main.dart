@@ -23596,10 +23596,13 @@ class _DetailPageState extends State<DetailPage> {
         : phone
         ? backdropHeight - 110
         : tv
-        // Dissolução começa logo abaixo de título/meta e
-        // atravessa sinopse/ações: texto nasce sobre arte
-        // já dissolvendo pro fundo, episódios no limpo.
-        ? 56 + tvPosterH * 0.35
+        // Degradê da TV desenhado por zonas (Leandro,
+        // 25/12/2026): topo 100% transparente, título com
+        // ~30% de escurecimento suave, forte na linha dos
+        // botões e 100% fundo do tema antes da Temporada
+        // — sem corte seco em qualquer arte. Começa no
+        // topo pra curva ser contínua, sem faixa.
+        ? 0.0
         : backdropHeight * 0.84;
     Widget layers(double scrollOffset) => Stack(
       key: const ValueKey('detail-backdrop'),
@@ -23678,12 +23681,26 @@ class _DetailPageState extends State<DetailPage> {
                 gradient: LinearGradient(
                   begin: Alignment.topCenter,
                   end: Alignment.bottomCenter,
-                  colors: [
-                    context.tokens.page.withValues(alpha: 0),
-                    context.tokens.page.withValues(alpha: 0.55),
-                    context.tokens.page,
-                  ],
-                  stops: const [0, 0.55, 1],
+                  // TV por zonas: topo transparente,
+                  // título ~30%, sinopse ~45%, botões
+                  // forte (~80%) e fundo total no fim,
+                  // antes da Temporada.
+                  colors: tv
+                      ? [
+                          context.tokens.page.withValues(alpha: 0),
+                          context.tokens.page.withValues(alpha: 0.3),
+                          context.tokens.page.withValues(alpha: 0.45),
+                          context.tokens.page.withValues(alpha: 0.8),
+                          context.tokens.page,
+                        ]
+                      : [
+                          context.tokens.page.withValues(alpha: 0),
+                          context.tokens.page.withValues(alpha: 0.55),
+                          context.tokens.page,
+                        ],
+                  stops: tv
+                      ? const [0, 0.22, 0.45, 0.82, 1]
+                      : const [0, 0.55, 1],
                 ),
               ),
             ),

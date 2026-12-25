@@ -419,8 +419,22 @@ void main() {
     // sinopse e fundo limpo abaixo.
     expect(backdropRect.bottom, closeTo(heroRect.bottom + 12, 2));
     expect(fadeRect.bottom, closeTo(backdropRect.bottom, 2));
-    expect(fadeRect.top, lessThan(heroRect.center.dy));
-    expect(fadeRect.height, greaterThan(150));
+    // Degradê por zonas desde o topo: transparente,
+    // título ~30%, botões forte, fundo total no fim.
+    expect(fadeRect.top, closeTo(0, 2));
+    expect(fadeRect.height, closeTo(backdropRect.height, 2));
+    final tvFadeBox = tester.widget<DecoratedBox>(
+      find.descendant(
+        of: find.byKey(const ValueKey('detail-backdrop-fade')),
+        matching: find.byType(DecoratedBox),
+      ),
+    );
+    final tvGradient =
+        (tvFadeBox.decoration as BoxDecoration).gradient! as LinearGradient;
+    expect(tvGradient.colors.first.a, 0);
+    expect(tvGradient.colors[1].a, closeTo(0.3, 0.01));
+    expect(tvGradient.colors[3].a, closeTo(0.8, 0.01));
+    expect(tvGradient.colors.last.a, 1);
     expect(cleanRect.top, closeTo(fadeRect.bottom, 2));
     expect(cleanRect.bottom, closeTo(540, 2));
     // Arte cobre a caixa inteira na TV (faixa AniList
