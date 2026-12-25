@@ -74,3 +74,10 @@ antes de cada push com `[publicar ...]`.
 
 - Golden novo em teste da CI: usar `expectPoteGolden` (pula sem PNG no repo), nunca `matchesGoldenFile` direto — falhou a 0.2.5 duas vezes (CI 140/141).
 - Kotlin novo sem compilar local derruba a CI: API do Media3 muda de lugar entre versões (CI 143: `setLoadErrorHandlingPolicy` não existe no `ExoPlayer.Builder`, mora nas fábricas de MediaSource). Mexeu em `.kt`, conferir a API na versão do `build.gradle.kts` e, quando der, compilar o Android local antes do push; sem SDK local, tratar a primeira CI como prova e corrigir o conjunto de uma vez.
+
+- Teste não pode depender de arquivo que o snapshot não
+  empurra: workflow (`.github/workflows/`, 403 no conector)
+  e PNG de golden antigo no repo derrubaram a CI 153 da
+  0.2.7 (FFmpeg empacotamento + barra TV) com 1005 testes
+  verdes. Guarda de empacotamento fica no gradle/Kotlin;
+  golden de layout mudado vira asserção funcional.
