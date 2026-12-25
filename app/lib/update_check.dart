@@ -17,17 +17,31 @@ const String updateReleasesUrl =
     'https://api.github.com/repos/tavernadopote/PotePlay/releases?per_page=20';
 
 /// Versão comparável: 0.1.3-instavel vira (0,1,3,instável).
+/// Revisão pequena com letra (regra Leandro 24/12/2026):
+/// correção pequena da mesma versão ganha letra — 0.2.4a,
+/// 0.2.4b, até 0.2.4c (3 correções); depois sobe o patch.
 class ReleaseVersion implements Comparable<ReleaseVersion> {
-  const ReleaseVersion(this.parts, {this.unstable = false});
+  const ReleaseVersion(this.parts, {this.unstable = false, this.revision = 0});
 
   final List<int> parts;
   final bool unstable;
+
+  /// 0 = sem letra, 1 = a, 2 = b, 3 = c.
+  final int revision;
 
   static ReleaseVersion? parse(String raw) {
     var s = raw.trim();
     if (s.startsWith('v') || s.startsWith('V')) s = s.substring(1);
     final unstable = s.endsWith('-instavel');
     if (unstable) s = s.substring(0, s.length - '-instavel'.length);
+    var revision = 0;
+    if (s.isNotEmpty) {
+      final last = s.codeUnitAt(s.length - 1);
+      if (last >= 0x61 && last <= 0x63) {
+        revision = last - 0x60;
+        s = s.substring(0, s.length - 1);
+      }
+    }
     final bits = s.split('.');
     if (bits.length < 2 || bits.length > 3) return null;
     final parts = <int>[];
@@ -39,7 +53,7 @@ class ReleaseVersion implements Comparable<ReleaseVersion> {
     while (parts.length < 3) {
       parts.add(0);
     }
-    return ReleaseVersion(parts, unstable: unstable);
+    return ReleaseVersion(parts, unstable: unstable, revision: revision);
   }
 
   @override
@@ -48,6 +62,8 @@ class ReleaseVersion implements Comparable<ReleaseVersion> {
       final c = parts[i].compareTo(other.parts[i]);
       if (c != 0) return c;
     }
+    final r = revision.compareTo(other.revision);
+    if (r != 0) return r;
     // Mesma base: estável é mais nova que a instável dela.
     if (unstable == other.unstable) return 0;
     return unstable ? -1 : 1;
@@ -55,7 +71,9 @@ class ReleaseVersion implements Comparable<ReleaseVersion> {
 
   bool operator >(ReleaseVersion other) => compareTo(other) > 0;
 
-  String get label => '${parts.join('.')}${unstable ? '-instavel' : ''}';
+  String get label =>
+      '${parts.join('.')}${revision == 0 ? '' : String.fromCharCode(0x60 + revision)}'
+      '${unstable ? '-instavel' : ''}';
 
   @override
   String toString() => label;

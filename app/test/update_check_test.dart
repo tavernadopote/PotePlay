@@ -38,6 +38,25 @@ void main() {
       );
       expect(ReleaseVersion.parse('lixo'), isNull);
     });
+
+    test('revisão com letra ordena a < b < c < próximo patch', () {
+      expect(ReleaseVersion.parse('v0.2.4b-instavel')!.label, '0.2.4b-instavel');
+      expect(
+        ReleaseVersion.parse('0.2.4b-instavel')! >
+            ReleaseVersion.parse('0.2.4-instavel')!,
+        isTrue,
+      );
+      expect(
+        ReleaseVersion.parse('0.2.4c-instavel')! >
+            ReleaseVersion.parse('0.2.4b-instavel')!,
+        isTrue,
+      );
+      expect(
+        ReleaseVersion.parse('0.2.5-instavel')! >
+            ReleaseVersion.parse('0.2.4c-instavel')!,
+        isTrue,
+      );
+    });
   });
 
   group('pickUpdate', () {

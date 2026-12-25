@@ -55,37 +55,70 @@ void main() {
       expect(backdropRect.width / backdropRect.height,
           greaterThanOrEqualTo(16 / 9 - 0.01));
 
-      final fade = tester.widget<DecoratedBox>(
+      // Degradê só na borda inferior do banner (últimos
+      // ~16%), transparente -> fundo: nada cortando a
+      // arte na área do título.
+      final fadeRect = tester.getRect(
         find.byKey(const ValueKey('detail-backdrop-fade')),
       );
+      expect(fadeRect.top, greaterThan(backdropRect.height * 0.8));
+      expect(fadeRect.bottom, closeTo(backdropRect.bottom, 2));
+      final fadeBox = tester.widget<DecoratedBox>(
+        find.descendant(
+          of: find.byKey(const ValueKey('detail-backdrop-fade')),
+          matching: find.byType(DecoratedBox),
+        ),
+      );
       final gradient =
-          (fade.decoration as BoxDecoration).gradient! as LinearGradient;
-      // Transparente sobre a arte; degradê natural só na
-      // borda final (a partir de 84% da altura).
-      expect(gradient.colors.first, Colors.transparent);
-      expect(gradient.colors[1], Colors.transparent);
+          (fadeBox.decoration as BoxDecoration).gradient! as LinearGradient;
+      expect(gradient.colors.first.a, 0);
       expect(gradient.colors.last.a, 1);
-      expect(gradient.stops, const [0, 0.84, 1]);
-      // Nenhum gradiente preto de borda sobre o backdrop.
-      final backdrop = find.byKey(const ValueKey('detail-backdrop'));
-      for (final box in tester.widgetList<DecoratedBox>(
-        find.descendant(of: backdrop, matching: find.byType(DecoratedBox)),
-      )) {
-        final g = (box.decoration as BoxDecoration).gradient;
-        if (g is LinearGradient) {
-          for (final c in g.colors) {
-            expect(
-              c.r == 0 && c.g == 0 && c.b == 0 && c.a > 0,
-              isFalse,
-              reason: 'gradiente preto sobre a arte: $c',
-            );
-          }
-        }
-      }
+
+      // Halo claro atrás do texto escuro (tema claro):
+      // título legível sobre a arte sem camada por cima.
+      final title = tester.widget<Text>(find.text('Série do Fundo'));
+      final shadows = DefaultTextStyle.of(
+        tester.element(find.text('Série do Fundo')),
+      ).style.shadows;
+      expect(title.style?.shadows ?? shadows, isNotEmpty);
+      expect(
+        (title.style?.shadows ?? shadows)!.first.color,
+        Colors.white.withValues(alpha: 0.9),
+      );
       expect(tester.takeException(), isNull);
       await tester.pump(const Duration(milliseconds: 500));
     });
   }
+
+  testWidgets('halo escuro atrás do texto claro (tema escuro)', (
+    tester,
+  ) async {
+    appSettings.layout = LayoutMode.pc;
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    const item = MediaItem(
+      title: 'Série do Fundo',
+      year: 2026,
+      endpointType: 'tv',
+      simklId: 1,
+      posterPath: 'abc123',
+      overview: 'Sinopse.',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: appSettings.theme(Brightness.dark),
+        home: const DetailPage(item: item),
+      ),
+    );
+    await tester.pump();
+    final shadows = DefaultTextStyle.of(
+      tester.element(find.text('Série do Fundo')),
+    ).style.shadows;
+    expect(shadows, isNotEmpty);
+    expect(shadows!.first.color, Colors.black.withValues(alpha: 0.9));
+    await tester.pump(const Duration(milliseconds: 500));
+  });
 
   testWidgets('faixa AniList adapta sem espremer', (tester) async {
     appSettings.layout = LayoutMode.pc;

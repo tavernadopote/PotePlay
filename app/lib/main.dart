@@ -22916,7 +22916,16 @@ class _DetailPageState extends State<DetailPage> {
                 atmospheric: pcThreeColumns || pcEpisodes,
               ),
             ),
-            content,
+            // PC: halo de contraste em todo texto sobre a
+            // arte (título/meta/sinopse/seções), sem
+            // camada cobrindo o banner.
+            if (pcThreeColumns || pcEpisodes)
+              DefaultTextStyle.merge(
+                style: TextStyle(shadows: _detailTextHalo(context)),
+                child: content,
+              )
+            else
+              content,
           ],
         ),
       ),
@@ -23030,7 +23039,11 @@ class _DetailPageState extends State<DetailPage> {
     final backdropHeight = atmospheric
         ? (backdropWidth * 9 / 16).clamp(0.0, size.height * 0.96)
         : (size.height * 1.18).clamp(720.0, 1120.0);
-    final url = _item.fanartThumbUrl ?? _item.posterUrl;
+    // PC: fanart 960px pro outdoor 16:9 aparecer digno;
+    // demais layouts mantêm a variante leve de 320px.
+    final url =
+        (atmospheric ? _item.fanartUrl : _item.fanartThumbUrl) ??
+        _item.posterUrl;
     return IgnorePointer(
       child: Stack(
         key: const ValueKey('detail-backdrop'),
@@ -23052,63 +23065,75 @@ class _DetailPageState extends State<DetailPage> {
                       ),
                     ),
                   )
-                : Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      // Backdrop barato (onda 1): decode
-                      // minúsculo esticado borra sem shader;
-                      // o fade por cima faz o resto. Era 1
-                      // blur de tela cheia + decode 640px.
-                      Image.network(
-                        url,
-                        // Faixa do AniList (~1900x400) adapta
-                        // pela largura sem espremer nem
-                        // cortar; abaixo dela o fundo da
-                        // página cola como um fundo só.
-                        // Arte 16:9 cobre o espaço inteiro.
-                        fit: url.contains('anilist.co')
-                            ? BoxFit.fitWidth
-                            : BoxFit.cover,
-                        alignment: Alignment.topCenter,
-                        // 256px reconhece a arte sem pesar
-                        // (TV fraca inclusa); PC ganha 640
-                        // pela área maior do outdoor.
-                        cacheWidth: atmospheric ? 640 : 256,
-                        filterQuality: FilterQuality.low,
-                        errorBuilder: (_, _, _) =>
-                            ColoredBox(color: context.tokens.page),
-                      ),
-                      // Sem véu sobre a arte (relato Leandro
-                      // 24/12/2026, print PC tema claro): o
-                      // gradiente da cor da página por cima
-                      // da imagem inteira lavava a capa e
-                      // criava a faixa/camada na frente do
-                      // título. Só a dissolução natural na
-                      // borda final do outdoor (últimos
-                      // ~16% no PC), transparente até lá.
-                      DecoratedBox(
-                        key: const ValueKey('detail-backdrop-fade'),
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            begin: Alignment.topCenter,
-                            end: Alignment.bottomCenter,
-                            colors: [
-                              Colors.transparent,
-                              Colors.transparent,
-                              context.tokens.page,
-                            ],
-                            stops: atmospheric
-                                ? const [0, 0.84, 1]
-                                : const [0, 0.72, 1],
-                          ),
-                        ),
-                      ),
-                    ],
+                // Nenhuma camada sobre a arte na área do
+                // título (relato Leandro 24/12/2026, print
+                // 0.2.4): o degradê da cor da página pintado
+                // por cima do banner cortava o outdoor no
+                // meio do título. Só a faixa inferior ganha
+                // degradê suave pra arte não pular de uma
+                // vez pro fundo (pedido 24/12/2026, depois
+                // do banner encaixar).
+                : Image.network(
+                    url,
+                    // Faixa do AniList (~1900x400) adapta
+                    // pela largura sem espremer nem
+                    // cortar; abaixo dela o fundo da
+                    // página cola como um fundo só.
+                    // Arte 16:9 cobre o espaço inteiro.
+                    fit: url.contains('anilist.co')
+                        ? BoxFit.fitWidth
+                        : BoxFit.cover,
+                    alignment: Alignment.topCenter,
+                    // 256px reconhece a arte sem pesar
+                    // (TV fraca inclusa); PC ganha 960
+                    // pela área maior do outdoor.
+                    cacheWidth: atmospheric ? 960 : 256,
+                    filterQuality: FilterQuality.low,
+                    errorBuilder: (_, _, _) =>
+                        ColoredBox(color: context.tokens.page),
                   ),
           ),
+          // Degradê só na borda inferior do banner
+          // (últimos ~16%): transparente -> fundo do
+          // tema, sem faixa cortando a arte no meio.
+          if (url != null)
+            Positioned(
+              key: const ValueKey('detail-backdrop-fade'),
+              top: backdropHeight * 0.84,
+              left: 0,
+              right: rightInset,
+              height: backdropHeight * 0.16,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      context.tokens.page.withValues(alpha: 0),
+                      context.tokens.page,
+                    ],
+                  ),
+                ),
+              ),
+            ),
         ],
       ),
     );
+  }
+
+  /// Halo de contraste pros textos sobre a arte do
+  /// Detalhe (pedido Leandro 24/12/2026): brilho claro
+  /// atrás do texto escuro no tema claro, sombra escura
+  /// atrás do texto claro no tema escuro — legibilidade
+  /// sem camada cobrindo o banner.
+  List<Shadow> _detailTextHalo(BuildContext context) {
+    final light = Theme.of(context).brightness == Brightness.light;
+    final glow = light ? Colors.white : Colors.black;
+    return [
+      Shadow(color: glow.withValues(alpha: 0.9), blurRadius: 4),
+      Shadow(color: glow.withValues(alpha: 0.75), blurRadius: 12),
+      Shadow(color: glow.withValues(alpha: 0.55), blurRadius: 24),
+    ];
   }
 
   /// Compartilhar/salvar no cabeçalho dos episódios (PC 3

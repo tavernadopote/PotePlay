@@ -50,3 +50,15 @@ antes de cada push com `[publicar ...]`.
 - [ ] **Falhou, corrige tudo de uma vez:** ler todas as
   anotações da CI e corrigir o conjunto antes de republicar,
   para não gastar uma rodada por erro.
+
+## Revisão pequena com letra (regra Leandro, 24/12/2026)
+
+- Correção pequena da mesma versão ganha letra: `0.2.4a`,
+  `0.2.4b`, até `0.2.4c` — no máximo 3 correções com letra;
+  depois sobe o patch (`0.2.5`).
+- A letra vive em `appVersion`, título da janela e tag
+  (`v0.2.4b-instavel`, changelog `docs/changelog-0.2.4b.md`);
+  o `pubspec.yaml` fica na base numérica (`0.2.4`) e o
+  versionCode sobe a revisão (a=1, b=2, c=3 — ex.: `+2042`).
+- `ReleaseVersion` (update_check) parseia e ordena a letra;
+  teste de versão confere o pubspec pela base sem a letra.

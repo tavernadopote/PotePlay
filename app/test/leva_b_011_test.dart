@@ -12,7 +12,10 @@ void main() {
 
   test('versão constante bate com pubspec, code crescente', () {
     final pubspec = File('pubspec.yaml').readAsStringSync();
-    expect(pubspec, contains('version: $appVersion+$appVersionCode'));
+    // Revisão com letra (0.2.4b): pubspec fica na base
+    // numérica, quem sobe é o versionCode.
+    final base = appVersion.replaceAll(RegExp(r'[a-c]$'), '');
+    expect(pubspec, contains('version: $base+$appVersionCode'));
     expect(appVersionCode, greaterThan(1011));
   });
 
