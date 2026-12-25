@@ -21,6 +21,14 @@ que ir praticamente toda para o player durante a reprodução.
   "liberado" com a RAM livre depois da arrumação e antes de o
   player alocar — dá para conferir o número, não só a promessa.
 
+- **Áudio por software de verdade na TV fraca:** o decoder
+  FFmpeg já vinha no app, mas atrás do decoder do aparelho — e
+  quando o AAC do aparelho falhava ao iniciar, o erro encerrava
+  a reprodução sem nunca tentar o software. Agora, na TV fraca,
+  o FFmpeg decodifica o áudio primeiro (AAC, MP3, AC3, DTS) e o
+  decoder do aparelho vira reserva. Tunneling de áudio/vídeo
+  desligado explicitamente.
+
 ## Limites honestos desta versão
 
 - Validação por testes automatizados; a prova final é abrir o

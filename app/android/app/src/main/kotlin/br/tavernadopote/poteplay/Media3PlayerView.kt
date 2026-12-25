@@ -97,7 +97,14 @@ private class Media3PlayerPlatformView(
     private var currentArgs: Map<*, *>? = null
     private val externalSubtitles = mutableListOf<Map<String, String>>()
 
-    private val trackSelector = DefaultTrackSelector(context)
+    private val trackSelector = DefaultTrackSelector(context).apply {
+        // Tunneling desligado explícito: decoder+AudioTrack
+        // acoplados na TV fraca são caminho de falha de init
+        // sem benefício aqui (nunca foi ligado; agora é dito).
+        setParameters(
+            parameters.buildUpon().setTunnelingEnabled(false).build()
+        )
+    }
     private val loadControl: DefaultLoadControl
     private val allocator = DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE)
 
@@ -191,8 +198,24 @@ private class Media3PlayerPlatformView(
             .setLoadControl(loadControl)
             .setRenderersFactory(
                 DefaultRenderersFactory(context)
+                    // TV fraca: PREFER, não ON. ON põe o
+                    // renderer FFmpeg ATRÁS do MediaCodec — e
+                    // falha de init do MediaCodecAudioRenderer
+                    // (AAC na TCL, DECODER_INIT_FAILED repetido
+                    // 25/12/2026) é erro de reprodução, sem
+                    // queda pro renderer seguinte: o software
+                    // presente nunca era tentado. PREFER põe o
+                    // FFmpeg na frente do áudio (AAC/MP3/AC3/
+                    // DTS por software, barato) e o MediaCodec
+                    // vira reserva. Fora da TV fraca, ON.
                     .setExtensionRendererMode(
-                        DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
+                        if (weakTv) {
+                            DefaultRenderersFactory
+                                .EXTENSION_RENDERER_MODE_PREFER
+                        } else {
+                            DefaultRenderersFactory
+                                .EXTENSION_RENDERER_MODE_ON
+                        }
                     )
                     .setEnableDecoderFallback(true)
                     // Áudio: hardware primeiro é a regra (modelo
