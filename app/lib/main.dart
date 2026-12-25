@@ -49,6 +49,7 @@ import 'secure_transfer.dart';
 import 'secure_transfer_ui.dart';
 import 'smart_logo.dart';
 import 'system_colors.dart';
+import 'text_context_menu.dart';
 import 'settings.dart';
 import 'settings/design_system.dart';
 import 'skip_segments.dart';
@@ -2155,7 +2156,9 @@ class _TvTextFieldState extends State<TvTextField> {
       autofocus: widget.autofocus && !tv,
       focusNode: tv ? _editNode : _navNode,
       textInputAction: widget.textInputAction,
-      contextMenuBuilder: widget.contextMenuBuilder,
+      contextMenuBuilder:
+          widget.contextMenuBuilder ??
+          poteTextContextMenu(obscureText: widget.obscureText),
       enableInteractiveSelection: widget.enableInteractiveSelection,
       inputFormatters: widget.inputFormatters,
       maxLength: widget.maxLength,
@@ -3259,7 +3262,14 @@ class TvTopNavBar extends StatelessWidget {
             child: Row(
               children: [
                 profileBtn(),
-                Expanded(child: Center(child: destinations)),
+                Expanded(
+                  child: Center(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: destinations,
+                    ),
+                  ),
+                ),
                 islandButton(last),
               ],
             ),
@@ -3305,7 +3315,12 @@ class TvTopNavBar extends StatelessWidget {
                 radius: BorderRadius.circular(appSettings.geoRadius(28)),
                 child: Padding(
                   padding: const EdgeInsets.all(PoteDock.padding),
-                  child: destinations,
+                  // Estreito (400) com fonte larga da CI: encolhe
+                  // a ilha em vez de estourar a linha (CI 153/154).
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: destinations,
+                  ),
                 ),
               ),
             ),
@@ -7651,10 +7666,11 @@ class HomeBanner extends StatelessWidget {
                   color: Theme.of(context).colorScheme.surfaceContainerHighest,
                 ),
               ),
-            // Degradê só na parte inferior (190/140px): cobrindo o
-            // banner inteiro, no app real o shader clampava a
-            // última cor a 80% da altura e virava faixa preta com
-            // degrau (validado no print do app rodando).
+            // Degradê por zonas igual ao Detalhe (Leandro,
+            // 25/12/2026, print PC): outdoor 100% visível no
+            // topo, escurecimento leve (~30%) a partir do
+            // título, enrijecendo nos botões e fechando embaixo
+            // — sem a faixa escura cobrindo metade do hero.
             Positioned(
               left: 0,
               right: 0,
@@ -7667,12 +7683,13 @@ class HomeBanner extends StatelessWidget {
                     begin: Alignment.topCenter,
                     end: Alignment.bottomCenter,
                     colors: [
-                      context.tokens.scrim.withValues(alpha: 0.35),
                       Colors.transparent,
-                      context.tokens.scrim.withValues(alpha: 0.72),
-                      context.tokens.scrim.withValues(alpha: 0.95),
+                      Colors.transparent,
+                      context.tokens.scrim.withValues(alpha: 0.30),
+                      context.tokens.scrim.withValues(alpha: 0.55),
+                      context.tokens.scrim.withValues(alpha: 0.88),
                     ],
-                    stops: const [0, 0.25, 0.62, 1],
+                    stops: const [0, 0.45, 0.62, 0.82, 1],
                   ),
                 ),
               ),
@@ -18189,21 +18206,6 @@ class _SettingsPageState extends State<SettingsPage> {
                   child: TvTextField(
                     controller: _debridKeyController,
                     obscureText: true,
-                    enableInteractiveSelection: true,
-                    contextMenuBuilder: (context, state) {
-                      return AdaptiveTextSelectionToolbar.buttonItems(
-                        anchors: state.contextMenuAnchors,
-                        buttonItems: [
-                          ContextMenuButtonItem(
-                            type: ContextMenuButtonType.paste,
-                            onPressed: () {
-                              state.pasteText(SelectionChangedCause.toolbar);
-                              state.hideToolbar();
-                            },
-                          ),
-                        ],
-                      );
-                    },
                     decoration: InputDecoration(
                       labelText: appSettings.debridApiKey.isNotEmpty
                           ? 'Chave salva (cole outra pra trocar)'
@@ -19811,23 +19813,6 @@ class _SettingsPageState extends State<SettingsPage> {
                   // Colar pra salvar funciona (Ctrl+V e menu);
                   // segurança é não copiar/visualizar o salvo:
                   // campo nasce vazio e o menu só oferece Colar.
-                  enableInteractiveSelection: true,
-                  contextMenuBuilder: (context, state) {
-                    // Só Colar, sempre oferecido: copiar/recortar
-                    // o token não entra, colar pra salvar sim.
-                    return AdaptiveTextSelectionToolbar.buttonItems(
-                      anchors: state.contextMenuAnchors,
-                      buttonItems: [
-                        ContextMenuButtonItem(
-                          type: ContextMenuButtonType.paste,
-                          onPressed: () {
-                            state.pasteText(SelectionChangedCause.toolbar);
-                            state.hideToolbar();
-                          },
-                        ),
-                      ],
-                    );
-                  },
                   decoration: InputDecoration(
                     labelText: stored
                         ? 'Token salvo (cole outro pra trocar)'
@@ -24178,14 +24163,13 @@ class _DetailPageState extends State<DetailPage> {
       150.0,
       232.0,
     );
-    // Sinopse alinhada ao fundo do pôster: título/meta
-    // respiram sobre o outdoor (mais arte visível) e o
-    // painel de leitura nasce na linha da base do pôster.
-    final posterBottom = 72 + posterW * 1.5;
+    // Título, meta e sinopse formam um bloco só sobre o
+    // degradê (Leandro, 25/12/2026, print PC): sem caixa
+    // na sinopse e sem empurrá-la até a base do pôster,
+    // que desalinhava o bloco e desperdiçava o outdoor.
+    // A mancha única + degradê dão a leitura nos temas
+    // claro/escuro; botões seguem na coluna do pôster.
     const centerTop = 120.0;
-    final synopsisSpacer =
-        (posterBottom - centerTop - 34 - PoteSpace.xs - 20 - PoteSpace.md)
-            .clamp(24.0, 240.0);
     final center = Scrollbar(
       controller: _detailScrollController,
       thumbVisibility: true,
@@ -24233,23 +24217,28 @@ class _DetailPageState extends State<DetailPage> {
                                 shadows: _detailTextHalo(context, strong: true),
                               ),
                             ),
-                            SizedBox(height: synopsisSpacer),
-                            _detailReadingPanel(
-                              context,
-                              id: 'sinopse',
-                              children: [
-                                _sectionTitle(
-                                  context,
-                                  'Sinopse',
-                                  onPanel: true,
-                                ),
-                                ConstrainedBox(
-                                  constraints: const BoxConstraints(
-                                    maxWidth: 680,
+                            const SizedBox(height: PoteSpace.lg),
+                            Text(
+                              'Sinopse',
+                              style: theme.textTheme.titleMedium?.copyWith(
+                                color: theme.colorScheme.onSurface,
+                                fontWeight: FontWeight.w700,
+                                shadows: _detailTextHalo(context, strong: true),
+                              ),
+                            ),
+                            const SizedBox(height: PoteSpace.xs),
+                            ConstrainedBox(
+                              key: const ValueKey('detail-synopsis-pc'),
+                              constraints: const BoxConstraints(maxWidth: 680),
+                              child: DefaultTextStyle.merge(
+                                style: TextStyle(
+                                  shadows: _detailTextHalo(
+                                    context,
+                                    strong: true,
                                   ),
-                                  child: _synopsis(context, true),
                                 ),
-                              ],
+                                child: _synopsis(context, true),
+                              ),
                             ),
                           ],
                         ),
