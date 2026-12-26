@@ -55,13 +55,25 @@ class MalRatingApi {
   final String clientId;
   final http.Client _client;
 
-  Future<String?> ratingOf(String malId) async {
+  Future<String?> ratingOf(String malId) async =>
+      (await ratingAndPosterOf(malId)).rating;
+
+  /// Faixa + capa (`main_picture`) na MESMA chamada: a capa
+  /// do MAL é reserva do card quando a principal (AniList)
+  /// e a do Simkl não cabem no molde pôster (Leandro,
+  /// 26/12/2026) — sem gastar chamada extra por isso.
+  Future<({String? rating, String? posterUrl})> ratingAndPosterOf(
+    String malId,
+  ) async {
     final id = int.tryParse(malId.trim());
-    if (id == null || clientId.trim().isEmpty) return null;
+    if (id == null || clientId.trim().isEmpty) {
+      return (rating: null, posterUrl: null);
+    }
     final res = await _client
         .get(
           Uri.parse(
-            'https://api.myanimelist.net/v2/anime/$id?fields=rating',
+            'https://api.myanimelist.net/v2/anime/$id'
+            '?fields=rating,main_picture',
           ),
           headers: {
             'X-MAL-CLIENT-ID': clientId.trim(),
@@ -70,11 +82,18 @@ class MalRatingApi {
           },
         )
         .timeout(const Duration(seconds: 15));
-    if (res.statusCode != 200) return null;
+    if (res.statusCode != 200) return (rating: null, posterUrl: null);
     final data = jsonDecode(utf8.decode(res.bodyBytes));
-    if (data is! Map) return null;
+    if (data is! Map) return (rating: null, posterUrl: null);
     final rating = data['rating']?.toString().trim();
-    return (rating == null || rating.isEmpty) ? null : rating;
+    final picture = data['main_picture'];
+    final poster = picture is Map
+        ? (picture['large'] ?? picture['medium'])?.toString().trim()
+        : null;
+    return (
+      rating: (rating == null || rating.isEmpty) ? null : rating,
+      posterUrl: (poster == null || poster.isEmpty) ? null : poster,
+    );
   }
 
   /// Certificação no formato do app (código MAL normalizado:

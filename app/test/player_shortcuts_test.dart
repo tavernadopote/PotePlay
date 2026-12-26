@@ -293,6 +293,55 @@ void main() {
     });
   });
 
+  group('voltar em camadas na TV', () {
+    PlayerBackAction a({
+      bool tv = true,
+      bool visible = true,
+      bool panel = false,
+      bool seek = false,
+      bool prompt = false,
+    }) => playerBackAction(
+      tvLayout: tv,
+      controlsVisible: visible,
+      panelOpen: panel,
+      pendingSeek: seek,
+      resumePrompt: prompt,
+    );
+
+    test('HUD visível oculta, oculto fecha', () {
+      expect(a(), PlayerBackAction.hideControls);
+      expect(a(visible: false), PlayerBackAction.exit);
+    });
+
+    test('painel e busca vêm antes do HUD; pergunta sai', () {
+      expect(a(panel: true), PlayerBackAction.closePanel);
+      expect(a(panel: true, seek: true), PlayerBackAction.cancelSeek);
+      expect(a(prompt: true, panel: true), PlayerBackAction.exit);
+    });
+
+    test('fora da TV voltar sai, painel ainda fecha', () {
+      expect(a(tv: false), PlayerBackAction.exit);
+      expect(a(tv: false, panel: true), PlayerBackAction.closePanel);
+    });
+
+    test('entrega dupla do mesmo aperto é ignorada', () {
+      final guard = PlayerBackGuard();
+      final t0 = DateTime(2026, 12, 26, 13, 59);
+      expect(guard.isDuplicate(t0), isFalse);
+      guard.consumed(t0);
+      // Tecla + sistema no mesmo aperto: duplicado.
+      expect(
+        guard.isDuplicate(t0.add(const Duration(milliseconds: 80))),
+        isTrue,
+      );
+      // Segundo voltar de verdade, depois da janela: vale.
+      expect(
+        guard.isDuplicate(t0.add(const Duration(milliseconds: 600))),
+        isFalse,
+      );
+    });
+  });
+
   group('tela cheia', () {
     test('canal nativo recebe o pedido', () async {
       final calls = <Object?>[];

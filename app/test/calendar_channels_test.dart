@@ -87,7 +87,9 @@ void main() {
     expect(items.any((e) => e.title.contains('mundo')), isFalse);
   });
 
-  testWidgets('calendário: semana com colunas e só os meus', (tester) async {
+  testWidgets('Meu calendário: semana com colunas e só os meus', (
+    tester,
+  ) async {
     tester.view.physicalSize = const Size(1280, 720);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -113,12 +115,195 @@ void main() {
       ),
     );
     await tester.pump();
-    expect(find.text('Calendário'), findsOneWidget);
+    expect(find.text('Meu calendário'), findsOneWidget);
     expect(find.text('Anime Meu'), findsOneWidget);
     expect(find.text('Série Minha'), findsOneWidget);
     expect(find.text('Filme Meu'), findsOneWidget);
     // Coluna do dia rola sozinha (ListView dentro da coluna).
     expect(find.byType(ListView), findsWidgets);
+  });
+
+  testWidgets('Anime da semana é geral, separado do pessoal', (tester) async {
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final sunday = today.subtract(Duration(days: today.weekday % 7));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: CalendarPage(
+          scope: CalendarScope.animeWeek,
+          initialItems: [
+            MediaItem(
+              title: 'Anime Geral',
+              endpointType: 'anime',
+              airDate: sunday.add(const Duration(days: 1, hours: 20)),
+              episodeLabel: 'Ep. 9',
+            ),
+          ],
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('Anime da semana'), findsOneWidget);
+    expect(find.text('Meu calendário'), findsNothing);
+    expect(find.text('Anime Geral'), findsOneWidget);
+    expect(find.text('nada seu'), findsNothing);
+    expect(find.text('sem estreia'), findsWidgets);
+  });
+
+  testWidgets('calendário: filtro Todos/Assistindo/Quero com ícones', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final sunday = today.subtract(Duration(days: today.weekday % 7));
+    MediaItem item(String title, String status, {int? simklId}) => MediaItem(
+      title: title,
+      endpointType: 'anime',
+      simklId: simklId,
+      status: status,
+      airDate: sunday.add(const Duration(days: 1, hours: 20)),
+      episodeLabel: 'Ep. 3',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: CalendarPage(
+          initialItems: [
+            item('Estou Vendo', 'watching'),
+            item('Quero Ver', 'plantowatch'),
+            item('Em Pausa', 'hold'),
+          ],
+        ),
+      ),
+    );
+    await tester.pump();
+    // Todos: os três, com ícone do estado na linha.
+    expect(find.text('Estou Vendo'), findsOneWidget);
+    expect(find.text('Quero Ver'), findsOneWidget);
+    expect(find.text('Em Pausa'), findsOneWidget);
+    expect(find.byIcon(Icons.play_circle_fill), findsWidgets);
+    expect(find.byIcon(Icons.bookmark_added_outlined), findsWidgets);
+    // Minha lista é só do geral; o pessoal já é só a lista dele.
+    expect(find.text('Minha lista'), findsNothing);
+    // Assistindo: só o dele naquele estado.
+    await tester.tap(find.byKey(const ValueKey('calendar-filter-watching')));
+    await tester.pump();
+    expect(find.text('Estou Vendo'), findsOneWidget);
+    expect(find.text('Quero Ver'), findsNothing);
+    expect(find.text('Em Pausa'), findsNothing);
+    // Quero assistir: idem.
+    await tester.tap(find.byKey(const ValueKey('calendar-filter-plantowatch')));
+    await tester.pump();
+    expect(find.text('Quero Ver'), findsOneWidget);
+    expect(find.text('Estou Vendo'), findsNothing);
+    // Todos volta.
+    await tester.tap(find.byKey(const ValueKey('calendar-filter-all')));
+    await tester.pump();
+    expect(find.text('Estou Vendo'), findsOneWidget);
+    expect(find.text('Quero Ver'), findsOneWidget);
+  });
+
+  testWidgets('Anime da semana: filtro mostra só os meus no geral', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    SimklApi.libraryStatusNotifier.value = {'anime|10': 'watching'};
+    addTearDown(() => SimklApi.libraryStatusNotifier.value = const {});
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final sunday = today.subtract(Duration(days: today.weekday % 7));
+    MediaItem item(String title, int id) => MediaItem(
+      title: title,
+      endpointType: 'anime',
+      simklId: id,
+      airDate: sunday.add(const Duration(days: 1, hours: 20)),
+      episodeLabel: 'Ep. 9',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: CalendarPage(
+          scope: CalendarScope.animeWeek,
+          initialItems: [item('Meu Anime', 10), item('Anime do Mundo', 11)],
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('Anime do Mundo'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('calendar-filter-watching')));
+    await tester.pump();
+    expect(find.text('Meu Anime'), findsOneWidget);
+    expect(find.text('Anime do Mundo'), findsNothing);
+    // Sem nenhum em Quero assistir: vazio nomeado, volta no Todos.
+    await tester.tap(find.byKey(const ValueKey('calendar-filter-plantowatch')));
+    await tester.pump();
+    expect(find.textContaining('Nada em Quero assistir'), findsOneWidget);
+    await tester.tap(find.text('Mostrar todos'));
+    await tester.pump();
+    expect(find.text('Anime do Mundo'), findsOneWidget);
+  });
+
+  testWidgets('calendário geral: Minha lista liga e desliga', (tester) async {
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    SimklApi.libraryKeysNotifier.value = {'anime|10', 'anime|12'};
+    SimklApi.libraryStatusNotifier.value = {
+      'anime|10': 'watching',
+      'anime|12': 'hold',
+    };
+    addTearDown(() {
+      SimklApi.libraryKeysNotifier.value = const {};
+      SimklApi.libraryStatusNotifier.value = const {};
+    });
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final sunday = today.subtract(Duration(days: today.weekday % 7));
+    MediaItem item(String title, int id) => MediaItem(
+      title: title,
+      endpointType: 'anime',
+      simklId: id,
+      airDate: sunday.add(const Duration(days: 1, hours: 20)),
+      episodeLabel: 'Ep. 9',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: CalendarPage(
+          scope: CalendarScope.animeWeek,
+          initialItems: [
+            item('Meu Anime', 10),
+            item('Anime Pausado', 12),
+            item('Anime do Mundo', 11),
+          ],
+        ),
+      ),
+    );
+    await tester.pump();
+    // Desligado: geral inteiro.
+    expect(find.text('Anime do Mundo'), findsOneWidget);
+    // Ligado: só a lista dele (assistindo + em pausa).
+    await tester.tap(find.byKey(const ValueKey('calendar-filter-mine')));
+    await tester.pump();
+    expect(find.text('Meu Anime'), findsOneWidget);
+    expect(find.text('Anime Pausado'), findsOneWidget);
+    expect(find.text('Anime do Mundo'), findsNothing);
+    // Combina com o chip de status.
+    await tester.tap(find.byKey(const ValueKey('calendar-filter-watching')));
+    await tester.pump();
+    expect(find.text('Meu Anime'), findsOneWidget);
+    expect(find.text('Anime Pausado'), findsNothing);
+    // Desligar volta o geral (status continua valendo).
+    await tester.tap(find.byKey(const ValueKey('calendar-filter-all')));
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('calendar-filter-mine')));
+    await tester.pump();
+    expect(find.text('Anime do Mundo'), findsOneWidget);
   });
 
   testWidgets('calendário: Semana/Mês sem pular de largura', (tester) async {

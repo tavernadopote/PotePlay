@@ -461,6 +461,27 @@ CardImageFormat classifyCardImage(double? aspect, {bool isLive = false}) {
   return CardImageFormat.horizontal;
 }
 
+/// Escolha da capa pro molde pôster (Leandro, 26/12/2026):
+/// capa horizontal não cabe no pôster 2:3 sem cortar — antes
+/// de adaptar, desce pras capas das outras fontes
+/// (principal > Simkl > MAL/reservas, ver
+/// [MediaItem.posterCandidates]). Proporção desconhecida
+/// entra como tentativa (o card aprende e reavalia);
+/// quadrada é contida inteira, não é inadequada. Só quando
+/// TODAS as conhecidas são horizontais a primeira volta
+/// com `adapt: true` — aí ela é expandida/ajustada ao
+/// molde (inteira sobre fundo dela mesma) em vez de cortada.
+({String? url, bool adapt}) choosePosterCandidate(
+  List<String> candidates,
+  double? Function(String url) aspectOf,
+) {
+  for (final url in candidates) {
+    final aspect = aspectOf(url);
+    if (aspect == null || aspect <= 1.3) return (url: url, adapt: false);
+  }
+  return (url: candidates.firstOrNull, adapt: candidates.isNotEmpty);
+}
+
 /// Fonte do Descobrir/busca de títulos: 'auto' segue a
 /// configuração (TMDB com chave + toggle ligado, senão Simkl),
 /// 'simkl' força Simkl, 'tmdb' força TMDB (híbrido: anime
@@ -710,6 +731,17 @@ Future<List<MediaItem>> enrichLocalizedTitles(
 
 bool _preloadStarted = false;
 
+/// Economia máxima (Leandro, 26/12/2026): rastreio, imagens,
+/// player e busca são o principal e ficam; dado extra que não
+/// leva a resultado (alerta de episódio, título localizado de
+/// fileira inteira, elenco/recomendado/foto de episódio no
+/// Detalhe, enriquecimento atrás da grade) não carrega no modo
+/// desempenho/TV fraca. Nada some da interface: seção sem dado
+/// extra simplesmente não aparece, como em falha de rede.
+bool get economyCutsExtras => appSettings.networkEconomyMode;
+int get economyHomeRowLimit => economyCutsExtras ? 12 : 20;
+int get economyBannerLimit => economyCutsExtras ? 1 : 5;
+
 /// Pré-carga automática da base local (texto primeiro): populares
 /// de filme/série do TMDB, no máximo 1×/24 h, em segundo plano e
 /// sequencial. Capas não baixam aqui — só o caminho fica salvo e
@@ -719,7 +751,7 @@ bool _preloadStarted = false;
 Future<void> preloadLocalBase() async {
   // Modo econômico/pressão de RAM: pré-carga desligada
   // (RamPlan.prefetch manda, não só o interruptor).
-  if (appSettings.performanceMode) return;
+  if (appSettings.networkEconomyMode) return;
   if (!(ramBrain.plan?.prefetch ?? true)) return;
   if (playerHouseActive.value) return; // casa é do player
   if (_preloadStarted) return;
@@ -1075,7 +1107,7 @@ const shellDestinations = [
   (Icons.home_outlined, Icons.home, 'Início'),
   (Icons.explore_outlined, Icons.explore, 'Descobrir'),
   (Icons.bookmark_border, Icons.bookmark, 'Minha Lista'),
-  (Icons.calendar_month_outlined, Icons.calendar_month, 'Calendário'),
+  (Icons.calendar_month_outlined, Icons.calendar_month, 'Meu calendário'),
   (Icons.live_tv_outlined, Icons.live_tv, 'Canais'),
   (Icons.settings_outlined, Icons.settings, 'Configurações'),
 ];
@@ -5387,11 +5419,18 @@ class _PosterCardState extends State<PosterCard> {
     // Esporte/ao vivo com fanart: a capa é a horizontal,
     // não o logo quadrado.
     final useFanart = item.isLive && item.fanartUrl != null;
-    final url = useFanart ? item.fanartUrl : item.posterUrl;
+    // Grade/molde pôster: capa horizontal desce pras outras
+    // fontes; carrossel adaptativo já alarga o molde pra ela.
+    final choice = useFanart || widget.adaptiveWidth != null
+        ? (url: useFanart ? item.fanartUrl : item.posterUrl, adapt: false)
+        : choosePosterCandidate(item.posterCandidates, LocalPoster.aspectOf);
+    final url = choice.url;
     final primary = Theme.of(context).colorScheme.primary;
     final format = useFanart
         ? CardImageFormat.horizontal
-        : classifyCardImage(_aspect, isLive: item.isLive);
+        : choice.adapt
+        ? CardImageFormat.poster
+        : classifyCardImage(LocalPoster.aspectOf(url), isLive: item.isLive);
     final posterImage = Container(
       width: double.infinity,
       color: Theme.of(context).colorScheme.surfaceContainerHighest,
@@ -5404,6 +5443,40 @@ class _PosterCardState extends State<PosterCard> {
                   color: Theme.of(context).colorScheme.primary,
                 ),
               ),
+            )
+          : choice.adapt
+          // Último recurso: capa inteira (contain) sobre ela
+          // mesma expandida e apagada preenchendo o molde —
+          // nada cortado, sem blur caro pra TV fraca.
+          ? Stack(
+              fit: StackFit.expand,
+              children: [
+                Opacity(
+                  opacity: 0.55,
+                  child: LocalPoster(
+                    url: url,
+                    width: double.infinity,
+                    height: double.infinity,
+                    cacheWidth: 48,
+                    expand: true,
+                  ),
+                ),
+                LocalPoster(
+                  url: url,
+                  width: double.infinity,
+                  height: double.infinity,
+                  cacheWidth: posterDecodeWidth(
+                    displayWidth:
+                        widget.adaptiveWidth ?? widget.gridWidth ?? 150,
+                    devicePixelRatio: MediaQuery.devicePixelRatioOf(context),
+                    performance: appSettings.performanceMode,
+                    planCap: ramBrain.plan?.posterDecodeWidth,
+                  ),
+                  expand: true,
+                  fit: BoxFit.contain,
+                  onAspect: _onAspect,
+                ),
+              ],
             )
           : format == CardImageFormat.poster
           ? LocalPoster(
@@ -6168,7 +6241,7 @@ class _PosterGridState extends State<PosterGrid> {
 /// extensão não faz a tela parecer vazia/bugada (Leandro,
 /// 18/12/2026). SharedPreferences, não o cache em disco:
 /// funciona mesmo com cache em disco desligado.
-Duration homeRowCacheTtl() => appSettings.performanceMode
+Duration homeRowCacheTtl() => appSettings.networkEconomyMode
     ? const Duration(hours: 6)
     : const Duration(minutes: 30);
 
@@ -6581,17 +6654,21 @@ class _HomePageState extends State<HomePage> {
     // Base local: o que a Home viu fica pesquisável sem rede;
     // pré-carga TMDB roda atrás, sem travar a tela.
     unawaited(
-      localBase.remember([
-        ...home.trendingMovies,
-        ...home.trendingTv,
-        ...home.trendingAnime,
-        ...home.calendarAnime,
-        ...history,
-        ...library,
-      ]),
+      localBase.remember(
+        economyCutsExtras
+            ? [...history, ...library]
+            : [
+                ...home.trendingMovies,
+                ...home.trendingTv,
+                ...home.trendingAnime,
+                ...home.calendarAnime,
+                ...history,
+                ...library,
+              ],
+      ),
     );
     unawaited(preloadLocalBase());
-    if (simklAuth.isLoggedIn) {
+    if (simklAuth.isLoggedIn && !economyCutsExtras) {
       unawaited(_checkEpisodeAlerts());
     }
     // Relevância semeada da Minha Lista/histórico na
@@ -6609,16 +6686,22 @@ class _HomePageState extends State<HomePage> {
   ) async {
     final generation = ++_enrichGeneration;
     try {
+      // Economia: só Continuar/Minha Lista (rastreio, o
+      // principal) ganham título localizado, e só a cabeça
+      // visível; fileira em alta fica como veio.
+      final limit = economyCutsExtras ? 12 : 60;
       Future<List<MediaItem>> enrich(List<MediaItem> items) =>
-          enrichLocalizedTitles(items.take(60).toList())
-              .then((head) => [...head, ...items.skip(60)]);
+          enrichLocalizedTitles(items.take(limit).toList())
+              .then((head) => [...head, ...items.skip(limit)]);
       final home = data.$1;
-      final enrichedHome = HomeData(
-        trendingMovies: await enrich(home.trendingMovies),
-        trendingTv: await enrich(home.trendingTv),
-        trendingAnime: await enrich(home.trendingAnime),
-        calendarAnime: await enrich(home.calendarAnime),
-      );
+      final enrichedHome = economyCutsExtras
+          ? home
+          : HomeData(
+              trendingMovies: await enrich(home.trendingMovies),
+              trendingTv: await enrich(home.trendingTv),
+              trendingAnime: await enrich(home.trendingAnime),
+              calendarAnime: await enrich(home.calendarAnime),
+            );
       final enriched = (
         enrichedHome,
         await enrich(data.$2),
@@ -6819,7 +6902,11 @@ class _HomePageState extends State<HomePage> {
                 // com fanart, sem repetir título.
                 final bannerItems = <MediaItem>[];
                 final seenBanner = <String>{};
-                for (var i = 0; bannerItems.length < 5 && i < 20; i++) {
+                for (
+                  var i = 0;
+                  bannerItems.length < economyBannerLimit && i < 20;
+                  i++
+                ) {
                   for (final list in [
                     trendingAnime,
                     trendingMovies,
@@ -6830,7 +6917,7 @@ class _HomePageState extends State<HomePage> {
                     if (item.fanartUrl == null) continue;
                     if (!seenBanner.add(mediaItemDedupeKey(item))) continue;
                     bannerItems.add(item);
-                    if (bannerItems.length >= 5) break;
+                    if (bannerItems.length >= economyBannerLimit) break;
                   }
                 }
                 return ListView(
@@ -6961,10 +7048,16 @@ class _HomePageState extends State<HomePage> {
                           items: trendingTv,
                         ),
                         'simkl:calendar' => _Carousel(
-                          title: 'Calendário · Anime da semana',
+                          title: 'Anime da semana',
                           rowKey: 'simkl:calendar',
                           items: calendarAnime,
-                          onTitleTap: goToCalendar,
+                          onTitleTap: () => Navigator.of(context).push(
+                            fadeSlideRoute(
+                              builder: (_) => const CalendarPage(
+                                scope: CalendarScope.animeWeek,
+                              ),
+                            ),
+                          ),
                         ),
                         'tmdb:streaming' => const _StreamingRow(
                           key: ValueKey('row|tmdb:streaming'),
@@ -8229,7 +8322,7 @@ class _CarouselState extends State<_Carousel> {
   /// Quantidade específica por fileira na Home (Leandro,
   /// 18/12/2026): rolou até o fim, card "Ver tudo" abre a
   /// grade completa — nada de carrossel infinito na Home.
-  static const homeRowLimit = 20;
+  // Limite por fileira: economyHomeRowLimit (12 economia).
 
   @override
   void initState() {
@@ -8395,8 +8488,10 @@ class _CarouselState extends State<_Carousel> {
       LayoutMode.auto => MediaQuery.sizeOf(context).width >= 720,
       LayoutMode.tv || LayoutMode.phone => false,
     };
-    final shown = items.length > homeRowLimit ? homeRowLimit : items.length;
-    final hasMore = items.length > homeRowLimit;
+    final shown = items.length > economyHomeRowLimit
+        ? economyHomeRowLimit
+        : items.length;
+    final hasMore = items.length > economyHomeRowLimit;
     final list = Stack(
       children: [
         SizedBox(
@@ -9745,14 +9840,14 @@ class _ProviderPageState extends State<ProviderPage> {
                     onNearEnd:
                         _page < _totalPages &&
                             !_loadingMore &&
-                            !appSettings.performanceMode
+                            !appSettings.networkEconomyMode
                         ? () => _load()
                         : null,
                   ),
           ),
           if (_items != null &&
               _page < _totalPages &&
-              (appSettings.performanceMode || _loadingMore))
+              (appSettings.networkEconomyMode || _loadingMore))
             Padding(
               padding: const EdgeInsets.all(PoteSpace.sm),
               child: Center(
@@ -11328,6 +11423,9 @@ class _DiscoverPageState extends State<DiscoverPage> {
   }
 
   void _enrichDiscoverInBackground() {
+    // Economia: grade já respondeu a busca; pareamento/título
+    // localizado atrás dela é dado extra disputando RAM.
+    if (economyCutsExtras) return;
     final generation = ++_discoverEnrichGeneration;
     final snapshot = _items;
     unawaited(() async {
@@ -11337,7 +11435,11 @@ class _DiscoverPageState extends State<DiscoverPage> {
         // fontes (e duplicado das duas pernas funde) sem uma
         // chamada por título — cache/base local primeiro,
         // AniList `idMal_in` numa consulta só (22/12/2026).
-        await localBase.ensureLoaded();
+        // TV fraca: enriquecer não relê a base inteira do
+        // disco — pareamento usa o que já está residente e o
+        // resto entra na fila pendente (congelamento ao
+        // voltar do player, Leandro 26/12/2026).
+        if (!AppSettings.weakTv) await localBase.ensureLoaded();
         var enriched = await pairAnimeGridItems(
           snapshot,
           fetchAniListIdsByMal: AniListApi().anilistIdsByMalIds,
@@ -11811,13 +11913,18 @@ class _DiscoverPageState extends State<DiscoverPage> {
         // alternativo na base local.
         // Mesmo pareamento em lote da grade do Descobrir:
         // busca de anime mostra Simkl + AniList no card.
-        await localBase.ensureLoaded();
+        if (!AppSettings.weakTv) await localBase.ensureLoaded();
         results = await pairAnimeGridItems(
           results,
           fetchAniListIdsByMal: AniListApi().anilistIdsByMalIds,
           simklIdForMal: localBase.simklIdForMal,
         );
-        results = await enrichLocalizedTitles(results);
+        results = economyCutsExtras
+            ? [
+                ...await enrichLocalizedTitles(results.take(24).toList()),
+                ...results.skip(24),
+              ]
+            : await enrichLocalizedTitles(results);
         unawaited(localBase.remember(results));
         if (!mounted) return;
         if (scope != (_effectiveMode, _searchType) || q != _activeQuery) {
@@ -13895,7 +14002,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
       return NotificationListener<ScrollNotification>(
         onNotification: (n) {
           if (_searchHasMore &&
-              !appSettings.performanceMode &&
+              !appSettings.networkEconomyMode &&
               n.metrics.axis == Axis.vertical &&
               n.metrics.extentAfter < 800) {
             _loadMoreSearch();
@@ -13965,7 +14072,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
         items: items,
         explicitAdultOptIn: _f.isAdultOptIn,
         firstFocusNode: _firstResultFocusNode,
-        onNearEnd: _searchHasMore && !appSettings.performanceMode
+        onNearEnd: _searchHasMore && !appSettings.networkEconomyMode
             ? () => _search(more: true)
             : null,
         footer: Column(
@@ -14020,7 +14127,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
       items: visible,
       explicitAdultOptIn: _f.isAdultOptIn,
       firstFocusNode: _firstResultFocusNode,
-      onNearEnd: _discoverHasMore && !appSettings.performanceMode
+      onNearEnd: _discoverHasMore && !appSettings.networkEconomyMode
           ? () => _loadDiscover(more: true)
           : null,
       footer: _discoverHasMore
@@ -14631,7 +14738,7 @@ class LocalPoster extends StatefulWidget {
   static String optimizedUrl(String url) {
     // Modo econômico: capa menor (w185) — menos download,
     // mesma leitura no card.
-    final w = appSettings.performanceMode ? 185 : 342;
+    final w = appSettings.networkEconomyMode ? 185 : 342;
     var u = url.replaceFirst(
       RegExp(r'image\.tmdb\.org/t/p/(w\d+|original)/'),
       'image.tmdb.org/t/p/w$w/',
@@ -14748,12 +14855,27 @@ class _LocalPosterState extends State<LocalPoster> {
   }
 }
 
+/// Dois calendários, sem misturar (Leandro, 26/12/2026): o
+/// pessoal (aba Meu calendário, só o que a pessoa acompanha) e
+/// o Anime da semana (geral, aberto pelo carrossel da Home com
+/// os mesmos ~60 itens que ele mostra). Clicar no carrossel
+/// caía no pessoal e o conteúdo sumia — conflito de informação.
+enum CalendarScope { personal, animeWeek }
+
 /// Calendário pessoal: só o que a pessoa acompanha/favorita
 /// (assistindo, quero assistir, em pausa), anime/série/filme,
-/// semana e mês. Colunas dos dias roláveis; capas do cache
-/// local em disco.
+/// semana e mês. Anime da semana: geral, sem filtro pessoal.
+/// Colunas dos dias roláveis; capas do cache local em disco.
 class CalendarPage extends StatefulWidget {
-  const CalendarPage({super.key, this.embedded = false, this.initialItems});
+  const CalendarPage({
+    super.key,
+    this.embedded = false,
+    this.initialItems,
+    this.scope = CalendarScope.personal,
+  });
+
+  final CalendarScope scope;
+  bool get isAnimeWeek => scope == CalendarScope.animeWeek;
 
   /// Itens prontos (teste/validação visual); null = busca real.
   final List<MediaItem>? initialItems;
@@ -14767,6 +14889,25 @@ class CalendarPage extends StatefulWidget {
 
 class _CalendarPageState extends State<CalendarPage> {
   bool _month = false;
+
+  /// Filtro de status (Leandro, 26/12/2026): Todos /
+  /// Assistindo / Quero assistir, com o ícone do estado.
+  /// No Meu calendário separa o que já vem; no Anime da
+  /// semana (geral, arquivo público) mostra só os dele
+  /// naquele estado, sem gastar cota. Assistido/abandonado
+  /// não entram: calendário é do que ainda vai sair.
+  String _statusFilter = 'all';
+
+  /// Liga/desliga "Minha lista" no calendário geral de
+  /// estreias (Anime da semana): ligado, só o que está na
+  /// biblioteca dele; desligado, o geral inteiro. No Meu
+  /// calendário não aparece — lá já é só a lista dele.
+  bool _onlyMine = false;
+  final _mineNode = FocusNode(debugLabel: 'calendar-filter-mine');
+  final _filterNodes = {
+    for (final v in ['all', 'watching', 'plantowatch'])
+      v: FocusNode(debugLabel: 'calendar-filter-$v'),
+  };
   Future<List<MediaItem>>? _weekFuture;
   Future<List<MediaItem>>? _monthFuture; // só carrega ao abrir o mês
   List<MediaItem>? _lastWeekItems;
@@ -14775,6 +14916,16 @@ class _CalendarPageState extends State<CalendarPage> {
   bool _activated = false;
   final _weekNode = FocusNode(debugLabel: 'calendar-week');
   final _monthNode = FocusNode(debugLabel: 'calendar-month');
+
+  bool get _animeWeek => widget.isAnimeWeek;
+
+  Future<List<MediaItem>> _loadWeek({bool force = false}) => _animeWeek
+      ? api.calendarCurrentWeek(force: force)
+      : api.personalCalendar(force: force);
+
+  Future<List<MediaItem>> _loadMonth({bool force = false}) => _animeWeek
+      ? api.calendarMonth(force: force)
+      : api.personalCalendar(month: true, force: force);
 
   @override
   void initState() {
@@ -14788,7 +14939,7 @@ class _CalendarPageState extends State<CalendarPage> {
       _monthFuture = Future.value(widget.initialItems);
     } else if (!widget.embedded || shellTabNotifier.value == 3) {
       _activated = true;
-      _weekFuture = api.personalCalendar();
+      _weekFuture = _loadWeek();
     }
   }
 
@@ -14796,6 +14947,10 @@ class _CalendarPageState extends State<CalendarPage> {
   void dispose() {
     _weekNode.dispose();
     _monthNode.dispose();
+    _mineNode.dispose();
+    for (final node in _filterNodes.values) {
+      node.dispose();
+    }
     shellTabNotifier.removeListener(_onTab);
     calendarRefreshTick.removeListener(_onRefreshTick);
     simklAuth.removeListener(_onAuth);
@@ -14803,23 +14958,28 @@ class _CalendarPageState extends State<CalendarPage> {
   }
 
   void _onAuth() {
-    if (mounted && _activated && widget.initialItems == null) _reload();
+    // Anime da semana é público: login não muda nada nele.
+    if (!_animeWeek && mounted && _activated && widget.initialItems == null) {
+      _reload();
+    }
   }
 
   void _onTab() {
-    if (!widget.embedded || shellTabNotifier.value != 3) return;
+    if (_animeWeek || !widget.embedded || shellTabNotifier.value != 3) {
+      return;
+    }
     if (!_activated) {
       _activated = true;
       setState(() {
-        _weekFuture = api.personalCalendar();
+        _weekFuture = _loadWeek();
       });
       _weekFuture?.ignore();
     } else if (mounted && widget.initialItems == null) {
       // Voltou pra aba: atualiza atrás do que já está na
       // tela (sem spinner; re-clicar força com _reload).
       setState(() {
-        _weekFuture = api.personalCalendar();
-        if (_month) _monthFuture = api.personalCalendar(month: true);
+        _weekFuture = _loadWeek();
+        if (_month) _monthFuture = _loadMonth();
       });
       _weekFuture?.ignore();
       _monthFuture?.ignore();
@@ -14827,7 +14987,9 @@ class _CalendarPageState extends State<CalendarPage> {
   }
 
   void _onRefreshTick() {
-    if (mounted && _activated) _reload();
+    // Re-clicar na aba recarrega só o pessoal; o Anime da
+    // semana é página aberta pelo carrossel, com botão próprio.
+    if (!_animeWeek && mounted && _activated) _reload();
   }
 
   static const _names = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
@@ -14848,8 +15010,8 @@ class _CalendarPageState extends State<CalendarPage> {
 
   void _reload() {
     setState(() {
-      _weekFuture = api.personalCalendar(force: true);
-      if (_month) _monthFuture = api.personalCalendar(month: true, force: true);
+      _weekFuture = _loadWeek(force: true);
+      if (_month) _monthFuture = _loadMonth(force: true);
     });
     _weekFuture?.ignore();
     _monthFuture?.ignore();
@@ -14865,7 +15027,103 @@ class _CalendarPageState extends State<CalendarPage> {
     return byDay;
   }
 
+  /// Status efetivo do item: biblioteca (local vence Simkl)
+  /// ou o status que o calendário pessoal já carrega.
+  String? _statusOf(MediaItem item, Map<String, String> statuses) =>
+      SimklApi.libraryStatusOf(item, statuses);
+
+  /// Está na lista dele? Chave da biblioteca ou status de
+  /// rastreio conhecido — status de exibição do catálogo
+  /// (airing etc.) não conta como lista.
+  bool _inMyList(
+    MediaItem item,
+    Map<String, String> statuses,
+    Set<String> keys,
+  ) {
+    if (SimklApi.isInLibrary(item, keys)) return true;
+    return const {
+      'watching',
+      'plantowatch',
+      'hold',
+      'completed',
+      'dropped',
+    }.contains(_statusOf(item, statuses));
+  }
+
+  List<MediaItem> _filtered(
+    List<MediaItem> items,
+    Map<String, String> statuses,
+    Set<String> keys,
+  ) {
+    return [
+      for (final item in items)
+        if ((!_onlyMine || _inMyList(item, statuses, keys)) &&
+            (_statusFilter == 'all' ||
+                _statusOf(item, statuses) == _statusFilter))
+          item,
+    ];
+  }
+
+  Widget _filterRow() {
+    final options = <(String, String, IconData, IconData)>[
+      ('all', 'Todos', Icons.calendar_month_outlined, Icons.calendar_month),
+      for (final o in trackingStatusOptions)
+        if (o.$1 == 'watching' || o.$1 == 'plantowatch') o,
+    ];
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      padding: const EdgeInsets.fromLTRB(
+        PoteSpace.sm,
+        PoteSpace.xs,
+        PoteSpace.sm,
+        0,
+      ),
+      child: Row(
+        children: [
+          for (final (value, label, icon, selectedIcon) in options)
+            Padding(
+              padding: const EdgeInsets.only(right: PoteSpace.xs),
+              child: TvFocusFrame(
+                exactRadius: appSettings.geometry.radii.chip,
+                child: ChoiceChip(
+                  key: ValueKey('calendar-filter-$value'),
+                  focusNode: _filterNodes[value],
+                  avatar: Icon(
+                    _statusFilter == value ? selectedIcon : icon,
+                    size: 18,
+                  ),
+                  label: Text(label),
+                  selected: _statusFilter == value,
+                  showCheckmark: false,
+                  onSelected: (_) => setState(() => _statusFilter = value),
+                ),
+              ),
+            ),
+          if (_animeWeek)
+            TvFocusFrame(
+              exactRadius: appSettings.geometry.radii.chip,
+              child: FilterChip(
+                key: const ValueKey('calendar-filter-mine'),
+                focusNode: _mineNode,
+                avatar: Icon(
+                  _onlyMine ? Icons.bookmark : Icons.bookmark_border,
+                  size: 18,
+                ),
+                label: const Text('Minha lista'),
+                selected: _onlyMine,
+                showCheckmark: false,
+                onSelected: (v) => setState(() => _onlyMine = v),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
   Widget _miniRow(MediaItem item, {bool autofocus = false}) {
+    // Ícone do estado na linha: no Todos dá pra distinguir
+    // assistindo de quero assistir sem abrir o título.
+    final status = _statusOf(item, SimklApi.libraryStatusNotifier.value);
     final d = item.airDate;
     final time = d == null
         ? ''
@@ -14909,6 +15167,18 @@ class _CalendarPageState extends State<CalendarPage> {
                 ],
               ),
             ),
+            if (status == 'watching' ||
+                status == 'plantowatch' ||
+                status == 'hold')
+              Padding(
+                padding: const EdgeInsets.only(left: PoteSpace.xxs),
+                child: Icon(
+                  trackingStatusIcon(status, selected: true),
+                  size: 16,
+                  color: Theme.of(context).colorScheme.primary,
+                  semanticLabel: trackingStatusLabel(status),
+                ),
+              ),
           ],
         ),
       ),
@@ -14931,7 +15201,7 @@ class _CalendarPageState extends State<CalendarPage> {
         content: SizedBox(
           width: 520,
           child: dayItems.isEmpty
-              ? const Text('Nada seu neste dia.')
+              ? Text(_animeWeek ? 'Nada neste dia.' : 'Nada seu neste dia.')
               : ListView.builder(
                   shrinkWrap: true,
                   itemCount: dayItems.length,
@@ -15016,7 +15286,7 @@ class _CalendarPageState extends State<CalendarPage> {
                           ),
                           Text(
                             dayItems.isEmpty
-                                ? 'nada seu'
+                                ? (_animeWeek ? 'sem estreia' : 'nada seu')
                                 : '${dayItems.length} '
                                       '${dayItems.length == 1 ? 'título' : 'títulos'}',
                             style: TextStyle(
@@ -15248,8 +15518,13 @@ class _CalendarPageState extends State<CalendarPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Calendário'),
+        title: Text(_animeWeek ? 'Anime da semana' : 'Meu calendário'),
         actions: [
+          IconButton(
+            tooltip: 'Atualizar',
+            icon: const Icon(Icons.refresh),
+            onPressed: _reload,
+          ),
           // Metades iguais e fixas: sem o ✓ de selecionado (ele
           // entrava num segmento e empurrava a divisória, a
           // largura pulava ao alternar Semana/Mês). O fundo
@@ -15278,7 +15553,7 @@ class _CalendarPageState extends State<CalendarPage> {
                   onSelected: (_) => setState(() {
                     _month = value;
                     if (_month) {
-                      _monthFuture ??= api.personalCalendar(month: true);
+                      _monthFuture ??= _loadMonth();
                     }
                   }),
                 ),
@@ -15287,52 +15562,98 @@ class _CalendarPageState extends State<CalendarPage> {
           const SizedBox(width: PoteSpace.sm),
         ],
       ),
-      body: FutureBuilder<List<MediaItem>>(
-        future: _month ? _monthFuture : _weekFuture,
-        builder: (context, snap) {
-          if (snap.hasData) {
-            if (_month) {
-              _lastMonthItems = snap.data;
-            } else {
-              _lastWeekItems = snap.data;
-            }
-          }
-          final items =
-              snap.data ?? (_month ? _lastMonthItems : _lastWeekItems);
-          if (items == null && snap.connectionState != ConnectionState.done) {
-            return const PoteStateView.loading();
-          }
-          if (items == null && snap.hasError) {
-            return PoteStateView.error(
-              message: 'Não deu para carregar o calendário agora.',
-              onAction: _reload,
-            );
-          }
-          final list = items ?? const <MediaItem>[];
-          if (list.isEmpty && widget.initialItems == null) {
-            return PoteStateView(
-              icon: Icons.calendar_month_outlined,
-              message: simklAuth.isLoggedIn
-                  ? 'Nada que você acompanha sai '
-                        '${_month ? 'neste mês' : 'nesta semana'}. '
-                        'O calendário mostra só assistindo, quero '
-                        'assistir e em pausa — anime, série e filme.'
-                  : 'Entre no Simkl pra ver o calendário do que '
-                        'você acompanha.',
-              actionLabel: 'Tentar de novo',
-              onAction: _reload,
-            );
-          }
-          return TvRowTraversal(
-            // ↑ da primeira linha de dias vai pra Semana/Mês,
-            // nunca direto pra barra de navegação (favorito).
-            onExitUp: (_) {
-              (_month ? _monthNode : _weekNode).requestFocus();
-              return true;
-            },
-            child: _month ? _monthView(list) : _weekView(list),
-          );
-        },
+      body: Column(
+        children: [
+          _filterRow(),
+          Expanded(
+            child: ValueListenableBuilder<Map<String, String>>(
+              // Trocar status repinta e refiltra sem sair da tela.
+              valueListenable: SimklApi.libraryStatusNotifier,
+              builder: (context, statuses, _) => ValueListenableBuilder<Set<String>>(
+                valueListenable: SimklApi.libraryKeysNotifier,
+                builder: (context, keys, _) => FutureBuilder<List<MediaItem>>(
+                  future: _month ? _monthFuture : _weekFuture,
+                  builder: (context, snap) {
+                    if (snap.hasData) {
+                      if (_month) {
+                        _lastMonthItems = snap.data;
+                      } else {
+                        _lastWeekItems = snap.data;
+                      }
+                    }
+                    final items =
+                        snap.data ??
+                        (_month ? _lastMonthItems : _lastWeekItems);
+                    if (items == null &&
+                        snap.connectionState != ConnectionState.done) {
+                      return const PoteStateView.loading();
+                    }
+                    if (items == null && snap.hasError) {
+                      return PoteStateView.error(
+                        message: 'Não deu para carregar o calendário agora.',
+                        onAction: _reload,
+                      );
+                    }
+                    final list = items ?? const <MediaItem>[];
+                    if (list.isEmpty && widget.initialItems == null) {
+                      return PoteStateView(
+                        icon: Icons.calendar_month_outlined,
+                        message: _animeWeek
+                            ? 'Nenhum anime sai '
+                                  '${_month ? 'neste mês' : 'nesta semana'} '
+                                  'no calendário geral.'
+                            : simklAuth.isLoggedIn
+                            ? 'Nada que você acompanha sai '
+                                  '${_month ? 'neste mês' : 'nesta semana'}. '
+                                  'O Meu calendário mostra só assistindo, '
+                                  'quero assistir e em pausa — anime, série '
+                                  'e filme. O geral é o Anime da semana, '
+                                  'na tela inicial.'
+                            : 'Entre no Simkl pra ver o Meu calendário, '
+                                  'do que você acompanha.',
+                        actionLabel: 'Tentar de novo',
+                        onAction: _reload,
+                      );
+                    }
+                    final filtered = _filtered(list, statuses, keys);
+                    if (filtered.isEmpty &&
+                        (_statusFilter != 'all' || _onlyMine)) {
+                      return PoteStateView(
+                        icon: _statusFilter != 'all'
+                            ? trackingStatusIcon(_statusFilter)
+                            : Icons.bookmark_border,
+                        message: _statusFilter != 'all'
+                            ? 'Nada em '
+                                  '${trackingStatusLabel(_statusFilter)} '
+                                  '${_month ? 'neste mês' : 'nesta semana'}.'
+                            : 'Nada da sua lista sai '
+                                  '${_month ? 'neste mês' : 'nesta semana'} '
+                                  'no calendário geral.',
+                        actionLabel: 'Mostrar todos',
+                        onAction: () => setState(() {
+                          _statusFilter = 'all';
+                          _onlyMine = false;
+                        }),
+                      );
+                    }
+                    return TvRowTraversal(
+                      // ↑ da primeira linha de dias vai pro
+                      // filtro de status (linha acima), nunca
+                      // direto pra barra de navegação.
+                      onExitUp: (_) {
+                        _filterNodes[_statusFilter]?.requestFocus();
+                        return true;
+                      },
+                      child: _month
+                          ? _monthView(filtered)
+                          : _weekView(filtered),
+                    );
+                  },
+                ),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -15865,6 +16186,22 @@ class _SettingsPageState extends State<SettingsPage> {
     ),
     _SettingsCategory(
       group: 'Sistema',
+      icon: Icons.speed_outlined,
+      title: 'Otimização',
+      description:
+          'Economia de rede, de hardware ou total, conforme o aparelho.',
+      keywords:
+          'otimização otimizar modo econômico normal rede hardware '
+          'total geral desempenho memória ram leve dados internet '
+          'animação blur aparelho fraco economia',
+      summary: () =>
+          'Modo ${appSettings.economyModeLabel}'
+          '${AppSettings.economyRecommended ? ' · Total recomendado' : ''}',
+      builder: _optimizationContent,
+      kidAllowed: false,
+    ),
+    _SettingsCategory(
+      group: 'Sistema',
       icon: Icons.storage_outlined,
       title: 'Armazenamento',
       description: 'Cache em disco: espaço usado, teto máximo e limpar.',
@@ -15930,7 +16267,6 @@ class _SettingsPageState extends State<SettingsPage> {
         a.posterColumnsTv != 7,
         a.posterRowsTv != 2,
         !a.smoothScroll,
-        a.economicMode,
         !a.closeOnBackAtHome,
         !a.showLibraryBadge || !a.showSourceBadge || !a.showReleaseBadge,
         !a.cardShadows,
@@ -15998,6 +16334,7 @@ class _SettingsPageState extends State<SettingsPage> {
         a.channelsViewMode != ChannelsViewMode.list,
         a.channelsSourceFilter != null,
       ]),
+      'Otimização' => n([a.economicNetworkMode, a.economicHardwareMode]),
       'Armazenamento' => n([
         diskCacheConfigNotifier.value.percent != 5,
         diskCacheConfigNotifier.value.capMb != 50,
@@ -16197,6 +16534,117 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
+  /// Economia combinável (Leandro, 26/12/2026): Rede e
+  /// Hardware separados, Total os dois, Normal nenhum.
+  /// TV fraca medida força Total, chips desabilitados.
+  Widget _modeSelector({bool inPage = false}) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final margin = inPage
+        ? 0.0
+        : PoteSpace.pageMargin(
+            width: MediaQuery.sizeOf(context).width,
+            tv: appSettings.isTvLayout,
+          );
+    final ram = AppSettings.deviceTotalMemoryMb;
+    final forced = AppSettings.weakTv;
+    final note = forced
+        ? 'Recomendado neste aparelho${ram > 0 ? ' ($ram MB de RAM)' : ''}: '
+              'Total fica ligado pra navegação e vídeo caberem.'
+        : AppSettings.economyRecommended
+        ? 'Recomendado neste aparelho${ram > 0 ? ' ($ram MB de RAM)' : ''}: '
+              'menos de 1 GB pede o Total (Rede + Hardware).'
+        : switch (appSettings.economyModeLabel) {
+            'Rede' => 'Rede: menos download e dado extra; desenho normal.',
+            'Hardware' =>
+              'Hardware: menos animação, blur e custo de desenhar; '
+                  'downloads normais.',
+            'Total' => 'Total: Rede + Hardware, só o principal.',
+            _ =>
+              'Normal: tudo ligado. Rede economiza dados, '
+                  'Hardware economiza desenho, Total os dois.',
+          };
+    Widget chip(String label, IconData icon, bool selected, VoidCallback tap) =>
+        FilterChip(
+          avatar: Icon(icon, size: 18),
+          label: Text(label),
+          selected: selected,
+          showCheckmark: false,
+          onSelected: forced ? null : (_) => tap(),
+        );
+    return Padding(
+      padding: EdgeInsets.fromLTRB(margin, PoteSpace.xs, margin, PoteSpace.xxs),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: PoteSpace.md,
+            runSpacing: PoteSpace.xs,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.speed_outlined, size: 20, color: scheme.primary),
+                  const SizedBox(width: PoteSpace.xs),
+                  Text(
+                    'Modo do aparelho',
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ],
+              ),
+              Wrap(
+                key: const ValueKey('settings-mode-selector'),
+                spacing: PoteSpace.xs,
+                runSpacing: PoteSpace.xs,
+                children: [
+                  chip(
+                    'Normal',
+                    Icons.bolt_outlined,
+                    !appSettings.networkEconomyMode &&
+                        !appSettings.hardwareEconomyMode,
+                    () => appSettings.setEconomicMode(false),
+                  ),
+                  chip(
+                    'Rede',
+                    Icons.wifi_outlined,
+                    appSettings.networkEconomyMode,
+                    () => appSettings.setEconomicNetworkMode(
+                      !appSettings.economicNetworkMode,
+                    ),
+                  ),
+                  chip(
+                    'Hardware',
+                    Icons.memory_outlined,
+                    appSettings.hardwareEconomyMode,
+                    () => appSettings.setEconomicHardwareMode(
+                      !appSettings.economicHardwareMode,
+                    ),
+                  ),
+                  chip(
+                    'Total',
+                    Icons.eco_outlined,
+                    appSettings.generalEconomyMode,
+                    () => appSettings.setEconomicMode(true),
+                  ),
+                ],
+              ),
+            ],
+          ),
+          const SizedBox(height: PoteSpace.xxs),
+          Text(
+            note,
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: scheme.onSurfaceVariant,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   /// Pastas como grade de cartões (ícone, nome, resumo e selo
   /// de modificadas) — padrão em TODA interface, inclusive a
   /// tela principal de Configurações na TV (Leandro,
@@ -16323,6 +16771,7 @@ class _SettingsPageState extends State<SettingsPage> {
     return Column(
       children: [
         if (!searchInTitle) _searchField(),
+        if (_query.isEmpty) _modeSelector(),
         Expanded(
           child: visible.isEmpty
               ? Padding(
@@ -18407,29 +18856,6 @@ class _SettingsPageState extends State<SettingsPage> {
           value: appSettings.smoothScroll,
           onChanged: appSettings.setSmoothScroll,
         ),
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          secondary: const Icon(Icons.speed_outlined),
-          title: const Text('Modo desempenho'),
-          subtitle: Text(
-            AppSettings.weakTv
-                ? 'Sempre ligado nesta TV fraca (RAM medida): capas no tamanho da '
-                      'tela, listas só com o visível, animações '
-                      'desligadas, sem pré-carga nem próximo '
-                      'episódio adiantado, extensões uma por vez '
-                      'só quando chamadas e fonte incompatível '
-                      'pulada antes de abrir.'
-                : 'Um interruptor só: sem rolagem infinita '
-                      '(volta o botão Carregar mais), capas '
-                      'menores, menos chamadas e sem pré-carga, '
-                      'cache reaproveitado por mais tempo, sem '
-                      'pré-busca, animações desligadas e busca '
-                      'de fontes uma por vez. Desligar devolve '
-                      'cada ajuste como estava.',
-          ),
-          value: appSettings.performanceMode,
-          onChanged: AppSettings.weakTv ? null : appSettings.setEconomicMode,
-        ),
         const SizedBox(height: PoteSpace.lg),
         _sectionHeader(
           Icons.bookmark_outline,
@@ -19827,7 +20253,7 @@ class _SettingsPageState extends State<SettingsPage> {
     'simkl:anime': 'Simkl · Em alta Anime',
     'simkl:movies': 'Simkl · Em alta Filmes',
     'simkl:tv': 'Simkl · Em alta Séries',
-    'simkl:calendar': 'Simkl · Calendário da semana',
+    'simkl:calendar': 'Simkl · Anime da semana',
     'anilist:season': 'AniList · Animes da temporada',
   };
 
@@ -20460,6 +20886,113 @@ class _SettingsPageState extends State<SettingsPage> {
   /// Armazenamento: cache em disco (busca/descobrir) com limite
   /// percentual do espaço livre, teto máximo e reserva — nunca
   /// ocupa tudo nem deixa o aparelho sem espaço.
+  /// Otimização (Leandro, 26/12/2026): categoria do grupo
+  /// Sistema, junto de Armazenamento e Sobre. Seletor
+  /// combinável, interruptores separados e listas
+  /// expansíveis (ocultas até abrir) resumindo o que cada
+  /// economia corta — nada decorativo: tudo listado é corte
+  /// real dos modos Rede/Hardware.
+  Widget _optimizationContent(BuildContext context) {
+    Widget cuts(
+      String title,
+      IconData icon,
+      String summary,
+      List<String> items,
+    ) => ExpansionTile(
+      tilePadding: EdgeInsets.zero,
+      leading: Icon(icon),
+      title: Text(title),
+      subtitle: Text(summary),
+      childrenPadding: const EdgeInsets.only(left: 16, bottom: 8),
+      expandedCrossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        for (final item in items)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 2),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('•  '),
+                Expanded(child: Text(item)),
+              ],
+            ),
+          ),
+      ],
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _modeSelector(inPage: true),
+        const SizedBox(height: PoteSpace.md),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          secondary: const Icon(Icons.wifi_outlined),
+          title: const Text('Economia de rede'),
+          subtitle: const Text(
+            'Menos download e dado extra: sem pré-carga, '
+            'enriquecimento, alerta de episódio, elenco/'
+            'recomendado/foto extra nem próximo episódio '
+            'adiantado; capas menores, rolagem infinita vira '
+            'Carregar mais e cache reaproveitado por mais tempo.',
+          ),
+          value: appSettings.networkEconomyMode,
+          onChanged: AppSettings.weakTv
+              ? null
+              : appSettings.setEconomicNetworkMode,
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          secondary: const Icon(Icons.memory_outlined),
+          title: const Text('Economia de hardware'),
+          subtitle: const Text(
+            'Menos custo de desenhar: animações, blur, sombras '
+            'e rolagem suave desligados, listas só com o '
+            'visível e caches de imagem menores. Rede + '
+            'Hardware juntos são o modo Total.',
+          ),
+          value: appSettings.hardwareEconomyMode,
+          onChanged: AppSettings.weakTv
+              ? null
+              : appSettings.setEconomicHardwareMode,
+        ),
+        const SizedBox(height: PoteSpace.sm),
+        cuts(
+          'Economia de rede — o que corta',
+          Icons.wifi_outlined,
+          'Download e dado extra; desenho segue normal.',
+          const [
+            'Pré-carga da base local e pré-busca do próximo episódio',
+            'Alerta de episódio novo e enriquecimento atrás da grade',
+            'Elenco, recomendados/similares e foto/sinopse extra de episódio no Detalhe',
+            'Título localizado de fileira inteira (só o principal)',
+            'Capas menores e banner com um destaque, fileiras mais curtas',
+            'Rolagem infinita vira botão Carregar mais',
+            'Cache da Home reaproveitado por mais tempo',
+            'Busca de fontes em lote pequeno',
+          ],
+        ),
+        cuts(
+          'Economia de hardware — o que corta',
+          Icons.memory_outlined,
+          'Custo de desenhar; downloads seguem normais.',
+          const [
+            'Animações, blur de vidro, sombras e rolagem suave',
+            'Banner girando sozinho na Home',
+            'Listas só com o visível, sem reserva fora da tela',
+            'Caches de imagem menores e capas decodificadas menores',
+            'Casa do player mais leve e normalização de volume leve',
+          ],
+        ),
+        const SizedBox(height: PoteSpace.sm),
+        const Text(
+          'Total é Rede + Hardware juntos. Rastreio, busca, '
+          'imagens no tamanho da tela e player ficam em todos '
+          'os modos; desligar devolve cada ajuste como estava.',
+        ),
+      ],
+    );
+  }
+
   Widget _storageContent(BuildContext context) {
     final config = diskCacheConfigNotifier.value;
     return Column(
@@ -22152,10 +22685,12 @@ class _DetailPageState extends State<DetailPage> {
         // Elenco da AniList (personagens/dubladores/equipe):
         // OVA esparso sem TMDB não fica sem elenco.
         if (!mounted) return;
-        final cast = await AniListApi().castOf(
-          anilistId: _item.ids['anilist'],
-          malId: _item.malId,
-        );
+        final cast = economyCutsExtras
+            ? const <CastMember>[]
+            : await AniListApi().castOf(
+                anilistId: _item.ids['anilist'],
+                malId: _item.malId,
+              );
         if (mounted && cast.isNotEmpty) {
           setState(() => _anilistCast = cast);
         }
@@ -22171,14 +22706,25 @@ class _DetailPageState extends State<DetailPage> {
         _item.malId != null &&
         effectiveMalClientId.isNotEmpty) {
       try {
-        final rating = await MalRatingApi(clientId: effectiveMalClientId)
-            .ratingOf(_item.malId!);
-        final cert = MalRatingApi.certificationOf(rating);
+        final mal = await MalRatingApi(clientId: effectiveMalClientId)
+            .ratingAndPosterOf(_item.malId!);
+        final cert = MalRatingApi.certificationOf(mal.rating);
         if (!mounted) return;
-        if (cert != null) {
+        // Capa do MAL entra como reserva do card: se a
+        // principal (AniList) e a do Simkl não couberem no
+        // molde pôster, ela é a próxima tentativa antes de
+        // adaptar a inadequada (Leandro, 26/12/2026).
+        final malPoster = mal.posterUrl;
+        if (cert != null ||
+            (malPoster != null &&
+                !_item.posterCandidates.contains(malPoster))) {
           setState(
             () => _item = _item.mergedWith(
-              MediaItem(title: _item.title, certification: cert),
+              MediaItem(
+                title: _item.title,
+                certification: cert,
+                posterAlternatives: [?malPoster],
+              ),
             ),
           );
           unawaited(localBase.remember([_item]));
@@ -22365,7 +22911,7 @@ class _DetailPageState extends State<DetailPage> {
                     : 'https://image.tmdb.org/t/p/w500${extras.posterPath}',
                 externalFanartUrl: extras.backdropPath == null
                     ? null
-                    : 'https://image.tmdb.org/t/p/w780${extras.backdropPath}',
+                    : 'https://image.tmdb.org/t/p/w1280${extras.backdropPath}',
                 localizedTitle: extras.localizedTitle,
                 altTitles: [
                   if (extras.originalTitle != null &&
@@ -22383,6 +22929,7 @@ class _DetailPageState extends State<DetailPage> {
       // Recomendados/similares do TMDB p/ mesclar com os do
       // Simkl sem duplicar (mesclagem híbrida aprofundada).
       try {
+        if (economyCutsExtras) throw StateError('economia');
         final tmdb = TmdbApi(tmdbKey);
         final results = await Future.wait([
           tmdb.recommendations(
@@ -22578,7 +23125,8 @@ class _DetailPageState extends State<DetailPage> {
   /// Só série de TV (anime: temporada TMDB não casa com a
   /// numeração AniDB/Simkl — não adivinhar). Falha = fica Simkl.
   Future<void> _enrichEpisodes() async {
-    if (_item.endpointType != 'tv' ||
+    if (economyCutsExtras ||
+        _item.endpointType != 'tv' ||
         _item.tmdbId == null ||
         !tmdbAvailable ||
         _episodes.isEmpty) {
@@ -24057,11 +24605,10 @@ class _DetailPageState extends State<DetailPage> {
     final tvLayout = appSettings.effectiveLayout == LayoutMode.tv;
     final pcLayout = wide && !tvLayout;
     // Ilha no topo: perfil/Configurações ocupam os cantos
-    // sobre o Detalhe. No PC o voltar mora ao lado do
-    // perfil, na mesma linha do canto (avaliação
-    // 26/12/2026: abaixo empurrava o pôster e isolava o
-    // voltar sobre a arte; ao lado é o agrupamento de
-    // navegação que a pessoa já procura no topo).
+    // sobre o Detalhe. No PC o voltar mora abaixo do
+    // perfil (Leandro, 26/12/2026, print: ao lado ele
+    // ficava sob a AppBar transparente e não recebia o
+    // clique); o pôster desce só o respiro do botão.
     final navTopIsland =
         wide &&
         appSettings.navPlacement == NavPlacement.top &&
@@ -24089,7 +24636,7 @@ class _DetailPageState extends State<DetailPage> {
                   : pcLayout
                   // Voltar ao lado do perfil na linha do
                   // canto: pôster mantém o topo de sempre.
-                  ? (navTopIsland ? 72 : 60)
+                  ? (navTopIsland ? 102 : 60)
                   : 64,
               wide ? 24 : 16,
               0,
@@ -24138,7 +24685,7 @@ class _DetailPageState extends State<DetailPage> {
           pcThreeColumns &&
               appSettings.navPlacement == NavPlacement.top &&
               appSettings.navStyle == NavStyle.island
-          ? 60
+          ? 54
           : PoteSpace.md,
       headerActions: pcThreeColumns
           ? [
@@ -24186,50 +24733,56 @@ class _DetailPageState extends State<DetailPage> {
       child: Scaffold(
         backgroundColor: bg,
         extendBodyBehindAppBar: true,
-        appBar: AppBar(
-          backgroundColor: Colors.transparent,
-          surfaceTintColor: Colors.transparent,
-          elevation: 0,
-          scrolledUnderElevation: 0,
-          // PC: voltar discreto ao lado do perfil, no corpo
-          // (sem pílula sobre o pôster). Celular/TV mantêm
-          // o botão de vidro na AppBar: dedo/controle
-          // precisam do alvo pintado.
-          automaticallyImplyLeading: !pcLayout,
-          leadingWidth: pcLayout ? 0 : (navTopIsland ? 128 : null),
-          leading: pcLayout
-              ? const SizedBox.shrink()
-              : Padding(
-                  padding: EdgeInsets.only(left: navTopIsland ? 80 : 0),
-                  child: _detailTopButton(
-                    context,
-                    icon: Icons.arrow_back,
-                    tooltip: 'Voltar',
-                    onPressed: () => Navigator.of(context).maybePop(),
-                  ),
-                ),
-          actions: pcThreeColumns && _isSeries
-              ? null
-              : [
-                  _detailTopButton(
-                    context,
-                    icon: Icons.share_outlined,
-                    tooltip: 'Compartilhar',
-                    onPressed: _shareDetail,
-                  ),
-                  _detailTopButton(
-                    context,
-                    icon: _listStatus == null
-                        ? Icons.bookmark_border
-                        : Icons.bookmark,
-                    tooltip: _listStatus == null
-                        ? 'Salvar na minha lista'
-                        : 'Na minha lista: ${_listLabel(_listStatus!)}',
-                    onPressed: _busyList ? null : _toggleSaved,
-                  ),
-                  SizedBox(width: navTopIsland ? 80 : PoteSpace.xs),
-                ],
-        ),
+        // PC sem AppBar: a barra transparente estendida
+        // sobre o corpo interceptava o clique do voltar
+        // discreto (print Leandro, 26/12/2026). Voltar e
+        // ações do canto moram no Stack do corpo.
+        appBar: pcLayout
+            ? null
+            : AppBar(
+                backgroundColor: Colors.transparent,
+                surfaceTintColor: Colors.transparent,
+                elevation: 0,
+                scrolledUnderElevation: 0,
+                // PC: voltar discreto ao lado do perfil, no corpo
+                // (sem pílula sobre o pôster). Celular/TV mantêm
+                // o botão de vidro na AppBar: dedo/controle
+                // precisam do alvo pintado.
+                automaticallyImplyLeading: !pcLayout,
+                leadingWidth: pcLayout ? 0 : (navTopIsland ? 128 : null),
+                leading: pcLayout
+                    ? const SizedBox.shrink()
+                    : Padding(
+                        padding: EdgeInsets.only(left: navTopIsland ? 80 : 0),
+                        child: _detailTopButton(
+                          context,
+                          icon: Icons.arrow_back,
+                          tooltip: 'Voltar',
+                          onPressed: () => Navigator.of(context).maybePop(),
+                        ),
+                      ),
+                actions: pcThreeColumns && _isSeries
+                    ? null
+                    : [
+                        _detailTopButton(
+                          context,
+                          icon: Icons.share_outlined,
+                          tooltip: 'Compartilhar',
+                          onPressed: _shareDetail,
+                        ),
+                        _detailTopButton(
+                          context,
+                          icon: _listStatus == null
+                              ? Icons.bookmark_border
+                              : Icons.bookmark,
+                          tooltip: _listStatus == null
+                              ? 'Salvar na minha lista'
+                              : 'Na minha lista: ${_listLabel(_listStatus!)}',
+                          onPressed: _busyList ? null : _toggleSaved,
+                        ),
+                        SizedBox(width: navTopIsland ? 80 : PoteSpace.xs),
+                      ],
+              ),
         // Celular: mesma navegação do Shell — ilha flutua
         // sobre o conteúdo (sem barra reservando espaço),
         // fixada só quando essa é a escolha do perfil.
@@ -24304,19 +24857,45 @@ class _DetailPageState extends State<DetailPage> {
                 ),
             ] else
               content,
-            if (pcLayout)
+            if (pcLayout) ...[
               Positioned(
-                // Ao lado da ilha do perfil (margem 24/16
-                // + ilha de 44 + respiro de 8), centro na
-                // mesma linha: agrupamento de navegação do
-                // canto, sem empurrar o pôster nem flutuar
-                // isolado sobre a arte.
-                left: navTopIsland
-                    ? (width >= 1200 ? 24 : PoteSpace.md) + 52
-                    : (width >= 1200 ? 24 : PoteSpace.md) + 2,
-                top: navTopIsland ? 8 : 12,
+                // Abaixo da ilha do perfil, centro alinhado
+                // com ela; pôster desceu pra 120 (topo do
+                // título) e não disputa o alvo de 40.
+                left: (width >= 1200 ? 24 : PoteSpace.md) + 2,
+                top: navTopIsland ? 54 : 12,
                 child: _detailBackButton(context),
               ),
+              // Filme/sem 3 colunas: compartilhar/salvar na
+              // mesma linha do voltar, borda direita
+              // alinhada com a ilha de Configurações.
+              if (!(pcThreeColumns && _isSeries))
+                Positioned(
+                  right: width >= 1200 ? 24 : PoteSpace.md,
+                  top: navTopIsland ? 54 : 12,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _detailHeaderButton(
+                        context,
+                        icon: Icons.share_outlined,
+                        tooltip: 'Compartilhar',
+                        onPressed: _shareDetail,
+                      ),
+                      _detailHeaderButton(
+                        context,
+                        icon: _listStatus == null
+                            ? Icons.bookmark_border
+                            : Icons.bookmark,
+                        tooltip: _listStatus == null
+                            ? 'Salvar na minha lista'
+                            : 'Na minha lista: ${_listLabel(_listStatus!)}',
+                        onPressed: _busyList ? null : _toggleSaved,
+                      ),
+                    ],
+                  ),
+                ),
+            ],
           ],
         ),
       ),
@@ -24355,7 +24934,7 @@ class _DetailPageState extends State<DetailPage> {
   }
 
   /// Voltar do Detalhe no PC (Leandro, 26/12/2026): só o
-  /// ícone, sem pílula nem borda, ao lado do perfil.
+  /// ícone, sem pílula nem borda, abaixo do perfil.
   /// Opinião de design aplicada: ícone puro sobre arte
   /// qualquer perde contraste, então a legibilidade vem
   /// de sombra suave atrás do glifo (cor do scrim do
@@ -24505,9 +25084,43 @@ class _DetailPageState extends State<DetailPage> {
     // só limita o decode (abaixo) — a variante thumb
     // de 320px esticada em 1920 virava borrão. Celular
     // mantém thumb leve, tela estreita não pede mais.
-    final url =
-        (atmospheric || tv ? _item.fanartUrl : _item.fanartThumbUrl) ??
-        _item.posterUrl;
+    // Melhor fonte já escolhida em fanartUrl (proporção +
+    // resolução); aqui só pede o tamanho que a tela usa:
+    // wsrv/TMDB sobem pro alvo em vez de esticar variante
+    // pequena (borrão relatado). Economia de rede segura
+    // o pedido menor de propósito.
+    final targetWidth = appSettings.networkEconomyMode
+        ? (atmospheric ? 960 : 640)
+        : atmospheric
+        ? 1280
+        : tv
+        ? 1280
+        : 720;
+    String upgradeBackdrop(String u) {
+      if (u.contains('wsrv.nl')) {
+        return u
+            .replaceFirstMapped(
+              RegExp(r'([?&])w=\d+'),
+              (m) => '${m[1]}w=$targetWidth',
+            )
+            .replaceFirstMapped(RegExp(r'([?&])q=\d+'), (m) => '${m[1]}q=80');
+      }
+      return u.replaceFirst(
+        RegExp(r'image\.tmdb\.org/t/p/w\d+/'),
+        'image.tmdb.org/t/p/w$targetWidth/',
+      );
+    }
+
+    final fanart = atmospheric || tv
+        ? _item.fanartUrl
+        : _item.fanartThumbUrl;
+    // Sem fanart de fonte nenhuma, o pôster vira fundo
+    // atmosférico borrado/apagado — último recurso
+    // nomeado, nunca disfarçado de outdoor nítido.
+    final posterOnlyBackdrop = fanart == null;
+    final url = fanart != null
+        ? upgradeBackdrop(fanart)
+        : _item.posterUrl;
     // Prazo de validade do outdoor no PC (decisão
     // 24/12/2026, opinião profissional aceita pelo
     // Leandro): arte forte atrás de pôster/título/botões
@@ -24563,34 +25176,44 @@ class _DetailPageState extends State<DetailPage> {
               // degradê suave pra arte não pular de uma
               // vez pro fundo (pedido 24/12/2026, depois
               // do banner encaixar).
-              : Image.network(
-                  url,
-                  // PC/TV: cover sempre — faixa AniList
-                  // (~1900x400) em fitWidth terminava
-                  // antes do fim do degradê e a borda
-                  // inferior da arte cortava seca sobre
-                  // o fundo (foto Leandro TCL e print PC
-                  // JoJo 25/12/2026: outdoor correto no
-                  // carregamento, substituído pela faixa
-                  // cortada ao enriquecer). Cobrindo a
-                  // caixa inteira, o degradê sempre fecha
-                  // a arte no fundo do tema, qualquer
-                  // formato (fanart 16:9 ou faixa AniList).
-                  // Celular mantém fitWidth: caixa curta
-                  // de 328px, faixa inteira sem zoom.
-                  fit: phone && url.contains('anilist.co')
+              : Opacity(
+                  opacity: posterOnlyBackdrop ? 0.55 : 1,
+                  child: Image.network(
+                    url,
+                    // PC/TV: cover sempre — faixa AniList
+                    // (~1900x400) em fitWidth terminava
+                    // antes do fim do degradê e a borda
+                    // inferior da arte cortava seca sobre
+                    // o fundo (foto Leandro TCL e print PC
+                    // JoJo 25/12/2026: outdoor correto no
+                    // carregamento, substituído pela faixa
+                    // cortada ao enriquecer). Cobrindo a
+                    // caixa inteira, o degradê sempre fecha
+                    // a arte no fundo do tema, qualquer
+                    // formato (fanart 16:9 ou faixa AniList).
+                    // Celular mantém fitWidth: caixa curta
+                    // de 328px, faixa inteira sem zoom.
+                    fit: phone && url.contains('anilist.co')
                       ? BoxFit.fitWidth
                       : BoxFit.cover,
-                  alignment: Alignment.topCenter,
-                  // Decode: PC 960; TV 640 (640x360
-                  // ~0,9 MB residente, liberado ao entrar
-                  // no player pela casa de 1 GB) — 256
-                  // esticado na TV era o borrão relatado.
-                  // Celular segue 256.
-                  cacheWidth: atmospheric ? 960 : (tv ? 640 : 256),
-                  filterQuality: tv ? FilterQuality.medium : FilterQuality.low,
-                  errorBuilder: (_, _, _) =>
-                      ColoredBox(color: context.tokens.page),
+                    alignment: Alignment.topCenter,
+                    // Decode acompanha a largura real da caixa
+                    // (x dpr, com teto por aparelho): 960 num
+                    // outdoor de 1400px no PC e 256 no celular
+                    // de 1080 eram o borrão. TV teto 960 (RAM
+                    // de 1 GB, liberado pela casa do player);
+                    // pôster-sem-fanart decodifica minúsculo
+                    // de propósito: borrado é o desenho dele.
+                    cacheWidth: posterOnlyBackdrop
+                      ? 96
+                      : (backdropWidth *
+                                MediaQuery.devicePixelRatioOf(context))
+                            .round()
+                            .clamp(320, atmospheric ? 1600 : (tv ? 960 : 720)),
+                    filterQuality: FilterQuality.medium,
+                    errorBuilder: (_, _, _) =>
+                        ColoredBox(color: context.tokens.page),
+                  ),
                 ),
         ),
         // Dissolução do outdoor: degradê longo
@@ -24774,7 +25397,13 @@ class _DetailPageState extends State<DetailPage> {
   ].join(' · ');
 
   Widget _detailPoster(BuildContext context, double posterW) {
-    final url = _item.posterUrl;
+    // Mesma regra do card: horizontal desce pras outras
+    // fontes; sem alternativa, adapta inteira no molde.
+    final choice = choosePosterCandidate(
+      _item.posterCandidates,
+      LocalPoster.aspectOf,
+    );
+    final url = choice.url;
     final radius = appSettings.geoRadius(18).clamp(16.0, 20.0);
     return Container(
       key: const ValueKey('detail-poster'),
@@ -24803,7 +25432,7 @@ class _DetailPageState extends State<DetailPage> {
               )
             : Image.network(
                 url,
-                fit: BoxFit.cover,
+                fit: choice.adapt ? BoxFit.contain : BoxFit.cover,
                 cacheWidth: (posterW * MediaQuery.devicePixelRatioOf(context))
                     .round()
                     .clamp(160, 420),
@@ -24992,15 +25621,22 @@ class _DetailPageState extends State<DetailPage> {
     // Reserva sob o pôster: Continuar (48) + fileira de
     // ícones (48) + pill do próximo episódio.
     const actionsReserve = 176.0;
-    // Ilha no topo: voltar ao lado do perfil na linha
-    // do canto, pôster no topo de sempre (72).
-    final leftTop =
+    // Ilha no topo: voltar abaixo do perfil (54..94) e
+    // o bloco esquerdo inteiro (pôster, botões e pill do
+    // próximo) desce junto até o topo do pôster alinhar
+    // com o topo do título da coluna central (120).
+    // O tamanho do pôster segue calculado pelo topo
+    // anterior (102): a reserva de ações tem folga pra
+    // absorver os 18, e encolher o pôster cancelaria a
+    // descida dos botões em janela baixa.
+    final topIsland =
         appSettings.navPlacement == NavPlacement.top &&
-            appSettings.navStyle == NavStyle.island
-        ? 72.0
-        : 60.0;
-    final posterW = ((height - leftTop - PoteSpace.md - actionsReserve) / 1.5)
-        .clamp(150.0, 232.0);
+        appSettings.navStyle == NavStyle.island;
+    final leftTop = topIsland ? 120.0 : 60.0;
+    final posterSizingTop = topIsland ? 102.0 : leftTop;
+    final posterW =
+        ((height - posterSizingTop - PoteSpace.md - actionsReserve) / 1.5)
+            .clamp(150.0, 232.0);
     // Título, meta e sinopse formam um bloco só sobre o
     // degradê (Leandro, 25/12/2026, print PC): sem caixa
     // na sinopse e sem empurrá-la até a base do pôster,
@@ -26090,174 +26726,174 @@ class _DetailPageState extends State<DetailPage> {
     HardwareKeyboard.instance.addHandler(escHandler);
     try {
       await showDialog<void>(
-      context: context,
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (context, setDraft) => Dialog(
-          key: const ValueKey('detail-tracking-popup'),
-          // Esc fecha e aplica o rascunho mesmo com o foco
-          // numa bolinha de nota (o InkWell consumia a tecla).
-          child: ConstrainedBox(
-            constraints: BoxConstraints(
-              maxWidth: 540,
-              maxHeight: MediaQuery.sizeOf(dialogContext).height * 0.88,
-            ),
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.all(PoteSpace.lg),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          'Rastreamento',
-                          style: Theme.of(context).textTheme.titleLarge
-                              ?.copyWith(fontWeight: FontWeight.w700),
-                        ),
-                      ),
-                      IconButton(
-                        tooltip: 'Fechar e aplicar',
-                        onPressed: () => Navigator.of(dialogContext).pop(),
-                        icon: const Icon(Icons.close),
-                      ),
-                    ],
-                  ),
-                  Text(
-                    _displayTitle,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                  const SizedBox(height: PoteSpace.md),
-                  _fieldLabelTracking(context, 'Status'),
-                  Wrap(
-                    spacing: PoteSpace.xs,
-                    runSpacing: PoteSpace.xs,
-                    children: [
-                      for (final (value, text, icon, selectedIcon)
-                          in trackingStatusOptions)
-                        TvFocusFrame(
-                          exactRadius: appSettings.geometry.radii.chip,
-                          child: ChoiceChip(
-                            key: ValueKey('tracking-status-$value'),
-                            avatar: Icon(
-                              draftStatus == value ? selectedIcon : icon,
-                              size: 18,
-                            ),
-                            label: Text(text),
-                            showCheckmark: false,
-                            selected: draftStatus == value,
-                            autofocus: draftStatus == value,
-                            onSelected: (_) => setDraft(() {
-                              draftStatus = value;
-                              if (value == 'completed' && total > 0) {
-                                draftCount = total;
-                              }
-                            }),
-                          ),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: PoteSpace.md),
-                  _trackerDestinationsRow(context),
-                  if (_isSeries) ...[
-                    const SizedBox(height: PoteSpace.md),
-                    _fieldLabelTracking(context, 'Episódios assistidos'),
+        context: context,
+        builder: (dialogContext) => StatefulBuilder(
+          builder: (context, setDraft) => Dialog(
+            key: const ValueKey('detail-tracking-popup'),
+            // Esc fecha e aplica o rascunho mesmo com o foco
+            // numa bolinha de nota (o InkWell consumia a tecla).
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: 540,
+                maxHeight: MediaQuery.sizeOf(dialogContext).height * 0.88,
+              ),
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(PoteSpace.lg),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
                     Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        IconButton(
-                          tooltip: 'Um a menos',
-                          onPressed: draftCount <= 0
-                              ? null
-                              : () => setDraft(() => draftCount--),
-                          icon: const Icon(Icons.remove_circle_outline),
-                        ),
-                        Text(
-                          total > 0 ? '$draftCount de $total' : '$draftCount',
-                          style: Theme.of(context).textTheme.titleMedium,
+                        Expanded(
+                          child: Text(
+                            'Rastreamento',
+                            style: Theme.of(context).textTheme.titleLarge
+                                ?.copyWith(fontWeight: FontWeight.w700),
+                          ),
                         ),
                         IconButton(
-                          tooltip: 'Um a mais',
-                          onPressed: total > 0 && draftCount >= total
-                              ? null
-                              : () => setDraft(() => draftCount++),
-                          icon: const Icon(Icons.add_circle_outline),
+                          tooltip: 'Fechar e aplicar',
+                          onPressed: () => Navigator.of(dialogContext).pop(),
+                          icon: const Icon(Icons.close),
                         ),
                       ],
                     ),
-                    if (total > 0)
-                      LinearProgressIndicator(
-                        value: (draftCount / total).clamp(0.0, 1.0),
-                        minHeight: 4,
+                    Text(
+                      _displayTitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
                       ),
-                  ],
-                  const SizedBox(height: PoteSpace.md),
-                  _fieldLabelTracking(context, 'Sua nota'),
-                  // Bolinhas de frequência numa linha só
-                  // (Leandro, 25/12/2026): círculo com risco =
-                  // sem nota + 1..10 em bolinhas pequenas; a
-                  // selecionada expande em pílula maior. A área
-                  // de toque/foco segue 44 de altura em cada
-                  // posição — só o desenho encolhe.
-                  Row(
-                    key: const ValueKey('detail-rating-star'),
-                    children: [
-                      for (final option in <int?>[
-                        null,
-                        for (var n = 1; n <= 10; n++) n,
-                      ]) ...[
-                        if (option != null) const SizedBox(width: 4),
-                        Expanded(
-                          child: _trackingRatingOption(
-                            context,
-                            value: option,
-                            selected: draftRating == option,
-                            onTap: () => setDraft(() => draftRating = option),
+                    ),
+                    const SizedBox(height: PoteSpace.md),
+                    _fieldLabelTracking(context, 'Status'),
+                    Wrap(
+                      spacing: PoteSpace.xs,
+                      runSpacing: PoteSpace.xs,
+                      children: [
+                        for (final (value, text, icon, selectedIcon)
+                            in trackingStatusOptions)
+                          TvFocusFrame(
+                            exactRadius: appSettings.geometry.radii.chip,
+                            child: ChoiceChip(
+                              key: ValueKey('tracking-status-$value'),
+                              avatar: Icon(
+                                draftStatus == value ? selectedIcon : icon,
+                                size: 18,
+                              ),
+                              label: Text(text),
+                              showCheckmark: false,
+                              selected: draftStatus == value,
+                              autofocus: draftStatus == value,
+                              onSelected: (_) => setDraft(() {
+                                draftStatus = value;
+                                if (value == 'completed' && total > 0) {
+                                  draftCount = total;
+                                }
+                              }),
+                            ),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: PoteSpace.md),
+                    _trackerDestinationsRow(context),
+                    if (_isSeries) ...[
+                      const SizedBox(height: PoteSpace.md),
+                      _fieldLabelTracking(context, 'Episódios assistidos'),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          IconButton(
+                            tooltip: 'Um a menos',
+                            onPressed: draftCount <= 0
+                                ? null
+                                : () => setDraft(() => draftCount--),
+                            icon: const Icon(Icons.remove_circle_outline),
+                          ),
+                          Text(
+                            total > 0 ? '$draftCount de $total' : '$draftCount',
+                            style: Theme.of(context).textTheme.titleMedium,
+                          ),
+                          IconButton(
+                            tooltip: 'Um a mais',
+                            onPressed: total > 0 && draftCount >= total
+                                ? null
+                                : () => setDraft(() => draftCount++),
+                            icon: const Icon(Icons.add_circle_outline),
+                          ),
+                        ],
+                      ),
+                      if (total > 0)
+                        LinearProgressIndicator(
+                          value: (draftCount / total).clamp(0.0, 1.0),
+                          minHeight: 4,
+                        ),
+                    ],
+                    const SizedBox(height: PoteSpace.md),
+                    _fieldLabelTracking(context, 'Sua nota'),
+                    // Bolinhas de frequência numa linha só
+                    // (Leandro, 25/12/2026): círculo com risco =
+                    // sem nota + 1..10 em bolinhas pequenas; a
+                    // selecionada expande em pílula maior. A área
+                    // de toque/foco segue 44 de altura em cada
+                    // posição — só o desenho encolhe.
+                    Row(
+                      key: const ValueKey('detail-rating-star'),
+                      children: [
+                        for (final option in <int?>[
+                          null,
+                          for (var n = 1; n <= 10; n++) n,
+                        ]) ...[
+                          if (option != null) const SizedBox(width: 4),
+                          Expanded(
+                            child: _trackingRatingOption(
+                              context,
+                              value: option,
+                              selected: draftRating == option,
+                              onTap: () => setDraft(() => draftRating = option),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: PoteSpace.md),
+                    if (!_loggedIn) ...[
+                      Text(
+                        'Salvo neste aparelho. Conecte ao Simkl para '
+                        'salvar na nuvem e sincronizar entre aparelhos.',
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: TextButton.icon(
+                          onPressed: simklAuth.busy
+                              ? null
+                              : () => loginSimkl(context),
+                          icon: const Icon(Icons.key_outlined, size: 16),
+                          label: Text(
+                            simklAuth.busy ? 'Abrindo…' : 'Entrar no Simkl',
                           ),
                         ),
-                      ],
+                      ),
+                      const SizedBox(height: PoteSpace.xs),
                     ],
-                  ),
-                  const SizedBox(height: PoteSpace.md),
-                  if (!_loggedIn) ...[
                     Text(
-                      'Salvo neste aparelho. Conecte ao Simkl para '
-                      'salvar na nuvem e sincronizar entre aparelhos.',
+                      'As alterações aplicam ao fechar.',
                       style: Theme.of(context).textTheme.bodySmall?.copyWith(
                         color: Theme.of(context).colorScheme.onSurfaceVariant,
                       ),
                     ),
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: TextButton.icon(
-                        onPressed: simklAuth.busy
-                            ? null
-                            : () => loginSimkl(context),
-                        icon: const Icon(Icons.key_outlined, size: 16),
-                        label: Text(
-                          simklAuth.busy ? 'Abrindo…' : 'Entrar no Simkl',
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: PoteSpace.xs),
                   ],
-                  Text(
-                    'As alterações aplicam ao fechar.',
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                ],
+                ),
               ),
             ),
           ),
         ),
-      ),
-    );
+      );
     } finally {
       HardwareKeyboard.instance.removeHandler(escHandler);
     }
@@ -29140,7 +29776,14 @@ class _DetailEpisodeColumnState extends State<DetailEpisodeColumn> {
           padding: EdgeInsets.fromLTRB(
             PoteSpace.md,
             widget.headerTopInset,
-            PoteSpace.xs,
+            // Com ilha no topo, compartilhar/salvar fecham
+            // na mesma borda direita da ilha de
+            // Configurações (margem 24/16), não 8px fora.
+            widget.headerActions.isNotEmpty &&
+                    appSettings.navPlacement == NavPlacement.top &&
+                    appSettings.navStyle == NavStyle.island
+                ? (MediaQuery.sizeOf(context).width >= 1200 ? 24 : PoteSpace.md)
+                : PoteSpace.xs,
             PoteSpace.xs,
           ),
           child: Row(

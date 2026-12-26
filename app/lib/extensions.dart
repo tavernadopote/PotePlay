@@ -1278,10 +1278,11 @@ String? sourceDeclaredCodecToken(StreamSource source) {
 String sourceFormatSignature(StreamSource source) {
   final container = sourceContainerOf(source) ?? 'sem-formato';
   final codec = sourceDeclaredCodecToken(source);
-  if (codec == null) {
-    return '${source.addonId}|$container|${source.quality.height}|codec?';
-  }
-  return 'container|$container|${source.quality.height}|$codec';
+  // Sempre por extensão: contêiner recusado numa fonte (ex.:
+  // arquivo disfarçado/HTML de erro do host, log TCL 0.2.8)
+  // não condena o mesmo formato vindo de outra extensão.
+  return '${source.addonId}|$container|${source.quality.height}|'
+      '${codec ?? 'codec?'}';
 }
 
 /// Erro de contêiner do Media3 (formato não suportado), pra
@@ -1300,10 +1301,19 @@ String sourceDecoderFailureSignature(StreamSource source) {
       '${source.quality.height}|${codec ?? 'codec?'}';
 }
 
+/// Falha do decoder de ÁUDIO (AAC software da TCL, log
+/// 0.2.8): o resgate FFmpeg em runtime tenta a mesma fonte;
+/// se ainda assim cair, a fila desce fonte a fonte — nunca
+/// marca assinatura de decoder de vídeo, que pularia irmãs
+/// com o mesmo vídeo e áudio bom.
+bool media3AudioDecoderFailure(Object error) =>
+    '$error'.contains('MediaCodecAudioRenderer');
+
 bool media3DecoderOrBlackFailure(Object error) =>
-    '$error'.contains('DECODER_INIT_FAILED') ||
-    '$error'.contains('ERROR_CODE_DECODING_FAILED') ||
-    '$error'.contains('video-preto');
+    !media3AudioDecoderFailure(error) &&
+    ('$error'.contains('DECODER_INIT_FAILED') ||
+        '$error'.contains('ERROR_CODE_DECODING_FAILED') ||
+        '$error'.contains('video-preto'));
 
 /// Fonte HTTP barrada pela política cleartext do Android
 /// (ERROR_CODE_IO_CLEARTEXT_NOT_PERMITTED, TCL 24/12/2026).

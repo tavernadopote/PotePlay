@@ -96,7 +96,7 @@ void main() {
       expect(find.byTooltip('Calendário da semana'), findsNothing);
       // Calendário é destino, entre Minha Lista e Canais.
       final lista = tester.getCenter(find.byTooltip('Minha Lista'));
-      final calendario = tester.getCenter(find.byTooltip('Calendário'));
+      final calendario = tester.getCenter(find.byTooltip('Meu calendário'));
       final canais = tester.getCenter(find.byTooltip('Canais'));
       expect(calendario.dy, greaterThan(lista.dy));
       expect(canais.dy, greaterThan(calendario.dy));
@@ -120,7 +120,7 @@ void main() {
         'Início',
         'Descobrir',
         'Minha Lista',
-        'Calendário',
+        'Meu calendário',
         'Canais',
         'Configurações',
       ]) {
@@ -156,7 +156,7 @@ void main() {
         find.byTooltip('Perfil: ${profileStore.active.name}'),
       );
       final inicio = tester.getCenter(find.byTooltip('Início'));
-      final calendario = tester.getCenter(find.byTooltip('Calendário'));
+      final calendario = tester.getCenter(find.byTooltip('Meu calendário'));
       final canais = tester.getCenter(find.byTooltip('Canais'));
       final config = tester.getCenter(find.byTooltip('Configurações'));
       expect(perfil.dx, lessThan(inicio.dx));
@@ -192,7 +192,7 @@ void main() {
       'Início',
       'Descobrir',
       'Minha Lista',
-      'Calendário',
+      'Meu calendário',
       'Canais',
       'Configurações',
     ]) {
@@ -269,11 +269,11 @@ void main() {
     await tester.tap(find.byTooltip('Início'));
     await tester.pump();
     expect(homeRefreshTick.value, homeBefore + 1);
-    await tester.tap(find.byTooltip('Calendário'));
+    await tester.tap(find.byTooltip('Meu calendário'));
     await tester.pump();
     expect(shellTabNotifier.value, 3);
     final calBefore = calendarRefreshTick.value;
-    await tester.tap(find.byTooltip('Calendário'));
+    await tester.tap(find.byTooltip('Meu calendário'));
     await tester.pump(const Duration(milliseconds: 400));
     await tester.pump();
     expect(calendarRefreshTick.value, calBefore + 1);

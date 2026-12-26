@@ -134,8 +134,48 @@ private class Media3PlayerPlatformView(
     private var videoSizeChangedReport = "nunca"
     private var surfaceCallback: SurfaceHolder.Callback? = null
     private var tracksDirty = true
-    private val player: ExoPlayer
+    private var player: ExoPlayer
     private val playerView: PlayerView
+    private val viewContext: Context = context
+    // Resgate FFmpeg em runtime (log TCL 0.2.8): o AAC da TV
+    // só tem decoder MediaCodec de software (c2.android.aac) e
+    // ele falhou DEPOIS de reivindicar a faixa
+    // (MediaCodecAudioRenderer ERROR_CODE_DECODING_FAILED).
+    // Com EXTENSION_RENDERER_MODE_ON o FFmpeg fica atrás do
+    // renderer inteiro e nunca é tentado quando o MediaCodec
+    // diz que suporta mas quebra tocando. O resgate recria o
+    // ExoPlayer uma vez, na mesma fonte/posição, com o FFmpeg
+    // na frente só do áudio; a sessão do player lembra pra
+    // próxima fonte não repetir a falha nem a recriação.
+    private var playerPreferFfmpegAudio = false
+    private var ffmpegAudioRescueForSession = false
+    private var audioRescueReport: String? = null
+    private val analyticsListener = object : AnalyticsListener {
+        override fun onVideoDecoderInitialized(
+            eventTime: AnalyticsListener.EventTime,
+            decoderName: String,
+            initializationDurationMs: Long
+        ) {
+            this@Media3PlayerPlatformView.decoderName = decoderName
+        }
+
+        override fun onRenderedFirstFrame(
+            eventTime: AnalyticsListener.EventTime,
+            output: Any,
+            renderTimeMs: Long
+        ) {
+            firstFrameRendered = true
+            sendState()
+        }
+
+        override fun onAudioDecoderInitialized(
+            eventTime: AnalyticsListener.EventTime,
+            decoderName: String,
+            initializationDurationMs: Long
+        ) {
+            this@Media3PlayerPlatformView.audioDecoderName = decoderName
+        }
+    }
 
     private var tickCount = 0
     private val ticker = object : Runnable {
@@ -220,54 +260,7 @@ private class Media3PlayerPlatformView(
                 .setBackBuffer(10_000, true)
                 .build()
         }
-        player = ExoPlayer.Builder(context)
-            .setTrackSelector(trackSelector)
-            .setLoadControl(loadControl)
-            .setRenderersFactory(
-                DefaultRenderersFactory(context)
-                    // ON, como na 0.2.0 que tocava liso na TCL:
-                    // MediaCodec primeiro (AAC/MP3 software
-                    // primeiro pelo seletor abaixo, hardware de
-                    // reserva no fallback) e FFmpeg do pacote só
-                    // pro codec que o aparelho não tem
-                    // (AC3/EAC3/DTS/TrueHD). PREFER (0.2.5c+)
-                    // punha o FFmpeg na frente de TODO áudio:
-                    // com a .so finalmente carregando na 0.2.7,
-                    // decode de áudio por software + lib nativa
-                    // residente disputavam CPU/RAM com o decoder
-                    // de vídeo 1080p e a composição híbrida.
-                    .setExtensionRendererMode(
-                        DefaultRenderersFactory
-                            .EXTENSION_RENDERER_MODE_ON
-                    )
-                    .setEnableDecoderFallback(true)
-                    // Sistema inteligente de codecs: hardware
-                    // do fabricante do SoC/TV primeiro (OMX.MS
-                    // na TCL, OMX.MTK/c2.mtk, c2.amlogic,
-                    // c2.qti, c2.exynos etc.), depois hardware
-                    // de plataforma, software do fabricante e
-                    // software da plataforma. Vale vídeo
-                    // (AVC/HEVC/VP9/AV1) e áudio (AC3/EAC3/
-                    // AAC/MP3/DTS...). Na TV fraca, vídeo por
-                    // software sai da lista: sem hardware, a
-                    // fonte falha nomeada e a fila desce.
-                    // FFmpeg continua atrás do renderer
-                    // MediaCodec inteiro (modo ON acima): só
-                    // entra quando o aparelho não tem decoder
-                    // MediaCodec pra faixa. forceHardwareAudio
-                    // virou compatibilidade de ajuste antigo;
-                    // hardware primeiro agora é a regra geral.
-                    .setMediaCodecSelector(CodecPolicy.selector(weakTv))
-            )
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(C.USAGE_MEDIA)
-                    .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
-                    .build(),
-                true
-            )
-            .setHandleAudioBecomingNoisy(true)
-            .build()
+        player = buildPlayer(preferFfmpegAudio = false)
         playerView = PlayerView(context).apply {
             useController = false
             setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
@@ -311,32 +304,7 @@ private class Media3PlayerPlatformView(
             holder.addCallback(callback)
         }
         player.addListener(this)
-        player.addAnalyticsListener(object : AnalyticsListener {
-            override fun onVideoDecoderInitialized(
-                eventTime: AnalyticsListener.EventTime,
-                decoderName: String,
-                initializationDurationMs: Long
-            ) {
-                this@Media3PlayerPlatformView.decoderName = decoderName
-            }
-
-            override fun onRenderedFirstFrame(
-                eventTime: AnalyticsListener.EventTime,
-                output: Any,
-                renderTimeMs: Long
-            ) {
-                firstFrameRendered = true
-                sendState()
-            }
-
-            override fun onAudioDecoderInitialized(
-                eventTime: AnalyticsListener.EventTime,
-                decoderName: String,
-                initializationDurationMs: Long
-            ) {
-                this@Media3PlayerPlatformView.audioDecoderName = decoderName
-            }
-        })
+        player.addAnalyticsListener(analyticsListener)
         MethodChannel(messenger, "poteplay/media3/$viewId")
             .setMethodCallHandler(this)
         EventChannel(messenger, "poteplay/media3/$viewId/events")
@@ -345,6 +313,62 @@ private class Media3PlayerPlatformView(
     }
 
     override fun getView(): View = playerView
+
+    private fun buildPlayer(preferFfmpegAudio: Boolean): ExoPlayer {
+        return ExoPlayer.Builder(viewContext)
+            .setTrackSelector(trackSelector)
+            .setLoadControl(loadControl)
+            .setRenderersFactory(
+                DefaultRenderersFactory(viewContext)
+                    // ON por padrão, como na 0.2.0 que tocava
+                    // liso na TCL: MediaCodec primeiro e FFmpeg
+                    // do pacote só pro codec que o aparelho não
+                    // tem (AC3/EAC3/DTS/TrueHD). PREFER como
+                    // padrão (0.2.5c+) punha decode de áudio por
+                    // software na frente de TODO áudio, disputando
+                    // CPU/RAM com o vídeo. PREFER aqui só nasce
+                    // no resgate: MediaCodec de áudio reivindicou
+                    // a faixa e falhou tocando (AAC software da
+                    // TCL, log 0.2.8) — aí o FFmpeg é a única
+                    // rota que resta pra mesma fonte.
+                    .setExtensionRendererMode(
+                        if (preferFfmpegAudio) {
+                            DefaultRenderersFactory
+                                .EXTENSION_RENDERER_MODE_PREFER
+                        } else {
+                            DefaultRenderersFactory
+                                .EXTENSION_RENDERER_MODE_ON
+                        }
+                    )
+                    .setEnableDecoderFallback(true)
+                    // Sistema inteligente de codecs: hardware
+                    // do fabricante do SoC/TV primeiro (OMX.MS
+                    // na TCL, OMX.MTK/c2.mtk, c2.amlogic,
+                    // c2.qti, c2.exynos etc.), depois hardware
+                    // de plataforma, software do fabricante e
+                    // software da plataforma. Vale vídeo
+                    // (AVC/HEVC/VP9/AV1) e áudio (AC3/EAC3/
+                    // AAC/MP3/DTS...). Na TV fraca, vídeo por
+                    // software sai da lista: sem hardware, a
+                    // fonte falha nomeada e a fila desce.
+                    // No modo ON o FFmpeg fica atrás do
+                    // renderer MediaCodec inteiro: só entra
+                    // sem decoder MediaCodec pra faixa, ou no
+                    // resgate acima. forceHardwareAudio
+                    // virou compatibilidade de ajuste antigo;
+                    // hardware primeiro agora é a regra geral.
+                    .setMediaCodecSelector(CodecPolicy.selector(weakTv))
+            )
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(C.USAGE_MEDIA)
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                    .build(),
+                true
+            )
+            .setHandleAudioBecomingNoisy(true)
+            .build()
+        }
 
     override fun dispose() {
         if (disposed) return
@@ -435,7 +459,17 @@ private class Media3PlayerPlatformView(
         }
     }
 
-    private fun open(args: Map<*, *>) {
+    private fun open(
+        args: Map<*, *>,
+        startPositionMs: Long = 0L,
+        startPlayWhenReady: Boolean = false
+    ) {
+        // Sessão já provou que o MediaCodec de áudio quebra:
+        // nasce direto com FFmpeg na frente, sem repetir a
+        // falha/recriação a cada fonte da fila.
+        if (ffmpegAudioRescueForSession && !playerPreferFfmpegAudio) {
+            rebuildPlayer(preferFfmpegAudio = true)
+        }
         currentArgs = args
         lastError = null
         // Decoder da fonte anterior não vaza pro diagnóstico
@@ -522,9 +556,78 @@ private class Media3PlayerPlatformView(
         player.playbackParameters = PlaybackParameters(speed)
         val volume = (args["volume"] as? Number)?.toFloat() ?: 100f
         player.volume = (volume / 100f).coerceIn(0f, 1f)
-        player.setMediaSource(buildMediaSource(args), 0L)
+        player.setMediaSource(buildMediaSource(args), startPositionMs)
         player.prepare()
-        player.playWhenReady = false
+        player.playWhenReady = startPlayWhenReady
+    }
+
+    private fun rebuildPlayer(preferFfmpegAudio: Boolean) {
+        val old = player
+        old.removeListener(this)
+        old.removeAnalyticsListener(analyticsListener)
+        old.playWhenReady = false
+        old.stop()
+        old.clearMediaItems()
+        // Solta o decoder antigo ANTES de nascer o novo: na TV
+        // de 917 MB dois ExoPlayer vivos disputam a RAM que o
+        // resgate tenta salvar. A SurfaceView é a mesma; só o
+        // dono troca.
+        playerView.player = null
+        old.release()
+        player = buildPlayer(preferFfmpegAudio)
+        playerPreferFfmpegAudio = preferFfmpegAudio
+        player.addListener(this)
+        player.addAnalyticsListener(analyticsListener)
+        playerView.player = player
+    }
+
+    private fun isAudioDecoderFailure(error: PlaybackException): Boolean {
+        if (error.errorCode != PlaybackException.ERROR_CODE_DECODING_FAILED &&
+            error.errorCode != PlaybackException.ERROR_CODE_DECODER_INIT_FAILED &&
+            error.errorCode !=
+                PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES
+        ) {
+            return false
+        }
+        val chain = generateSequence<Throwable>(error) { it.cause }
+            .joinToString(" ") {
+                "${it.javaClass.name} ${it.message ?: ""}"
+            }
+        if (chain.contains("MediaCodecVideoRenderer")) return false
+        return chain.contains("MediaCodecAudioRenderer") ||
+            chain.contains("audio/mp4a-latm") ||
+            chain.contains("audio/mpeg") ||
+            chain.contains("audio/ac3") ||
+            chain.contains("audio/eac3") ||
+            chain.contains("audio/vnd.dts") ||
+            chain.contains("audio/true-hd")
+    }
+
+    // True se o erro foi absorvido pelo resgate e NÃO deve
+    // descer a fila de fontes: a mesma fonte reabre com
+    // FFmpeg decodificando o áudio, mesma posição.
+    private fun tryFfmpegAudioRescue(error: PlaybackException): Boolean {
+        if (disposed || ffmpegAudioRescueForSession) return false
+        val args = currentArgs ?: return false
+        if (!isAudioDecoderFailure(error)) return false
+        val ffmpegAvailable = try {
+            FfmpegLibrary.isAvailable()
+        } catch (_: Throwable) {
+            false
+        }
+        if (!ffmpegAvailable) return false
+        val position = player.currentPosition.coerceAtLeast(0)
+        val wasPlaying = player.playWhenReady
+        ffmpegAudioRescueForSession = true
+        audioRescueReport =
+            "resgate FFmpeg após falha do MediaCodec de áudio " +
+                "(${error.errorCodeName}), mesma fonte/posição"
+        rebuildPlayer(preferFfmpegAudio = true)
+        open(args, position, wasPlaying)
+        // O renderer FFmpeg não anuncia decoder pelo
+        // AnalyticsListener; o diagnóstico nomeia a rota.
+        audioDecoderName = "FFmpeg do pacote (resgate)"
+        return true
     }
 
     private fun buildMediaSource(args: Map<*, *>): androidx.media3.exoplayer.source.MediaSource {
@@ -738,6 +841,13 @@ private class Media3PlayerPlatformView(
         sendState()
     }
     override fun onPlayerError(error: PlaybackException) {
+        // Contêiner não suportado NÃO entra aqui: FFmpeg de
+        // áudio não conserta extractor; quem desce a fila e
+        // marca a assinatura do formato é o Dart.
+        if (tryFfmpegAudioRescue(error)) {
+            sendState()
+            return
+        }
         lastError = error
         sendState()
     }
@@ -953,7 +1063,8 @@ private class Media3PlayerPlatformView(
                         "tunneling desligado" +
                         if (forceHardwareAudio) {
                             " (ajuste antigo de hardware ligado)"
-                        } else { "" },
+                        } else { "" } +
+                        (audioRescueReport?.let { "; $it" } ?: ""),
                     "audioCodecs" to audioCodecsReport(),
                     "bufferBytes" to allocator.totalBytesAllocated,
                     "bufferTargetBytes" to bufferTargetBytes,

@@ -255,7 +255,7 @@ void main() {
       'Início',
       'Descobrir',
       'Minha Lista',
-      'Calendário',
+      'Meu calendário',
       'Canais',
       'Configurações',
     ]) {

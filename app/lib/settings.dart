@@ -125,7 +125,7 @@ extension AppTabX on AppTab {
     AppTab.inicio => 'Início',
     AppTab.descobrir => 'Descobrir',
     AppTab.lista => 'Minha Lista',
-    AppTab.calendario => 'Calendário',
+    AppTab.calendario => 'Meu calendário',
     AppTab.canais => 'Canais',
   };
 
@@ -637,6 +637,14 @@ class AppSettings extends ChangeNotifier {
   static bool get weakDevice =>
       deviceLowRam || (deviceTotalMemoryMb > 0 && deviceTotalMemoryMb <= 2048);
 
+  /// Recomendação do seletor Normal/Econômico na tela
+  /// principal das Configurações (Leandro, 26/12/2026):
+  /// aparelho com menos de 1 GB de RAM medida (ou lowRam
+  /// declarado) recebe a recomendação do Econômico.
+  /// Desconhecido não recomenda nada.
+  static bool get economyRecommended =>
+      deviceLowRam || (deviceTotalMemoryMb > 0 && deviceTotalMemoryMb < 1024);
+
   /// Livre apertado agora (liberar cache/preferir leve);
   /// com folga, gerencia sem cortar nada.
   static bool get memoryTight =>
@@ -737,6 +745,7 @@ class AppSettings extends ChangeNotifier {
   bool prefetchNextEpisode = true;
   bool get effectivePrefetchNextEpisode =>
       prefetchNextEpisode &&
+      !networkEconomyMode &&
       !performanceMode &&
       !memoryTight &&
       (ramBrain.plan?.prefetch ?? true);
@@ -888,22 +897,41 @@ class AppSettings extends ChangeNotifier {
   /// Ligada por padrão; desligar ajuda aparelho fraco.
   bool smoothScroll = true;
 
-  /// Modo econômico (Leandro, 18/12/2026): um interruptor só
-  /// ligando o pacote de economia — sem rolagem infinita
-  /// (volta o Carregar mais), capas menores, menos chamadas/
-  /// pré-carga desligada, cache mais agressivo, sem pré-busca
-  /// de fileira não vista, animações reduzidas e busca de
-  /// fontes sequencial. Não apaga a escolha individual de
-  /// cada ajuste: desligar o modo devolve tudo como estava.
-  bool economicMode = false;
+  /// Economias combináveis (Leandro, 26/12/2026):
+  /// Rede corta download/dado extra que não leva a resultado
+  /// (pré-carga, enriquecimento, capas menores, rolagem
+  /// infinita e pré-busca); Hardware corta custo de desenhar
+  /// (animação, blur, sombra, rolagem suave e caches de
+  /// imagem). Total é os dois juntos. Nenhum apaga a escolha
+  /// individual de cada ajuste.
+  bool economicNetworkMode = false;
+  bool economicHardwareMode = false;
 
-  /// Modo desempenho (Leandro, 23/12/2026): o pacote econômico
-  /// acima, sempre ligado numa TV fraca de verdade (RAM medida,
-  /// TCL 917 MB/98 MB livres ao abrir vídeo). TV forte e
-  /// fora da TV vale o
-  /// interruptor do perfil. A chave salva continua
-  /// `economic_mode` (perfis antigos não perdem a escolha).
-  bool get performanceMode => economicMode || weakTv;
+  /// Compatibilidade: o antigo interruptor único era o Total.
+  bool get economicMode => economicNetworkMode && economicHardwareMode;
+  set economicMode(bool v) {
+    economicNetworkMode = v;
+    economicHardwareMode = v;
+  }
+
+  /// Efetivos: TV fraca medida força Rede + Hardware, porque
+  /// ali não é preferência, é caber. Fora dela vale o perfil.
+  bool get networkEconomyMode => economicNetworkMode || weakTv;
+  bool get hardwareEconomyMode => economicHardwareMode || weakTv;
+  bool get generalEconomyMode => networkEconomyMode && hardwareEconomyMode;
+
+  /// Nome curto do estado efetivo pra interface/resumo.
+  String get economyModeLabel => generalEconomyMode
+      ? 'Total'
+      : networkEconomyMode
+      ? 'Rede'
+      : hardwareEconomyMode
+      ? 'Hardware'
+      : 'Normal';
+
+  /// Modo desempenho = economia de Hardware efetiva (nome
+  /// antigo dos consumidores de animação/blur/cache/player).
+  bool get performanceMode => hardwareEconomyMode;
   bool get effectiveSmoothScroll => smoothScroll && !performanceMode;
 
   /// Animações pelo plano de RAM (onda 1): pressão crítica
@@ -921,7 +949,9 @@ class AppSettings extends ChangeNotifier {
     var cap = sourceSearchConcurrency.clamp(2, 8);
     final planCap = ramBrain.plan?.extensionConcurrency;
     if (planCap != null && planCap < cap) cap = planCap;
-    if ((weakDevice || performanceMode) && cap > 2) cap = 2;
+    if ((weakDevice || networkEconomyMode || performanceMode) && cap > 2) {
+      cap = 2;
+    }
     if (memoryTight) cap = 1;
     return cap < 1 ? 1 : cap;
   }
@@ -1312,7 +1342,8 @@ class AppSettings extends ChangeNotifier {
     homeSideHeader = true;
     hiddenHomeRows = {};
     smoothScroll = true;
-    economicMode = false;
+    economicNetworkMode = false;
+    economicHardwareMode = false;
     favoriteProviders = {};
     channelsEnabled = true;
     channelsViewMode = ChannelsViewMode.list;
@@ -1487,7 +1518,11 @@ class AppSettings extends ChangeNotifier {
     hiddenHomeRows =
         (p.getStringList('${keyPrefix}home_hidden_rows') ?? const []).toSet();
     smoothScroll = p.getBool('${keyPrefix}smooth_scroll') ?? true;
-    economicMode = p.getBool('${keyPrefix}economic_mode') ?? false;
+    final legacyEconomic = p.getBool('${keyPrefix}economic_mode') ?? false;
+    economicNetworkMode =
+        p.getBool('${keyPrefix}economic_network_mode') ?? legacyEconomic;
+    economicHardwareMode =
+        p.getBool('${keyPrefix}economic_hardware_mode') ?? legacyEconomic;
     favoriteProviders = {
       for (final e
           in p.getStringList('${keyPrefix}favorite_providers') ??
@@ -2109,11 +2144,23 @@ class AppSettings extends ChangeNotifier {
     notifyListeners();
   }
 
-  void setEconomicMode(bool v) {
-    economicMode = v;
-    _save('economic_mode', v);
+  void setEconomyModes({required bool network, required bool hardware}) {
+    economicNetworkMode = network;
+    economicHardwareMode = hardware;
+    _save('economic_network_mode', network);
+    _save('economic_hardware_mode', hardware);
+    _save('economic_mode', network && hardware);
     notifyListeners();
   }
+
+  void setEconomicNetworkMode(bool v) =>
+      setEconomyModes(network: v, hardware: economicHardwareMode);
+
+  void setEconomicHardwareMode(bool v) =>
+      setEconomyModes(network: economicNetworkMode, hardware: v);
+
+  /// Total liga os dois; Normal desliga os dois.
+  void setEconomicMode(bool v) => setEconomyModes(network: v, hardware: v);
 
   /// Favorito existe pra aparecer no carrossel (um só, 20
   /// itens): além de 20 nunca apareceria (Leandro, 19/12/2026).
@@ -2705,6 +2752,8 @@ class AppSettings extends ChangeNotifier {
     'home_hidden_rows',
     'smooth_scroll',
     'economic_mode',
+    'economic_network_mode',
+    'economic_hardware_mode',
     'favorite_providers',
     'channels_enabled',
     'channels_view',
@@ -2798,6 +2847,8 @@ class AppSettings extends ChangeNotifier {
     'home_hidden_rows': hiddenHomeRows.toList(),
     'smooth_scroll': smoothScroll,
     'economic_mode': economicMode,
+    'economic_network_mode': economicNetworkMode,
+    'economic_hardware_mode': economicHardwareMode,
     'favorite_providers': favoriteProviders.map((e) => '$e').toList()..sort(),
     'channels_enabled': channelsEnabled,
     // Chave debrid e endereço do servidor NUNCA exportam:
@@ -2964,6 +3015,8 @@ class AppSettings extends ChangeNotifier {
     if (hidden != null) out['home_hidden_rows'] = hidden;
     boolKey('smooth_scroll');
     boolKey('economic_mode');
+    boolKey('economic_network_mode');
+    boolKey('economic_hardware_mode');
     final favProviders = strList(
       'favorite_providers',
       maxItems: 100,
@@ -3272,9 +3325,7 @@ class AppSettings extends ChangeNotifier {
     // interface multiplica tudo por cima (densidade).
     final es = PoteType.clampUiScale(elementScale);
     final controlH =
-        (isTvLayout
-            ? PoteSpace.controlHeight
-            : PoteSpace.visualControlHeight) *
+        (isTvLayout ? PoteSpace.controlHeight : PoteSpace.visualControlHeight) *
         es;
     EdgeInsets scaledPadding(EdgeInsets p) => EdgeInsets.fromLTRB(
       p.left * es,

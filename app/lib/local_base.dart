@@ -43,6 +43,16 @@ class LocalBase {
 
   bool _loaded = false;
   Future<void>? _loading;
+
+  /// Itens vistos enquanto a base residente está fora da RAM
+  /// (casa do player na TV fraca): guardar poucos itens NÃO
+  /// pode reler até 12 mil títulos do disco na thread da
+  /// interface — era o congelamento ao voltar do player pro
+  /// Descobrir (Leandro, 26/12/2026, 0.2.8). Ficam em fila
+  /// curta e entram quando a base carregar por necessidade
+  /// real (busca/Descobrir offline).
+  final _pendingRemember = <String, MediaItem>{};
+  bool get loaded => _loaded;
   Timer? _saveTimer;
   Future<void> _saveChain = Future.value();
 
@@ -109,6 +119,20 @@ class LocalBase {
     if (names != null) {
       names.remove(key);
       if (names.isEmpty) _byName.remove(_nameIndexKey(item));
+    }
+  }
+
+  Future<void> _rebuildIndexesYielding() async {
+    _bySimkl.clear();
+    _byTmdb.clear();
+    _byMal.clear();
+    _byName.clear();
+    var i = 0;
+    for (final e in _entries.entries) {
+      _indexAdd(e.key, e.value.$2);
+      if (++i % 2000 == 0) {
+        await Future<void>.delayed(Duration.zero);
+      }
     }
   }
 
@@ -196,6 +220,11 @@ class LocalBase {
             try {
               ingest((jsonDecode(chunk.$1) as Map).cast<String, dynamic>());
             } catch (_) {}
+            // Respiro entre pedaços: jsonDecode de 400 títulos
+            // por vez na thread da interface; sem ceder o
+            // quadro, a releitura inteira congela a navegação
+            // da TV fraca por segundos (26/12/2026).
+            await Future<void>.delayed(Duration.zero);
           }
         } else {
           final disk = await diskCache.get(_key);
@@ -204,8 +233,13 @@ class LocalBase {
           }
         }
       } catch (_) {}
-      _rebuildIndexes();
+      await _rebuildIndexesYielding();
       _loaded = true;
+      if (_pendingRemember.isNotEmpty) {
+        final pending = _pendingRemember.values.toList();
+        _pendingRemember.clear();
+        await remember(pending);
+      }
     }();
   }
 
@@ -240,6 +274,9 @@ class LocalBase {
   }
 
   Future<void> _saveNowInner() async {
+    // Base fora da RAM nunca grava por cima do disco: a fila
+    // pendente entra no próximo carregamento real.
+    if (!_loaded) return;
     final generation = _dirtyGeneration;
     final entries = _entries.values.toList()
       ..sort((a, b) => b.$1.compareTo(a.$1));
@@ -309,7 +346,13 @@ class LocalBase {
   /// Guarda/atualiza itens vistos. Item mais completo (detalhe)
   /// enriquece o que já havia; nunca apaga campo conhecido.
   Future<void> remember(Iterable<MediaItem> items) async {
-    await ensureLoaded();
+    if (!_loaded) {
+      for (final item in items) {
+        if (_pendingRemember.length >= 600) break;
+        _pendingRemember[_entryKey(item)] = item;
+      }
+      return;
+    }
     var changed = false;
     for (final raw in items) {
       // Modo privado / nunca registrar adulto: título visto
@@ -410,6 +453,7 @@ class LocalBase {
   }
 
   void markPreloaded() {
+    if (!_loaded) return;
     _preloadedAt = DateTime.now();
     _scheduleSave();
   }
@@ -605,6 +649,7 @@ class LocalBase {
   }
 
   static void clearForTest() {
+    instance._pendingRemember.clear();
     instance._entries.clear();
     instance._rebuildIndexes();
     instance._loaded = true;
@@ -612,6 +657,15 @@ class LocalBase {
     instance._saveTimer?.cancel();
     instance._dirtyGeneration = 0;
     instance._savedGeneration = 0;
+  }
+
+  /// Simula a casa do player: base fora da RAM.
+  static void unloadForTest() {
+    instance._entries.clear();
+    instance._rebuildIndexes();
+    instance._loaded = false;
+    instance._loading = null;
+    instance._pendingRemember.clear();
   }
 }
 

@@ -81,7 +81,13 @@ void main() {
     expect(kt.contains('CodecPolicy.selector(weakTv)'), isTrue);
     expect(kt.contains('PREFER_SOFTWARE'), isFalse);
     expect(kt.contains('EXTENSION_RENDERER_MODE_ON'), isTrue);
-    expect(kt.contains('EXTENSION_RENDERER_MODE_PREFER'), isFalse);
+    // PREFER só no resgate FFmpeg após falha do MediaCodec
+    // de áudio (log TCL 0.2.8), nunca como padrão: uma única
+    // ocorrência, atrás da bandeira do resgate.
+    expect('EXTENSION_RENDERER_MODE_PREFER'.allMatches(kt).length, 1);
+    expect(kt.contains('tryFfmpegAudioRescue'), isTrue);
+    expect(kt.contains('MediaCodecAudioRenderer'), isTrue);
+    expect(kt.contains('ffmpegAudioRescueForSession'), isTrue);
     final policy = File(
       'android/app/src/main/kotlin/br/tavernadopote/poteplay/'
       'CodecPolicy.kt',
@@ -248,7 +254,13 @@ void weakTvManual1080Guards() {
     // FFmpeg atrás do MediaCodec, como na 0.2.0: PREFER punha
     // decode de áudio por software disputando com o vídeo.
     expect(kt.contains('EXTENSION_RENDERER_MODE_ON'), isTrue);
-    expect(kt.contains('EXTENSION_RENDERER_MODE_PREFER'), isFalse);
+    // PREFER só no resgate FFmpeg após falha do MediaCodec
+    // de áudio (log TCL 0.2.8), nunca como padrão: uma única
+    // ocorrência, atrás da bandeira do resgate.
+    expect('EXTENSION_RENDERER_MODE_PREFER'.allMatches(kt).length, 1);
+    expect(kt.contains('tryFfmpegAudioRescue'), isTrue);
+    expect(kt.contains('MediaCodecAudioRenderer'), isTrue);
+    expect(kt.contains('ffmpegAudioRescueForSession'), isTrue);
     // Prova de frame/superfície/faixa no diagnóstico.
     expect(kt.contains('onRenderedFirstFrame'), isTrue);
     expect(kt.contains('surfaceReport'), isTrue);

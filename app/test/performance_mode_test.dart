@@ -139,6 +139,31 @@ void main() {
       isTrue,
     );
     expect(media3DecoderOrBlackFailure('ERROR_CODE_IO_NETWORK'), isFalse);
+    // AAC MediaCodec falhando (log TCL 0.2.8) é resgate
+    // FFmpeg/fila fonte a fonte, não assinatura de vídeo.
+    expect(
+      media3AudioDecoderFailure(
+        'ERROR_CODE_DECODING_FAILED: MediaCodecAudioRenderer error',
+      ),
+      isTrue,
+    );
+    expect(
+      media3DecoderOrBlackFailure(
+        'ERROR_CODE_DECODING_FAILED: MediaCodecAudioRenderer error',
+      ),
+      isFalse,
+    );
+    // Contêiner recusado numa extensão não condena a outra.
+    final otherAddonSameFormat = src(
+      '1080p x264',
+      filename: 'ep.mkv',
+      addon: 'b',
+    );
+    final thisAddon = src('1080p x264', filename: 'ep.mkv');
+    expect(
+      sourceFormatSignature(otherAddonSameFormat),
+      isNot(sourceFormatSignature(thisAddon)),
+    );
     expect(
       sourceDecoderFailureSignature(sibling),
       sourceDecoderFailureSignature(a),
@@ -151,5 +176,41 @@ void main() {
       sourceDecoderFailureSignature(otherAddon),
       isNot(sourceDecoderFailureSignature(a)),
     );
+  });
+  test('econômico recomendado só com menos de 1 GB medido', () {
+    AppSettings.deviceTotalMemoryMb = 0;
+    expect(AppSettings.economyRecommended, isFalse);
+    AppSettings.deviceTotalMemoryMb = 917;
+    expect(AppSettings.economyRecommended, isTrue);
+    AppSettings.deviceTotalMemoryMb = 1024;
+    expect(AppSettings.economyRecommended, isFalse);
+    AppSettings.deviceTotalMemoryMb = 4096;
+    AppSettings.deviceLowRam = true;
+    expect(AppSettings.economyRecommended, isTrue);
+  });
+
+  test('Rede, Hardware e Total combinam sem se confundir', () {
+    // Rede sozinha corta dado extra, não desenho.
+    appSettings.economicNetworkMode = true;
+    expect(economyCutsExtras, isTrue);
+    expect(economyHomeRowLimit, 12);
+    expect(economyBannerLimit, 1);
+    expect(appSettings.performanceMode, isFalse);
+    expect(appSettings.economyModeLabel, 'Rede');
+    // Hardware sozinho corta desenho, não dado extra.
+    appSettings.economicNetworkMode = false;
+    appSettings.economicHardwareMode = true;
+    expect(economyCutsExtras, isFalse);
+    expect(appSettings.performanceMode, isTrue);
+    expect(appSettings.effectiveSmoothScroll, isFalse);
+    expect(appSettings.economyModeLabel, 'Hardware');
+    // Total = os dois; interruptor antigo continua Total.
+    appSettings.economicMode = true;
+    expect(appSettings.generalEconomyMode, isTrue);
+    expect(appSettings.economyModeLabel, 'Total');
+    appSettings.economicMode = false;
+    expect(appSettings.economyModeLabel, 'Normal');
+    expect(economyHomeRowLimit, 20);
+    expect(economyBannerLimit, 5);
   });
 }

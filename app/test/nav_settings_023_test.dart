@@ -315,7 +315,7 @@ void main() {
     );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
-    expect(find.text('Calendário'), findsOneWidget);
+    expect(find.text('Meu calendário'), findsOneWidget);
     expect(tester.getRect(island).width, 48);
     expect(tester.takeException(), isNull);
   });

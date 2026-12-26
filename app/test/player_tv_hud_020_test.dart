@@ -102,7 +102,7 @@ void main() {
       expect(src, contains('focusNode: _skipFocusNode'));
       expect(src, contains('focusNode: _nextCardFocusNode'));
       expect(src, contains('focusNode: _ramNoticeFocusNode'));
-      expect(src, contains('focusNode: _nextTopNode('));
+      expect(src, contains('final node = _nextTopNode('));
     });
 
     test('painel foca primeiro item e devolve foco a quem abriu', () {
@@ -197,6 +197,47 @@ void main() {
         directionalShortcutAllowed(controlsVisible: true, tvLayout: false),
         isTrue,
       );
+    });
+
+    test('rajada de busca continua buscando com HUD acordado', () {
+      // Segundo ←/→ da rajada: HUD já visível e foco ainda a
+      // caminho da timeline não pode cair na navegação.
+      expect(
+        playerTvArrowAction(
+          controlsVisible: true,
+          playerNodeFocused: true,
+          key: LogicalKeyboardKey.arrowRight,
+          pendingSeek: true,
+        ),
+        TvArrowAction.seekForward,
+      );
+      expect(
+        playerTvArrowAction(
+          controlsVisible: true,
+          playerNodeFocused: false,
+          key: LogicalKeyboardKey.arrowLeft,
+          pendingSeek: true,
+        ),
+        TvArrowAction.seekBack,
+      );
+      // ↑/↓ na rajada segue navegação, sem buscar.
+      expect(
+        playerTvArrowAction(
+          controlsVisible: true,
+          playerNodeFocused: false,
+          key: LogicalKeyboardKey.arrowUp,
+          pendingSeek: true,
+        ),
+        TvArrowAction.traverse,
+      );
+    });
+
+    test('foco do HUD pintado forte sobre o vídeo', () {
+      final src = File('lib/player.dart').readAsStringSync();
+      expect(src, contains('_hudFocusFrame'));
+      expect(src, contains('alpha: 0.30'));
+      expect(src, contains('_topIconButton('));
+      expect(src, contains('_speedButton(accent)'));
     });
 
     test('busca acumulada executa uma vez; voltar cancela', () {

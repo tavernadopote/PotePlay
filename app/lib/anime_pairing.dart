@@ -455,9 +455,12 @@ MediaItem preferAniListMetadata(MediaItem simkl, MediaItem anilist) {
   ]) {
     if (has(over[key])) base[key] = over[key];
   }
-  // Capa AniList é URL completa: some o caminho Simkl pra
-  // não disputar com ela na hora de exibir.
-  if (has(over['externalPosterUrl'])) base['posterPath'] = null;
+  // Capa AniList é a principal, mas o caminho Simkl FICA
+  // como reserva (Leandro, 26/12/2026): capa AniList em
+  // formato que não cabe no molde pôster (horizontal/
+  // quadrada cortada no card) desce pra capa do Simkl, e
+  // só sem alternativa nenhuma a inadequada é adaptada.
+  // posterCandidates ordena principal > Simkl > reservas.
   // Sinopse: AniList não rebaixa a completa que já existe
   // (mesmo defeito do outdoor, Leandro 25/12/2026: página
   // abria com sinopse longa e o enriquecimento trocava por
@@ -485,6 +488,10 @@ MediaItem preferAniListMetadata(MediaItem simkl, MediaItem anilist) {
   final simklAge = simkl.certificationAge ?? -1;
   final anilistAge = anilist.certificationAge ?? -1;
   if (anilistAge > simklAge) base['certification'] = anilist.certification;
+  base['posterAlternatives'] = {
+    ...simkl.posterAlternatives,
+    ...anilist.posterAlternatives,
+  }.toList();
   base['ids'] = {...simkl.ids, ...anilist.ids};
   base['sources'] = [
     'anilist',

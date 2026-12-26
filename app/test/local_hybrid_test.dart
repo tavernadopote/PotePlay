@@ -68,6 +68,23 @@ void main() {
   });
   tearDown(LocalBase.clearForTest);
 
+  test(
+    'base fora da RAM: remember enfileira sem carregar e entra na busca',
+    () async {
+      LocalBase.unloadForTest();
+      await localBase.remember([
+        _item('Voltou do Player', simklId: 99, year: 2026),
+      ]);
+      // Não carregou a base inteira só pra guardar um item:
+      // era o congelamento ao sair do player (26/12/2026).
+      expect(localBase.loaded, isFalse);
+      expect(localBase.size, 0);
+      final found = await localBase.search('voltou player', 'movie');
+      expect(found.map((e) => e.title), ['Voltou do Player']);
+      expect(localBase.loaded, isTrue);
+    },
+  );
+
   test('base local: busca sem acento e browse com filtros', () async {
     await localBase.remember([
       _item(

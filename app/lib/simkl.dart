@@ -181,6 +181,30 @@ double _overviewCompleteness(String text) {
   return score;
 }
 
+/// Nota de uma candidata a outdoor: largura útil no molde
+/// ~16:9. TMDB declara o tamanho no caminho (w780/w1280),
+/// Simkl via wsrv declara o pedido (w=960); faixa AniList
+/// (~1900x400) no molde 16:9 aproveita 400*16/9 ≈ 711px —
+/// resolução alta com proporção errada não é outdoor
+/// melhor. URL desconhecida vale o meio-termo (800).
+int backdropCandidateScore(String url) {
+  final u = url.toLowerCase();
+  if (u.contains('anilist.co')) return 711;
+  final tmdb = RegExp(r'image\.tmdb\.org/t/p/w(\d+)/').firstMatch(u);
+  if (tmdb != null) return int.parse(tmdb.group(1)!);
+  if (u.contains('image.tmdb.org/t/p/original/')) return 1920;
+  final wsrv = RegExp(r'[?&]w=(\d+)').firstMatch(u);
+  if (wsrv != null) return int.parse(wsrv.group(1)!);
+  return 800;
+}
+
+/// A melhor de duas candidatas a outdoor (null perde).
+String? betterBackdropUrl(String? a, String? b) {
+  if (a == null || a.isEmpty) return b;
+  if (b == null || b.isEmpty) return a;
+  return backdropCandidateScore(b) > backdropCandidateScore(a) ? b : a;
+}
+
 /// Um item de catálogo (filme, série ou anime) vindo do Simkl.
 class MediaItem {
   const MediaItem({
@@ -205,6 +229,7 @@ class MediaItem {
     this.director,
     this.certification,
     this.externalPosterUrl,
+    this.posterAlternatives = const [],
     this.externalFanartUrl,
     this.sourceType,
     this.sourceId,
@@ -289,6 +314,13 @@ class MediaItem {
   /// Item vindo de catálogo de extensão (fora do Simkl): pôster/fanart
   /// já são URLs completas e a fonte se pede pelo tipo/id da extensão.
   final String? externalPosterUrl;
+
+  /// Capas reserva de outras fontes (MAL etc.), na ordem de
+  /// tentativa: a principal pode vir em formato que não cabe
+  /// no molde pôster (horizontal/quadrada cortada no card,
+  /// print Descobrir Anime 26/12/2026) e aí o card desce
+  /// pras alternativas antes de adaptar a inadequada.
+  final List<String> posterAlternatives;
   final String? externalFanartUrl;
   final String? sourceType; // tipo Stremio: movie/series/tv/sports...
   final String? sourceId;
@@ -485,21 +517,39 @@ class MediaItem {
             x.contains('18 restricted');
       });
 
-  /// Backdrop do banner, pequeno (960px) por leveza.
-  String? get fanartUrl =>
-      externalFanartUrl ??
-      (fanartPath == null
-          ? null
-          : 'https://wsrv.nl/?url=simkl.in/fanart/${fanartPath}_medium.webp&w=960&q=75');
+  /// Outdoor do Simkl (fanart ~16:9) no tamanho pedido.
+  String? simklFanartUrl({int width = 960, int quality = 75}) =>
+      fanartPath == null
+      ? null
+      : 'https://wsrv.nl/?url=simkl.in/fanart/${fanartPath}_medium.webp&w=$width&q=$quality';
 
-  /// Variante pequena pro fundo do Detalhe: 320px reconhece
-  /// a arte da obra atrás do fade sem baixar os 960px do
-  /// banner (TV fraca inclusa).
-  String? get fanartThumbUrl =>
-      externalFanartUrl ??
-      (fanartPath == null
-          ? null
-          : 'https://wsrv.nl/?url=simkl.in/fanart/${fanartPath}_medium.webp&w=320&q=60');
+  /// Melhor outdoor entre as fontes conhecidas, por
+  /// proporção útil + resolução ([backdropCandidateScore]):
+  /// fanart 16:9 do Simkl/TMDB vence a faixa AniList
+  /// (~1900x400, que no molde 16:9 aproveita só ~711px de
+  /// largura) mesmo ela sendo "maior" no papel — outdoor
+  /// borrado/cortado só quando nenhuma fonte tem melhor
+  /// (Leandro, 26/12/2026).
+  String? get fanartUrl {
+    final simkl = simklFanartUrl();
+    final external = externalFanartUrl;
+    if (external == null) return simkl;
+    if (simkl == null) return external;
+    return backdropCandidateScore(external) >=
+            backdropCandidateScore(simkl)
+        ? external
+        : simkl;
+  }
+
+  /// Variante pequena pro fundo do Detalhe no celular:
+  /// mesma escolha de fonte do [fanartUrl], só menor.
+  String? get fanartThumbUrl {
+    final url = fanartUrl;
+    if (url == null || !url.contains('wsrv.nl')) return url;
+    return url
+        .replaceFirstMapped(RegExp(r'([?&])w=\d+'), (m) => '${m[1]}w=640')
+        .replaceFirstMapped(RegExp(r'([?&])q=\d+'), (m) => '${m[1]}q=70');
+  }
 
   String? get imdbId => ids['imdb'];
   String? get tmdbId => ids['tmdb'];
@@ -517,11 +567,23 @@ class MediaItem {
   };
 
   /// Pôster pequeno de propósito: a TV alvo tem 1 GB de RAM.
-  String? get posterUrl =>
-      externalPosterUrl ??
-      (posterPath == null
-          ? null
-          : 'https://wsrv.nl/?url=simkl.in/posters/${posterPath}_m.webp&w=240&q=80');
+  /// Capa do Simkl (caminho próprio), mesmo quando a
+  /// principal é de outra fonte: é a primeira reserva.
+  String? get simklPosterUrl => posterPath == null
+      ? null
+      : 'https://wsrv.nl/?url=simkl.in/posters/${posterPath}_m.webp&w=240&q=80';
+
+  String? get posterUrl => externalPosterUrl ?? simklPosterUrl;
+
+  /// Candidatas a capa do card, em ordem: principal,
+  /// Simkl, reservas (MAL...). Sem repetir URL.
+  List<String> get posterCandidates {
+    final seen = <String>{};
+    return [
+      for (final u in [externalPosterUrl, simklPosterUrl, ...posterAlternatives])
+        if (u != null && u.isNotEmpty && seen.add(u)) u,
+    ];
+  }
 
   factory MediaItem.fromSimkl(Map<String, dynamic> j, {String? fallbackType}) {
     final ids = asMap(j['ids']);
@@ -679,6 +741,8 @@ class MediaItem {
     studios: studios,
     director: director,
     certification: certification,
+    externalPosterUrl: externalPosterUrl,
+    posterAlternatives: posterAlternatives,
     ratings: ratings,
     runtime: runtime,
     country: country,
@@ -757,6 +821,7 @@ class MediaItem {
       director: director,
       certification: certification,
       externalPosterUrl: externalPosterUrl,
+      posterAlternatives: posterAlternatives,
       externalFanartUrl: externalFanartUrl,
       sourceType: sourceType,
       sourceId: sourceId,
@@ -839,6 +904,7 @@ class MediaItem {
       director: base.director,
       certification: base.certification,
       externalPosterUrl: base.externalPosterUrl,
+      posterAlternatives: base.posterAlternatives,
       externalFanartUrl: base.externalFanartUrl,
       sourceType: base.sourceType,
       sourceId: base.sourceId,
@@ -940,7 +1006,27 @@ class MediaItem {
     airDate: other.airDate ?? airDate,
     episodeLabel: other.episodeLabel ?? episodeLabel,
     externalPosterUrl: other.externalPosterUrl ?? externalPosterUrl,
-    externalFanartUrl: other.externalFanartUrl ?? externalFanartUrl,
+    // Reservas somam (nunca somem numa fusão enxuta): capa
+    // principal de uma fonte vira reserva quando a outra
+    // fonte assume a principal.
+    posterAlternatives: {
+      ...posterAlternatives,
+      ...other.posterAlternatives,
+      if (externalPosterUrl != null &&
+          externalPosterUrl != (other.externalPosterUrl ?? externalPosterUrl))
+        externalPosterUrl!,
+      if (other.externalPosterUrl != null &&
+          other.externalPosterUrl !=
+              (other.externalPosterUrl ?? externalPosterUrl))
+        other.externalPosterUrl!,
+    }.toList(),
+    // Outdoor: fica o de melhor proporção/resolução, não o
+    // último que chegou — faixa AniList não rebaixa fanart
+    // 16:9 do TMDB/Simkl na mescla (26/12/2026).
+    externalFanartUrl: betterBackdropUrl(
+      externalFanartUrl,
+      other.externalFanartUrl,
+    ),
     sourceType: sourceType ?? other.sourceType,
     sourceId: sourceId ?? other.sourceId,
     isLive: isLive || other.isLive,
@@ -1024,6 +1110,7 @@ class MediaItem {
           director: director,
           certification: certification,
           externalPosterUrl: externalPosterUrl,
+      posterAlternatives: posterAlternatives,
           externalFanartUrl: externalFanartUrl,
           sourceType: sourceType,
           sourceId: sourceId,
@@ -1132,6 +1219,7 @@ class MediaItem {
       for (final a in altTitles) {'name': a.name, 'type': a.type},
     ],
     'externalPosterUrl': externalPosterUrl,
+    'posterAlternatives': posterAlternatives,
     'externalFanartUrl': externalFanartUrl,
     'sourceType': sourceType,
     'sourceId': sourceId,
@@ -1235,6 +1323,7 @@ class MediaItem {
             AltTitle(name: '$e'),
       ],
       externalPosterUrl: j['externalPosterUrl']?.toString(),
+      posterAlternatives: asList(j['posterAlternatives']).map((e) => '$e').where((e) => e.isNotEmpty).toList(),
       externalFanartUrl: j['externalFanartUrl']?.toString(),
       sourceType: j['sourceType']?.toString(),
       sourceId: j['sourceId']?.toString(),
