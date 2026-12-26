@@ -340,8 +340,8 @@ void main() {
       expect(find.text(label), findsOneWidget, reason: label);
     }
     expect(find.text('Hierarquia das fontes'), findsOneWidget);
-    expect(find.text('1. Qualidade'), findsOneWidget);
-    expect(find.text('2. Idioma'), findsOneWidget);
+    expect(find.text('1. Idioma'), findsOneWidget);
+    expect(find.text('2. Qualidade'), findsOneWidget);
     expect(find.text('3. Sinal'), findsOneWidget);
     // Desliga só o CAM; o resto continua ligado.
     await Scrollable.ensureVisible(
