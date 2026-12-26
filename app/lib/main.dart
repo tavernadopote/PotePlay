@@ -964,12 +964,14 @@ PlayerHousekeeper _configurePlayerHouse() {
       // disco restaura na volta, estado das abas fica.
       await localBase.releaseResident();
       channelStore.releaseResidentCaches();
-      // Fontes retidas de títulos anteriores saem: a fila
-      // atual já foi escolhida, lista velha só segura RAM.
-      for (final entry in _sourcesCache.values) {
-        entry.dispose();
+      // Fontes retidas de títulos anteriores saem, mas a do
+      // título atual fica: painel Fontes dentro do player
+      // não pode buscar extensão durante o vídeo.
+      for (final entry in _sourcesCache.entries.toList()) {
+        if (entry.key == _currentPlayerSourcesKey) continue;
+        entry.value.dispose();
+        _sourcesCache.remove(entry.key);
       }
-      _sourcesCache.clear();
     }
     ..suspendCatalog = () {
       playerHouseActive.value = true;
@@ -983,8 +985,15 @@ PlayerHousekeeper _configurePlayerHouse() {
       playerHouseActive.value = false;
       playerHouseFullActive.value = false;
       SimklApi.playbackActive = false;
-      unawaited(localBase.ensureLoaded());
+      // Base local volta sob demanda (busca/Home), não no
+      // pico de saída do player com Detalhe remontando.
       unawaited(refreshDeviceMemory());
+    }
+    ..recoverDuringPlayback = () {
+      // Folga voltou no meio do vídeo: catálogo dessuspende,
+      // mas playback continua ativo (sync não entra), teto
+      // de imagem e base local só voltam na saída.
+      playerHouseActive.value = false;
     }
     ..refreshMemory = refreshDeviceMemory;
   return playerHouseCoordinator.housekeeper;
@@ -1069,6 +1078,15 @@ const shellDestinations = [
   (Icons.calendar_month_outlined, Icons.calendar_month, 'Calendário'),
   (Icons.live_tv_outlined, Icons.live_tv, 'Canais'),
   (Icons.settings_outlined, Icons.settings, 'Configurações'),
+];
+
+/// Destinos da navegação inferior do celular: fonte única
+/// pra Home (Shell) e Detalhe — abas visíveis do perfil +
+/// Configurações, sempre os mesmos nas duas telas
+/// (Leandro, 25/12/2026: eram duas barras fixas diferentes).
+List<int> phoneNavDestinationIndices() => [
+  for (final t in appSettings.visibleTabsOrdered) t.shellIndex,
+  5,
 ];
 
 /// Foco de cada destino no Shell (coluna ou cabeçalho): o
@@ -1667,76 +1685,93 @@ class PotePlayApp extends StatelessWidget {
         SystemColors.instance.seed,
         SystemColors.instance.background,
       ]),
-      builder: (context, _) => MaterialApp(
-        navigatorKey: navigatorKey,
-        title: appWindowTitle,
-        debugShowCheckedModeBanner: false,
-        theme: appSettings.theme(Brightness.light),
-        darkTheme: appSettings.theme(Brightness.dark),
-        themeMode: appSettings.themeMode,
-        scrollBehavior: PoteScrollBehavior(
-          smooth: appSettings.effectiveSmoothScroll,
-        ),
-        builder: (context, child) {
-          final mq = MediaQuery.of(context);
-          return MediaQuery(
-            data: mq.copyWith(
-              textScaler: PoteTextScaler(
-                fontScale: appSettings.fontScale,
-                // Fonte grande do Android/TV multiplica, não some.
-                // Escala da interface é densidade (viewport
-                // abaixo), não entra no texto pra não dobrar.
-                systemScale: mq.textScaler.scale(1),
+      builder: (context, _) {
+        // Celular: escala muda a proporção dos ELEMENTOS
+        // (texto/controles/ilha) com a janela lógica intacta.
+        // PC/TV: densidade de viewport, janela lógica muda.
+        final view = View.of(context);
+        final logicalWidth = view.physicalSize.width / view.devicePixelRatio;
+        final elementScale = appSettings.elementScaleForWidth(logicalWidth);
+        return MaterialApp(
+          navigatorKey: navigatorKey,
+          title: appWindowTitle,
+          debugShowCheckedModeBanner: false,
+          theme: appSettings.theme(
+            Brightness.light,
+            elementScale: elementScale,
+          ),
+          darkTheme: appSettings.theme(
+            Brightness.dark,
+            elementScale: elementScale,
+          ),
+          themeMode: appSettings.themeMode,
+          scrollBehavior: PoteScrollBehavior(
+            smooth: appSettings.effectiveSmoothScroll,
+          ),
+          builder: (context, child) {
+            final mq = MediaQuery.of(context);
+            return MediaQuery(
+              data: mq.copyWith(
+                textScaler: PoteTextScaler(
+                  fontScale: appSettings.fontScale,
+                  // Fonte grande do Android/TV multiplica, não some.
+                  // No celular a escala da interface entra no
+                  // texto (elementos); no PC/TV ela é densidade
+                  // de viewport e entrar aqui dobraria.
+                  systemScale: mq.textScaler.scale(1),
+                  uiScale: elementScale,
+                ),
+                disableAnimations: !appSettings.effectiveAnimations,
               ),
-              disableAnimations: !appSettings.effectiveAnimations,
-            ),
-            child: Shortcuts(
-              shortcuts: const {
-                // Atalhos de PC: / ou Ctrl+K busca, Esc volta.
-                SingleActivator(LogicalKeyboardKey.slash):
-                    _SearchShortcutIntent(fromSlash: true),
-                SingleActivator(LogicalKeyboardKey.keyK, control: true):
-                    _SearchShortcutIntent(fromSlash: false),
-                SingleActivator(LogicalKeyboardKey.escape):
-                    _BackShortcutIntent(),
-              },
-              child: Actions(
-                actions: {
-                  _SearchShortcutIntent: _SearchShortcutAction(),
-                  _BackShortcutIntent: _BackShortcutAction(),
+              child: Shortcuts(
+                shortcuts: const {
+                  // Atalhos de PC: / ou Ctrl+K busca, Esc volta.
+                  SingleActivator(LogicalKeyboardKey.slash):
+                      _SearchShortcutIntent(fromSlash: true),
+                  SingleActivator(LogicalKeyboardKey.keyK, control: true):
+                      _SearchShortcutIntent(fromSlash: false),
+                  SingleActivator(LogicalKeyboardKey.escape):
+                      _BackShortcutIntent(),
                 },
-                // Botão lateral do mouse = voltar (PC), também
-                // via maybePop pra respeitar o PopScope.
-                child: Listener(
-                  behavior: HitTestBehavior.translucent,
-                  onPointerDown: (event) {
-                    if (event.buttons & kBackMouseButton != 0) {
-                      final nav = navigatorKey.currentState;
-                      if (nav != null) unawaited(nav.maybePop());
-                    }
+                child: Actions(
+                  actions: {
+                    _SearchShortcutIntent: _SearchShortcutAction(),
+                    _BackShortcutIntent: _BackShortcutAction(),
                   },
-                  child: TvIdleSessionGuard(
-                    child: TvGlobalFocusRing(
-                      child: TextFieldEscape(
-                        // Densidade de verdade: 80% = janela
-                        // lógica maior e tudo menor; 150% =
-                        // janela menor e tudo maior (dock,
-                        // botões, cards, texto). Vale pra
-                        // rotas e diálogos (builder da raiz).
-                        child: PoteUiScaleViewport(
-                          scale: appSettings.uiScale,
-                          child: child!,
+                  // Botão lateral do mouse = voltar (PC), também
+                  // via maybePop pra respeitar o PopScope.
+                  child: Listener(
+                    behavior: HitTestBehavior.translucent,
+                    onPointerDown: (event) {
+                      if (event.buttons & kBackMouseButton != 0) {
+                        final nav = navigatorKey.currentState;
+                        if (nav != null) unawaited(nav.maybePop());
+                      }
+                    },
+                    child: TvIdleSessionGuard(
+                      child: TvGlobalFocusRing(
+                        child: TextFieldEscape(
+                          // PC/TV: densidade de verdade (80% =
+                          // janela lógica maior e tudo menor;
+                          // 150% = janela menor e tudo maior).
+                          // Celular: viewport intacto — quem
+                          // escala são os elementos (texto,
+                          // tema, ilha), sem encolher a tela.
+                          child: PoteUiScaleViewport(
+                            scale: elementScale == 1 ? appSettings.uiScale : 1,
+                            child: child!,
+                          ),
                         ),
                       ),
                     ),
                   ),
                 ),
               ),
-            ),
-          );
-        },
-        home: const Shell(),
-      ),
+            );
+          },
+          home: const Shell(),
+        );
+      },
     );
   }
 }
@@ -2437,6 +2472,14 @@ class _ShellState extends State<Shell> {
         settings: appSettings,
         openChannel: (context, channel) =>
             openChannelPlayer(context, channel, store: channelStore),
+        openChannelInList: (context, channel, channels, title) =>
+            openChannelPlayer(
+              context,
+              channel,
+              store: channelStore,
+              channels: channels,
+              title: title,
+            ),
         retapTick: shellRetapTick,
       ),
       SettingsPage(key: ValueKey('settings-$profileKey')),
@@ -2461,7 +2504,7 @@ class _ShellState extends State<Shell> {
     final visible = [
       for (final t in appSettings.visibleTabsOrdered) t.shellIndex,
     ];
-    final navIndices = [...visible, 5];
+    final navIndices = phoneNavDestinationIndices();
     final effective = (_index == 5 || visible.contains(_index))
         ? _index
         : visible.first;
@@ -2546,64 +2589,12 @@ class _ShellState extends State<Shell> {
                         ),
                       ),
                     ),
-                    Positioned(
-                      left: 0,
-                      right: 0,
-                      bottom: MediaQuery.paddingOf(context).bottom + 8,
-                      child: AnimatedSlide(
-                        offset: phoneNavShown
-                            ? Offset.zero
-                            : const Offset(0, 1.6),
-                        duration: const Duration(milliseconds: 220),
-                        curve: Curves.easeOut,
-                        child: IgnorePointer(
-                          ignoring: !phoneNavShown,
-                          child: ExcludeSemantics(
-                            excluding: !phoneNavShown,
-                            child: Center(
-                              child: FrostedSurface(
-                                key: const ValueKey('phone-nav-island'),
-                                blurPriority: 10,
-                                strong: true,
-                                shadow: true,
-                                radius: BorderRadius.circular(
-                                  appSettings.geoRadius(32),
-                                ),
-                                child: Padding(
-                                  padding: const EdgeInsets.all(
-                                    PoteDock.padding,
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      for (final (pos, i)
-                                          in navIndices.indexed) ...[
-                                        if (pos > 0) const SizedBox(width: 4),
-                                        KeyedSubtree(
-                                          key: ValueKey('top-nav-$i'),
-                                          child: _SideNavButton(
-                                            focusNode: shellNavFocusNodes[i],
-                                            tooltip: shellDestinations[i].$3,
-                                            legendAbove: true,
-                                            selected: effective == i,
-                                            onTap: () => _select(i),
-                                            child: Icon(
-                                              effective == i
-                                                  ? shellDestinations[i].$2
-                                                  : shellDestinations[i].$1,
-                                              size: PoteDock.icon,
-                                            ),
-                                          ),
-                                        ),
-                                      ],
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
+                    _PhoneNavIsland(
+                      indices: navIndices,
+                      selected: effective,
+                      shown: phoneNavShown,
+                      focusNodes: shellNavFocusNodes,
+                      onSelect: _select,
                     ),
                     // Borda inferior: com a ilha oculta, tocar
                     // ou passar o mouse aqui traz ela de volta.
@@ -2631,26 +2622,10 @@ class _ShellState extends State<Shell> {
             }
             return Scaffold(
               body: SafeArea(child: body),
-              bottomNavigationBar: FrostedSurface(
-                blurPriority: 10,
-                strong: true,
-                radius: BorderRadius.zero,
-                child: NavigationBar(
-                  // Só ícones também na fixada (Leandro,
-                  // 25/12/2026): nome só na semântica.
-                  labelBehavior: NavigationDestinationLabelBehavior.alwaysHide,
-                  height: PoteDock.phoneFixedHeight,
-                  selectedIndex: navIndices.indexOf(effective),
-                  onDestinationSelected: (pos) => _select(navIndices[pos]),
-                  destinations: [
-                    for (final i in navIndices)
-                      NavigationDestination(
-                        icon: Icon(shellDestinations[i].$1),
-                        selectedIcon: Icon(shellDestinations[i].$2),
-                        label: shellDestinations[i].$3,
-                      ),
-                  ],
-                ),
+              bottomNavigationBar: _PhoneNavFixed(
+                indices: navIndices,
+                selected: effective,
+                onSelect: _select,
               ),
             );
           }
@@ -2834,21 +2809,167 @@ class _ShellState extends State<Shell> {
   }
 }
 
+/// Navegação inferior do celular compartilhada entre Shell
+/// e Detalhe (Leandro, 25/12/2026): a página da mídia
+/// inventava a própria barra fixa e a ilha escolhida virava
+/// barra ao abrir um título. Um desenho só — mesmos
+/// destinos, mesmo estilo, mesma visibilidade — em qualquer
+/// tela estreita.
+class _PhoneNavIsland extends StatelessWidget {
+  const _PhoneNavIsland({
+    required this.indices,
+    required this.selected,
+    required this.shown,
+    required this.onSelect,
+    this.focusNodes,
+  });
+  final List<int> indices;
+  final int selected;
+  final bool shown;
+  final ValueChanged<int> onSelect;
+
+  /// Nós do Shell; no Detalhe, nós próprios (o mesmo nó não
+  /// mora em duas árvores ao mesmo tempo).
+  final List<FocusNode>? focusNodes;
+  @override
+  Widget build(BuildContext context) {
+    // Ilha de dedo, não dock minimalista: base 48/22 e a
+    // escala da interface multiplica o elemento (janela
+    // lógica intacta), com teto pra caber na largura com
+    // respiro lateral.
+    final es = appSettings.elementScaleForWidth(
+      MediaQuery.sizeOf(context).width,
+    );
+    final padding = PoteDock.phonePadding * es;
+    final gap = PoteDock.phoneGap * es;
+    final maxButton =
+        (MediaQuery.sizeOf(context).width -
+            24 -
+            padding * 2 -
+            gap * (indices.length - 1)) /
+        indices.length;
+    final button = (PoteDock.phoneButton * es).clamp(
+      40.0,
+      maxButton.clamp(40.0, 72.0),
+    );
+    final icon = PoteDock.phoneIcon * es;
+    return Positioned(
+      left: 0,
+      right: 0,
+      bottom: MediaQuery.paddingOf(context).bottom + 8,
+      child: AnimatedSlide(
+        offset: shown ? Offset.zero : const Offset(0, 1.6),
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOut,
+        child: IgnorePointer(
+          ignoring: !shown,
+          child: ExcludeSemantics(
+            excluding: !shown,
+            child: Center(
+              child: FrostedSurface(
+                key: const ValueKey('phone-nav-island'),
+                blurPriority: 10,
+                strong: true,
+                shadow: true,
+                radius: BorderRadius.circular(appSettings.geoRadius(32)),
+                child: Padding(
+                  padding: EdgeInsets.all(padding),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      for (final (pos, i) in indices.indexed) ...[
+                        if (pos > 0) SizedBox(width: gap),
+                        KeyedSubtree(
+                          key: ValueKey('top-nav-$i'),
+                          child: _SideNavButton(
+                            focusNode: focusNodes?[i],
+                            tooltip: shellDestinations[i].$3,
+                            legendAbove: true,
+                            size: button,
+                            selected: selected == i,
+                            onTap: () => onSelect(i),
+                            child: Icon(
+                              selected == i
+                                  ? shellDestinations[i].$2
+                                  : shellDestinations[i].$1,
+                              size: icon,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Barra inferior fixada do celular, compartilhada entre
+/// Shell (Home) e Detalhe: mesmos destinos, só ícones,
+/// nome na semântica. A proporção é ajustável pela Escala
+/// da interface — altura e ícone multiplicam juntos, na
+/// mesma conta nas duas telas (Leandro, 25/12/2026: a
+/// proporção da fixada estava boa e poder aumentar ou
+/// diminuir esse valor não seria ruim).
+class _PhoneNavFixed extends StatelessWidget {
+  const _PhoneNavFixed({
+    required this.indices,
+    required this.selected,
+    required this.onSelect,
+  });
+  final List<int> indices;
+  final int selected;
+  final ValueChanged<int> onSelect;
+  @override
+  Widget build(BuildContext context) {
+    final es = appSettings.elementScaleForWidth(
+      MediaQuery.sizeOf(context).width,
+    );
+    final iconSize = PoteDock.phoneIcon * es;
+    return FrostedSurface(
+      key: const ValueKey('phone-nav-fixed'),
+      blurPriority: 10,
+      strong: true,
+      radius: BorderRadius.zero,
+      child: NavigationBar(
+        labelBehavior: NavigationDestinationLabelBehavior.alwaysHide,
+        height: PoteDock.phoneFixedHeight * es,
+        selectedIndex: indices.indexOf(selected).clamp(0, indices.length - 1),
+        onDestinationSelected: (pos) => onSelect(indices[pos]),
+        destinations: [
+          for (final i in indices)
+            NavigationDestination(
+              icon: Icon(shellDestinations[i].$1, size: iconSize),
+              selectedIcon: Icon(shellDestinations[i].$2, size: iconSize),
+              label: shellDestinations[i].$3,
+            ),
+        ],
+      ),
+    );
+  }
+}
+
 /// Botão da coluna lateral: só ícone, largura fixa —
 /// nome não estica nem sobrepõe desbalanceado (Leandro,
 /// 24/12/2026). O nome é legenda ao lado do botão,
 /// mostrada no hover (mouse) e no foco (controle/teclado).
 class _SideNavButton extends StatefulWidget {
   const _SideNavButton({
-    required this.focusNode,
+    this.focusNode,
     required this.tooltip,
     required this.selected,
     required this.onTap,
     required this.child,
     this.legendOnRight = true,
     this.legendAbove = false,
+    this.size = PoteDock.sideButton,
   });
-  final FocusNode focusNode;
+  final FocusNode? focusNode;
   final String tooltip;
   final bool selected;
   final VoidCallback onTap;
@@ -2860,6 +2981,10 @@ class _SideNavButton extends StatefulWidget {
 
   /// Ilha inferior do celular: legenda acima do botão.
   final bool legendAbove;
+
+  /// Lado do botão: lateral PC/TV usa o dock minimalista;
+  /// ilha do celular passa o tamanho de dedo escalado.
+  final double size;
   @override
   State<_SideNavButton> createState() => _SideNavButtonState();
 }
@@ -2934,8 +3059,8 @@ class _SideNavButtonState extends State<_SideNavButton> {
                 duration: appSettings.isTvLayout
                     ? Duration.zero
                     : const Duration(milliseconds: 150),
-                width: PoteDock.sideButton,
-                height: PoteDock.sideButton,
+                width: widget.size,
+                height: widget.size,
                 alignment: Alignment.center,
                 decoration: BoxDecoration(
                   color: _focused
@@ -3678,6 +3803,101 @@ Future<void> loginSimklQr(BuildContext context) async {
   await polling;
 }
 
+/// Ícones de status de rastreio (Leandro, 26/12/2026):
+/// um desenho por estado, igual no popup, no menu da mídia
+/// e no filtro — marcador vazio = fora da lista, marcador+
+/// = quero, play = assistindo, check = assistido, pause =
+/// em pausa, cancel = abandonado. Selecionado usa a versão
+/// preenchida; o texto continua sempre ao lado (ícone nunca
+/// substitui o rótulo, acessibilidade).
+const trackingStatusOptions = <(String, String, IconData, IconData)>[
+  ('none', 'Não adicionado', Icons.bookmark_border, Icons.bookmark),
+  (
+    'plantowatch',
+    'Quero assistir',
+    Icons.bookmark_add_outlined,
+    Icons.bookmark_added_outlined,
+  ),
+  ('watching', 'Assistindo', Icons.play_circle_outline, Icons.play_circle_fill),
+  ('completed', 'Assistido', Icons.check_circle_outline, Icons.check_circle),
+  ('hold', 'Em pausa', Icons.pause_circle_outline, Icons.pause_circle_filled),
+  ('dropped', 'Abandonado', Icons.cancel_outlined, Icons.cancel),
+];
+
+IconData trackingStatusIcon(String? status, {bool selected = false}) {
+  for (final (value, _, icon, selectedIcon) in trackingStatusOptions) {
+    if (value == (status ?? 'none')) return selected ? selectedIcon : icon;
+  }
+  return Icons.bookmark_outline;
+}
+
+String trackingStatusLabel(String? status) {
+  for (final (value, label, _, _) in trackingStatusOptions) {
+    if (value == status) return label;
+  }
+  return 'Na minha lista';
+}
+
+/// Selo redondo de status na capa (Leandro, 26/12/2026):
+/// uma peça só pro card comum e pros cards próprios de
+/// Relacionados/Recomendados/Similares do Detalhe — antes o
+/// carrossel do Detalhe nascia sem selo e título da
+/// biblioteca parecia fora dela. Escuta chaves E status:
+/// trocar Assistindo por Abandonado repinta sem sair da tela.
+class LibraryStatusBadge extends StatelessWidget {
+  const LibraryStatusBadge({
+    super.key,
+    required this.item,
+    this.suppressWhenReleaseBadge = false,
+  });
+
+  final MediaItem item;
+
+  /// Card comum não empilha selo de status com selo de
+  /// lançamento no mesmo canto.
+  final bool suppressWhenReleaseBadge;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!appSettings.showLibraryBadge) return const SizedBox.shrink();
+    final primary = Theme.of(context).colorScheme.primary;
+    return ValueListenableBuilder<Set<String>>(
+      valueListenable: SimklApi.libraryKeysNotifier,
+      builder: (context, keys, _) =>
+          ValueListenableBuilder<Map<String, String>>(
+            valueListenable: SimklApi.libraryStatusNotifier,
+            builder: (context, statuses, _) {
+              if (!SimklApi.isInLibrary(item, keys) ||
+                  (suppressWhenReleaseBadge &&
+                      releaseBadgeLabel(item, inLibrary: true) != null)) {
+                return const SizedBox.shrink();
+              }
+              final status = SimklApi.libraryStatusOf(item, statuses);
+              final size = appSettings.compactCard ? 22.0 : 26.0;
+              return Semantics(
+                label: trackingStatusLabel(status),
+                child: Container(
+                  key: const ValueKey('poster-library-badge'),
+                  width: size,
+                  height: size,
+                  decoration: BoxDecoration(
+                    color: primary.withValues(alpha: 0.88),
+                    shape: BoxShape.circle,
+                    border: Border.all(color: Colors.black26, width: 1),
+                  ),
+                  child: Icon(
+                    trackingStatusIcon(status, selected: true),
+                    size: appSettings.compactCard ? 13 : 16,
+                    color: Theme.of(context).colorScheme.onPrimary,
+                  ),
+                ),
+              );
+            },
+          ),
+    );
+  }
+}
+
 /// Menu de opções geral da mídia (Leandro, 17/12/2026):
 /// segurar, botão de opções do controle ou botão direito do
 /// mouse — em qualquer card, como já era nos episódios.
@@ -3696,12 +3916,9 @@ Future<void> showMediaOptionsMenu(
     } catch (_) {}
   }
   if (!context.mounted) return;
-  const options = [
-    ('plantowatch', 'Quero assistir', Icons.bookmark_border),
-    ('watching', 'Assistindo', Icons.play_circle_outline),
-    ('completed', 'Assistido', Icons.check_circle_outline),
-    ('hold', 'Em pausa', Icons.pause_circle_outline),
-    ('dropped', 'Abandonado', Icons.cancel_outlined),
+  final options = [
+    for (final (value, label, icon, _) in trackingStatusOptions)
+      if (value != 'none') (value, label, icon),
   ];
   // Menu flutuante ancorado onde clicou/tocou/focou (fora
   // bottom sheet, Leandro 18/12/2026).
@@ -4279,6 +4496,9 @@ class TvGlobalFocusRing extends StatefulWidget {
 
 class _TvGlobalFocusRingState extends State<TvGlobalFocusRing> {
   Rect? _rect;
+  // Retângulo do nó focado na última medição (pode diferir de
+  // [_rect] quando quem acende é a linha inteira do toggle).
+  Rect? _lastFocusRect;
   double _radius = 20;
   double _paintedRadius = 20;
   bool _scheduled = false;
@@ -4360,6 +4580,30 @@ class _TvGlobalFocusRingState extends State<TvGlobalFocusRing> {
     super.initState();
     FocusManager.instance.addListener(_schedule);
     appSettings.addListener(_schedule);
+    // Layout que muda SEM trocar o foco (busca de fontes
+    // terminando e a linha "Buscando…" sumindo, janela
+    // flutuante centrando de novo com o conteúdo maior,
+    // transição de escala da folha): ninguém avisava o
+    // overlay e ele ficava pintado no retângulo antigo,
+    // desalinhado do chip focado (foto Leandro na TCL
+    // 25/12/2026, folha de Fontes). Conferência barata a
+    // cada quadro desenhado: só remede se o nó focado
+    // realmente se moveu.
+    WidgetsBinding.instance.addPersistentFrameCallback((_) {
+      if (!mounted || !appSettings.isTvLayout || _rect == null) return;
+      final ctx = FocusManager.instance.primaryFocus?.context;
+      final box = ctx?.findRenderObject();
+      if (ctx == null || box is! RenderBox || !box.hasSize) return;
+      final rect = box.localToGlobal(Offset.zero) & box.size;
+      final last = _lastFocusRect;
+      if (last == null ||
+          (rect.left - last.left).abs() > 0.5 ||
+          (rect.top - last.top).abs() > 0.5 ||
+          (rect.width - last.width).abs() > 0.5 ||
+          (rect.height - last.height).abs() > 0.5) {
+        _schedule(immediate: false);
+      }
+    });
   }
 
   @override
@@ -4369,11 +4613,11 @@ class _TvGlobalFocusRingState extends State<TvGlobalFocusRing> {
     super.dispose();
   }
 
-  void _schedule() {
+  void _schedule({bool immediate = true}) {
     // Mede já (o layout do controle focado já existe) pra
     // overlay não ficar um frame atrasado sobre o controle
     // anterior; o post-frame remede depois de rolagem/layout.
-    if (mounted) _measure();
+    if (immediate && mounted) _measure();
     if (_scheduled) return;
     _scheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -4384,11 +4628,13 @@ class _TvGlobalFocusRingState extends State<TvGlobalFocusRing> {
 
   void _measure() {
     Rect? next;
+    _lastFocusRect = null;
     if (appSettings.isTvLayout) {
       final primary = FocusManager.instance.primaryFocus;
       final ctx = primary?.context;
       final box = ctx?.findRenderObject();
       if (ctx != null && box is RenderBox && box.hasSize) {
+        _lastFocusRect = box.localToGlobal(Offset.zero) & box.size;
         var framed = false;
         var seenToggle = false;
         Element? tileElement;
@@ -5325,56 +5571,18 @@ class _PosterCardState extends State<PosterCard> {
                                     : posterImage,
                               ),
                             ),
-                            // Selo redondo: já está na biblioteca
-                            // (local ou Simkl — união).
+                            // Selo redondo de status: já está na
+                            // biblioteca (local ou Simkl — união).
                             if ((item.simklId != null || item.tmdbId != null) &&
-                                appSettings.showLibraryBadge &&
                                 !widget.hideLibraryBadge)
                               Positioned(
                                 top: 6,
                                 right: 6,
-                                child: ValueListenableBuilder<Set<String>>(
-                                  valueListenable: SimklApi.libraryKeysNotifier,
-                                  builder: (context, keys, _) =>
-                                      SimklApi.isInLibrary(item, keys) &&
-                                          !(!appSettings.compactCard &&
-                                              appSettings.showReleaseBadge &&
-                                              releaseBadgeLabel(
-                                                    item,
-                                                    inLibrary: true,
-                                                  ) !=
-                                                  null)
-                                      ? Container(
-                                          key: const ValueKey(
-                                            'poster-library-badge',
-                                          ),
-                                          width: appSettings.compactCard
-                                              ? 22
-                                              : 26,
-                                          height: appSettings.compactCard
-                                              ? 22
-                                              : 26,
-                                          decoration: BoxDecoration(
-                                            color: primary.withValues(
-                                              alpha: 0.88,
-                                            ),
-                                            shape: BoxShape.circle,
-                                            border: Border.all(
-                                              color: Colors.black26,
-                                              width: 1,
-                                            ),
-                                          ),
-                                          child: Icon(
-                                            Icons.bookmark,
-                                            size: appSettings.compactCard
-                                                ? 12
-                                                : 15,
-                                            color: Theme.of(context)
-                                                .colorScheme
-                                                .onPrimary,
-                                          ),
-                                        )
-                                      : const SizedBox.shrink(),
+                                child: LibraryStatusBadge(
+                                  item: item,
+                                  suppressWhenReleaseBadge:
+                                      !appSettings.compactCard &&
+                                      appSettings.showReleaseBadge,
                                 ),
                               ),
                             if (appSettings.showSourceBadge)
@@ -7423,6 +7631,21 @@ class _HomeBannerCarouselState extends State<HomeBannerCarousel> {
       LayoutMode.auto => MediaQuery.sizeOf(context).width >= 720,
     };
     final tv = appSettings.effectiveLayout == LayoutMode.tv;
+    // Ilha flutuante no topo publica seu respiro como inset
+    // dinâmico no MediaQuery (NavShell), mas a Home é um
+    // ListView e não consome esse padding: o outdoor nascia
+    // no topo absoluto e a dock caía sobre o rosto dos
+    // personagens (Leandro, 26/12/2026, print PC). O hero
+    // desce pelo inset publicado — só o primeiro elemento;
+    // rolando, o conteúdo continua passando por baixo da
+    // ilha, sem espaço reservado atrás dela. Barra fixa já
+    // ocupa o fluxo e celular tem a ilha embaixo: nada muda.
+    final topInset =
+        wide &&
+            appSettings.navStyle == NavStyle.island &&
+            appSettings.navPlacement == NavPlacement.top
+        ? MediaQuery.paddingOf(context).top
+        : 0.0;
     return Focus(
       canRequestFocus: false,
       onFocusChange: (f) => _focusInside = f,
@@ -7437,13 +7660,13 @@ class _HomeBannerCarouselState extends State<HomeBannerCarousel> {
           // (Leandro, 21/12/2026).
           Container(
             margin: tv
-                ? const EdgeInsets.fromLTRB(
+                ? EdgeInsets.fromLTRB(
                     PoteSpace.lg,
-                    PoteSpace.sm,
+                    PoteSpace.sm + topInset,
                     PoteSpace.lg,
                     PoteSpace.xxs,
                   )
-                : EdgeInsets.zero,
+                : EdgeInsets.only(top: topInset),
             height: tv ? 300 : (wide ? 340 : 300),
             child: Focus(
               focusNode: tv ? _bannerNode : null,
@@ -7672,16 +7895,20 @@ class HomeBanner extends StatelessWidget {
                   color: Theme.of(context).colorScheme.surfaceContainerHighest,
                 ),
               ),
-            // Degradê por zonas igual ao Detalhe (Leandro,
-            // 25/12/2026, print PC): outdoor 100% visível no
-            // topo, escurecimento leve (~30%) a partir do
-            // título, enrijecendo nos botões e fechando embaixo
-            // — sem a faixa escura cobrindo metade do hero.
+            // Sem faixa preta (Leandro, 26/12/2026, print
+            // PC): o degradê anterior era preso à altura do
+            // hero e chegava a 88% de preto na metade de
+            // baixo — lia como faixa semitransparente sobre
+            // o outdoor. Agora ele mora no bloco de texto:
+            // nasce transparente logo acima do "Em alta" e
+            // dissolve pra baixo através de título, meta e
+            // botões até o fundo da página. Outdoor acima
+            // do bloco fica 100% visível; o degradê sozinho
+            // dá a legibilidade, sem véu sobre a arte.
             Positioned(
               left: 0,
               right: 0,
               bottom: 0,
-              height: tv ? 300 : (wide ? 340 : 300),
               child: DecoratedBox(
                 key: const ValueKey('home-banner-gradient'),
                 decoration: BoxDecoration(
@@ -7690,106 +7917,106 @@ class HomeBanner extends StatelessWidget {
                     end: Alignment.bottomCenter,
                     colors: [
                       Colors.transparent,
-                      Colors.transparent,
-                      context.tokens.scrim.withValues(alpha: 0.30),
-                      context.tokens.scrim.withValues(alpha: 0.55),
-                      context.tokens.scrim.withValues(alpha: 0.88),
+                      context.tokens.scrim.withValues(alpha: 0.38),
+                      context.tokens.scrim.withValues(alpha: 0.60),
+                      context.tokens.scrim.withValues(alpha: 0.82),
+                      context.tokens.page,
                     ],
-                    stops: const [0, 0.45, 0.62, 0.82, 1],
+                    stops: const [0, 0.22, 0.45, 0.75, 1],
                   ),
                 ),
-              ),
-            ),
-            Positioned(
-              left: 16,
-              right: 16,
-              bottom: 14,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  FakeGlassSurface(
-                    radius: PoteRadius.pill(appSettings.geometry.radii),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: PoteSpace.xxs,
-                      ),
-                      child: Text(
-                        'Em alta',
-                        style: TextStyle(
-                          color: context.tokens.onScrim,
-                          fontWeight: FontWeight.w700,
-                          fontSize: 12,
-                        ),
-                      ),
-                    ),
-                  ),
-                  Text(
-                    displayTitleOf(item),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 24,
-                      fontWeight: FontWeight.w700,
-                      color: context.tokens.onScrim,
-                      shadows: [
-                        Shadow(color: context.tokens.scrim, blurRadius: 8),
-                      ],
-                    ),
-                  ),
-                  Text(
-                    [
-                      if (item.year != null) '${item.year}',
-                      item.typeLabel,
-                      if (item.rating != null)
-                        '★ ${item.rating!.toStringAsFixed(1)}',
-                      ...item.genres.take(3),
-                    ].join(' · '),
-                    style: TextStyle(
-                      color: context.tokens.onScrimMuted,
-                      fontSize: 12,
-                      shadows: [
-                        Shadow(color: context.tokens.scrim, blurRadius: 6),
-                      ],
-                    ),
-                  ),
-                  // Na TV sem Assistir/Detalhes dentro do
-                  // banner: a seleção do controle basta e OK
-                  // abre a página do conteúdo (não reproduz).
-                  if (!tv) const SizedBox(height: PoteSpace.sm),
-                  if (!tv)
-                    Wrap(
-                      spacing: PoteSpace.xs,
-                      runSpacing: PoteSpace.xs,
-                      children: [
-                        FilledButton.icon(
-                          onPressed: () => Navigator.of(context).push(
-                            fadeSlideRoute(
-                              builder: (_) => DetailPage(item: item),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 36, 16, 14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      FakeGlassSurface(
+                        radius: PoteRadius.pill(appSettings.geometry.radii),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: PoteSpace.xxs,
+                          ),
+                          child: Text(
+                            'Em alta',
+                            style: TextStyle(
+                              color: context.tokens.onScrim,
+                              fontWeight: FontWeight.w700,
+                              fontSize: 12,
                             ),
                           ),
-                          icon: const Icon(Icons.play_arrow, size: 18),
-                          label: const Text('Assistir'),
                         ),
-                        FakeGlassSurface(
-                          radius: PoteRadius.button(appSettings.geometry.radii),
-                          child: OutlinedButton(
-                            style: OutlinedButton.styleFrom(
-                              foregroundColor: context.tokens.onScrim,
-                              backgroundColor: Colors.transparent,
-                              side: BorderSide.none,
+                      ),
+                      Text(
+                        displayTitleOf(item),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 24,
+                          fontWeight: FontWeight.w700,
+                          color: context.tokens.onScrim,
+                          shadows: [
+                            Shadow(color: context.tokens.scrim, blurRadius: 8),
+                          ],
+                        ),
+                      ),
+                      Text(
+                        [
+                          if (item.year != null) '${item.year}',
+                          item.typeLabel,
+                          if (item.rating != null)
+                            '★ ${item.rating!.toStringAsFixed(1)}',
+                          ...item.genres.take(3),
+                        ].join(' · '),
+                        style: TextStyle(
+                          color: context.tokens.onScrimMuted,
+                          fontSize: 12,
+                          shadows: [
+                            Shadow(color: context.tokens.scrim, blurRadius: 6),
+                          ],
+                        ),
+                      ),
+                      // Na TV sem Assistir/Detalhes dentro do
+                      // banner: a seleção do controle basta e OK
+                      // abre a página do conteúdo (não reproduz).
+                      if (!tv) const SizedBox(height: PoteSpace.sm),
+                      if (!tv)
+                        Wrap(
+                          spacing: PoteSpace.xs,
+                          runSpacing: PoteSpace.xs,
+                          children: [
+                            FilledButton.icon(
+                              onPressed: () => Navigator.of(context).push(
+                                fadeSlideRoute(
+                                  builder: (_) => DetailPage(item: item),
+                                ),
+                              ),
+                              icon: const Icon(Icons.play_arrow, size: 18),
+                              label: const Text('Assistir'),
                             ),
-                            onPressed: () => Navigator.of(context).push(
-                              fadeSlideRoute(
-                                builder: (_) => DetailPage(item: item),
+                            FakeGlassSurface(
+                              radius: PoteRadius.button(
+                                appSettings.geometry.radii,
+                              ),
+                              child: OutlinedButton(
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: context.tokens.onScrim,
+                                  backgroundColor: Colors.transparent,
+                                  side: BorderSide.none,
+                                ),
+                                onPressed: () => Navigator.of(context).push(
+                                  fadeSlideRoute(
+                                    builder: (_) => DetailPage(item: item),
+                                  ),
+                                ),
+                                child: const Text('Detalhes'),
                               ),
                             ),
-                            child: const Text('Detalhes'),
-                          ),
+                          ],
                         ),
-                      ],
-                    ),
-                ],
+                    ],
+                  ),
+                ),
               ),
             ),
           ],
@@ -8968,11 +9195,17 @@ class _TitleListFiltersPanelState extends State<_TitleListFiltersPanel> {
     ),
   );
 
-  Widget _chip(String label, bool selected, VoidCallback onTap) => TvFocusFrame(
+  Widget _chip(
+    String label,
+    bool selected,
+    VoidCallback onTap, {
+    IconData? icon,
+  }) => TvFocusFrame(
     exactRadius: appSettings.geometry.radii.chip,
     child: ConstrainedBox(
       constraints: const BoxConstraints(minHeight: PoteSpace.controlHeight),
       child: ChoiceChip(
+        avatar: icon == null ? null : Icon(icon, size: 16),
         label: Text(
           label,
           style: const TextStyle(fontSize: 12),
@@ -9075,6 +9308,12 @@ class _TitleListFiltersPanelState extends State<_TitleListFiltersPanel> {
                             st.$2,
                             _draft.status == st.$1,
                             () => _draft = _draft.copyWith(status: st.$1),
+                            icon: st.$1 == 'all'
+                                ? Icons.apps_outlined
+                                : trackingStatusIcon(
+                                    st.$1,
+                                    selected: _draft.status == st.$1,
+                                  ),
                           ),
                       ],
                     ),
@@ -12850,11 +13089,12 @@ class _DiscoverPageState extends State<DiscoverPage> {
                           TextButton(
                             onPressed: _clearDraft,
                             style: TextButton.styleFrom(
-                              minimumSize: const Size(
+                              minimumSize: Size(
                                 0,
-                                PoteSpace.controlHeight,
+                                appSettings.isTvLayout
+                                    ? PoteSpace.controlHeight
+                                    : PoteSpace.visualControlHeight,
                               ),
-                              tapTargetSize: MaterialTapTargetSize.padded,
                               visualDensity: VisualDensity.compact,
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 10,
@@ -12868,19 +13108,24 @@ class _DiscoverPageState extends State<DiscoverPage> {
                           ),
                           const SizedBox(width: PoteSpace.xxs),
                           SizedBox(
-                            height: PoteSpace.controlHeight,
+                            height: appSettings.isTvLayout
+                                ? PoteSpace.controlHeight
+                                : PoteSpace.visualControlHeight,
                             child: FilledButton.icon(
                               onPressed: _confirmFilters,
                               style: FilledButton.styleFrom(
-                                minimumSize: const Size(
+                                minimumSize: Size(
                                   0,
-                                  PoteSpace.controlHeight,
+                                  appSettings.isTvLayout
+                                      ? PoteSpace.controlHeight
+                                      : PoteSpace.visualControlHeight,
                                 ),
-                                tapTargetSize: MaterialTapTargetSize.padded,
                                 visualDensity: VisualDensity.compact,
-                                maximumSize: const Size(
+                                maximumSize: Size(
                                   double.infinity,
-                                  PoteSpace.controlHeight,
+                                  appSettings.isTvLayout
+                                      ? PoteSpace.controlHeight
+                                      : PoteSpace.visualControlHeight,
                                 ),
                                 padding: const EdgeInsets.symmetric(
                                   horizontal: 14,
@@ -17814,9 +18059,10 @@ class _SettingsPageState extends State<SettingsPage> {
         const SizedBox(height: PoteSpace.sm),
         Text('Escala da interface: ${(appSettings.uiScale * 100).round()}%'),
         const Text(
-          'Densidade de tudo: 80% cabe mais na tela com '
-          'elementos menores; 150% deixa tudo maior e cabe '
-          'menos — como mudar a resolução lógica do aparelho.',
+          'Proporção dos elementos: 80% deixa texto, '
+          'botões e navegação menores; 150% deixa tudo '
+          'maior. No celular a tela não encolhe — quem '
+          'muda de tamanho são os elementos.',
           style: TextStyle(fontSize: 12),
         ),
         TvSafeSlider(
@@ -18000,8 +18246,8 @@ class _SettingsPageState extends State<SettingsPage> {
           dense: true,
           title: const Text('Selo de biblioteca'),
           subtitle: const Text(
-            'Marca o que já está na sua lista (some no Continuar '
-            'assistindo e na Minha Lista, onde já é óbvio).',
+            'Ícone do estado (assistindo, abandonado...) no canto '
+            'da capa; some onde já é óbvio.',
             style: TextStyle(fontSize: 12),
           ),
           value: appSettings.showLibraryBadge,
@@ -18477,8 +18723,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 ChoiceChip(
                   label: Text('$n'),
                   selected: appSettings.sourceSearchConcurrency == n,
-                  onSelected: (_) =>
-                      appSettings.setSourceSearchConcurrency(n),
+                  onSelected: (_) => appSettings.setSourceSearchConcurrency(n),
                 ),
             ],
           ),
@@ -21344,10 +21589,14 @@ class _DetailPageState extends State<DetailPage> {
       localizedOverview: tmdbFeaturesNotifier.value.overview
           ? _extras?.overview
           : null,
+      overviewLanguage: tmdbLanguage,
     );
     _item = merged.mergedWith(
       MediaItem(
         title: merged.title,
+        // Sinopse que já estava na tela é candidata: fonte
+        // nova com texto encurtado não rebaixa a completa.
+        overview: _item.overview,
         simklId: _item.simklId,
         ids: _item.ids,
         localizedTitle: _item.localizedTitle,
@@ -21357,6 +21606,7 @@ class _DetailPageState extends State<DetailPage> {
         sourceType: _item.sourceType,
         sourceId: _item.sourceId,
       ),
+      preferredOverviewLanguage: tmdbLanguage,
     );
   }
 
@@ -21387,6 +21637,41 @@ class _DetailPageState extends State<DetailPage> {
   /// era um só, lá na esquerda (Leandro, 18/12/2026).
   final Map<String, List<FocusNode>> _belowCarouselNodes = {};
   final _detailScrollController = ScrollController();
+
+  /// Ilha do celular no Detalhe segue a escolha do perfil
+  /// (estilo + visibilidade), igual ao Shell — abrir uma
+  /// mídia não troca ilha por barra fixa (Leandro,
+  /// 25/12/2026).
+  bool _phoneNavVisible = true;
+  Timer? _phoneNavTimer;
+  bool get _phoneAutoHide =>
+      appSettings.navStyle == NavStyle.island &&
+      appSettings.navVisibility == NavVisibility.autoHide;
+  void _pokePhoneNav() {
+    _phoneNavTimer?.cancel();
+    if (!_phoneNavVisible && mounted) {
+      setState(() => _phoneNavVisible = true);
+    }
+    if (!_phoneAutoHide) return;
+    _phoneNavTimer = Timer(
+      Duration(seconds: appSettings.navAutoHideSeconds),
+      () {
+        if (mounted && _phoneAutoHide) {
+          setState(() => _phoneNavVisible = false);
+        }
+      },
+    );
+  }
+
+  void _hidePhoneNavSoon() {
+    if (!_phoneAutoHide || !_phoneNavVisible) return;
+    _phoneNavTimer?.cancel();
+    _phoneNavTimer = Timer(const Duration(milliseconds: 600), () {
+      if (mounted && _phoneAutoHide) {
+        setState(() => _phoneNavVisible = false);
+      }
+    });
+  }
 
   /// Linhas de chips abaixo dos carrosséis (títulos
   /// alternativos, onde assistir/TV emissora, criação,
@@ -21506,6 +21791,7 @@ class _DetailPageState extends State<DetailPage> {
       detailHouseActive.value--;
     }
     _countDebounce?.cancel();
+    _phoneNavTimer?.cancel();
     _countController.dispose();
     _countFocusNode.dispose();
     _firstEpisodeNode.dispose();
@@ -21524,6 +21810,9 @@ class _DetailPageState extends State<DetailPage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _pokePhoneNav();
+    });
     // TV fraca: catálogo atrás desmonta e imagens da
     // tela anterior saem — RAM é da tela atual.
     if (AppSettings.weakTv) {
@@ -22226,7 +22515,7 @@ class _DetailPageState extends State<DetailPage> {
         key: const ValueKey('detail-rating-star'),
         onPressed: _busyRating ? null : _showRatingDialog,
         style: TextButton.styleFrom(
-          minimumSize: const Size(0, 48),
+          minimumSize: const Size(0, PoteSpace.visualControlHeight),
           padding: const EdgeInsets.symmetric(horizontal: PoteSpace.xs),
           foregroundColor: _userRating == null
               ? theme.colorScheme.onSurfaceVariant
@@ -22831,7 +23120,7 @@ class _DetailPageState extends State<DetailPage> {
         }
         final prefetched =
             _sourcesCache['${_item.endpointType}|${_item.simklId ?? _item.title}|${target?.key ?? ''}'];
-        final result = prefetched != null && prefetched.sources.isNotEmpty
+        final result = prefetched != null && prefetched.usableForAutomatic
             ? SourcesResult(
                 sources: List<StreamSource>.of(prefetched.sources),
                 errors: const {},
@@ -22841,12 +23130,18 @@ class _DetailPageState extends State<DetailPage> {
                 target,
                 appSettings.effectiveSourceMode,
                 appSettings.effectiveSourceSearchConcurrency,
+                AppSettings.weakDevice ? const Duration(seconds: 25) : null,
               );
         if (!mounted || userCancelled || generation != _playGeneration) {
           return;
         }
         final http = result.sources
-            .where((s) => !s.isP2p && (s.url ?? '').isNotEmpty)
+            .where(
+              (s) =>
+                  s.automaticPlayable &&
+                  !isSourceDead(s) &&
+                  !sourceHostCoolingDown(s),
+            )
             .toList();
         if (http.isEmpty) {
           manualReason = result.sources.isEmpty
@@ -23176,7 +23471,14 @@ class _DetailPageState extends State<DetailPage> {
         bool filterHidAll,
       })
       evaluateSources(List<StreamSource> sources) {
-        final http = sources.where((s) => !s.isP2p).toList();
+        final http = sources
+            .where(
+              (s) =>
+                  s.automaticPlayable &&
+                  !isSourceDead(s) &&
+                  !sourceHostCoolingDown(s),
+            )
+            .toList();
         var ordered = filterAndSortSources(
           http,
           allowed: appSettings.effectiveAllowedQualities,
@@ -23205,6 +23507,11 @@ class _DetailPageState extends State<DetailPage> {
                 preferredMaxHeight: ramBrain.plan?.preferredMaxHeight,
                 runtimeMinutes: target?.runtime ?? _item.runtime,
                 caps: AppSettings.deviceCapabilities,
+                weakContainment: AppSettings.weakTv,
+                hierarchy: appSettings.sourceHierarchy,
+                languagePrimary: appSettings.audioPrimary,
+                languageSecondary:
+                    appSettings.audioSecondary ?? appSettings.subPrimary,
               )
             : ordered.visible;
         final chosen = autoVisible.isEmpty
@@ -23226,6 +23533,12 @@ class _DetailPageState extends State<DetailPage> {
       }
 
       bool fastStartReady(StreamSource? candidate) {
+        // TV fraca nunca começa cedo: a busca restante
+        // continuaria em segundo plano DURANTE o vídeo,
+        // disputando RAM/CPU/rede com o decoder (na 0.2.0 a
+        // busca terminava antes do player nascer). RAM da
+        // reprodução é do player; aqui espera o conjunto.
+        if (AppSettings.weakTv) return false;
         if (candidate == null) return false;
         final deviceCeiling = appSettings.deviceResolutionCeilingHeight;
         final maxHeight = AppSettings.deviceIsTv
@@ -23249,7 +23562,7 @@ class _DetailPageState extends State<DetailPage> {
           _sourcesCache['${_item.endpointType}|${_item.simklId ?? _item.title}|${target?.key ?? ''}'];
       final SourcesResult result;
       var startedEarly = false;
-      if (prefetched != null && prefetched.sources.isNotEmpty) {
+      if (prefetched != null && prefetched.usableForAutomatic) {
         result = SourcesResult(
           sources: List<StreamSource>.of(prefetched.sources),
           errors: const {},
@@ -23261,7 +23574,17 @@ class _DetailPageState extends State<DetailPage> {
         // fonte boa cedo, espera tudo e a hierarquia escolhe
         // com o conjunto completo, como antes.
         searchCompleted = false;
-        final collected = <StreamSource>[];
+        final collected = <(int, int, StreamSource)>[];
+        var arrival = 0;
+        List<StreamSource> collectedOrdered() {
+          final sorted = [...collected]
+            ..sort((a, b) {
+              final byAddon = a.$1.compareTo(b.$1);
+              return byAddon != 0 ? byAddon : a.$2.compareTo(b.$2);
+            });
+          return [for (final e in sorted) e.$3];
+        }
+
         final searchErrors = <String, String>{};
         final early = Completer<SourcesResult>();
         final full = Completer<SourcesResult>();
@@ -23270,7 +23593,7 @@ class _DetailPageState extends State<DetailPage> {
           if (searchCompleted) return;
           searchCompleted = true;
           final done = SourcesResult(
-            sources: List<StreamSource>.of(collected),
+            sources: collectedOrdered(),
             errors: Map<String, String>.of(searchErrors),
           );
           if (!early.isCompleted) early.complete(done);
@@ -23283,18 +23606,23 @@ class _DetailPageState extends State<DetailPage> {
               target,
               appSettings.effectiveSourceMode,
               appSettings.effectiveSourceSearchConcurrency,
+              AppSettings.weakTv ? const Duration(seconds: 25) : null,
             )
             .listen(
               (batch) {
-                collected.addAll(batch.sources);
+                for (final source in batch.sources) {
+                  collected.add((batch.addonIndex, arrival++, source));
+                }
                 if (batch.error != null) {
                   searchErrors[batch.addon.manifest.name] = batch.error!;
                 }
                 if (!early.isCompleted &&
-                    fastStartReady(evaluateSources(collected).chosen)) {
+                    fastStartReady(
+                      evaluateSources(collectedOrdered()).chosen,
+                    )) {
                   early.complete(
                     SourcesResult(
-                      sources: List<StreamSource>.of(collected),
+                      sources: collectedOrdered(),
                       errors: Map<String, String>.of(searchErrors),
                     ),
                   );
@@ -23356,7 +23684,7 @@ class _DetailPageState extends State<DetailPage> {
                   .where((s) => !identical(s, chosen))
                   .toList(),
               hierarchy: appSettings.sourceHierarchy,
-              heavyCodecLast: AppSettings.deviceIsTv,
+              heavyCodecLast: AppSettings.weakTv,
               languagePrimary: appSettings.audioPrimary,
               languageSecondary:
                   appSettings.audioSecondary ?? appSettings.subPrimary,
@@ -23369,14 +23697,13 @@ class _DetailPageState extends State<DetailPage> {
               : orderSourceAttempts(
                   autoVisible.where((s) => !identical(s, chosen)).toList(),
                   hierarchy: appSettings.sourceHierarchy,
-                  heavyCodecLast: AppSettings.deviceIsTv,
+                  heavyCodecLast: AppSettings.weakTv,
                   languagePrimary: appSettings.audioPrimary,
                   languageSecondary:
                       appSettings.audioSecondary ?? appSettings.subPrimary,
+                  maxAttempts: AppSettings.weakTv ? 12 : 20,
                 );
-          final attempts = AppSettings.weakTv
-              ? attemptsAll.take(12).toList()
-              : attemptsAll;
+          final attempts = attemptsAll;
           if (chosen == null) {
             // Só fonte incompatível com o player da TV: avisa
             // e abre Fontes pra escolha manual (nada some).
@@ -23533,6 +23860,17 @@ class _DetailPageState extends State<DetailPage> {
             Platform.isLinux || Platform.isWindows || Platform.isMacOS,
         };
     final tvLayout = appSettings.effectiveLayout == LayoutMode.tv;
+    final pcLayout = wide && !tvLayout;
+    // Ilha no topo: perfil/Configurações ocupam os cantos
+    // sobre o Detalhe. No PC o voltar mora ao lado do
+    // perfil, na mesma linha do canto (avaliação
+    // 26/12/2026: abaixo empurrava o pôster e isolava o
+    // voltar sobre a arte; ao lado é o agrupamento de
+    // navegação que a pessoa já procura no topo).
+    final navTopIsland =
+        wide &&
+        appSettings.navPlacement == NavPlacement.top &&
+        appSettings.navStyle == NavStyle.island;
     // 16:9: abaixo do elenco, relacionados/similares à
     // esquerda e notas/informações em coluna à direita — só
     // com largura pra coluna sem apertar os carrosséis.
@@ -23551,10 +23889,12 @@ class _DetailPageState extends State<DetailPage> {
           child: Padding(
             padding: EdgeInsets.fromLTRB(
               wide ? 24 : PoteSpace.md,
-              appSettings.effectiveLayout == LayoutMode.tv
+              tvLayout
                   ? 56
-                  : wide
-                  ? 72
+                  : pcLayout
+                  // Voltar ao lado do perfil na linha do
+                  // canto: pôster mantém o topo de sempre.
+                  ? (navTopIsland ? 72 : 60)
                   : 64,
               wide ? 24 : 16,
               0,
@@ -23565,7 +23905,16 @@ class _DetailPageState extends State<DetailPage> {
         SliverToBoxAdapter(child: _header(context, wide)),
         // Episódios moram dentro do _header, logo abaixo da
         // descrição (celular e TV; PC usa coluna direita).
-        const SliverToBoxAdapter(child: SizedBox(height: PoteSpace.xl)),
+        // Ilha flutuante do celular: respiro no fim pra
+        // última seção rolar acima dela, sem espaço
+        // reservado atrás (conteúdo passa por baixo).
+        SliverToBoxAdapter(
+          child: SizedBox(
+            height: !wide && appSettings.navStyle == NavStyle.island
+                ? 96
+                : PoteSpace.xl,
+          ),
+        ),
       ],
     );
     final episodeColumnWidth = pcThreeColumns
@@ -23632,15 +23981,13 @@ class _DetailPageState extends State<DetailPage> {
             ),
           )
         : mainScroll;
-    // Ilha no topo: perfil/Configurações ocupam os cantos
-    // sobre o Detalhe — voltar/compartilhar entram pra
-    // dentro em vez de ficar embaixo das ilhas.
-    final navTopIsland =
-        wide &&
-        appSettings.navPlacement == NavPlacement.top &&
-        appSettings.navStyle == NavStyle.island;
     final scaffold = Theme(
-      data: appSettings.theme(Theme.of(context).brightness),
+      data: appSettings.theme(
+        Theme.of(context).brightness,
+        elementScale: appSettings.elementScaleForWidth(
+          MediaQuery.sizeOf(context).width,
+        ),
+      ),
       child: Scaffold(
         backgroundColor: bg,
         extendBodyBehindAppBar: true,
@@ -23649,16 +23996,23 @@ class _DetailPageState extends State<DetailPage> {
           surfaceTintColor: Colors.transparent,
           elevation: 0,
           scrolledUnderElevation: 0,
-          leadingWidth: navTopIsland ? 128 : null,
-          leading: Padding(
-            padding: EdgeInsets.only(left: navTopIsland ? 80 : 0),
-            child: _detailTopButton(
-              context,
-              icon: Icons.arrow_back,
-              tooltip: 'Voltar',
-              onPressed: () => Navigator.of(context).maybePop(),
-            ),
-          ),
+          // PC: voltar discreto ao lado do perfil, no corpo
+          // (sem pílula sobre o pôster). Celular/TV mantêm
+          // o botão de vidro na AppBar: dedo/controle
+          // precisam do alvo pintado.
+          automaticallyImplyLeading: !pcLayout,
+          leadingWidth: pcLayout ? 0 : (navTopIsland ? 128 : null),
+          leading: pcLayout
+              ? const SizedBox.shrink()
+              : Padding(
+                  padding: EdgeInsets.only(left: navTopIsland ? 80 : 0),
+                  child: _detailTopButton(
+                    context,
+                    icon: Icons.arrow_back,
+                    tooltip: 'Voltar',
+                    onPressed: () => Navigator.of(context).maybePop(),
+                  ),
+                ),
           actions: pcThreeColumns && _isSeries
               ? null
               : [
@@ -23681,7 +24035,16 @@ class _DetailPageState extends State<DetailPage> {
                   SizedBox(width: navTopIsland ? 80 : PoteSpace.xs),
                 ],
         ),
-        bottomNavigationBar: wide ? null : _detailBottomBar(context),
+        // Celular: mesma navegação do Shell — ilha flutua
+        // sobre o conteúdo (sem barra reservando espaço),
+        // fixada só quando essa é a escolha do perfil.
+        bottomNavigationBar: wide || appSettings.navStyle == NavStyle.island
+            ? null
+            : _PhoneNavFixed(
+                indices: _phoneNavIndices,
+                selected: shellTabNotifier.value,
+                onSelect: _goPhoneNav,
+              ),
         body: Stack(
           children: [
             Positioned.fill(
@@ -23705,7 +24068,60 @@ class _DetailPageState extends State<DetailPage> {
             // iluminação colada na letra criava
             // manchinhas concentradas nas palavras,
             // perceptíveis sobretudo no tema claro.
-            content,
+            if (!wide && appSettings.navStyle == NavStyle.island) ...[
+              NotificationListener<UserScrollNotification>(
+                onNotification: (n) {
+                  if (n.direction == ScrollDirection.reverse) {
+                    _pokePhoneNav();
+                  } else if (n.direction == ScrollDirection.forward) {
+                    _hidePhoneNavSoon();
+                  }
+                  return false;
+                },
+                child: Listener(
+                  onPointerDown: (_) => _pokePhoneNav(),
+                  child: content,
+                ),
+              ),
+              _PhoneNavIsland(
+                indices: _phoneNavIndices,
+                selected: shellTabNotifier.value,
+                shown: !_phoneAutoHide || _phoneNavVisible,
+                onSelect: _goPhoneNav,
+              ),
+              if (_phoneAutoHide && !_phoneNavVisible)
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  height: MediaQuery.paddingOf(context).bottom + 28,
+                  child: Semantics(
+                    button: true,
+                    label: 'Mostrar navegação',
+                    child: Listener(
+                      key: const ValueKey('phone-nav-edge'),
+                      behavior: HitTestBehavior.opaque,
+                      onPointerDown: (_) => _pokePhoneNav(),
+                      onPointerHover: (_) => _pokePhoneNav(),
+                      child: const SizedBox.expand(),
+                    ),
+                  ),
+                ),
+            ] else
+              content,
+            if (pcLayout)
+              Positioned(
+                // Ao lado da ilha do perfil (margem 24/16
+                // + ilha de 44 + respiro de 8), centro na
+                // mesma linha: agrupamento de navegação do
+                // canto, sem empurrar o pôster nem flutuar
+                // isolado sobre a arte.
+                left: navTopIsland
+                    ? (width >= 1200 ? 24 : PoteSpace.md) + 52
+                    : (width >= 1200 ? 24 : PoteSpace.md) + 2,
+                top: navTopIsland ? 8 : 12,
+                child: _detailBackButton(context),
+              ),
           ],
         ),
       ),
@@ -23739,6 +24155,51 @@ class _DetailPageState extends State<DetailPage> {
                   .push(fadeSlideRoute(builder: (_) => const ProfilesPage())),
         ),
         body: scaffold,
+      ),
+    );
+  }
+
+  /// Voltar do Detalhe no PC (Leandro, 26/12/2026): só o
+  /// ícone, sem pílula nem borda, ao lado do perfil.
+  /// Opinião de design aplicada: ícone puro sobre arte
+  /// qualquer perde contraste, então a legibilidade vem
+  /// de sombra suave atrás do glifo (cor do scrim do
+  /// tema) e a camada de estado circular só aparece no
+  /// hover/foco — discreto parado, óbvio ao interagir.
+  /// Alvo de 40 (visualControlHeight), tooltip e
+  /// semântica de botão preservados.
+  Widget _detailBackButton(BuildContext context) {
+    final tokens = context.tokens;
+    return IconButton(
+      key: const ValueKey('detail-back'),
+      tooltip: 'Voltar',
+      onPressed: () => Navigator.of(context).maybePop(),
+      icon: Icon(
+        Icons.arrow_back,
+        size: 22,
+        color: tokens.onScrim,
+        shadows: [
+          Shadow(
+            color: tokens.scrim.withValues(alpha: 0.55),
+            blurRadius: 6,
+            offset: const Offset(0, 1),
+          ),
+        ],
+      ),
+      style: ButtonStyle(
+        backgroundColor: const WidgetStatePropertyAll(Colors.transparent),
+        foregroundColor: WidgetStatePropertyAll(tokens.onScrim),
+        overlayColor: WidgetStateProperty.resolveWith(
+          (states) => tokens.scrim.withValues(
+            alpha: states.contains(WidgetState.focused) ? 0.24 : 0.14,
+          ),
+        ),
+        side: const WidgetStatePropertyAll(BorderSide.none),
+        shape: const WidgetStatePropertyAll(CircleBorder()),
+        minimumSize: const WidgetStatePropertyAll(
+          Size(PoteSpace.visualControlHeight, PoteSpace.visualControlHeight),
+        ),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
       ),
     );
   }
@@ -24192,7 +24653,7 @@ class _DetailPageState extends State<DetailPage> {
               style: IconButton.styleFrom(
                 backgroundColor: tokens.accentContainer,
                 foregroundColor: tokens.onAccentContainer,
-                minimumSize: const Size(0, 48),
+                minimumSize: const Size(0, PoteSpace.visualControlHeight),
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(
                     appSettings.geoRadius(14),
@@ -24225,7 +24686,7 @@ class _DetailPageState extends State<DetailPage> {
             onTap: _busyPlay ? null : _primaryWatchAction,
             child: ExcludeSemantics(
               child: SizedBox(
-                height: 48,
+                height: PoteSpace.visualControlHeight,
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
@@ -24336,10 +24797,15 @@ class _DetailPageState extends State<DetailPage> {
     // Reserva sob o pôster: Continuar (48) + fileira de
     // ícones (48) + pill do próximo episódio.
     const actionsReserve = 176.0;
-    final posterW = ((height - 72 - PoteSpace.md - actionsReserve) / 1.5).clamp(
-      150.0,
-      232.0,
-    );
+    // Ilha no topo: voltar ao lado do perfil na linha
+    // do canto, pôster no topo de sempre (72).
+    final leftTop =
+        appSettings.navPlacement == NavPlacement.top &&
+            appSettings.navStyle == NavStyle.island
+        ? 72.0
+        : 60.0;
+    final posterW = ((height - leftTop - PoteSpace.md - actionsReserve) / 1.5)
+        .clamp(150.0, 232.0);
     // Título, meta e sinopse formam um bloco só sobre o
     // degradê (Leandro, 25/12/2026, print PC): sem caixa
     // na sinopse e sem empurrá-la até a base do pôster,
@@ -24452,9 +24918,9 @@ class _DetailPageState extends State<DetailPage> {
           width: 272,
           child: Padding(
             key: const ValueKey('detail-pc-left-column'),
-            padding: const EdgeInsets.fromLTRB(
+            padding: EdgeInsets.fromLTRB(
               PoteSpace.lg,
-              72,
+              leftTop,
               PoteSpace.md,
               PoteSpace.lg,
             ),
@@ -24504,61 +24970,14 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
-  Widget _detailBottomBar(BuildContext context) {
-    void go(int tab) {
-      shellTabNotifier.value = tab;
-      Navigator.of(context).popUntil((r) => r.isFirst);
-    }
+  /// Destinos da navegação do celular no Detalhe: os
+  /// mesmos do Shell (abas visíveis do perfil +
+  /// Configurações), nunca uma barra inventada da página.
+  List<int> get _phoneNavIndices => phoneNavDestinationIndices();
 
-    Widget item(IconData icon, String label, VoidCallback onTap) => Expanded(
-      child: TextButton(
-        onPressed: onTap,
-        style: TextButton.styleFrom(
-          foregroundColor: context.tokens.accent,
-          minimumSize: const Size(0, 56),
-          padding: const EdgeInsets.symmetric(
-            horizontal: PoteSpace.xxs,
-            vertical: PoteSpace.xs,
-          ),
-          textStyle: const TextStyle(fontFamily: 'Roboto', fontSize: 12),
-        ),
-        // Ícone sobre o rótulo, como a navegação principal:
-        // lado a lado truncava Explorar/Minha Lista em 400.
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: 20),
-            const SizedBox(height: 2),
-            Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
-          ],
-        ),
-      ),
-    );
-    return FrostedSurface(
-      key: const ValueKey('detail-bottom-bar'),
-      blurPriority: 10,
-      strong: true,
-      radius: BorderRadius.zero,
-      child: Material(
-        color: Colors.transparent,
-        child: SafeArea(
-          top: false,
-          child: Row(
-            children: [
-              item(Icons.home_outlined, 'Início', () => go(0)),
-              item(Icons.explore_outlined, 'Explorar', () => go(1)),
-              item(Icons.bookmark_border, 'Minha Lista', () => go(2)),
-              item(
-                Icons.person_outline,
-                'Perfil',
-                () => Navigator.of(context)
-                    .push(fadeSlideRoute(builder: (_) => const ProfilesPage())),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
+  void _goPhoneNav(int tab) {
+    shellTabNotifier.value = tab;
+    Navigator.of(context).popUntil((r) => r.isFirst);
   }
 
   /// Hero redesenhado 0.2: pôster centralizado com
@@ -25029,7 +25448,8 @@ class _DetailPageState extends State<DetailPage> {
   }
 
   /// Assistir/Fontes/Trailer fora da TV: botões nomeados,
-  /// mesma altura (48) e fileira alinhada.
+  /// mesma altura visual compacta (40) e fileira alinhada.
+  /// Alvo de 40 fora da TV; nela, fileira própria em 48.
   Widget _actionsRow(BuildContext context) {
     final tv = appSettings.effectiveLayout == LayoutMode.tv;
     if (tv) return _tvActionsRow(context);
@@ -25043,11 +25463,11 @@ class _DetailPageState extends State<DetailPage> {
         _pcDetailLayout(context) &&
         MediaQuery.sizeOf(context).width >= 1100 &&
         MediaQuery.sizeOf(context).width < 1400;
-    final assistW = pcColumnsNarrow ? 156.0 : 192.0;
-    // Mesma altura (48) pros três, em qualquer tela: alvo
-    // generoso e fileira alinhada, sem Continuar mais alto
-    // que Fontes/Trailer (Leandro, 22/12/2026).
-    const actionH = 48.0;
+    final assistW = pcColumnsNarrow ? 144.0 : 168.0;
+    // Mesma altura pros três, sem Continuar mais alto que
+    // Fontes/Trailer. Fora da TV desenha 40 (48 era a
+    // proporção da TV no mouse/dedo, Leandro 25/12/2026).
+    const actionH = PoteSpace.visualControlHeight;
     final buttons = <Widget>[
       if (showSourceButtons) ...[
         Semantics(
@@ -25067,6 +25487,7 @@ class _DetailPageState extends State<DetailPage> {
                 fit: StackFit.expand,
                 children: [
                   FilledButton.icon(
+                    key: const ValueKey('detail-action-play'),
                     autofocus: tv,
                     style:
                         FilledButton.styleFrom(
@@ -25079,7 +25500,6 @@ class _DetailPageState extends State<DetailPage> {
                           maximumSize: const WidgetStatePropertyAll(
                             Size(double.infinity, actionH),
                           ),
-                          tapTargetSize: MaterialTapTargetSize.padded,
                           visualDensity: VisualDensity.standard,
                           padding: const WidgetStatePropertyAll(
                             EdgeInsets.symmetric(horizontal: PoteSpace.xs),
@@ -25129,11 +25549,11 @@ class _DetailPageState extends State<DetailPage> {
           onTap: () => _showSources(_targetEpisode),
           child: ExcludeSemantics(
             child: FilledButton.tonalIcon(
+              key: const ValueKey('detail-action-sources'),
               style: FilledButton.styleFrom(
                 backgroundColor: context.tokens.accentContainer,
                 foregroundColor: context.tokens.onAccentContainer,
-                minimumSize: Size(pcColumnsNarrow ? 100 : 112, actionH),
-                tapTargetSize: MaterialTapTargetSize.padded,
+                minimumSize: Size(pcColumnsNarrow ? 96 : 104, actionH),
                 visualDensity: VisualDensity.standard,
                 maximumSize: const Size(double.infinity, actionH),
                 padding: const EdgeInsets.symmetric(horizontal: PoteSpace.xs),
@@ -25155,11 +25575,11 @@ class _DetailPageState extends State<DetailPage> {
       ],
       if (_item.trailers.isNotEmpty)
         OutlinedButton.icon(
+          key: const ValueKey('detail-action-trailer'),
           style: OutlinedButton.styleFrom(
             foregroundColor: context.tokens.accent,
             side: BorderSide(color: context.tokens.accent),
             minimumSize: const Size(0, actionH),
-            tapTargetSize: MaterialTapTargetSize.padded,
             visualDensity: VisualDensity.standard,
             maximumSize: const Size(double.infinity, actionH),
             padding: const EdgeInsets.symmetric(horizontal: PoteSpace.xs),
@@ -25176,7 +25596,12 @@ class _DetailPageState extends State<DetailPage> {
             overflow: TextOverflow.ellipsis,
           ),
         ),
-      _listSplitButton(context),
+      // Celular: o dividido ocupa o espaço inteiro que o
+      // Expanded entrega (fullWidth) — sem isso a metade do
+      // status fica no tamanho do texto, a seta não encosta
+      // na borda direita e a fileira secundária termina
+      // antes do Continuar (print Leandro, 25/12/2026).
+      _listSplitButton(context, fullWidth: compact),
     ];
     if (compact && buttons.length > 1) {
       // Celular: Continuar em destaque numa linha e os
@@ -25262,19 +25687,18 @@ class _DetailPageState extends State<DetailPage> {
         if (_loading) const LinearProgressIndicator(minHeight: 2),
         Text(
           cleanSynopsisText(
-            // Localizada (pt) vence; vazia não bloqueia a da
-            // origem — sinopse em branco era pior que a
-            // reserva.
-            [
-                  if (tmdbFeaturesNotifier.value.overview) _extras?.overview,
+            // Mais completa no idioma da pessoa vence:
+            // localizada curta do TMDB não rebaixa a completa
+            // já mesclada, e vazia não bloqueia a reserva.
+            betterOverview(
                   _item.overview,
-                ]
-                .whereType<String>()
-                .map((t) => t.trim())
-                .firstWhere(
-                  (t) => t.isNotEmpty,
-                  orElse: () => 'Sem sinopse por aqui ainda.',
-                ),
+                  tmdbFeaturesNotifier.value.overview
+                      ? _extras?.overview
+                      : null,
+                  preferredLanguage: tmdbLanguage,
+                  candidateLanguage: tmdbLanguage,
+                ) ??
+                'Sem sinopse por aqui ainda.',
           ),
           maxLines: maxLines,
           overflow: maxLines == null ? null : TextOverflow.ellipsis,
@@ -25368,14 +25792,6 @@ class _DetailPageState extends State<DetailPage> {
 
   // --- Rastreio (Minha lista: botão dividido) ---
 
-  static const _listOptions = [
-    ('plantowatch', 'Quero assistir'),
-    ('watching', 'Assistindo'),
-    ('completed', 'Assistido'),
-    ('hold', 'Em pausa'),
-    ('dropped', 'Abandonado'),
-  ];
-
   Future<void> _removeFromLibrary() async {
     // Sem login remove da biblioteca local.
     final confirm = await showDialog<bool>(
@@ -25428,7 +25844,7 @@ class _DetailPageState extends State<DetailPage> {
     return FilledButton.tonalIcon(
       onPressed: null,
       style: FilledButton.styleFrom(
-        minimumSize: const Size(0, 48),
+        minimumSize: const Size(0, PoteSpace.visualControlHeight),
         padding: const EdgeInsets.symmetric(horizontal: PoteSpace.xs),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.horizontal(left: Radius.circular(radius)),
@@ -25443,9 +25859,7 @@ class _DetailPageState extends State<DetailPage> {
               child: CircularProgressIndicator(strokeWidth: 2),
             )
           : Icon(
-              _listStatus == null
-                  ? Icons.bookmark_add_outlined
-                  : Icons.bookmark_outline,
+              trackingStatusIcon(_listStatus, selected: _listStatus != null),
               size: 18,
             ),
       label: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
@@ -25512,15 +25926,18 @@ class _DetailPageState extends State<DetailPage> {
                     spacing: PoteSpace.xs,
                     runSpacing: PoteSpace.xs,
                     children: [
-                      for (final (value, text) in [
-                        ('none', 'Não adicionado'),
-                        ..._listOptions,
-                      ])
+                      for (final (value, text, icon, selectedIcon)
+                          in trackingStatusOptions)
                         TvFocusFrame(
                           exactRadius: appSettings.geometry.radii.chip,
                           child: ChoiceChip(
                             key: ValueKey('tracking-status-$value'),
+                            avatar: Icon(
+                              draftStatus == value ? selectedIcon : icon,
+                              size: 18,
+                            ),
                             label: Text(text),
+                            showCheckmark: false,
                             selected: draftStatus == value,
                             autofocus: draftStatus == value,
                             onSelected: (_) => setDraft(() {
@@ -25569,22 +25986,29 @@ class _DetailPageState extends State<DetailPage> {
                   ],
                   const SizedBox(height: PoteSpace.md),
                   _fieldLabelTracking(context, 'Sua nota'),
-                  Wrap(
+                  // Bolinhas de frequência numa linha só
+                  // (Leandro, 25/12/2026): círculo com risco =
+                  // sem nota + 1..10 em bolinhas pequenas; a
+                  // selecionada expande em pílula maior. A área
+                  // de toque/foco segue 44 de altura em cada
+                  // posição — só o desenho encolhe.
+                  Row(
                     key: const ValueKey('detail-rating-star'),
-                    spacing: PoteSpace.xs,
-                    runSpacing: PoteSpace.xs,
                     children: [
-                      ChoiceChip(
-                        label: const Text('Sem nota'),
-                        selected: draftRating == null,
-                        onSelected: (_) => setDraft(() => draftRating = null),
-                      ),
-                      for (var n = 1; n <= 10; n++)
-                        ChoiceChip(
-                          label: Text('$n'),
-                          selected: draftRating == n,
-                          onSelected: (_) => setDraft(() => draftRating = n),
+                      for (final option in <int?>[
+                        null,
+                        for (var n = 1; n <= 10; n++) n,
+                      ]) ...[
+                        if (option != null) const SizedBox(width: 4),
+                        Expanded(
+                          child: _trackingRatingOption(
+                            context,
+                            value: option,
+                            selected: draftRating == option,
+                            onTap: () => setDraft(() => draftRating = option),
+                          ),
                         ),
+                      ],
                     ],
                   ),
                   const SizedBox(height: PoteSpace.md),
@@ -25752,6 +26176,95 @@ class _DetailPageState extends State<DetailPage> {
     ),
   );
 
+  /// Uma bolinha da nota no popup de rastreio: botão de
+  /// verdade (toque, mouse, OK do controle e leitor de tela
+  /// com estado selecionado), não só desenho. Sem seleção é
+  /// uma bolinha pequena com o número; selecionada expande
+  /// em pílula maior preenchida, como frequência acesa. A
+  /// área clicável/focável é sempre 44 de altura e a largura
+  /// da posição na fileira — encolher o desenho não encolhe
+  /// o alvo.
+  Widget _trackingRatingOption(
+    BuildContext context, {
+    required int? value,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final label = value == null ? 'Sem nota' : 'Nota $value de 10';
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: label,
+      child: Tooltip(
+        message: label,
+        child: TvFocusFrame(
+          exactRadius: 22,
+          child: Material(
+            color: Colors.transparent,
+            shape: const StadiumBorder(),
+            child: InkWell(
+              key: ValueKey('tracking-rating-${value ?? 'none'}'),
+              customBorder: const StadiumBorder(),
+              onTap: onTap,
+              child: SizedBox(
+                height: 44,
+                child: Center(
+                  child: AnimatedContainer(
+                    key: ValueKey('tracking-rating-dot-${value ?? 'none'}'),
+                    duration: const Duration(milliseconds: 180),
+                    curve: Curves.easeOutCubic,
+                    width: selected ? 40 : 24,
+                    height: selected ? 40 : 24,
+                    decoration: BoxDecoration(
+                      color: selected
+                          ? scheme.primaryContainer
+                          : scheme.surfaceContainerHighest.withValues(
+                              alpha: 0.55,
+                            ),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(
+                        color: selected
+                            ? scheme.primary
+                            : scheme.outlineVariant,
+                        width: selected ? 1.5 : 1,
+                      ),
+                    ),
+                    child: Center(
+                      child: ExcludeSemantics(
+                        child: value == null
+                            ? Icon(
+                                Icons.not_interested,
+                                size: selected ? 18 : 13,
+                                color: selected
+                                    ? scheme.onPrimaryContainer
+                                    : scheme.onSurfaceVariant,
+                              )
+                            : Text(
+                                '$value',
+                                style: theme.textTheme.labelLarge?.copyWith(
+                                  fontSize: selected ? 15 : 10,
+                                  fontWeight: selected
+                                      ? FontWeight.w700
+                                      : FontWeight.w500,
+                                  color: selected
+                                      ? scheme.onPrimaryContainer
+                                      : scheme.onSurfaceVariant,
+                                ),
+                              ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _listSplitButton(
     BuildContext context, {
     bool fullWidth = false,
@@ -25765,6 +26278,7 @@ class _DetailPageState extends State<DetailPage> {
     // PopupMenuButton — sem a borda, o controle pousava aqui
     // sem nada acender. O Focus ancestral só observa.
     return Focus(
+      key: const ValueKey('detail-action-list'),
       canRequestFocus: false,
       onFocusChange: (f) {
         if (mounted && f != _listButtonFocused) {
@@ -25826,7 +26340,10 @@ class _DetailPageState extends State<DetailPage> {
                             FilledButton.tonal(
                               onPressed: null,
                               style: FilledButton.styleFrom(
-                                minimumSize: const Size(0, 48),
+                                minimumSize: const Size(
+                                  0,
+                                  PoteSpace.visualControlHeight,
+                                ),
                                 shape: RoundedRectangleBorder(
                                   borderRadius: BorderRadius.horizontal(
                                     right: Radius.circular(radius),
@@ -27057,32 +27574,47 @@ class _DetailPageState extends State<DetailPage> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(
-                            appSettings.geoRadius(10),
-                          ),
-                          child: Container(
-                            width: 120,
-                            height: 180,
-                            color: Theme.of(context)
-                                .colorScheme
-                                .surfaceContainerHighest,
-                            child: m.posterUrl == null
-                                ? const Center(
-                                    child: Icon(Icons.movie_outlined, size: 36),
-                                  )
-                                : Image.network(
-                                    m.posterUrl!,
-                                    fit: BoxFit.cover,
-                                    cacheWidth: 240,
-                                    errorBuilder: (_, _, _) => const Center(
-                                      child: Icon(
-                                        Icons.movie_outlined,
-                                        size: 36,
+                        Stack(
+                          children: [
+                            ClipRRect(
+                              borderRadius: BorderRadius.circular(
+                                appSettings.geoRadius(10),
+                              ),
+                              child: Container(
+                                width: 120,
+                                height: 180,
+                                color: Theme.of(context)
+                                    .colorScheme
+                                    .surfaceContainerHighest,
+                                child: m.posterUrl == null
+                                    ? const Center(
+                                        child: Icon(
+                                          Icons.movie_outlined,
+                                          size: 36,
+                                        ),
+                                      )
+                                    : Image.network(
+                                        m.posterUrl!,
+                                        fit: BoxFit.cover,
+                                        cacheWidth: 240,
+                                        errorBuilder: (_, _, _) => const Center(
+                                          child: Icon(
+                                            Icons.movie_outlined,
+                                            size: 36,
+                                          ),
+                                        ),
                                       ),
-                                    ),
-                                  ),
-                          ),
+                              ),
+                            ),
+                            // Mesmo selo do card comum: título da
+                            // biblioteca em Recomendados/Similares
+                            // mostra o estado (Leandro, 26/12/2026).
+                            Positioned(
+                              top: 6,
+                              right: 6,
+                              child: LibraryStatusBadge(item: m),
+                            ),
+                          ],
                         ),
                         const SizedBox(height: PoteSpace.xs),
                         Text(
@@ -27654,9 +28186,7 @@ class _DetailPageState extends State<DetailPage> {
     final primary = Theme.of(context).colorScheme.primary;
     return Semantics(
       button: true,
-      hint: appSettings.autoPlayEpisode
-          ? 'Assistir episódio'
-          : 'Ver fontes',
+      hint: appSettings.autoPlayEpisode ? 'Assistir episódio' : 'Ver fontes',
       child: InkWell(
         borderRadius: BorderRadius.circular(appSettings.geoRadius(10)),
         // Na TV quem pinta é o foco global (uma vez, raio do
@@ -28536,8 +29066,8 @@ class _DetailEpisodeColumnState extends State<DetailEpisodeColumn> {
           return Semantics(
             button: true,
             hint: appSettings.autoPlayEpisode
-          ? 'Assistir episódio'
-          : 'Ver fontes',
+                ? 'Assistir episódio'
+                : 'Ver fontes',
             child: InkWell(
               borderRadius: BorderRadius.circular(appSettings.geoRadius(10)),
               focusColor: appSettings.isTvLayout
@@ -28710,7 +29240,6 @@ class ShareWithProfilesChip extends StatelessWidget {
         key: const ValueKey('share-with-profiles'),
         style: OutlinedButton.styleFrom(
           visualDensity: VisualDensity.standard,
-          minimumSize: const Size(0, PoteSpace.controlHeight),
           padding: const EdgeInsets.symmetric(horizontal: PoteSpace.sm),
         ),
         onPressed: () => onChanged(!shared),
@@ -29687,29 +30216,68 @@ class _SourcesCacheEntry extends ChangeNotifier {
 
   final MediaItem item;
   final EpisodeItem? episode;
-  final List<StreamSource> sources = [];
+  final List<(int, int, StreamSource)> _collected = [];
+  int _arrival = 0;
   final Map<String, String> errors = {};
   final Map<String, String> status = {}; // addonId -> ok/erro
   bool searching = false;
   bool _fetched = false;
+  DateTime? fetchedAt;
+  String _enabledSignature = '';
   int done = 0;
   int total = 0;
+  int version = 0;
   StreamSubscription<SourceBatch>? _sub;
 
-  /// Busca nas extensões. Sem [force], só busca na primeira vez;
-  /// com [force] (botão Recarregar) limpa e pergunta de novo.
+  /// Fontes na hierarquia das extensões, não na ordem de
+  /// chegada: extensão rápida não rouba empate de extensão
+  /// que a pessoa pôs na frente.
+  List<StreamSource> get sources {
+    final sorted = [..._collected]
+      ..sort((a, b) {
+        final byAddon = a.$1.compareTo(b.$1);
+        return byAddon != 0 ? byAddon : a.$2.compareTo(b.$2);
+      });
+    return [for (final e in sorted) e.$3];
+  }
+
+  static String get _currentEnabledSignature =>
+      addonStore.enabled.map((a) => a.manifest.id).join('|');
+
+  /// Cache só serve pro automático se completo, fresco e
+  /// das mesmas extensões ligadas. Parcial/em busca ou velho
+  /// faz o automático decidir com meia lista/link vencido.
+  bool get usableForAutomatic =>
+      _fetched &&
+      !searching &&
+      _collected.isNotEmpty &&
+      fetchedAt != null &&
+      DateTime.now().difference(fetchedAt!) < const Duration(minutes: 10) &&
+      _enabledSignature == _currentEnabledSignature;
+
+  /// Busca nas extensões. Sem [force], só busca na primeira
+  /// vez (ou se o cache venceu/mudou extensão); com [force]
+  /// (botão Recarregar) limpa e pergunta de novo.
   void load({bool force = false}) {
     if (searching) return;
-    if (_fetched && !force) return;
+    if (_fetched &&
+        !force &&
+        _enabledSignature == _currentEnabledSignature &&
+        fetchedAt != null &&
+        DateTime.now().difference(fetchedAt!) < const Duration(minutes: 10)) {
+      return;
+    }
     _fetched = true;
     searching = true;
+    fetchedAt = null;
+    _enabledSignature = _currentEnabledSignature;
     done = 0;
     total = 0;
-    if (force) {
-      sources.clear();
-      errors.clear();
-      status.clear();
-    }
+    _collected.clear();
+    _arrival = 0;
+    errors.clear();
+    status.clear();
+    version++;
     notifyListeners();
     _sub = addonStore
         .fetchSourcesStream(
@@ -29717,27 +30285,35 @@ class _SourcesCacheEntry extends ChangeNotifier {
           episode,
           appSettings.effectiveSourceMode,
           appSettings.effectiveSourceSearchConcurrency,
+          AppSettings.weakTv ? const Duration(seconds: 25) : null,
         )
         .listen(
           (batch) {
             done = batch.done;
             total = batch.total;
-            sources.addAll(batch.sources);
+            for (final source in batch.sources) {
+              _collected.add((batch.addonIndex, _arrival++, source));
+            }
             status[batch.addon.manifest.id] = batch.error != null
                 ? 'erro'
                 : '${batch.sources.length} fonte(s)';
             if (batch.error != null) {
               errors[batch.addon.manifest.name] = batch.error!;
             }
+            version++;
             notifyListeners();
           },
           onDone: () {
             searching = false;
+            fetchedAt = DateTime.now();
+            version++;
             notifyListeners();
           },
           onError: (Object e) {
             searching = false;
+            fetchedAt = DateTime.now();
             errors['PotePlay'] = '$e';
+            version++;
             notifyListeners();
           },
         );
@@ -29751,10 +30327,13 @@ class _SourcesCacheEntry extends ChangeNotifier {
 }
 
 final Map<String, _SourcesCacheEntry> _sourcesCache = {};
+String? _currentPlayerSourcesKey;
+
+String _sourcesCacheKey(MediaItem item, EpisodeItem? episode) =>
+    '${item.endpointType}|${item.simklId ?? item.title}|${episode?.key ?? ''}';
 
 _SourcesCacheEntry _sourcesEntryFor(MediaItem item, EpisodeItem? episode) {
-  final key =
-      '${item.endpointType}|${item.simklId ?? item.title}|${episode?.key ?? ''}';
+  final key = _sourcesCacheKey(item, episode);
   final existing = _sourcesCache[key];
   if (existing != null) return existing;
   // Cache enxuto (TV fraca): guarda só os últimos títulos.
@@ -30032,6 +30611,10 @@ class _SourcesPanelState extends State<SourcesPanel> {
   _SourceSort _sort = _SourceSort.hierarchy;
   bool _filtersOpen = false;
   LastSourceChoice? _lastUsed;
+  String? _visibleCacheKey;
+  List<StreamSource> _visibleCache = const [];
+  List<String> _visibleKeysCache = const [];
+  int _hiddenCache = 0;
 
   /// Foco inicial na TV (Leandro, 22/12/2026: na tela de
   /// escolher fontes o foco sumia e as setas não mostravam
@@ -30041,16 +30624,43 @@ class _SourcesPanelState extends State<SourcesPanel> {
   /// primeira fonte quando ela chega, se a pessoa não tiver
   /// navegado pra outro controle nesse meio-tempo.
   final _allChipFocusNode = FocusNode(debugLabel: 'sources-all-chip');
-  final _firstSourceFocusNode = FocusNode(debugLabel: 'sources-first');
+  final _showHiddenFocusNode = FocusNode(debugLabel: 'sources-show-hidden');
+  // Um nó por fonte (identidade estável): a lista reordena
+  // conforme as extensões respondem e o foco tem que ficar
+  // na MESMA fonte, não pular pra nova primeira da fila —
+  // nó único preso na posição 0 fazia exatamente esse pulo
+  // no meio da busca.
+  final Map<String, FocusNode> _sourceFocusNodes = {};
   bool _chipFocusPlaced = false;
   bool _initialFocusDone = false;
+
+  String _sourceKey(StreamSource s) => [
+    s.addonId,
+    s.url ?? s.infoHash ?? '',
+    s.fileIdx ?? '',
+    s.filename ?? s.fullTitle,
+    s.videoSizeBytes ?? s.sizeLabel ?? '',
+  ].join('|');
+
+  FocusNode _nodeForKey(String tileKey) => _sourceFocusNodes.putIfAbsent(
+    tileKey,
+    () => FocusNode(debugLabel: 'sources-source'),
+  );
+
+  // Primeira ocorrência da fonte na lista visível.
+  FocusNode _nodeFor(StreamSource s) => _nodeForKey('${_sourceKey(s)}#0');
+
+  /// Chip com moldura própria: a moldura mora dentro da
+  /// folha e acompanha qualquer mudança de layout (linha
+  /// "Buscando…" some, contagens mudam a largura, janela
+  /// recentra) — o overlay global media uma vez e ficava
+  /// desalinhado do chip depois da busca.
+  Widget _framedChip(Widget chip) =>
+      TvFocusFrame(exactRadius: appSettings.geometry.radii.chip, child: chip);
 
   bool get _focusInsidePanel {
     final primary = FocusManager.instance.primaryFocus;
     if (primary == null) return false;
-    if (primary == _allChipFocusNode || primary == _firstSourceFocusNode) {
-      return true;
-    }
     var inside = false;
     primary.context?.visitAncestorElements((e) {
       if (e.widget is SourcesPanel) {
@@ -30062,22 +30672,40 @@ class _SourcesPanelState extends State<SourcesPanel> {
     return inside;
   }
 
-  void _ensureInitialFocus(bool hasVisible) {
+  void _ensureInitialFocus({
+    required StreamSource? firstVisible,
+    required bool searching,
+    required int hidden,
+  }) {
     if (!appSettings.isTvLayout || _initialFocusDone) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || _initialFocusDone) return;
-      if (hasVisible && _firstSourceFocusNode.context != null) {
-        // Já navegou pra outro controle do painel enquanto
-        // buscava: não rouba o foco de onde a pessoa está.
-        if (_chipFocusPlaced &&
-            _focusInsidePanel &&
-            !_allChipFocusNode.hasFocus) {
-          _initialFocusDone = true;
-          return;
-        }
+      // Já navegou pra outro controle do painel enquanto
+      // buscava: não rouba o foco de onde a pessoa está.
+      final navigated =
+          _chipFocusPlaced && _focusInsidePanel && !_allChipFocusNode.hasFocus;
+      if (firstVisible != null) {
+        final node = _nodeFor(firstVisible);
+        if (node.context == null) return;
         _initialFocusDone = true;
-        _firstSourceFocusNode.requestFocus();
-        final ctx = _firstSourceFocusNode.context;
+        if (navigated) return;
+        node.debugLabel = 'sources-first';
+        node.requestFocus();
+        final ctx = node.context;
+        if (ctx != null) {
+          Scrollable.ensureVisible(ctx, alignment: 0.2);
+        }
+      } else if (!searching && hidden > 0 && !_showHidden) {
+        // Busca terminou e tudo caiu no filtro de qualidade:
+        // o próximo passo óbvio é "Mostrar mesmo assim" —
+        // sem isto o foco ficava parado no chip e a
+        // navegação parecia não ter atualizado com o
+        // resultado (foto Leandro na TCL 25/12/2026).
+        if (_showHiddenFocusNode.context == null) return;
+        _initialFocusDone = true;
+        if (navigated) return;
+        _showHiddenFocusNode.requestFocus();
+        final ctx = _showHiddenFocusNode.context;
         if (ctx != null) {
           Scrollable.ensureVisible(ctx, alignment: 0.2);
         }
@@ -30091,7 +30719,10 @@ class _SourcesPanelState extends State<SourcesPanel> {
   @override
   void dispose() {
     _allChipFocusNode.dispose();
-    _firstSourceFocusNode.dispose();
+    _showHiddenFocusNode.dispose();
+    for (final node in _sourceFocusNodes.values) {
+      node.dispose();
+    }
     super.dispose();
   }
 
@@ -30118,6 +30749,9 @@ class _SourcesPanelState extends State<SourcesPanel> {
     if (!identical(entry, _entry)) {
       _entry = entry..load();
       _filter = null;
+      _showHidden = false;
+      _chipFocusPlaced = false;
+      _initialFocusDone = false;
     }
   }
 
@@ -30147,50 +30781,87 @@ class _SourcesPanelState extends State<SourcesPanel> {
     final totalCount = _entry.total;
     final statusByAddon = _entry.status;
     final errorsByAddon = _entry.errors;
-    final byAddon = _filter == null
-        ? sources
-        : sources.where((s) => s.addonId == _filter).toList();
-    // Filtro de qualidade + prioridade das configurações, ao vivo
-    // conforme as extensões respondem.
-    final ordered = filterAndSortSources(
-      byAddon,
-      allowed: appSettings.effectiveAllowedQualities,
-      hierarchy: appSettings.sourceHierarchy,
-      languagePrimary: appSettings.audioPrimary,
-      languageSecondary: appSettings.audioSecondary ?? appSettings.subPrimary,
-      showHidden: _showHidden,
+    // Ordenação memoizada: painel dentro do player
+    // reconstrói a cada tick; reordenar centenas de fontes
+    // por segundo disputava CPU com o vídeo.
+    final cacheKey = [
+      _entry.version,
+      _filter,
+      _showHidden,
+      _sort.name,
+      (_langFilter.toList()..sort()).join(','),
+      (_qualityFilter.map((q) => q.name).toList()..sort()).join(','),
+      appSettings.sourceHierarchy.map((c) => c.name).join(','),
+      appSettings.audioPrimary,
+      appSettings.audioSecondary,
+      appSettings.subPrimary,
+      (appSettings.effectiveAllowedQualities.map((q) => q.name).toList()
+            ..sort())
+          .join(','),
+      appSettings.torrentEnabled,
+    ].join('|');
+    if (_visibleCacheKey != cacheKey) {
+      _visibleCacheKey = cacheKey;
+      final byAddon = _filter == null
+          ? sources
+          : sources.where((s) => s.addonId == _filter).toList();
+      final ordered = filterAndSortSources(
+        byAddon,
+        allowed: appSettings.effectiveAllowedQualities,
+        hierarchy: appSettings.sourceHierarchy,
+        languagePrimary: appSettings.audioPrimary,
+        languageSecondary: appSettings.audioSecondary ?? appSettings.subPrimary,
+        showHidden: _showHidden,
+      );
+      var visible = ordered.visible;
+      _hiddenCache = ordered.hidden;
+      if (_langFilter.isNotEmpty) {
+        visible = [
+          for (final s in visible)
+            if (s.languageCodes.intersection(_langFilter).isNotEmpty) s,
+        ];
+      }
+      if (_qualityFilter.isNotEmpty) {
+        visible = [
+          for (final s in visible)
+            if (_qualityFilter.contains(s.quality)) s,
+        ];
+      }
+      visible = switch (_sort) {
+        _SourceSort.hierarchy => visible,
+        _SourceSort.quality => [
+          ...visible,
+        ]..sort((a, b) => b.quality.rank.compareTo(a.quality.rank)),
+        _SourceSort.size =>
+          [...visible]..sort(
+            (a, b) =>
+                (a.sizeBytes ?? 1 << 62).compareTo(b.sizeBytes ?? 1 << 62),
+          ),
+        _SourceSort.signal =>
+          [...visible]..sort((a, b) {
+            if (a.isP2p != b.isP2p) return a.isP2p ? 1 : -1;
+            return (b.seeders ?? -1).compareTo(a.seeders ?? -1);
+          }),
+      };
+      _visibleCache = visible;
+      final keys = <String>[];
+      final seen = <String, int>{};
+      for (final s in visible) {
+        final base = _sourceKey(s);
+        final occurrence = seen[base] ?? 0;
+        seen[base] = occurrence + 1;
+        keys.add('$base#$occurrence');
+      }
+      _visibleKeysCache = keys;
+    }
+    final visible = _visibleCache;
+    final hidden = _hiddenCache;
+    final visibleKeys = _visibleKeysCache;
+    _ensureInitialFocus(
+      firstVisible: visible.firstOrNull,
+      searching: searching,
+      hidden: hidden,
     );
-    var visible = ordered.visible;
-    final hidden = ordered.hidden;
-    // Filtros rápidos da janela por cima da ordem configurada.
-    if (_langFilter.isNotEmpty) {
-      visible = [
-        for (final s in visible)
-          if (s.languageCodes.intersection(_langFilter).isNotEmpty) s,
-      ];
-    }
-    if (_qualityFilter.isNotEmpty) {
-      visible = [
-        for (final s in visible)
-          if (_qualityFilter.contains(s.quality)) s,
-      ];
-    }
-    visible = switch (_sort) {
-      _SourceSort.hierarchy => visible,
-      _SourceSort.quality => [
-        ...visible,
-      ]..sort((a, b) => b.quality.rank.compareTo(a.quality.rank)),
-      _SourceSort.size =>
-        [...visible]..sort(
-          (a, b) => (a.sizeBytes ?? 1 << 62).compareTo(b.sizeBytes ?? 1 << 62),
-        ),
-      _SourceSort.signal =>
-        [...visible]..sort((a, b) {
-          if (a.isP2p != b.isP2p) return a.isP2p ? 1 : -1;
-          return (b.seeders ?? -1).compareTo(a.seeders ?? -1);
-        }),
-    };
-    _ensureInitialFocus(visible.isNotEmpty);
     final langOptions = <String>{
       for (final s in sources) ...s.languageCodes,
     }.toList()..sort();
@@ -30298,36 +30969,40 @@ class _SourcesPanelState extends State<SourcesPanel> {
                 children: [
                   Padding(
                     padding: const EdgeInsets.only(right: PoteSpace.xs),
-                    child: ChoiceChip(
-                      focusNode: _allChipFocusNode,
-                      label: Text('Todas (${sources.length})'),
-                      selected: _filter == null,
-                      onSelected: (_) => setState(() => _filter = null),
+                    child: _framedChip(
+                      ChoiceChip(
+                        focusNode: _allChipFocusNode,
+                        label: Text('Todas (${sources.length})'),
+                        selected: _filter == null,
+                        onSelected: (_) => setState(() => _filter = null),
+                      ),
                     ),
                   ),
                   for (final addon in addonStore.enabled)
                     Padding(
                       padding: const EdgeInsets.only(right: PoteSpace.xs),
-                      child: ChoiceChip(
-                        avatar: Icon(
-                          statusByAddon[addon.manifest.id] == null
-                              ? Icons.hourglass_empty
-                              : statusByAddon[addon.manifest.id] == 'erro'
-                              ? Icons.error_outline
-                              : Icons.check,
-                          size: 14,
+                      child: _framedChip(
+                        ChoiceChip(
+                          avatar: Icon(
+                            statusByAddon[addon.manifest.id] == null
+                                ? Icons.hourglass_empty
+                                : statusByAddon[addon.manifest.id] == 'erro'
+                                ? Icons.error_outline
+                                : Icons.check,
+                            size: 14,
+                          ),
+                          label: Text(
+                            '${addon.manifest.name}'
+                            '${sources.any((s) => s.addonId == addon.manifest.id)
+                                ? ' (${sources.where((s) => s.addonId == addon.manifest.id).length})'
+                                : statusByAddon[addon.manifest.id] != null
+                                ? ' · ${statusByAddon[addon.manifest.id]}'
+                                : ''}',
+                          ),
+                          selected: _filter == addon.manifest.id,
+                          onSelected: (_) =>
+                              setState(() => _filter = addon.manifest.id),
                         ),
-                        label: Text(
-                          '${addon.manifest.name}'
-                          '${sources.any((s) => s.addonId == addon.manifest.id)
-                              ? ' (${sources.where((s) => s.addonId == addon.manifest.id).length})'
-                              : statusByAddon[addon.manifest.id] != null
-                              ? ' · ${statusByAddon[addon.manifest.id]}'
-                              : ''}',
-                        ),
-                        selected: _filter == addon.manifest.id,
-                        onSelected: (_) =>
-                            setState(() => _filter = addon.manifest.id),
                       ),
                     ),
                 ],
@@ -30356,70 +31031,76 @@ class _SourcesPanelState extends State<SourcesPanel> {
                 scrollDirection: Axis.horizontal,
                 child: Row(
                   children: [
-                    PopupMenuButton<_SourceSort>(
-                      tooltip: 'Ordenar fontes',
-                      initialValue: _sort,
-                      onSelected: (v) => setState(() => _sort = v),
-                      itemBuilder: (_) => const [
-                        PopupMenuItem(
-                          value: _SourceSort.hierarchy,
-                          child: Text('Minha hierarquia'),
+                    _framedChip(
+                      PopupMenuButton<_SourceSort>(
+                        tooltip: 'Ordenar fontes',
+                        initialValue: _sort,
+                        onSelected: (v) => setState(() => _sort = v),
+                        itemBuilder: (_) => const [
+                          PopupMenuItem(
+                            value: _SourceSort.hierarchy,
+                            child: Text('Minha hierarquia'),
+                          ),
+                          PopupMenuItem(
+                            value: _SourceSort.quality,
+                            child: Text('Qualidade'),
+                          ),
+                          PopupMenuItem(
+                            value: _SourceSort.size,
+                            child: Text('Menor tamanho'),
+                          ),
+                          PopupMenuItem(
+                            value: _SourceSort.signal,
+                            child: Text('Melhor sinal'),
+                          ),
+                        ],
+                        child: Chip(
+                          avatar: const Icon(Icons.sort, size: 14),
+                          label: Text(switch (_sort) {
+                            _SourceSort.hierarchy => 'Hierarquia',
+                            _SourceSort.quality => 'Qualidade',
+                            _SourceSort.size => 'Menor tamanho',
+                            _SourceSort.signal => 'Melhor sinal',
+                          }, style: const TextStyle(fontSize: 12)),
+                          visualDensity: VisualDensity.compact,
                         ),
-                        PopupMenuItem(
-                          value: _SourceSort.quality,
-                          child: Text('Qualidade'),
-                        ),
-                        PopupMenuItem(
-                          value: _SourceSort.size,
-                          child: Text('Menor tamanho'),
-                        ),
-                        PopupMenuItem(
-                          value: _SourceSort.signal,
-                          child: Text('Melhor sinal'),
-                        ),
-                      ],
-                      child: Chip(
-                        avatar: const Icon(Icons.sort, size: 14),
-                        label: Text(switch (_sort) {
-                          _SourceSort.hierarchy => 'Hierarquia',
-                          _SourceSort.quality => 'Qualidade',
-                          _SourceSort.size => 'Menor tamanho',
-                          _SourceSort.signal => 'Melhor sinal',
-                        }, style: const TextStyle(fontSize: 12)),
-                        visualDensity: VisualDensity.compact,
                       ),
                     ),
                     for (final code in langOptions)
                       Padding(
                         padding: const EdgeInsets.only(left: 6),
-                        child: FilterChip(
-                          label: Text(
-                            languageByCode(code)?.name ?? code,
-                            style: const TextStyle(fontSize: 12),
-                          ),
-                          visualDensity: VisualDensity.compact,
-                          selected: _langFilter.contains(code),
-                          onSelected: (sel) => setState(
-                            () => sel
-                                ? _langFilter.add(code)
-                                : _langFilter.remove(code),
+                        child: _framedChip(
+                          FilterChip(
+                            label: Text(
+                              languageByCode(code)?.name ?? code,
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                            visualDensity: VisualDensity.compact,
+                            selected: _langFilter.contains(code),
+                            onSelected: (sel) => setState(
+                              () => sel
+                                  ? _langFilter.add(code)
+                                  : _langFilter.remove(code),
+                            ),
                           ),
                         ),
                       ),
                     for (final q in qualityOptions)
                       Padding(
                         padding: const EdgeInsets.only(left: 6),
-                        child: FilterChip(
-                          label: Text(
-                            q.label,
-                            style: const TextStyle(fontSize: 12),
-                          ),
-                          visualDensity: VisualDensity.compact,
-                          selected: _qualityFilter.contains(q),
-                          onSelected: (sel) => setState(
-                            () => sel
-                                ? _qualityFilter.add(q)
-                                : _qualityFilter.remove(q),
+                        child: _framedChip(
+                          FilterChip(
+                            label: Text(
+                              q.label,
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                            visualDensity: VisualDensity.compact,
+                            selected: _qualityFilter.contains(q),
+                            onSelected: (sel) => setState(
+                              () => sel
+                                  ? _qualityFilter.add(q)
+                                  : _qualityFilter.remove(q),
+                            ),
                           ),
                         ),
                       ),
@@ -30445,6 +31126,7 @@ class _SourcesPanelState extends State<SourcesPanel> {
                       ),
                     ),
                     TextButton(
+                      focusNode: _showHiddenFocusNode,
                       onPressed: () =>
                           setState(() => _showHidden = !_showHidden),
                       child: Text(
@@ -30479,7 +31161,7 @@ class _SourcesPanelState extends State<SourcesPanel> {
             else if (visible.isNotEmpty)
               for (var i = 0; i < visible.length; i++) ...[
                 if (i > 0) const Divider(height: 1),
-                _sourceTile(context, visible[i], first: i == 0),
+                _sourceTile(context, visible[i], tileKey: visibleKeys[i]),
               ],
             if (errorsByAddon.isNotEmpty) ...[
               const SizedBox(height: PoteSpace.sm),
@@ -30604,7 +31286,7 @@ class _SourcesPanelState extends State<SourcesPanel> {
   Widget _sourceTile(
     BuildContext context,
     StreamSource s, {
-    bool first = false,
+    required String tileKey,
   }) {
     final scheme = Theme.of(context).colorScheme;
     // Tudo que a extensão entregou, sem cortar linha nem repetir:
@@ -30646,6 +31328,9 @@ class _SourcesPanelState extends State<SourcesPanel> {
         'legendas da fonte: ${s.subtitleLangs.join(', ')}',
     ].join(' · ');
     return Semantics(
+      // Chave pela identidade da fonte: reordenar durante a
+      // busca move o elemento (e o foco) junto com ela.
+      key: ValueKey('source-tile-$tileKey'),
       button: true,
       label: 'Fonte ${s.displayTitle}, de ${s.addonName}, ${s.quality.label}',
       // Moldura própria no raio exato do card: acende junto
@@ -30654,7 +31339,7 @@ class _SourcesPanelState extends State<SourcesPanel> {
       child: TvFocusFrame(
         exactRadius: appSettings.geometry.radii.card,
         child: ListTile(
-          focusNode: first ? _firstSourceFocusNode : null,
+          focusNode: _nodeForKey(tileKey),
           contentPadding: EdgeInsets.zero,
           // Logo da extensão quando o manifesto tem; senão genérico.
           // Logo com contraste automático (placa ajustada).
@@ -30976,6 +31661,7 @@ Future<EpisodeItem?> _openPlayerInner(
   if (!source.isP2p) {
     unawaited(lastSourceCache.rememberFor(item, source, episode: episode));
   }
+  _currentPlayerSourcesKey = _sourcesCacheKey(item, episode);
   final seriesKey = lastSourceTitleKey(item);
   final remembered = appSettings.seriesTrackPreference(seriesKey);
   final route = fadeSlideRoute<EpisodeItem>(
@@ -30990,39 +31676,58 @@ Future<EpisodeItem?> _openPlayerInner(
           ? null
           : fallbackLoaderOverride ??
                 () async {
-              final result = await addonStore.fetchSources(
-                item,
-                episode,
-                appSettings.effectiveSourceMode,
-                appSettings.effectiveSourceSearchConcurrency,
-              );
-              final http = result.sources.where((src) => !src.isP2p).toList();
-              final ordered = filterAndSortSources(
-                http,
-                allowed: appSettings.effectiveAllowedQualities,
-                hierarchy: appSettings.sourceHierarchy,
-                languagePrimary: appSettings.audioPrimary,
-                languageSecondary:
-                    appSettings.audioSecondary ?? appSettings.subPrimary,
-                showHidden: true,
-              ).visible;
-              return orderSourceAttempts(
-                AppSettings.deviceIsTv
-                    ? capSourcesForWeakTv(
-                        ordered,
-                        availableMemoryMb: AppSettings.deviceAvailableMemoryMb,
-                        preferredMaxHeight: ramBrain.plan?.preferredMaxHeight,
-                        runtimeMinutes: episode?.runtime ?? item.runtime,
-                        caps: AppSettings.deviceCapabilities,
+                  final result = await addonStore.fetchSources(
+                    item,
+                    episode,
+                    appSettings.effectiveSourceMode,
+                    appSettings.effectiveSourceSearchConcurrency,
+                    AppSettings.weakTv ? const Duration(seconds: 25) : null,
+                  );
+                  final http = result.sources
+                      .where(
+                        (src) =>
+                            src.automaticPlayable &&
+                            !isSourceDead(src) &&
+                            !sourceHostCoolingDown(src),
                       )
-                    : ordered,
-                hierarchy: appSettings.sourceHierarchy,
-                heavyCodecLast: AppSettings.deviceIsTv,
-                languagePrimary: appSettings.audioPrimary,
-                languageSecondary:
-                    appSettings.audioSecondary ?? appSettings.subPrimary,
-              );
-            },
+                      .toList();
+                  final ordered = filterAndSortSources(
+                    http,
+                    allowed: appSettings.effectiveAllowedQualities,
+                    hierarchy: appSettings.sourceHierarchy,
+                    languagePrimary: appSettings.audioPrimary,
+                    languageSecondary:
+                        appSettings.audioSecondary ?? appSettings.subPrimary,
+                    // Respeita o filtro de qualidade salvo:
+                    // fonte manual caindo não desce pra
+                    // qualidade escondida sem a pessoa pedir.
+                  ).visible;
+                  return orderSourceAttempts(
+                    AppSettings.deviceIsTv
+                        ? capSourcesForWeakTv(
+                            ordered,
+                            availableMemoryMb:
+                                AppSettings.deviceAvailableMemoryMb,
+                            preferredMaxHeight:
+                                ramBrain.plan?.preferredMaxHeight,
+                            runtimeMinutes: episode?.runtime ?? item.runtime,
+                            caps: AppSettings.deviceCapabilities,
+                            weakContainment: AppSettings.weakTv,
+                            hierarchy: appSettings.sourceHierarchy,
+                            languagePrimary: appSettings.audioPrimary,
+                            languageSecondary:
+                                appSettings.audioSecondary ??
+                                appSettings.subPrimary,
+                          )
+                        : ordered,
+                    hierarchy: appSettings.sourceHierarchy,
+                    heavyCodecLast: AppSettings.weakTv,
+                    languagePrimary: appSettings.audioPrimary,
+                    languageSecondary:
+                        appSettings.audioSecondary ?? appSettings.subPrimary,
+                    maxAttempts: AppSettings.weakTv ? 12 : 20,
+                  );
+                },
       onSourceChanged: (chosen) {
         if (!chosen.isP2p) {
           unawaited(
@@ -31170,28 +31875,24 @@ Future<void> openLiveExtensionItem(BuildContext context, MediaItem item) async {
     // simultânea limitada em aparelho forte, lote pequeno
     // em fraco; resultado volta na ordem das extensões e a
     // hierarquia ordena depois.
-    final perAddon = await runLimitedTasks(
-      [
-        for (final addon in addonStore.enabled)
-          () async {
-            try {
-              final sources = await addonStore.client.streams(
-                addon,
-                type,
-                id,
-              );
-              return sources
-                  .where(
-                    (s) => !s.isP2p && s.url != null && s.url!.isNotEmpty,
-                  )
-                  .toList();
-            } catch (_) {
-              return const <StreamSource>[];
-            }
-          },
-      ],
-      limit: appSettings.effectiveSourceSearchConcurrency,
-    );
+    final perAddon = await runLimitedTasks([
+      for (final addon in addonStore.enabled)
+        () async {
+          try {
+            final sources = await addonStore.client.streams(addon, type, id);
+            return sources
+                .where(
+                  (s) =>
+                      s.automaticPlayable &&
+                      !isSourceDead(s) &&
+                      !sourceHostCoolingDown(s),
+                )
+                .toList();
+          } catch (_) {
+            return const <StreamSource>[];
+          }
+        },
+    ], limit: appSettings.effectiveSourceSearchConcurrency);
     final all = [for (final sources in perAddon) ...sources];
     final ordered = filterAndSortSources(
       all,
@@ -31199,7 +31900,6 @@ Future<void> openLiveExtensionItem(BuildContext context, MediaItem item) async {
       hierarchy: appSettings.sourceHierarchy,
       languagePrimary: appSettings.audioPrimary,
       languageSecondary: appSettings.audioSecondary ?? appSettings.subPrimary,
-      showHidden: true,
     ).visible;
     final autoOrdered = AppSettings.deviceIsTv
         ? capSourcesForWeakTv(
@@ -31207,6 +31907,11 @@ Future<void> openLiveExtensionItem(BuildContext context, MediaItem item) async {
             availableMemoryMb: AppSettings.deviceAvailableMemoryMb,
             preferredMaxHeight: ramBrain.plan?.preferredMaxHeight,
             caps: AppSettings.deviceCapabilities,
+            weakContainment: AppSettings.weakTv,
+            hierarchy: appSettings.sourceHierarchy,
+            languagePrimary: appSettings.audioPrimary,
+            languageSecondary:
+                appSettings.audioSecondary ?? appSettings.subPrimary,
           )
         : ordered;
     final chosen = autoOrdered.isEmpty ? null : autoOrdered.first;
@@ -31229,9 +31934,10 @@ Future<void> openLiveExtensionItem(BuildContext context, MediaItem item) async {
       fallbackSources: orderSourceAttempts(
         autoOrdered.where((s) => !identical(s, chosen)).toList(),
         hierarchy: appSettings.sourceHierarchy,
-        heavyCodecLast: AppSettings.deviceIsTv,
+        heavyCodecLast: AppSettings.weakTv,
         languagePrimary: appSettings.audioPrimary,
         languageSecondary: appSettings.audioSecondary ?? appSettings.subPrimary,
+        maxAttempts: 5,
       ),
     );
   } finally {
@@ -32252,8 +32958,8 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
                             onTap: () => setState(() => _emoji = e),
                             child: Container(
                               key: ValueKey('profile-emoji-$e'),
-                              width: PoteSpace.controlHeight,
-                              height: PoteSpace.controlHeight,
+                              width: PoteSpace.visualControlHeight,
+                              height: PoteSpace.visualControlHeight,
                               alignment: Alignment.center,
                               decoration: BoxDecoration(
                                 shape: BoxShape.circle,
@@ -32329,8 +33035,8 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
                             onTap: () => setState(() => _emoji = e),
                             child: Container(
                               key: ValueKey('profile-face-$e'),
-                              width: PoteSpace.controlHeight,
-                              height: PoteSpace.controlHeight,
+                              width: PoteSpace.visualControlHeight,
+                              height: PoteSpace.visualControlHeight,
                               alignment: Alignment.center,
                               decoration: BoxDecoration(
                                 shape: BoxShape.circle,
@@ -32360,7 +33066,7 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
               // rastrear com a conta, não um extra no fim.
               SizedBox(
                 width: double.infinity,
-                height: 52,
+                height: 44,
                 child: _connected
                     ? OutlinedButton.icon(
                         onPressed: null,

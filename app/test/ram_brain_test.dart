@@ -24,14 +24,15 @@ void main() {
     expect(plan.animations, isFalse);
   });
 
-  test('TV fraca com folga: automática segue 720p (reinício TCL)', () {
+  test('TV fraca com folga: 1080p como na 0.2.0 (TCL decodifica)', () {
     final plan = decideRamPlan(
       memory: const DeviceMemory(totalMb: 917, availableMb: 500),
       weakTv: true,
       performanceMode: true,
     );
-    expect(plan.preferredMaxHeight, 720);
-    expect(plan.bufferTargetBytes, lessThanOrEqualTo(12 << 20));
+    expect(plan.preferredMaxHeight, 1080);
+    // Buffer folgado da 0.2.0: livre/4 preso 8–24 MiB.
+    expect(plan.bufferTargetBytes, 24 << 20);
     // Com folga, TV fraca busca em lote pequeno (2).
     expect(plan.extensionConcurrency, 2);
   });

@@ -132,19 +132,35 @@ abstract final class PoteSpace {
   static const EdgeInsets panel = EdgeInsets.all(md);
   static const EdgeInsets panelLarge = EdgeInsets.all(lg);
 
-  /// Padding de botão (o tema já aplica; aqui pra quem monta
-  /// botão próprio não inventar outro).
-  /// Botão/chip: padding na grade 4/8/12/16 e altura
-  /// mínima de 48 (alvo do controle/dedo), linha única.
+  /// Padding visual de botão/chip no PC e no celular.
+  /// Altura desenhada e ocupada compactas (40/36): alvo
+  /// padded desenhava menor mas reservava 48 no layout.
+  /// Na TV desenho/alvo/foco seguem 48
+  /// (Leandro, 25/12/2026).
   static const EdgeInsets button = EdgeInsets.symmetric(
-    horizontal: md,
-    vertical: sm,
+    horizontal: sm,
+    vertical: xs,
   );
   static const EdgeInsets chip = EdgeInsets.symmetric(
     horizontal: sm,
+    vertical: xs,
+  );
+  static const EdgeInsets tvButton = EdgeInsets.symmetric(
+    horizontal: md,
+    vertical: sm,
+  );
+  static const EdgeInsets tvChip = EdgeInsets.symmetric(
+    horizontal: sm,
     vertical: md,
   );
+
+  /// Alvo de toque/foco e altura visual na TV.
   static const double controlHeight = 48;
+
+  /// Altura visual e de alvo fora da TV (40 ainda é alvo
+  /// confortável de dedo/mouse, sem proporção de TV).
+  static const double visualControlHeight = 40;
+  static const double visualChipHeight = 36;
 
   /// Largura máxima única de diálogo/painel centralizado.
   /// Antes cast usava 520, loading 480 e retomar 440.
@@ -170,6 +186,17 @@ abstract final class PoteDock {
   static const double fixedHeight = islandHeight;
   static const double sideWidth = sideButton + padding * 2;
   static const double phoneFixedHeight = 56;
+
+  /// Ilha do celular não herda o dock minimalista de
+  /// PC/TV: dedo precisa de alvo e ícone maiores (Leandro,
+  /// 25/12/2026, ilha pequena demais no Moto G84). Base
+  /// 48/22 com respiro 6; a escala da interface multiplica
+  /// estes elementos sem encolher a janela lógica.
+  static const double phoneButton = 48;
+  static const double phoneIcon = 22;
+  static const double phonePadding = 6;
+  static const double phoneGap = 4;
+  static const double phoneIslandHeight = phoneButton + phonePadding * 2;
 
   /// Respiro que a ilha publica no MediaQuery pra elemento
   /// fixo nascer fora dela (sem espaço dedicado atrás).
@@ -357,17 +384,26 @@ abstract final class PoteType {
 }
 
 /// Escala de texto única da raiz: fontScale × sistema,
-/// com piso de 12. A escala da INTERFACE não entra aqui:
-/// ela é densidade de verdade ([PoteUiScaleViewport] muda
-/// o tamanho lógico da janela e escala todos os elementos
-/// juntos); multiplicar também no texto contaria duas
-/// vezes. Tema nasce na base e TODA fonte — tema ou
-/// literal — passa por aqui.
+/// com piso de 12. No PC/TV a escala da INTERFACE não
+/// entra aqui: ela é densidade ([PoteUiScaleViewport]
+/// muda o tamanho lógico da janela e escala todos os
+/// elementos juntos); multiplicar também no texto
+/// contaria duas vezes. No celular ela entra como
+/// [uiScale]: a janela lógica fica a mesma e quem muda
+/// de proporção são os elementos (texto, controles,
+/// ilha) — encolher a tela no celular só rearranjava o
+/// layout e cancelava o ganho (Leandro, 25/12/2026).
+/// Tema nasce na base e TODA fonte — tema ou literal —
+/// passa por aqui.
 class PoteTextScaler extends TextScaler {
-  PoteTextScaler({required double fontScale, double systemScale = 1})
-    : factor =
-          PoteType.clampFontScale(fontScale) *
-          (systemScale.isFinite ? systemScale.clamp(0.8, 2.0) : 1.0);
+  PoteTextScaler({
+    required double fontScale,
+    double systemScale = 1,
+    double uiScale = 1,
+  }) : factor =
+           PoteType.clampFontScale(fontScale) *
+           (systemScale.isFinite ? systemScale.clamp(0.8, 2.0) : 1.0) *
+           PoteType.clampUiScale(uiScale);
   final double factor;
   @override
   double scale(double fontSize) =>
@@ -744,7 +780,9 @@ enum PoteButtonVariant { primary, tonal, secondary, text }
 /// Botão padrão do app: uma ação principal por bloco,
 /// secundário em vidro fingido de verdade (superfície +
 /// borda, sem blur), tonal e texto pros demais degraus.
-/// Raio, padding, altura 48 e foco vêm do tema/geometria.
+/// Raio, padding, altura visual (40 fora da TV, 48 nela)
+/// e foco vêm do tema/geometria — forçar 48 aqui anulava
+/// a proporção compacta do PC/celular.
 class PoteButton extends StatelessWidget {
   const PoteButton({
     super.key,
@@ -771,12 +809,9 @@ class PoteButton extends StatelessWidget {
         variant ??
         (primary ? PoteButtonVariant.primary : PoteButtonVariant.secondary);
     final text = Text(label, maxLines: 1, overflow: TextOverflow.ellipsis);
-    final style = ButtonStyle(
-      minimumSize: const WidgetStatePropertyAll(
-        Size(0, PoteSpace.controlHeight),
-      ),
-      padding: const WidgetStatePropertyAll(PoteSpace.button),
-    );
+    // Sem estilo próprio: altura/padding/alvo vêm do tema
+    // por aparelho (40 fora da TV, 48 nela).
+    const style = ButtonStyle();
     switch (v) {
       case PoteButtonVariant.primary:
         return icon == null

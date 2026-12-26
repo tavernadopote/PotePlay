@@ -183,9 +183,11 @@ void main() {
       appSettings.homeRowUsage = {};
       appSettings.watchedTypeUsage = {};
       appSettings.relevanceSeeded = false;
-      appSettings.seedRelevanceFromLibrary(
-        [...List.filled(50, 'anime'), 'movies', 'movies'],
-      );
+      appSettings.seedRelevanceFromLibrary([
+        ...List.filled(50, 'anime'),
+        'movies',
+        'movies',
+      ]);
       expect(appSettings.watchedTypeUsage['anime'], 20);
       expect(appSettings.watchedTypeUsage['movies'], 2);
       // Segunda semeadura não mexe.
@@ -245,7 +247,7 @@ void main() {
         ),
       );
       expect(button.width, greaterThanOrEqualTo(168));
-      expect(button.height, 48);
+      expect(button.height, 40);
     });
   });
 }

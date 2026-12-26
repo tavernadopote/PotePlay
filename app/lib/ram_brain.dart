@@ -151,15 +151,16 @@ RamPlan decideRamPlan({
   // preso 8–24 MiB na TV fraca).
   final int bufferTarget;
   if (memory.availableMb > 0 && (weakTv || tight)) {
-    // Teto 16 MiB (era 24): com ~98 MB livres medidos na TCL,
-    // 24 MiB de buffer + decoder + composição afogavam a
-    // abertura (regressão 0.2.4/0.2.5). Janela em segundos
-    // segue folgada; quem manda no peso é o teto em bytes.
-    // 6–10 MiB: a 8 Mbps são ~6–10 s de vídeo, folga de
-    // arranque/retomada sem disputar com decoder 1080p,
-    // superfícies e composição híbrida (engasgo/reinício
-    // em fonte manual 1080p, 25/12/2026).
-    bufferTarget = ((memory.availableMb << 20) ~/ 8).clamp(6 << 20, 10 << 20);
+    // Fórmula da 0.2.0, a que tocava 1080p liso na TCL:
+    // livre/4 preso entre 8 e 24 MiB. Os cortes seguintes
+    // (16, depois 6–10 MiB) estrangulavam a fonte 1080p:
+    // com prioritizeTimeOverSize=false o teto em bytes para
+    // a carga antes da janela de 15 s — a 8 Mbps, 6–10 MiB
+    // são 6–10 s, ciclo de rebuffer/decoder faminto que os
+    // outros apps (e a 0.2.0) não têm. Buffer folgado é o
+    // modelo SmartTube; contenção mora na casa limpa e na
+    // fila de fontes, não em matar o buffer.
+    bufferTarget = ((memory.availableMb << 20) ~/ 4).clamp(8 << 20, 24 << 20);
   } else if (memory.totalMb > 0) {
     bufferTarget = ((memory.totalMb << 20) ~/ 18).clamp(24 << 20, 64 << 20);
   } else {
@@ -176,13 +177,13 @@ RamPlan decideRamPlan({
       _ => 30000,
     },
     bufferTargetBytes: bufferTarget,
-    // TV fraca: teto automático 720p sempre (reinício da
-    // TCL reproduzindo anime na 0.2.5c, 25/12/2026).
-    // 1080p só por escolha manual na lista de Fontes —
-    // decoder/superfícies 1080p + buffer + composição
-    // híbrida não cabem com folga em 917 MB. Aparelho
-    // forte segue 1080 com folga, 720 apertado.
-    preferredMaxHeight: weakTv || tight ? 720 : 1080,
+    // Como na 0.2.0: apertado/crítico segura 720p; com
+    // folga, 1080p também na TV fraca — a TCL decodifica
+    // 1080p (SmartTube/Stremio e a própria 0.2.0 provaram);
+    // o teto permanente de 720p escondia a regressão em vez
+    // de corrigi-la. Fonte pesada (HEVC/10-bit/HDR/bitrate
+    // alto) continua barrada/fim de fila na avaliação.
+    preferredMaxHeight: tight ? 720 : 1080,
     imageCacheCount: switch (pressure) {
       RamPressure.critico => 8,
       RamPressure.apertado => 16,
@@ -363,12 +364,19 @@ class PlayerHouseCoordinator {
   Future<void> Function() releaseHeavyCaches = () async {};
   void Function() suspendCatalog = () {};
   void Function() restoreCatalog = () {};
+
+  /// Recuperação durante o vídeo (nível leve): só dessuspende
+  /// o catálogo. Não marca playback como encerrado, não
+  /// recarrega base nem levanta teto de imagem no meio do
+  /// filme — isso só na saída.
+  void Function() recoverDuringPlayback = () {};
   Future<void> Function() refreshMemory = () async {};
 
   int _depth = 0;
   Timer? _duringTimer;
   Timer? _monitorTimer;
   bool _suspendedByMonitor = false;
+  int _session = 0;
 
   bool get active => _depth > 0;
 
@@ -380,103 +388,104 @@ class PlayerHouseCoordinator {
   }) async {
     final outermost = _depth == 0;
     _depth++;
-    if (outermost) {
-      await refreshMemory();
-      final before = await DeviceBridge.memoryInfo();
-      final plan = ramBrain.observe(
-        before,
-        weakTv: weakTv,
-        performanceMode: performanceMode,
-      );
-      // Embutido (celular, lista visível embaixo): monitora e
-      // registra, mas não solta o catálogo que a pessoa está
-      // vendo; pressão crítica ainda solta cache leve.
-      housekeeper.enter(
-        level: embedded ? PlayerHouseLevel.none : plan.houseLevel,
-        before: before,
-      );
-      if (!embedded && plan.houseLevel == PlayerHouseLevel.full) {
-        await releaseHeavyCaches();
-        // Espera o frame que desmonta catálogo/Detalhe de
-        // verdade e solta as imagens que só eles seguravam;
-        // sem isso o decoder nasce com a casa ainda cheia
-        // (0.2.5b abria pausado travando a TV inteira).
-        await WidgetsBinding.instance.endOfFrame;
-        releaseLightCaches();
-        // Meta mensurável antes do decoder (TV fraca):
-        // RAM livre alvo 220 MB. Espera curta relendo e
-        // soltando de novo; sem atingir, segue mesmo
-        // assim (não trava a abertura) e o diagnóstico
-        // mostra o número alcançado contra a meta.
-        var freed = await DeviceBridge.memoryInfo();
-        for (
-          var i = 0;
-          i < 6 && freed.totalMb > 0 && freed.availableMb < 220;
-          i++
-        ) {
-          await Future<void>.delayed(const Duration(milliseconds: 250));
-          releaseLightCaches();
-          freed = await DeviceBridge.memoryInfo();
-        }
-        housekeeper.released(freed);
-        // O plano inicial nasceu da leitura ANTES de soltar
-        // a casa. Recalcular com a leitura pós-limpeza: se
-        // a RAM subiu, buffer/qualidade usam o número real;
-        // se ficou em ~80 MB (log 0.2.6), o plano crítico
-        // (720p, buffer mínimo) é o que nasce — nunca o
-        // plano otimista da leitura anterior.
-        ramBrain.observe(
-          freed,
-          weakTv: weakTv,
-          performanceMode: performanceMode,
-        );
-        // Respiro pra memória solta voltar de verdade antes do
-        // decoder+buffer alocarem (regressão 0.2.4/0.2.5 na
-        // TCL: abrir mídia travava/fechava com a casa cheia).
-        // 150 ms na tela de carregamento não se percebe; sem
-        // ele, a alocação do player disputa com o GC da
-        // limpeza e a TV fraca engasga na abertura.
-        await Future<void>.delayed(const Duration(milliseconds: 150));
-      }
-      _duringTimer = Timer(const Duration(seconds: 5), () async {
-        housekeeper.during(await DeviceBridge.memoryInfo());
-      });
-      // TV fraca: 5 s — 20 s era tarde demais pra reagir a
-      // engasgo de RAM antes do aparelho reiniciar.
-      _monitorTimer = Timer.periodic(Duration(seconds: weakTv ? 5 : 20), (
-        _,
-      ) async {
-        final action = ramBrain.observeDuringPlayback(
-          await DeviceBridge.memoryInfo(),
-          weakTv: weakTv,
-          performanceMode: performanceMode,
-        );
-        switch (action) {
-          case RamAction.releaseLightCaches:
-            releaseLightCaches();
-            suspendCatalog();
-            _suspendedByMonitor = true;
-          case RamAction.pauseBackground:
-            // Fundo pausado de verdade: tickers do catálogo
-            // param e o plano já cortou pré-carga/extensões.
-            suspendCatalog();
-            _suspendedByMonitor = true;
-          case RamAction.suggestLighterSource:
-            ramLighterSourceSuggestion.value = true;
-          case RamAction.recover:
-            ramLighterSourceSuggestion.value = false;
-            if (_suspendedByMonitor &&
-                housekeeper.level != PlayerHouseLevel.full) {
-              restoreCatalog();
-              _suspendedByMonitor = false;
-            }
-            await refreshMemory();
-          case RamAction.none:
-            break;
-        }
-      });
-    }
+    final session = outermost ? ++_session : _session;
     try {
+      if (outermost) {
+        await refreshMemory();
+        final before = await DeviceBridge.memoryInfo();
+        final plan = ramBrain.observe(
+          before,
+          weakTv: weakTv,
+          performanceMode: performanceMode,
+        );
+        // Embutido (celular, lista visível embaixo): monitora e
+        // registra, mas não solta o catálogo que a pessoa está
+        // vendo; pressão crítica ainda solta cache leve.
+        housekeeper.enter(
+          level: embedded ? PlayerHouseLevel.none : plan.houseLevel,
+          before: before,
+        );
+        if (!embedded && plan.houseLevel == PlayerHouseLevel.full) {
+          await releaseHeavyCaches();
+          // Espera o frame que desmonta catálogo/Detalhe de
+          // verdade e solta as imagens que só eles seguravam;
+          // sem isso o decoder nasce com a casa ainda cheia
+          // (0.2.5b abria pausado travando a TV inteira).
+          await WidgetsBinding.instance.endOfFrame;
+          releaseLightCaches();
+          // Meta mensurável antes do decoder (TV fraca):
+          // RAM livre alvo 220 MB. Espera curta relendo e
+          // soltando de novo; sem atingir, segue mesmo
+          // assim (não trava a abertura) e o diagnóstico
+          // mostra o número alcançado contra a meta.
+          var freed = await DeviceBridge.memoryInfo();
+          for (
+            var i = 0;
+            i < 6 && freed.totalMb > 0 && freed.availableMb < 220;
+            i++
+          ) {
+            await Future<void>.delayed(const Duration(milliseconds: 250));
+            releaseLightCaches();
+            freed = await DeviceBridge.memoryInfo();
+          }
+          housekeeper.released(freed);
+          // O plano inicial nasceu da leitura ANTES de soltar
+          // a casa. Recalcular com a leitura pós-limpeza: se
+          // a RAM subiu, buffer/qualidade usam o número real;
+          // se ficou em ~80 MB (log 0.2.6), o plano crítico
+          // (720p, buffer mínimo) é o que nasce — nunca o
+          // plano otimista da leitura anterior.
+          ramBrain.observe(
+            freed,
+            weakTv: weakTv,
+            performanceMode: performanceMode,
+          );
+          // Respiro pra memória solta voltar de verdade antes do
+          // decoder+buffer alocarem (regressão 0.2.4/0.2.5 na
+          // TCL: abrir mídia travava/fechava com a casa cheia).
+          // 150 ms na tela de carregamento não se percebe; sem
+          // ele, a alocação do player disputa com o GC da
+          // limpeza e a TV fraca engasga na abertura.
+          await Future<void>.delayed(const Duration(milliseconds: 150));
+        }
+        _duringTimer = Timer(const Duration(seconds: 5), () async {
+          housekeeper.during(await DeviceBridge.memoryInfo());
+        });
+        // TV fraca: 5 s — 20 s era tarde demais pra reagir a
+        // engasgo de RAM antes do aparelho reiniciar.
+        _monitorTimer = Timer.periodic(Duration(seconds: weakTv ? 5 : 20), (
+          _,
+        ) async {
+          final action = ramBrain.observeDuringPlayback(
+            await DeviceBridge.memoryInfo(),
+            weakTv: weakTv,
+            performanceMode: performanceMode,
+          );
+          switch (action) {
+            case RamAction.releaseLightCaches:
+              releaseLightCaches();
+              suspendCatalog();
+              _suspendedByMonitor = true;
+            case RamAction.pauseBackground:
+              // Fundo pausado de verdade: tickers do catálogo
+              // param e o plano já cortou pré-carga/extensões.
+              suspendCatalog();
+              _suspendedByMonitor = true;
+            case RamAction.suggestLighterSource:
+              ramLighterSourceSuggestion.value = true;
+            case RamAction.recover:
+              ramLighterSourceSuggestion.value = false;
+              if (_suspendedByMonitor &&
+                  housekeeper.level != PlayerHouseLevel.full) {
+                recoverDuringPlayback();
+                _suspendedByMonitor = false;
+              }
+              await refreshMemory();
+            case RamAction.none:
+              break;
+          }
+        });
+      }
       return await body();
     } finally {
       _depth--;
@@ -490,7 +499,16 @@ class PlayerHouseCoordinator {
           restoreCatalog();
         }
         _suspendedByMonitor = false;
+        // Também roda quando a arrumação da casa falha antes
+        // do corpo: profundidade não vaza e catálogo não
+        // fica preto pra sempre.
         housekeeper.exit(await DeviceBridge.memoryInfo());
+        unawaited(() async {
+          await Future<void>.delayed(const Duration(milliseconds: 600));
+          if (_depth == 0 && _session == session) {
+            housekeeper.restored(await DeviceBridge.memoryInfo());
+          }
+        }());
       }
     }
   }

@@ -51,6 +51,79 @@ void main() {
       expect(merged.overview, 'Sinopse em português.');
     });
 
+    test('sinopse curta da fonte prioritária não rebaixa a completa', () {
+      const completa =
+          'Em um futuro sem sol, os humanos viram plantas para '
+          'produzir oxigênio, e um jovem desesperado passa pela '
+          'transformação e descobre uma conspiração que muda '
+          'tudo o que ele sabia sobre o mundo em que vive.';
+      final merged = mergeMediaSources(
+        {
+          'anilist': const MediaItem(
+            title: 'Anime',
+            endpointType: 'anime',
+            overview: 'A boy becomes a plant.',
+            ids: {'anilist': '5'},
+          ),
+          'simkl': const MediaItem(
+            title: 'Anime',
+            simklId: 3,
+            endpointType: 'anime',
+            overview: completa,
+          ),
+        },
+        origin: 'simkl',
+        overviewLanguage: 'pt-BR',
+      );
+      expect(merged.overview, completa);
+    });
+
+    test('localizada curta não rebaixa completa no mesmo idioma', () {
+      const completa =
+          'A apresentadora de um canal de vendas vai até a zona '
+          'rural para recuperar seu programa na TV, só que um '
+          'fazendeiro misterioso abala os planos e o coração dela '
+          'de um jeito que ela nunca imaginou que fosse possível.';
+      final merged = mergeMediaSources(
+        {
+          'simkl': const MediaItem(
+            title: 'X',
+            simklId: 1,
+            endpointType: 'tv',
+            overview: completa,
+          ),
+        },
+        origin: 'simkl',
+        localizedOverview: 'Uma apresentadora vai ao interior.',
+        overviewLanguage: 'pt-BR',
+      );
+      expect(merged.overview, completa);
+    });
+
+    test('português curto vence inglês longo', () {
+      final merged = mergeMediaSources(
+        {
+          'simkl': const MediaItem(
+            title: 'X',
+            simklId: 1,
+            endpointType: 'movies',
+            overview:
+                'In a future without the sun, humans turn into '
+                'plants to produce oxygen, and a desperate young '
+                'man discovers a conspiracy that changes the world '
+                'and everything that he thought he knew about it.',
+          ),
+        },
+        origin: 'simkl',
+        localizedOverview: 'Um jovem vira planta e descobre a verdade.',
+        overviewLanguage: 'pt-BR',
+      );
+      expect(
+        merged.overview,
+        'Um jovem vira planta e descobre a verdade.',
+      );
+    });
+
     test('anime aberto pela AniList: capa dela, Simkl completa', () {
       final merged = mergeMediaSources(
         {

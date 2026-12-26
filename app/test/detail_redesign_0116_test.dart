@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:poteplay/main.dart';
 import 'package:poteplay/settings.dart';
+import 'package:poteplay/settings/design_system.dart';
 import 'package:poteplay/simkl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -97,6 +98,21 @@ void main() {
         // direita.
         expect(poster.left, closeTo(24, 1));
         expect(poster.width, 232);
+        // Voltar discreto (26/12/2026): só ícone ao lado
+        // do perfil na linha do canto, sem pílula de
+        // vidro, alvo de 40 e sem sobrepor o pôster.
+        final back = tester.getRect(find.byKey(const ValueKey('detail-back')));
+        expect(back.size, const Size(40, 40));
+        expect(back.center.dx, closeTo(96, 1));
+        expect(back.center.dy, closeTo(28, 1));
+        expect(back.bottom, lessThanOrEqualTo(poster.top));
+        expect(
+          find.ancestor(
+            of: find.byKey(const ValueKey('detail-back')),
+            matching: find.byType(FakeGlassSurface),
+          ),
+          findsNothing,
+        );
         final title = tester.getRect(find.text('Série do Hero'));
         final actions = tester.getRect(
           find.byKey(const ValueKey('detail-pc-action-play')),
@@ -111,6 +127,29 @@ void main() {
       }
       if (w < 600) {
         expect(poster.center.dx, closeTo(w / 2, 1));
+        // Celular (print Leandro, 25/12/2026): Fontes +
+        // Trailer + Assistindo somados ocupam exatamente a
+        // largura do Continuar — mesma borda esquerda e
+        // direita, vãos iguais entre eles.
+        final play = tester.getRect(
+          find.byKey(const ValueKey('detail-action-play')),
+        );
+        final sources = tester.getRect(
+          find.byKey(const ValueKey('detail-action-sources')),
+        );
+        final trailer = tester.getRect(
+          find.byKey(const ValueKey('detail-action-trailer')),
+        );
+        final list = tester.getRect(
+          find.byKey(const ValueKey('detail-action-list')),
+        );
+        expect(sources.left, closeTo(play.left, 1));
+        expect(list.right, closeTo(play.right, 1));
+        expect(trailer.left - sources.right, closeTo(8, 1));
+        expect(list.left - trailer.right, closeTo(8, 1));
+        expect(sources.top, closeTo(trailer.top, 1));
+        expect(trailer.top, closeTo(list.top, 1));
+        expect(sources.height, closeTo(list.height, 1));
         for (final label in ['Início', 'Explorar', 'Minha Lista', 'Perfil']) {
           expect(find.text(label), findsOneWidget, reason: label);
         }

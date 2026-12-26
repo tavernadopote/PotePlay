@@ -133,8 +133,12 @@ bool _hasText(String? v) => v != null && v.trim().isNotEmpty;
 ///
 /// - Identidade/capa/ano/status: origem vence; faltando nela,
 ///   o melhor serviço que tiver.
-/// - Sinopse: [localizedOverview] (TMDB no idioma da pessoa)
-///   vence qualquer uma; depois origem; depois melhor serviço.
+/// - Sinopse: a mais completa no idioma da pessoa
+///   ([overviewLanguage], padrão pt) — [localizedOverview]
+///   do TMDB entra como candidata nesse idioma, mas sinopse
+///   curta de fonte prioritária nunca rebaixa a completa
+///   que outra fonte (ou a abertura) já tinha, e inglês
+///   longo não passa português (Leandro, 25/12/2026).
 /// - Gêneros/tags/IDs/títulos alternativos: união (nada some,
 ///   trava adulta não afrouxa — classificação mais restritiva
 ///   vence, como já faz o `mergedWith`).
@@ -146,6 +150,7 @@ MediaItem mergeMediaSources(
   Map<String, MediaItem> bySource, {
   String? origin,
   String? localizedOverview,
+  String? overviewLanguage,
 }) {
   final present = {
     for (final e in bySource.entries)
@@ -165,12 +170,32 @@ MediaItem mergeMediaSources(
     merged = merged == null ? item : merged.mergedWith(item);
   }
   var out = merged!;
-  // Sinopse localizada é o único campo que passa por cima da
-  // origem: pt-BR do TMDB > inglês de quem abriu.
-  if (_hasText(localizedOverview)) {
-    out = out.mergedWith(
-      MediaItem(title: out.title, overview: localizedOverview!.trim()),
+  // Sinopse: candidata localizada (idioma declarado) contra
+  // a de cada fonte, na ordem de prioridade — vence a mais
+  // completa no idioma da pessoa, sem rebaixar a que já
+  // estava na tela quando a próxima fonte chega.
+  String? best =
+      _hasText(localizedOverview) ? localizedOverview!.trim() : null;
+  String? bestLang = best == null ? null : (overviewLanguage ?? 'pt-BR');
+  for (final source in priority) {
+    final candidate = present[source]?.overview;
+    if (!_hasText(candidate)) continue;
+    final winner = betterOverview(
+      best,
+      candidate,
+      preferredLanguage: overviewLanguage,
+      currentLanguage: bestLang,
     );
+    if (winner != best) {
+      best = winner;
+      bestLang = null; // idioma da vencedora passa a ser detectado
+    }
+  }
+  if (best != null && best != out.overview) {
+    out = MediaItem.fromCacheJson({
+      ...out.toCacheJson(full: true),
+      'overview': best,
+    });
   }
   // Relações/recomendados/similares: união na ordem de
   // prioridade (o mergedWith sozinho ficava só com a lista

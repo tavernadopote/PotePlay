@@ -45,6 +45,13 @@ class LocalBase {
   Future<void>? _loading;
   Timer? _saveTimer;
   Future<void> _saveChain = Future.value();
+
+  /// Geração de alteração ainda não gravada. Entrar na casa
+  /// do player não pode pagar jsonEncode de até 12 mil
+  /// títulos quando nada mudou desde a última gravação.
+  int _dirtyGeneration = 0;
+  int _savedGeneration = 0;
+  bool get _dirty => _dirtyGeneration != _savedGeneration;
   DateTime? _preloadedAt;
 
   int get size => _entries.length;
@@ -216,6 +223,7 @@ class LocalBase {
   }
 
   void _scheduleSave() {
+    _dirtyGeneration++;
     _saveTimer?.cancel();
     // Agrupa gravações: lembrar 60 itens de uma página = 1 escrita.
     _saveTimer = Timer(const Duration(seconds: 2), _saveNow);
@@ -232,6 +240,7 @@ class LocalBase {
   }
 
   Future<void> _saveNowInner() async {
+    final generation = _dirtyGeneration;
     final entries = _entries.values.toList()
       ..sort((a, b) => b.$1.compareTo(a.$1));
     final kept = entries.take(_maxEntries).toList();
@@ -272,6 +281,11 @@ class LocalBase {
       storedAt: DateTime.now(),
       priority: 1,
     );
+    // Alteração durante a escrita continua suja: só a
+    // geração fotografada no início foi gravada.
+    if (_dirtyGeneration == generation) {
+      _savedGeneration = generation;
+    }
   }
 
   /// Casa de 1 GB: tocando vídeo na TV fraca, a base residente
@@ -282,7 +296,7 @@ class LocalBase {
     if (!_loaded && _entries.isEmpty) return;
     _saveTimer?.cancel();
     _saveTimer = null;
-    await _saveNow();
+    if (_dirty) await _saveNow();
     _entries.clear();
     _bySimkl.clear();
     _byTmdb.clear();
@@ -596,6 +610,8 @@ class LocalBase {
     instance._loaded = true;
     instance._preloadedAt = null;
     instance._saveTimer?.cancel();
+    instance._dirtyGeneration = 0;
+    instance._savedGeneration = 0;
   }
 }
 

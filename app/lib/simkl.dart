@@ -78,6 +78,109 @@ class ReleaseDateInfo {
   };
 }
 
+/// Sinopse mais completa entre duas fontes cruzadas, sem
+/// rebaixar a que já estava na tela (Leandro, 25/12/2026:
+/// Detalhe abria com sinopse longa e detalhada e, ao terminar
+/// de carregar, outra fonte trocava por uma bem encurtada —
+/// mesmo defeito do outdoor AniList).
+///
+/// Regra: idioma preferido manda (pt-BR curto vence inglês
+/// longo); dentro do mesmo idioma, a mais completa vence,
+/// venha ela da fonte prioritária ou da reserva. Sem
+/// preferência declarada, português detectado vence inglês.
+/// Texto truncado (termina em …/...) perde pra texto inteiro
+/// de tamanho parecido. Empate fica com [current] (quem já
+/// estava exibido/prioritário), pra página não trocar à toa.
+String? betterOverview(
+  String? current,
+  String? candidate, {
+  String? preferredLanguage,
+  String? currentLanguage,
+  String? candidateLanguage,
+}) {
+  final a = current?.trim();
+  final b = candidate?.trim();
+  if (a == null || a.isEmpty) return (b == null || b.isEmpty) ? null : b;
+  if (b == null || b.isEmpty) return a;
+  if (a == b) return a;
+  final preferred = _overviewLangCode(preferredLanguage) ?? 'pt';
+  final rankA = _overviewLangRank(a, currentLanguage, preferred);
+  final rankB = _overviewLangRank(b, candidateLanguage, preferred);
+  if (rankB != rankA) return rankB > rankA ? b : a;
+  final scoreA = _overviewCompleteness(a);
+  final scoreB = _overviewCompleteness(b);
+  // Só troca por ganho real de conteúdo: diferença mínima
+  // é ruído de fonte (espaço/entidade), fica a atual.
+  return scoreB > scoreA * 1.05 + 12 ? b : a;
+}
+
+String? _overviewLangCode(String? tag) {
+  if (tag == null || tag.trim().isEmpty) return null;
+  return tag.trim().toLowerCase().split(RegExp(r'[-_]')).first;
+}
+
+/// 3 = idioma preferido, 2 = idioma não detectado (pode ser
+/// o preferido sem palavra-marcador), 1 = outro idioma
+/// detectado (inglês quando o preferido é pt, e vice-versa).
+int _overviewLangRank(String text, String? declared, String preferred) {
+  // Texto claramente em outro idioma vence o declarado:
+  // fonte pedida em pt que devolveu inglês não vira "pt".
+  final lang = detectOverviewLanguage(text) ?? _overviewLangCode(declared);
+  if (lang == null) return 2;
+  return lang == preferred ? 3 : 1;
+}
+
+/// Detecção leve pt × en por palavras-marcador e acentos —
+/// só pra não trocar sinopse no idioma da pessoa por outra
+/// em inglês (ou o contrário) na mescla de fontes. Null =
+/// sem sinal suficiente (texto curto/terceiro idioma).
+String? detectOverviewLanguage(String text) {
+  final words = text
+      .toLowerCase()
+      .replaceAll(RegExp(r'<[^>]+>'), ' ')
+      .split(RegExp(r'[^a-zà-ÿ]+'))
+      .where((w) => w.isNotEmpty)
+      .toList();
+  if (words.length < 4) return null;
+  const ptWords = {
+    'de', 'da', 'do', 'das', 'dos', 'que', 'uma', 'um', 'para',
+    'com', 'em', 'os', 'as', 'ao', 'aos', 'é', 'são', 'foi',
+    'mais', 'como', 'quando', 'sua', 'seu', 'suas', 'seus',
+    'ele', 'ela', 'eles', 'elas', 'mas', 'por', 'pelo', 'pela',
+    'não', 'também', 'após', 'sobre', 'entre', 'onde', 'isso',
+  };
+  const enWords = {
+    'the', 'of', 'and', 'to', 'in', 'is', 'for', 'with', 'as',
+    'by', 'an', 'be', 'this', 'that', 'from', 'or', 'at', 'on',
+    'are', 'was', 'were', 'his', 'her', 'their', 'he', 'she',
+    'they', 'but', 'after', 'when', 'who', 'into', 'about',
+  };
+  var pt = 0;
+  var en = 0;
+  for (final w in words) {
+    if (ptWords.contains(w)) pt++;
+    if (enWords.contains(w)) en++;
+    if (RegExp(r'[ãõçáéíóúâêôà]').hasMatch(w)) pt++;
+  }
+  if (pt == en) return null;
+  // Exige margem: nome próprio/termo solto não decide idioma.
+  if ((pt - en).abs() < 2 && words.length > 12) return null;
+  return pt > en ? 'pt' : 'en';
+}
+
+/// Tamanho útil da sinopse: sem HTML/entidade, truncada
+/// vale menos que inteira do mesmo tamanho.
+double _overviewCompleteness(String text) {
+  final clean = text
+      .replaceAll(RegExp(r'<[^>]+>'), ' ')
+      .replaceAll(RegExp(r'&[a-z#0-9]+;'), ' ')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+  var score = clean.length.toDouble();
+  if (clean.endsWith('…') || clean.endsWith('...')) score *= 0.6;
+  return score;
+}
+
 /// Um item de catálogo (filme, série ou anime) vindo do Simkl.
 class MediaItem {
   const MediaItem({
@@ -784,7 +887,10 @@ class MediaItem {
   /// mutável (ano corrigido, capa, nota, nº de episódios,
   /// status, data de estreia...) vale o do item novo quando ele
   /// traz valor; campo ausente no novo mantém o conhecido.
-  MediaItem mergedWith(MediaItem other) => MediaItem(
+  MediaItem mergedWith(
+    MediaItem other, {
+    String? preferredOverviewLanguage,
+  }) => MediaItem(
     title: other.title,
     simklId: simklId ?? other.simklId,
     year: other.year ?? year,
@@ -798,7 +904,14 @@ class MediaItem {
     animeType: other.animeType ?? animeType,
     posterPath: other.posterPath ?? posterPath,
     rating: other.rating ?? rating,
-    overview: other.overview ?? overview,
+    // Sinopse nunca rebaixa na fusão: fonte que chega depois
+    // com texto encurtado (ou em outro idioma) não apaga a
+    // completa que já existia — ver betterOverview.
+    overview: betterOverview(
+      overview,
+      other.overview,
+      preferredLanguage: preferredOverviewLanguage,
+    ),
     // União: gênero adulto conhecido não some numa fusão
     // com versão enxuta da lista (trava de perfil).
     genres: {...genres, ...other.genres}.toList(),
@@ -1955,6 +2068,24 @@ class SimklApi {
   static final _localLoads = <String, Future<Map<String, LocalLibraryEntry>>>{};
   static final libraryKeysNotifier = ValueNotifier<Set<String>>(const {});
 
+  /// Status por chave da biblioteca (Leandro, 26/12/2026): o
+  /// selo do card mostra o desenho do estado (assistindo,
+  /// abandonado...), não bandeirinha genérica. Local vence a
+  /// cópia Simkl, como no resto do rastreio.
+  static final libraryStatusNotifier =
+      ValueNotifier<Map<String, String>>(const {});
+
+  static String? libraryStatusOf(
+    MediaItem item,
+    Map<String, String> statuses,
+  ) {
+    for (final k in libraryKeysOf(item)) {
+      final v = statuses[k];
+      if (v != null) return v;
+    }
+    return item.status;
+  }
+
   /// Identidade local de QUALQUER origem (Leandro, 19/12/2026):
   /// salvar local primeiro sempre — TMDB/extensão sem ponte
   /// Simkl também persistem status/episódios/nota. Prioridade
@@ -2179,6 +2310,7 @@ class SimklApi {
     _localLibraries.clear();
     _localLoads.clear();
     libraryKeysNotifier.value = const {};
+    libraryStatusNotifier.value = const {};
     _playbackCache = null;
     _playbackCacheAt = null;
     _lastScrobbleAt.clear();
@@ -3570,15 +3702,27 @@ class SimklApi {
   /// Chaves da união (local do perfil ativo + cópia Simkl da
   /// conta ativa) pro selo na capa. Sem simklId não entra.
   void _publishLibraryKeys({List<(DateTime, MediaItem)>? simklEntries}) {
+    final local =
+        _localLibraries[_profilePrefix] ??
+        const <String, LocalLibraryEntry>{};
+    final remote =
+        simklEntries ?? _libraries[_scope]?.entries ?? const [];
     final keys = <String>{
-      for (final e
-          in (_localLibraries[_profilePrefix] ??
-                  const <String, LocalLibraryEntry>{})
-              .values)
+      for (final e in local.values)
         if (e.status != null || e.watched.isNotEmpty) ...libraryKeysOf(e.item),
-      for (final e in simklEntries ?? _libraries[_scope]?.entries ?? const [])
-        ...libraryKeysOf(e.$2),
+      for (final e in remote) ...libraryKeysOf(e.$2),
     };
+    final statuses = <String, String>{
+      for (final e in remote)
+        if (e.$2.status != null)
+          for (final k in libraryKeysOf(e.$2)) k: e.$2.status!,
+      for (final e in local.values)
+        if (e.status != null)
+          for (final k in libraryKeysOf(e.item)) k: e.status!,
+    };
+    // Status antes das chaves: quem escuta as chaves (selo do
+    // card) já lê o mapa novo ao redesenhar.
+    libraryStatusNotifier.value = statuses;
     libraryKeysNotifier.value = keys;
   }
 

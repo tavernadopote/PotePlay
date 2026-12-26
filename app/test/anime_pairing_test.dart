@@ -84,11 +84,15 @@ void main() {
       final anilist = anime(
         title: 'Titulo AniList',
         ids: {'anilist': '100', 'mal': '200'},
-        overview: 'sinopse anilist',
+        overview:
+            'sinopse anilist bem mais completa e detalhada que a outra',
       );
       final merged = preferAniListMetadata(simkl, anilist);
       expect(merged.title, 'Titulo AniList');
-      expect(merged.overview, 'sinopse anilist');
+      expect(
+        merged.overview,
+        'sinopse anilist bem mais completa e detalhada que a outra',
+      );
       expect(merged.simklId, 42);
       expect(merged.userRating, 8);
       expect(merged.ids, {'mal': '200', 'anilist': '100'});
@@ -110,6 +114,26 @@ void main() {
         semOutdoor.externalFanartUrl,
         'https://s4.anilist.co/file/banner.jpg',
       );
+    });
+
+    test('sinopse AniList encurtada não rebaixa a completa', () {
+      const completa =
+          'Em um futuro sem sol, os humanos viram plantas para '
+          'produzir oxigênio, e um jovem desesperado passa pela '
+          'transformação e descobre uma conspiração que muda '
+          'tudo o que ele sabia sobre o mundo em que vive.';
+      final simkl = anime(simklId: 1, overview: completa);
+      final curta = anime(overview: 'A boy becomes a plant.');
+      expect(preferAniListMetadata(simkl, curta).overview, completa);
+      // Inglês longo também não passa português completo.
+      final inglesLongo = anime(
+        overview:
+            'In a future without the sun, humans turn into plants '
+            'to produce oxygen, and a desperate young man goes '
+            'through the transformation and discovers a conspiracy '
+            'that changes everything he knew about the world.',
+      );
+      expect(preferAniListMetadata(simkl, inglesLongo).overview, completa);
     });
 
     test('adulto AniList aperta a trava, nunca afrouxa', () {

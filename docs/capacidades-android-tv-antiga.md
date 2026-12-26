@@ -61,8 +61,10 @@ Leitura de diagnóstico em 25/12/2026, Android 11, armeabi-v7a,
   576p, além de entradas legadas com teto declarado absurdo
   (32768p), que não deve ser tratado como capacidade real.
 - HDR10 e HLG declarados; Dolby Vision não apareceu.
-- AAC do aparelho: `c2.android.aac.decoder` por software. Ele já
-  falhou ao iniciar sob RAM crítica; declarar suporte não basta.
+- AAC do aparelho já falhou ao iniciar sob RAM crítica; declarar
+  suporte não basta. A política atual tenta hardware do fabricante
+  primeiro, depois as demais rotas MediaCodec, e FFmpeg só sem
+  MediaCodec.
 - RAM livre caiu para 80–152 MB durante tentativas. Com esse
   nível, decoder pode falhar ao nascer mesmo com formato
   suportado. SmartTube/Stremio tocando 1080p provam que o
@@ -77,12 +79,18 @@ com aviso quando o risco é alto.
 ## Leitura que o app já faz
 
 `MainActivity.mediaCapabilities()` enumera decoders regulares do
-`MediaCodecList` sem instanciar decoder. Resumo pra decisão:
-maior altura declarada por MIME de vídeo, MIMEs de áudio, tipos
-HDR do display e resolução física máxima. O Dart usa isso para
-teto padrão pela tela/decoder, desativar qualidade acima do
-aparelho e tirar da fila automática tecnologia sem suporte.
-Opções avançadas podem desbloquear qualidade manual maior.
+`MediaCodecList` sem instanciar decoder e devolve também inventário
+estruturado por decoder/MIME: nome, canônico/alias,
+hardware/software/vendor, limites, perfil, fps, bitrate,
+instâncias, adaptive/tunneling/secure e limites de áudio. O Dart usa
+isso para rota de codec, teto de fonte separado do teto da tela,
+desativar qualidade acima do aparelho e tirar da fila automática
+tecnologia sem hardware quando a contenção fraca manda. Opções
+avançadas podem desbloquear qualidade manual maior. Famílias vendor
+reconhecidas incluem MStar/TCL (`OMX.MS`), MediaTek, Amlogic,
+Rockchip, Qualcomm, Exynos, HiSilicon, NVIDIA, Intel, Broadcom,
+Realtek, Novatek e Unisoc; vendor novo entra pela flag, sem depender
+da lista de nomes.
 
 Diagnóstico completo (25/12/2026): por decoder/MIME, nome,
 hardware/software/vendor, perfil/nível, largura/altura
@@ -95,29 +103,32 @@ trazer dentro do app em vez de presumir o aparelho.
 
 Limites que continuam:
 
-- Maior altura por MIME mistura decoders diferentes; o detalhe
-  por decoder é que separa quem aguenta o quê.
 - Declarar capacidade não prova inicializar com a RAM livre do
   momento (AAC da TCL já provou isso).
+- Alias OMX/Codec2 e flags aproximadas antes da API 29 exigem
+  leitura conservadora: nome nunca vence flag de software.
+- Se todos os MediaCodec de áudio falharem em runtime, o FFmpeg em
+  modo `ON` não assume sozinho; resgate de runtime ainda é pendência.
 
 ## Escada de fallback
 
-1. **Dentro do app primeiro:** extractor Media3 e FFmpeg de áudio
-   do pacote quando ele realmente carregou.
-2. **Vídeo pelo aparelho:** MediaCodec de hardware com SurfaceView
-   direta; sem copiar frame pela CPU na TV fraca.
-3. **Áudio pelo aparelho:** só como reserva quando o FFmpeg do
-   pacote não existe/carregou ou não cobre o codec. Se o decoder
-   do aparelho já falhou naquele formato, marcar a assinatura e
-   não repetir em loop.
-4. **Degradar a fonte:** menor resolução/bitrate/fps, AVC antes
-   de HEVC/AV1/VP9/10-bit na TV fraca, outra fonte na mesma
-   posição. Não trocar para libmpv `mediacodec-copy` na TCL.
-5. **Fora da TV fraca:** libmpv/FFmpeg completos do pacote cobrem
+1. **Hardware do fabricante:** família vendor conhecida primeiro
+   (`OMX.MS` na TCL; MediaTek/Amlogic/Rockchip/Qualcomm/Exynos e
+   afins em outras TVs), para AVC/HEVC/VP9/AV1 e AC3/EAC3/AAC/MP3.
+2. **Hardware da plataforma:** MediaCodec hardware sem selo vendor.
+3. **Software MediaCodec:** fabricante primeiro, plataforma depois.
+   Na TV fraca, vídeo software é filtrado; sem hardware, a fonte
+   falha nomeada e a fila desce.
+4. **FFmpeg do pacote:** só quando não há MediaCodec para o áudio
+   (`EXTENSION_RENDERER_MODE_ON`), nunca na frente do hardware.
+5. **Degradar a fonte:** menor resolução/bitrate/fps, AVC antes de
+   HEVC/AV1/VP9/10-bit dentro do grupo da hierarquia, outra fonte na
+   mesma posição. Não trocar para libmpv `mediacodec-copy` na TCL.
+6. **Fora da TV fraca:** libmpv/FFmpeg completos do pacote cobrem
    contêineres e codecs que o Media3 não cobre.
-6. **Sem caminho seguro:** dizer exatamente o que falta
-   (contêiner, codec/perfil, HDR, decoder ou RAM) e oferecer
-   trocar fonte/qualidade; nunca fingir suporte.
+7. **Sem caminho seguro:** dizer exatamente o que falta
+   (contêiner, codec/perfil, HDR, decoder ou RAM) e oferecer trocar
+   fonte/qualidade; nunca fingir suporte.
 
 ## Critério de aceite
 

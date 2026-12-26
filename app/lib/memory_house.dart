@@ -119,6 +119,17 @@ class PlayerHousekeeper {
 
   /// Foto durante a reprodução (depois do arranque, quando
   /// buffer/decoder já alocaram).
+  /// Foto depois de restaurar catálogo/tetos na saída:
+  /// o pico de retorno também precisa aparecer no log.
+  void restored(DeviceMemory memory) {
+    _snapshots.removeWhere((s) => s.label == 'restaurado');
+    _snapshots.add(MemorySnapshot('restaurado', memory));
+    final report =
+        'casa 1GB (${_level.name}): '
+        '${_snapshots.map((s) => s.line).join(' → ')}';
+    lastMemoryHouseReport = report;
+  }
+
   void during(DeviceMemory memory) {
     if (!_inside) return; // foto atrasada não suja o relatório
     _snapshots.removeWhere((s) => s.label == 'durante');
@@ -131,7 +142,8 @@ class PlayerHousekeeper {
   String exit(DeviceMemory after) {
     _snapshots.removeWhere((s) => s.label == 'depois');
     _snapshots.add(MemorySnapshot('depois', after));
-    final report = 'casa 1GB (${_level.name}): '
+    final report =
+        'casa 1GB (${_level.name}): '
         '${_snapshots.map((s) => s.line).join(' → ')}';
     lastMemoryHouseReport = report;
     if (_level == PlayerHouseLevel.full) restoreCatalog();

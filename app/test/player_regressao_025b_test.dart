@@ -8,6 +8,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:poteplay/device.dart';
 import 'package:poteplay/extensions.dart';
+import 'package:poteplay/media3_player.dart';
 import 'package:poteplay/ram_brain.dart';
 
 void main() {
@@ -34,7 +35,7 @@ void main() {
     );
     expect(kt.contains('FfmpegLibrary.isAvailable()'), isTrue);
   });
-  test('TV fraca apertada: teto de buffer no máximo 16 MiB', () {
+  test('buffer folgado da 0.2.0: livre/4 preso 8–24 MiB', () {
     for (final available in [98, 150, 250, 400]) {
       final plan = decideRamPlan(
         memory: DeviceMemory(totalMb: 917, availableMb: available),
@@ -43,8 +44,8 @@ void main() {
       );
       expect(
         plan.bufferTargetBytes,
-        lessThanOrEqualTo(16 << 20),
-        reason: 'livre ${available}MB não pode gerar buffer pesado',
+        inInclusiveRange(8 << 20, 24 << 20),
+        reason: 'livre ${available}MB: buffer da 0.2.0, sem estrangular',
       );
     }
   });
@@ -69,15 +70,26 @@ void main() {
     expect(main.contains('SimklApi.playbackActive = false'), isTrue);
   });
 
-  test('AAC software primeiro COM hardware de reserva', () {
+  test('hardware do fabricante primeiro, FFmpeg só na ausência', () {
     final kt = File(
       'android/app/src/main/kotlin/br/tavernadopote/poteplay/'
       'Media3PlayerView.kt',
     ).readAsStringSync();
-    expect(kt.contains('PREFER_SOFTWARE'), isTrue);
-    // Filtrar o hardware fora = sem reserva quando o software
-    // falha ao iniciar (log TCL 25/12/2026, RAM crítica).
-    expect(kt.contains('filter { !it.hardwareAccelerated }'), isFalse);
+    // Política atual (Leandro, 25/12/2026): OMX.MS e demais
+    // hardware vendor primeiro em vídeo e áudio; software
+    // MediaCodec é reserva e FFmpeg só entra sem MediaCodec.
+    expect(kt.contains('CodecPolicy.selector(weakTv)'), isTrue);
+    expect(kt.contains('PREFER_SOFTWARE'), isFalse);
+    expect(kt.contains('EXTENSION_RENDERER_MODE_ON'), isTrue);
+    expect(kt.contains('EXTENSION_RENDERER_MODE_PREFER'), isFalse);
+    final policy = File(
+      'android/app/src/main/kotlin/br/tavernadopote/poteplay/'
+      'CodecPolicy.kt',
+    ).readAsStringSync();
+    expect(policy.contains('"omx.ms."'), isTrue);
+    expect(policy.contains('"c2.mtk."'), isTrue);
+    expect(policy.contains('"c2.amlogic."'), isTrue);
+    expect(policy.contains('MimeTypes.isVideo(mimeType)'), isTrue);
   });
 
   test('capacidade do aparelho limita qualidade e tecnologia', () {
@@ -139,7 +151,7 @@ void weakTvManual1080Guards() {
       addonId: 'a',
       addonName: 'A',
       name: name,
-      url: 'https://x/ep.mkv',
+      url: 'https://x/${name.hashCode}.mkv',
       videoSizeBytes: size,
     );
     // 700 MB / 24 min ≈ 3,9 Mbps: 1080p AVC é cautela.
@@ -190,12 +202,13 @@ void weakTvManual1080Guards() {
       ], preferredMaxHeight: 720).map((s) => s.name),
       ['720p x264'],
     );
-    // Fila de tentativas na TV também mantém pesado por último,
-    // mesmo com qualidade maior dentro do teto.
+    // Fila de tentativas na TV mantém pesado por último
+    // DENTRO do primeiro grupo da hierarquia (idioma, aqui
+    // desconhecido nos dois), sem atravessar o grupo.
     expect(
       orderSourceAttempts(
         [src('720p HEVC'), src('480p x264')],
-        hierarchy: const [SourceCriterion.quality],
+        hierarchy: defaultSourceHierarchy,
         heavyCodecLast: true,
       ).map((s) => s.name),
       ['480p x264', '720p HEVC'],
@@ -218,16 +231,131 @@ void weakTvManual1080Guards() {
     expect(weakDecoder.resolutionCeilingHeight, 720);
   });
 
-  test('TrackSelector TV fraca tem limite duro', () {
+  test('TrackSelector nunca deseleciona a única faixa (vídeo preto)', () {
     final kt = File(
       'android/app/src/main/kotlin/br/tavernadopote/poteplay/'
       'Media3PlayerView.kt',
     ).readAsStringSync();
+    // Limite duro (exceed=false) + fonte real acima do
+    // declarado = faixa de vídeo deselecionada, áudio tocando
+    // com tela preta e nenhum erro (TCL 0.2.7, BXStream).
+    expect(kt.contains('setExceedVideoConstraintsIfNecessary(true)'), isTrue);
     expect(
       kt.contains('setExceedVideoConstraintsIfNecessary(!weakTv)'),
-      isTrue,
+      isFalse,
     );
     expect(kt.contains('declaredSourceHeight'), isTrue);
+    // FFmpeg atrás do MediaCodec, como na 0.2.0: PREFER punha
+    // decode de áudio por software disputando com o vídeo.
+    expect(kt.contains('EXTENSION_RENDERER_MODE_ON'), isTrue);
+    expect(kt.contains('EXTENSION_RENDERER_MODE_PREFER'), isFalse);
+    // Prova de frame/superfície/faixa no diagnóstico.
+    expect(kt.contains('onRenderedFirstFrame'), isTrue);
+    expect(kt.contains('surfaceReport'), isTrue);
+    expect(kt.contains('selectedVideoReport'), isTrue);
+    // Sem segundo limitador: bitrate/fps como na 0.2.0.
+    expect(kt.contains('.setMaxVideoBitrate(Int.MAX_VALUE)'), isTrue);
+    expect(kt.contains('.setMaxVideoFrameRate(Int.MAX_VALUE)'), isTrue);
+    expect(kt.contains('8_000_000'), isFalse);
+    // TV fraca nunca cai pra decoder de vídeo por software
+    // no fallback: sem hardware, a fonte falha e a fila desce.
+    final policy = File(
+      'android/app/src/main/kotlin/br/tavernadopote/poteplay/'
+      'CodecPolicy.kt',
+    ).readAsStringSync();
+    expect(policy.contains('MimeTypes.isVideo(mimeType)'), isTrue);
+    expect(policy.contains('softwareOnly'), isTrue);
+    // Hardware da TV (OMX.MS) primeiro em vídeo e AC3/EAC3;
+    // FFmpeg só sem decoder MediaCodec (modo ON acima).
+    expect(policy.contains('"omx.ms."'), isTrue);
+    expect(policy.contains('hardwareAccelerated'), isTrue);
+    // Retry de rede padrão (3), como na 0.2.0: 1 retry
+    // transformava IO_NETWORK transitório em troca de fonte
+    // com recriação de decoder/superfície na TV fraca.
+    expect(kt.contains('DefaultLoadErrorHandlingPolicy(3)'), isTrue);
+    expect(
+      kt.contains('DefaultLoadErrorHandlingPolicy(if (weakTv) 1'),
+      isFalse,
+    );
+    // Presença real de faixa vem do nativo; a lista da UI
+    // sempre tem o item sintético "auto".
+    expect(kt.contains('"hasVideoTrack"'), isTrue);
+    expect(kt.contains('"hasSelectedVideoTrack"'), isTrue);
+  });
+
+  test('estado Media3 distingue rádio de faixa deselecionada', () {
+    final radio = Media3PlayerState.fromMap({
+      'playing': true,
+      'tracksIncluded': true,
+      'videoTracks': const [],
+      'audioTracks': const [],
+      'subtitleTracks': const [],
+      'hasVideoTrack': false,
+      'hasSelectedVideoTrack': false,
+    });
+    // A lista da UI tem "auto" mesmo sem vídeo; a vigia usa
+    // o campo nativo, então rádio não vira vídeo preto.
+    expect(radio.tracks.video, isNotEmpty);
+    expect(radio.hasVideoTrack, isFalse);
+    final deselected = Media3PlayerState.fromMap({
+      'playing': true,
+      'tracksIncluded': false,
+      'hasVideoTrack': true,
+      'hasSelectedVideoTrack': false,
+    }, previous: radio);
+    expect(deselected.hasVideoTrack, isTrue);
+    expect(deselected.hasSelectedVideoTrack, isFalse);
+  });
+
+  test('vídeo preto com áudio é falha nomeada, rádio não', () {
+    expect(
+      blackVideoFailure(
+        playing: true,
+        firstFrameRendered: false,
+        hasVideoTrack: true,
+        playingFor: const Duration(seconds: 10),
+      ),
+      isTrue,
+    );
+    expect(
+      blackVideoFailure(
+        playing: true,
+        firstFrameRendered: false,
+        hasVideoTrack: false,
+        playingFor: const Duration(minutes: 5),
+      ),
+      isFalse,
+    );
+    expect(
+      blackVideoFailure(
+        playing: true,
+        firstFrameRendered: true,
+        hasVideoTrack: true,
+        playingFor: const Duration(minutes: 5),
+      ),
+      isFalse,
+    );
+    expect(
+      blackVideoFailure(
+        playing: false,
+        firstFrameRendered: false,
+        hasVideoTrack: true,
+        playingFor: const Duration(minutes: 5),
+      ),
+      isFalse,
+    );
+    // VOD com faixa de vídeo deselecionada/ausente também é
+    // falha: áudio tocando não prova reprodução.
+    expect(
+      blackVideoFailure(
+        playing: true,
+        firstFrameRendered: false,
+        hasVideoTrack: false,
+        expectedVideo: true,
+        playingFor: const Duration(seconds: 10),
+      ),
+      isTrue,
+    );
   });
 }
 

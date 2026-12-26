@@ -55,7 +55,7 @@ void main() {
       expect(
         vodStalled(
           opened: true,
-          playing: true,
+          playWhenReady: true,
           buffering: true,
           sinceAdvance: const Duration(seconds: 21),
         ),
@@ -65,7 +65,7 @@ void main() {
       expect(
         vodStalled(
           opened: true,
-          playing: false,
+          playWhenReady: false,
           buffering: true,
           sinceAdvance: const Duration(minutes: 2),
         ),
@@ -74,7 +74,7 @@ void main() {
       expect(
         vodStalled(
           opened: true,
-          playing: true,
+          playWhenReady: true,
           buffering: false,
           sinceAdvance: const Duration(minutes: 2),
         ),

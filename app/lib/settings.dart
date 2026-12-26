@@ -649,6 +649,20 @@ class AppSettings extends ChangeNotifier {
 
   bool get isTvLayout => effectiveLayout == LayoutMode.tv;
 
+  /// Escala de ELEMENTOS do celular: janela lógica
+  /// intacta, texto/controles/ilha multiplicados. PC e TV
+  /// seguem na densidade de viewport (janela lógica muda
+  /// e tudo acompanha); no celular a densidade só
+  /// rearranjava a tela e a proporção dos elementos não
+  /// mudava como o Leandro pediu (25/12/2026).
+  double elementScaleForWidth(double width) {
+    if (isTvLayout || effectiveLayout == LayoutMode.pc) return 1;
+    if (effectiveLayout == LayoutMode.phone || width < 720) {
+      return PoteType.clampUiScale(uiScale);
+    }
+    return 1;
+  }
+
   /// Posição da barra de navegação no PC e na TV (coluna ou cabeçalho).
   NavPlacement navPlacement = NavPlacement.top;
   NavStyle navStyle = NavStyle.island;
@@ -770,10 +784,12 @@ class AppSettings extends ChangeNotifier {
   /// pessoa pode liberar qualidade maior na mão.
   Set<SourceQuality> allowedQualities = {...SourceQuality.values};
 
-  /// Teto padrão de resolução: tela/decoder do aparelho.
-  /// Zero = sem leitura, sem teto presumido.
+  /// Teto padrão da fonte: tela/decoder do aparelho, com a
+  /// exceção da TV cuja UI nasce em 720p mas cujo decoder de
+  /// hardware aguenta 1080p (ver DeviceCapabilities). Zero =
+  /// sem leitura, sem teto presumido.
   int get deviceResolutionCeilingHeight =>
-      deviceCapabilities.resolutionCeilingHeight;
+      deviceCapabilities.sourceCeilingHeight(tv: deviceIsTv);
 
   /// Qualidade acima do aparelho e ainda travada: avançado
   /// desligado (ou perfil infantil) não libera.
@@ -895,6 +911,7 @@ class AppSettings extends ChangeNotifier {
   /// folga volta sozinho. Consumidor do RamPlan.animations.
   bool get effectiveAnimations =>
       !performanceMode && (ramBrain.plan?.animations ?? true);
+
   /// Teto de concorrência que vale agora: escolha da pessoa
   /// limitada pelo aparelho e pelo momento da RAM. Fraco/
   /// econômico = lote pequeno (2); RAM apertada = 1 (uma por
@@ -3160,7 +3177,7 @@ class AppSettings extends ChangeNotifier {
     brightness: Brightness.dark,
   ).primary;
 
-  ThemeData theme(Brightness brightness) {
+  ThemeData theme(Brightness brightness, {double elementScale = 1}) {
     final dark = brightness == Brightness.dark;
     final seedScheme = ColorScheme.fromSeed(
       seedColor: palette.seed,
@@ -3246,6 +3263,31 @@ class AppSettings extends ChangeNotifier {
               : BorderSide(color: idle),
         );
     final tokens = PoteThemeTokens.fromScheme(scheme, page: bg, dark: dark);
+    // Proporção por aparelho (Leandro, 25/12/2026): 48
+    // desenhado em tudo era alvo de TV aplicado ao mouse e
+    // ao dedo. Fora da TV botão desenha e ocupa 40, chip
+    // ~36 — tap target padded desenhava 40 mas ocupava 48
+    // no layout, vão invisível entre controles. Na TV
+    // desenho, alvo e foco seguem 48. A escala da
+    // interface multiplica tudo por cima (densidade).
+    final es = PoteType.clampUiScale(elementScale);
+    final controlH =
+        (isTvLayout
+            ? PoteSpace.controlHeight
+            : PoteSpace.visualControlHeight) *
+        es;
+    EdgeInsets scaledPadding(EdgeInsets p) => EdgeInsets.fromLTRB(
+      p.left * es,
+      p.top * es,
+      p.right * es,
+      p.bottom * es,
+    );
+    final buttonPadding = scaledPadding(
+      isTvLayout ? PoteSpace.tvButton : PoteSpace.button,
+    );
+    final chipPadding = scaledPadding(
+      isTvLayout ? PoteSpace.tvChip : PoteSpace.chip,
+    );
     return ThemeData(
       useMaterial3: true,
       fontFamily: 'Roboto',
@@ -3253,6 +3295,9 @@ class AppSettings extends ChangeNotifier {
       colorScheme: scheme,
       scaffoldBackgroundColor: bg,
       visualDensity: VisualDensity.compact,
+      materialTapTargetSize: isTvLayout
+          ? MaterialTapTargetSize.padded
+          : MaterialTapTargetSize.shrinkWrap,
       // Destaque forte (Leandro, 18/12/2026): o realce era
       // sutil demais — quem tem problema de visão ou navega
       // na TV de longe precisa ver onde o foco/mouse está.
@@ -3267,6 +3312,7 @@ class AppSettings extends ChangeNotifier {
           : scheme.onSurface.withValues(alpha: PoteAlpha.fill),
       hoverColor: scheme.onSurface.withValues(alpha: PoteAlpha.veil),
       appBarTheme: AppBarTheme(
+        toolbarHeight: 56 * es,
         backgroundColor: bg,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
@@ -3276,9 +3322,8 @@ class AppSettings extends ChangeNotifier {
             FilledButton.styleFrom(
               backgroundColor: tokens.accent,
               foregroundColor: tokens.onAccent,
-              padding: PoteSpace.button,
-              minimumSize: const Size(0, PoteSpace.controlHeight),
-              tapTargetSize: MaterialTapTargetSize.padded,
+              padding: buttonPadding,
+              minimumSize: Size(0, controlH),
               visualDensity: VisualDensity.standard,
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(geometry.radii.button),
@@ -3290,9 +3335,8 @@ class AppSettings extends ChangeNotifier {
       ),
       elevatedButtonTheme: ElevatedButtonThemeData(
         style: ElevatedButton.styleFrom(
-          padding: PoteSpace.button,
-          minimumSize: const Size(0, PoteSpace.controlHeight),
-          tapTargetSize: MaterialTapTargetSize.padded,
+          padding: buttonPadding,
+          minimumSize: Size(0, controlH),
           visualDensity: VisualDensity.standard,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(geometry.radii.button),
@@ -3305,9 +3349,8 @@ class AppSettings extends ChangeNotifier {
               foregroundColor: tokens.accent,
               backgroundColor: tokens.glass,
               side: BorderSide(color: tokens.glassBorder),
-              padding: PoteSpace.button,
-              minimumSize: const Size(0, PoteSpace.controlHeight),
-              tapTargetSize: MaterialTapTargetSize.padded,
+              padding: buttonPadding,
+              minimumSize: Size(0, controlH),
               visualDensity: VisualDensity.standard,
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(geometry.radii.button),
@@ -3320,9 +3363,8 @@ class AppSettings extends ChangeNotifier {
       textButtonTheme: TextButtonThemeData(
         style: TextButton.styleFrom(
           foregroundColor: tokens.accent,
-          padding: PoteSpace.button,
-          minimumSize: const Size(0, PoteSpace.controlHeight),
-          tapTargetSize: MaterialTapTargetSize.padded,
+          padding: buttonPadding,
+          minimumSize: Size(0, controlH),
           visualDensity: VisualDensity.standard,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(geometry.radii.button),
@@ -3332,11 +3374,15 @@ class AppSettings extends ChangeNotifier {
       iconButtonTheme: IconButtonThemeData(
         style:
             IconButton.styleFrom(
-              minimumSize: const Size(
-                PoteSpace.controlHeight,
-                PoteSpace.controlHeight,
-              ),
-              padding: const EdgeInsets.all(10),
+              minimumSize: Size(controlH, controlH),
+              fixedSize: Size(controlH, controlH),
+              padding: EdgeInsets.all((isTvLayout ? 10 : 8) * es),
+              // IconButton padded infla o layout pra 48 mesmo
+              // com fixedSize 40; fora da TV o alvo é os
+              // próprios 40 desenhados.
+              tapTargetSize: isTvLayout
+                  ? MaterialTapTargetSize.padded
+                  : MaterialTapTargetSize.shrinkWrap,
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(geometry.radii.button),
               ),
@@ -3353,8 +3399,8 @@ class AppSettings extends ChangeNotifier {
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(geometry.radii.card),
         ),
-        contentPadding: const EdgeInsets.symmetric(horizontal: PoteSpace.md),
-        minTileHeight: PoteSpace.controlHeight,
+        contentPadding: EdgeInsets.symmetric(horizontal: PoteSpace.md * es),
+        minTileHeight: (isTvLayout ? PoteSpace.controlHeight : 44) * es,
         selectedColor: scheme.primary,
         selectedTileColor: scheme.primary.withValues(alpha: PoteAlpha.selected),
         // SwitchListTile focado na TV: só o overlay global
@@ -3362,9 +3408,9 @@ class AppSettings extends ChangeNotifier {
         // TV pra não somar o segundo véu).
       ),
       chipTheme: ChipThemeData(
-        // Altura 48: padding 12 horizontal / 16 vertical.
-        padding: PoteSpace.chip,
-        labelPadding: const EdgeInsets.symmetric(horizontal: PoteSpace.xxs),
+        // TV 48; fora dela ~36 desenhado, alvo padded.
+        padding: chipPadding,
+        labelPadding: EdgeInsets.symmetric(horizontal: PoteSpace.xxs * es),
         // Sem checkmark: ele aparecia/sumia e deslocava o
         // rótulo; seleção é cor + semântica de selecionado.
         showCheckmark: false,
@@ -3449,17 +3495,17 @@ class AppSettings extends ChangeNotifier {
         // (canais/player/transferência): padding simétrico e
         // caixa de ícone de 48, texto centrado com o ícone.
         isDense: true,
-        contentPadding: const EdgeInsets.symmetric(
-          horizontal: 16,
-          vertical: 14,
+        contentPadding: EdgeInsets.symmetric(
+          horizontal: 16 * es,
+          vertical: (isTvLayout ? 14 : 10) * es,
         ),
-        prefixIconConstraints: const BoxConstraints(
-          minWidth: 48,
-          minHeight: 48,
+        prefixIconConstraints: BoxConstraints(
+          minWidth: controlH,
+          minHeight: controlH,
         ),
-        suffixIconConstraints: const BoxConstraints(
-          minWidth: 48,
-          minHeight: 48,
+        suffixIconConstraints: BoxConstraints(
+          minWidth: controlH,
+          minHeight: controlH,
         ),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(geometry.radii.field),
@@ -3522,9 +3568,8 @@ class AppSettings extends ChangeNotifier {
       segmentedButtonTheme: SegmentedButtonThemeData(
         style:
             SegmentedButton.styleFrom(
-              minimumSize: const Size(0, PoteSpace.controlHeight),
-              padding: PoteSpace.button,
-              tapTargetSize: MaterialTapTargetSize.padded,
+              minimumSize: Size(0, controlH),
+              padding: buttonPadding,
               visualDensity: VisualDensity.standard,
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(geometry.radii.button),
@@ -3571,6 +3616,7 @@ class AppSettings extends ChangeNotifier {
         ),
         iconTheme: WidgetStateProperty.resolveWith(
           (states) => IconThemeData(
+            size: 22 * es,
             color: states.contains(WidgetState.selected)
                 ? scheme.onPrimaryContainer
                 : scheme.onSurfaceVariant,

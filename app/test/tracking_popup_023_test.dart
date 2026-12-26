@@ -96,9 +96,72 @@ void main() {
       ]) {
         expect(find.text(label), findsWidgets, reason: label);
       }
+      // Cada status com seu ícone ao lado do texto
+      // (26/12/2026); selecionado preenchido, resto contorno.
+      for (final icon in [
+        Icons.bookmark_add_outlined,
+        Icons.check_circle_outline,
+        Icons.pause_circle_outline,
+        Icons.cancel_outlined,
+      ]) {
+        expect(find.byIcon(icon), findsOneWidget, reason: '$icon');
+      }
+      expect(
+        find.byIcon(Icons.bookmark_border).evaluate().isNotEmpty ||
+            find.byIcon(Icons.bookmark).evaluate().isNotEmpty,
+        isTrue,
+      );
+      expect(
+        find.byIcon(Icons.play_circle_outline).evaluate().isNotEmpty ||
+            find.byIcon(Icons.play_circle_fill).evaluate().isNotEmpty,
+        isTrue,
+      );
       // Nota e episódios dentro do popup, como rascunho local:
       // aplica uma vez só ao fechar.
       expect(find.text('Sua nota'), findsOneWidget);
+      // Nota em bolinhas numa linha só em qualquer aparelho:
+      // sem nota + 1..10 na mesma altura, alvo de 44 em cada
+      // posição e desenho pequeno; a selecionada expande.
+      final ratingRects = [
+        for (final key in [
+          'tracking-rating-none',
+          for (var n = 1; n <= 10; n++) 'tracking-rating-$n',
+        ])
+          tester.getRect(find.byKey(ValueKey(key))),
+      ];
+      for (final rect in ratingRects) {
+        expect(rect.top, closeTo(ratingRects.first.top, 0.5));
+        expect(rect.height, 44);
+      }
+      // Sem nota nasce selecionada: bolinha dela expandida,
+      // as demais pequenas.
+      final noneDot = tester.getRect(
+        find.byKey(const ValueKey('tracking-rating-dot-none')),
+      );
+      final sevenDotBefore = tester.getRect(
+        find.byKey(const ValueKey('tracking-rating-dot-7')),
+      );
+      expect(noneDot.height, 40);
+      expect(sevenDotBefore.height, 24);
+      expect(find.bySemanticsLabel('Sem nota'), findsOneWidget);
+      expect(find.bySemanticsLabel('Nota 10 de 10'), findsOneWidget);
+      // Tocar numa bolinha expande ela e encolhe a anterior,
+      // sem mudar o alvo de toque.
+      await tester.tap(find.byKey(const ValueKey('tracking-rating-7')));
+      await tester.pump(const Duration(milliseconds: 250));
+      final sevenDot = tester.getRect(
+        find.byKey(const ValueKey('tracking-rating-dot-7')),
+      );
+      final noneDotAfter = tester.getRect(
+        find.byKey(const ValueKey('tracking-rating-dot-none')),
+      );
+      expect(sevenDot.height, 40);
+      expect(sevenDot.width, greaterThan(sevenDotBefore.width));
+      expect(noneDotAfter.height, 24);
+      expect(
+        tester.getRect(find.byKey(const ValueKey('tracking-rating-7'))).height,
+        44,
+      );
       expect(find.text('As alterações aplicam ao fechar.'), findsOneWidget);
       expect(find.textContaining('de 12'), findsWidgets);
       expect(tester.takeException(), isNull);
@@ -109,4 +172,38 @@ void main() {
       expect(find.byKey(const ValueKey('detail-tracking-popup')), findsNothing);
     });
   }
+
+  // Selo de status compartilhado (Leandro, 26/12/2026): o
+  // mesmo LibraryStatusBadge do card comum vai nos cards de
+  // Relacionados/Recomendados/Similares do Detalhe.
+  testWidgets('selo de status aparece e repinta ao trocar estado',
+      (tester) async {
+    addTearDown(() {
+      SimklApi.libraryKeysNotifier.value = const {};
+      SimklApi.libraryStatusNotifier.value = const {};
+    });
+    SimklApi.libraryKeysNotifier.value = SimklApi.libraryKeysOf(_item);
+    SimklApi.libraryStatusNotifier.value = {
+      for (final k in SimklApi.libraryKeysOf(_item)) k: 'watching',
+    };
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(body: LibraryStatusBadge(item: _item)),
+      ),
+    );
+    expect(find.byKey(const ValueKey('poster-library-badge')), findsOneWidget);
+    expect(find.byIcon(Icons.play_circle_fill), findsOneWidget);
+    expect(find.bySemanticsLabel('Assistindo'), findsOneWidget);
+    // Trocar o estado repinta o desenho sem remontar a tela.
+    SimklApi.libraryStatusNotifier.value = {
+      for (final k in SimklApi.libraryKeysOf(_item)) k: 'dropped',
+    };
+    await tester.pump();
+    expect(find.byIcon(Icons.cancel), findsOneWidget);
+    expect(find.bySemanticsLabel('Abandonado'), findsOneWidget);
+    // Fora da biblioteca, sem selo.
+    SimklApi.libraryKeysNotifier.value = const {};
+    await tester.pump();
+    expect(find.byKey(const ValueKey('poster-library-badge')), findsNothing);
+  });
 }

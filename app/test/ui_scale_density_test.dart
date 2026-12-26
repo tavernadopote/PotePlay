@@ -4,6 +4,7 @@
 // só texto. Dock minimalista na base, qualquer estilo.
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:poteplay/settings.dart';
 import 'package:poteplay/settings/design_system.dart';
 
 void main() {
@@ -55,6 +56,35 @@ void main() {
     expect(r.logical, const Size(1280, 720));
     expect(r.box.width, closeTo(150, 0.01));
     expect(r.dpr, closeTo(1.5, 0.001));
+  });
+
+  test('celular: escala é dos elementos, janela intacta', () {
+    final settings = AppSettings()
+      ..layout = LayoutMode.auto
+      ..uiScale = 1.25;
+    // Largura de celular: elementos 125%, sem densidade.
+    expect(settings.elementScaleForWidth(411), 1.25);
+    // Largo/PC e TV: densidade de viewport, elemento 1.
+    expect(settings.elementScaleForWidth(1280), 1);
+    settings.layout = LayoutMode.pc;
+    expect(settings.elementScaleForWidth(411), 1);
+    settings.layout = LayoutMode.phone;
+    expect(settings.elementScaleForWidth(1280), 1.25);
+    // Texto acompanha o elemento no celular.
+    final scaler = PoteTextScaler(fontScale: 1, uiScale: 1.25);
+    expect(scaler.scale(20), closeTo(25, 0.001));
+    // Tema: controle 40 -> 50, sem mudar a janela.
+    final theme = settings.theme(Brightness.dark, elementScale: 1.25);
+    final min = theme.filledButtonTheme.style!.minimumSize!.resolve({});
+    expect(min!.height, closeTo(50, 0.001));
+    expect(theme.appBarTheme.toolbarHeight, closeTo(70, 0.001));
+  });
+
+  test('ilha do celular é de dedo, não dock minimalista', () {
+    expect(PoteDock.phoneButton, 48);
+    expect(PoteDock.phoneIcon, 22);
+    expect(PoteDock.phoneIslandHeight, 60);
+    expect(PoteDock.phoneButton, greaterThan(PoteDock.sideButton));
   });
 
   test('dock minimalista: ilha/fixada menores que antes', () {

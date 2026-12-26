@@ -109,8 +109,8 @@ void main() {
 
   test('erro de contêiner não repete fonte irmã do mesmo formato', () {
     final a = src('1080p', filename: 'ep.mkv');
-    final b = src('720p', filename: 'ep2.mkv');
-    final c = src('720p', filename: 'ep.mp4', addon: 'b');
+    final b = src('1080p', filename: 'ep2.mkv');
+    final c = src('720p mp4', filename: 'ep.mp4', addon: 'b');
     expect(
       media3ContainerUnsupported(
         'Media3 ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED',
@@ -123,5 +123,33 @@ void main() {
       skipFormatSignatures: {sourceFormatSignature(a)},
     );
     expect(attempts, [c]);
+  });
+
+  test('vídeo preto pula irmã igual, não outra extensão/qualidade', () {
+    final a = src('720p x264', filename: 'ep.mkv');
+    final sibling = src('720p x264', filename: 'ep-alt.mkv');
+    final otherQuality = src('1080p x264', filename: 'ep.mkv');
+    final otherAddon = src('720p x264', filename: 'ep.mkv', addon: 'b');
+    expect(
+      media3DecoderOrBlackFailure('Media3 video-preto: sem frame'),
+      isTrue,
+    );
+    expect(
+      media3DecoderOrBlackFailure('ERROR_CODE_DECODER_INIT_FAILED'),
+      isTrue,
+    );
+    expect(media3DecoderOrBlackFailure('ERROR_CODE_IO_NETWORK'), isFalse);
+    expect(
+      sourceDecoderFailureSignature(sibling),
+      sourceDecoderFailureSignature(a),
+    );
+    expect(
+      sourceDecoderFailureSignature(otherQuality),
+      isNot(sourceDecoderFailureSignature(a)),
+    );
+    expect(
+      sourceDecoderFailureSignature(otherAddon),
+      isNot(sourceDecoderFailureSignature(a)),
+    );
   });
 }

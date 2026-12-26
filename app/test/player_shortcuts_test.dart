@@ -47,6 +47,8 @@ void main() {
       expect(s(LogicalKeyboardKey.keyM), PlayerShortcut.mute);
       expect(s(LogicalKeyboardKey.keyN), PlayerShortcut.nextEpisode);
       expect(s(LogicalKeyboardKey.keyE), PlayerShortcut.episodesPanel);
+      expect(s(LogicalKeyboardKey.keyG), PlayerShortcut.channelsPanel);
+      expect(s(LogicalKeyboardKey.keyS), PlayerShortcut.sourcesPanel);
       expect(s(LogicalKeyboardKey.keyJ), PlayerShortcut.seekBack10);
       expect(s(LogicalKeyboardKey.keyL), PlayerShortcut.seekForward10);
       expect(

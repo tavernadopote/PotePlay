@@ -34,7 +34,12 @@ void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
   setUp(() => appSettings.alwaysShowSourceButtons = true);
   setUpAll(_loadFont);
-  tearDown(() => appSettings.layout = LayoutMode.auto);
+  tearDown(() {
+    appSettings.layout = LayoutMode.auto;
+    appSettings.navStyle = NavStyle.island;
+    appSettings.navVisibility = NavVisibility.always;
+    appSettings.uiScale = 1;
+  });
 
   test('sinopse: pt-BR vence TV de fábrica em inglês', () {
     expect(
@@ -156,7 +161,10 @@ void main() {
         expect(trailer.top, closeTo(fontes.top, 0.5));
         expect(trailer.left, greaterThan(fontes.right));
         expect(find.text('Adicionar'), findsOneWidget);
-        expect(find.byKey(const ValueKey('detail-bottom-bar')), findsOneWidget);
+        // Ilha escolhida continua ilha no Detalhe: nada de
+        // barra fixa inventada pela página (25/12/2026).
+        expect(find.byKey(const ValueKey('phone-nav-island')), findsOneWidget);
+        expect(find.byType(NavigationBar), findsNothing);
       } else {
         // PC: Fontes/Trailer na fileira de ícones sob o
         // Assistir, mesma linha entre si.
@@ -338,6 +346,83 @@ void main() {
       findsOneWidget,
     );
     expect(find.text('Mostrar menos'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('detalhe celular: fixada só quando escolhida', (tester) async {
+    appSettings.layout = LayoutMode.phone;
+    appSettings.navStyle = NavStyle.fixed;
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: appSettings.theme(Brightness.dark),
+        home: const DetailPage(item: item),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.byKey(const ValueKey('phone-nav-fixed')), findsOneWidget);
+    expect(find.byKey(const ValueKey('phone-nav-island')), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  // Leandro, 25/12/2026: com a barra fixa escolhida havia
+  // duas barras diferentes — Home só ícones com todos os
+  // destinos, Detalhe com rótulos e só quatro. Uma barra
+  // só: mesmos destinos e mesma proporção (ajustável pela
+  // Escala da interface) nas duas telas.
+  testWidgets('fixada celular: Home e Detalhe, mesmos destinos e proporção', (
+    tester,
+  ) async {
+    appSettings.layout = LayoutMode.phone;
+    appSettings.navStyle = NavStyle.fixed;
+    appSettings.uiScale = 1.25;
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    Future<({List<String> labels, double height, Set<double?> iconSizes})>
+    pumpFixed(Widget home) async {
+      await tester.pumpWidget(
+        MaterialApp(theme: appSettings.theme(Brightness.dark), home: home),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      final bar = tester.widget<NavigationBar>(find.byType(NavigationBar));
+      return (
+        labels: [
+          for (final d in bar.destinations) (d as NavigationDestination).label,
+        ],
+        height: tester
+            .getRect(find.byKey(const ValueKey('phone-nav-fixed')))
+            .height,
+        iconSizes: {
+          for (final icon in tester.widgetList<Icon>(
+            find.descendant(
+              of: find.byKey(const ValueKey('phone-nav-fixed')),
+              matching: find.byType(Icon),
+            ),
+          ))
+            icon.size,
+        },
+      );
+    }
+
+    final home = await pumpFixed(const Shell());
+    final detail = await pumpFixed(const DetailPage(item: item));
+    expect(detail.labels, home.labels);
+    expect(
+      home.labels,
+      containsAll(['Início', 'Descobrir', 'Minha Lista', 'Configurações']),
+    );
+    // Proporção ajustável: 125% multiplica altura (56) e
+    // ícone (22) juntos, igual nas duas telas.
+    expect(home.height, closeTo(70, 0.5));
+    expect(detail.height, closeTo(home.height, 0.5));
+    expect(home.iconSizes, {27.5});
+    expect(detail.iconSizes, home.iconSizes);
     expect(tester.takeException(), isNull);
   });
 }

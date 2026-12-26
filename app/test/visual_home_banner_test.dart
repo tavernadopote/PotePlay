@@ -70,17 +70,32 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
 
-      // Degradê em 3 paradas, suave, sem salto pra preto sólido.
+      // Sem faixa preta (Leandro, 26/12/2026): degradê
+      // preso ao bloco de texto, transparente logo acima
+      // do "Em alta" e dissolvendo pra baixo até o fundo
+      // da página — nunca véu sobre metade do hero.
       final box = tester.widget<DecoratedBox>(
         find.byKey(const ValueKey('home-banner-gradient')),
       );
       final gradient =
           (box.decoration as BoxDecoration).gradient! as LinearGradient;
-      expect(gradient.stops, [0, 0.45, 0.62, 0.82, 1]);
+      expect(gradient.stops, [0, 0.22, 0.45, 0.75, 1]);
       expect(gradient.colors.length, 5);
       expect(gradient.colors.first.a, 0);
-      expect(gradient.colors[2].a, closeTo(0.30, 0.01));
-      expect(gradient.colors.last.a, closeTo(0.88, 0.01));
+      expect(gradient.colors[1].a, closeTo(0.38, 0.01));
+      expect(gradient.colors.last.a, 1);
+      final gradientRect = tester.getRect(
+        find.byKey(const ValueKey('home-banner-gradient')),
+      );
+      final chip = tester.getRect(find.text('Em alta'));
+      // Nasce colado acima do chip (respiro de dissolução
+      // curto) e ocupa só a parte de baixo do banner.
+      expect(gradientRect.top, lessThan(chip.top));
+      expect(chip.top - gradientRect.top, lessThanOrEqualTo(40));
+      expect(
+        gradientRect.height,
+        lessThan(tester.getRect(find.byType(HomeBanner)).height * 0.7),
+      );
       // Título dentro do banner, sobre a parte escurecida.
       final banner = tester.getRect(find.byType(HomeBanner));
       final title = tester.getRect(find.textContaining('Laid-Off'));
@@ -89,4 +104,44 @@ void main() {
       await expectPoteGolden(find.byKey(const ValueKey('shot')), 'banner-home-027-${w.toInt()}.png');
     });
   }
+
+  // Ilha flutuante no topo (Leandro, 26/12/2026): a dock
+  // caía sobre o rosto dos personagens porque o hero
+  // nascia no topo absoluto, ignorando o inset dinâmico
+  // que a ilha publica no MediaQuery. Com inset, o
+  // outdoor desce; sem inset (fixada/celular), fica.
+  testWidgets('hero desce pelo inset da ilha no topo', (tester) async {
+    tester.view.physicalSize = const Size(1280, 700);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    final oldStyle = appSettings.navStyle;
+    final oldPlacement = appSettings.navPlacement;
+    appSettings.navStyle = NavStyle.island;
+    appSettings.navPlacement = NavPlacement.top;
+    addTearDown(() {
+      appSettings.navStyle = oldStyle;
+      appSettings.navPlacement = oldPlacement;
+    });
+
+    Future<double> bannerTop(double inset) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: appSettings.theme(Brightness.dark),
+          home: Scaffold(
+            body: MediaQuery(
+              data: MediaQueryData(padding: EdgeInsets.only(top: inset)),
+              child: const HomeBannerCarousel(items: [item]),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      return tester.getRect(find.byType(HomeBanner).first).top;
+    }
+
+    expect(await bannerTop(52), 52);
+    expect(await bannerTop(0), 0);
+    // Desmonta pra matar o timer de rotação do carrossel.
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 }

@@ -160,6 +160,7 @@ Regras que valem pro roadmap inteiro:
   atualizado a cada leva.
 
 ## Futuro (desenhado, sem data)
+- Rastreio por EPG de canal (Leandro, 25/12/2026): programa do EPG pareado com filme/anime (Simkl/AniList/Trakt) e assistido do início ao fim no canal marca assistido automaticamente; pareamento título+ano confiável, janela medida, confirmação na primeira vez. Desenhado, sem implementar.
 
 - **Servidor da casa + cliente fino** (Seanime como modelo,
   Jellyfin de referência): app servidor em segundo plano com

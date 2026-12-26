@@ -93,6 +93,28 @@ pareamento celular com PC mais confiável.
   diagnóstico amigável com endereços tentados, sem exceção
   crua na tela.
 
+- **Assistir automático em qualquer aparelho:** clique,
+  toque ou OK no episódio e o botão Assistir/Continuar
+  seguem a opção — ligada reproduz direto pela regra das
+  configurações, desligada abre a folha de Fontes.
+- **Outdoor do Detalhe sem corte da faixa AniList:** a
+  faixa larga da AniList não substitui mais a arte 16:9 que
+  já estava na tela; sem arte nenhuma, ela cobre a caixa
+  inteira e o degradê fecha sem borda seca.
+- **Atalhos do player por contexto:** clique duplo sobre o
+  HUD não alterna tela cheia, painel ou pergunta aberta
+  bloqueia atalho atrás, e as setas do teclado no PC buscam
+  com o HUD aberto ou fechado. Na TV, HUD visível continua
+  sendo navegação por foco.
+- **Hierarquia de fontes estrita:** idioma, qualidade e
+  sinal agrupam de verdade — fonte em inglês não passa na
+  frente de português quando idioma é a prioridade. Busca
+  simultânea com concorrência limitada pelo aparelho.
+- **Reprodução rápida com reserva:** a primeira fonte boa
+  o bastante toca sem esperar todas as extensões; o resto
+  da busca continua em segundo plano e vira a reserva
+  ordenada se a primeira cair.
+
 ## Limites honestos desta versão
 
 - O código Android novo (FFmpeg, formatos, diagnóstico) é

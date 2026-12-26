@@ -145,7 +145,8 @@ Future<T?> showAnchoredOptions<T>(
       final width = menuWidth.clamp(0, size.width - 24).toDouble();
       final left = rect.left.clamp(12, size.width - width - 12).toDouble();
       // Abaixo da âncora; sem espaço, acima; sempre dentro da tela.
-      final estimatedHeight = options.length * 52.0 + 16;
+      final estimatedHeight =
+          options.length * (appSettings.isTvLayout ? 52.0 : 46.0) + 16;
       var top = rect.bottom + 6;
       if (top + estimatedHeight > size.height - 12) {
         top = rect.top - estimatedHeight - 6;
@@ -238,8 +239,13 @@ class _AnchoredOptionTileState<T> extends State<_AnchoredOptionTile<T>> {
           },
           onTap: enabled ? () => widget.onChosen(widget.option.value) : null,
           child: Container(
-            constraints: const BoxConstraints(minHeight: 48),
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            constraints: BoxConstraints(
+              minHeight: appSettings.isTvLayout ? 48 : 42,
+            ),
+            padding: EdgeInsets.symmetric(
+              horizontal: 12,
+              vertical: appSettings.isTvLayout ? 10 : 8,
+            ),
             decoration: BoxDecoration(
               borderRadius: radius,
               // Borda interna na forma exata (sem anel externo):

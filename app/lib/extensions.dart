@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
@@ -515,59 +516,86 @@ Set<String> detectSourceLanguageCodes(String text) {
   add('fr', RegExp(r'\b(french|fran[cç]ais|franc[eê]s|fra|fre)\b'));
   add('de', RegExp(r'\b(german|deutsch|alem[aã]o|deu|ger)\b'));
   add('it', RegExp(r'\b(italian|italiano|ita)\b'));
-  // Código solto no nome do arquivo: [pt], .en., _es_, e
-  // também no começo/fim do texto ("Filme 1080p PT").
+  // Código solto no nome do arquivo: [pt], .en., _es_.
+  // Espaço NÃO é delimitador aqui: título comum virava
+  // idioma ("It" = italiano, "De Volta..." = alemão) e a
+  // fonte sem declaração caía no grupo "só outro idioma".
   for (final m in RegExp(
-    r'(?:^|[\[\(._\- ])(pt|en|es|ja|ko|fr|de|it)(?:$|[\]\)._\- ])',
+    r'(?:^|[\[\(._\-])(pt|en|es|ja|ko|fr|de|it)(?:$|[\]\)._\-])',
   ).allMatches(t)) {
     out.add(m.group(1)!);
+  }
+  // Código em maiúsculas separado por espaço continua
+  // valendo ("Filme 1080p PT"): caixa alta é declaração,
+  // palavra de título em caixa normal não é.
+  for (final m in RegExp(
+    r'(?:^|[\s\[\(._\-])(PT|EN|ES|JA|KO|FR|DE|IT)(?:$|[\s\]\)._\-])',
+  ).allMatches(text)) {
+    out.add(m.group(1)!.toLowerCase());
   }
   return out;
 }
 
 /// Detecta a qualidade no texto completo da fonte (name + title +
-/// description + filename). CAM/TS vence qualquer resolução citada
-/// ("1080p CAM" continua sendo gravação de câmera). Sem CAM, vale a
-/// maior resolução mencionada — é assim que as extensões anunciam.
+/// description + filename). CAM declarado vence qualquer resolução
+/// citada ("1080p CAM" continua sendo gravação de câmera), mas a
+/// extensão .ts sozinha é contêiner. Sem CAM, declaração concreta
+/// vence marketing e resolução repetida não é superestimada.
 SourceQuality detectSourceQuality(String text) {
-  final t = text.toLowerCase();
+  var t = text.toLowerCase();
+  // Extensão .ts é contêiner legítimo, não telesync:
+  // "Filme.1080p.WEB-DL.ts" não é CAM. TS de câmera só
+  // conta quando declarado como HDTS/telesync/telecine.
+  t = t.replaceAll(RegExp(r'\.ts(?=$|[\s\]\)])'), ' ');
   if (RegExp(
     r'\b(hdcam|camrip|cam|hdts|hd-ts|telesync|telecine|dvdscr|screener|workprint)\b'
-    r'|\bts\b|grava[cç][aã]o de c[aâ]mera|filmado no cinema',
+    r'|grava[cç][aã]o de c[aâ]mera|filmado no cinema',
   ).hasMatch(t)) {
     return SourceQuality.cam;
   }
-  // Dimensões explícitas (1920x1080) valem pela altura.
-  SourceQuality? byDimensions;
-  for (final m in RegExp(r'\b(\d{3,4})\s?x\s?(\d{3,4})\b').allMatches(t)) {
-    final h = int.parse(m.group(2)!);
-    final q = switch (h) {
-      > 1800 => SourceQuality.q2160,
-      > 1200 => SourceQuality.q1440,
-      > 900 => SourceQuality.q1080,
-      > 540 => SourceQuality.q720,
-      > 360 => SourceQuality.q480,
-      _ => SourceQuality.q360OrLess,
-    };
-    if (byDimensions == null || q.rank > byDimensions.rank) {
-      byDimensions = q;
-    }
+  SourceQuality qualityForHeight(int h) => switch (h) {
+    > 1800 => SourceQuality.q2160,
+    > 1200 => SourceQuality.q1440,
+    > 900 => SourceQuality.q1080,
+    > 600 => SourceQuality.q720,
+    > 360 => SourceQuality.q480,
+    _ => SourceQuality.q360OrLess,
+  };
+  // Dimensões explícitas (1920x1080) são a declaração mais
+  // concreta. Com várias, a última costuma ser o encode
+  // real ("4K remux, encode 1920x1080"); a maior era
+  // marketing e furava o teto da TV.
+  final dimensions = RegExp(r'\b(\d{3,4})\s?x\s?(\d{3,4})\b')
+      .allMatches(t)
+      .toList();
+  if (dimensions.isNotEmpty) {
+    return qualityForHeight(int.parse(dimensions.last.group(2)!));
   }
-  SourceQuality? byName;
-  void check(SourceQuality q, String pattern) {
-    if (byName == null && RegExp(pattern).hasMatch(t)) byName = q;
+  // Resoluções numéricas explícitas: com mais de uma
+  // distinta, vale a menor declarada — não superestimar é
+  // o lado seguro pro teto/fila, e "4K remux, encode
+  // 1080p" é 1080p. 540p/576p são qualidade conhecida
+  // abaixo de 720p, não desconhecida.
+  final heights = <int>{
+    for (final m in RegExp(
+      r'\b(2160|1440|1080|720|576|540|480|360|270|240|144)[pi]\b',
+    ).allMatches(t))
+      int.parse(m.group(1)!),
+  };
+  if (heights.isNotEmpty) {
+    return qualityForHeight(heights.reduce((a, b) => a < b ? a : b));
   }
-
-  check(SourceQuality.q2160, r'\b(2160p?|4k|uhd|ultra[ -]?hd)\b');
-  check(SourceQuality.q1440, r'\b(1440p?|2k|qhd)\b');
-  check(SourceQuality.q1080, r'\b(1080[pi]?|fhd|full[ -]?hd)\b');
+  if (RegExp(r'\b(4k|uhd|ultra[ -]?hd)\b').hasMatch(t)) {
+    return SourceQuality.q2160;
+  }
+  if (RegExp(r'\b(2k|qhd)\b').hasMatch(t)) return SourceQuality.q1440;
+  if (RegExp(r'\b(fhd|full[ -]?hd)\b').hasMatch(t)) {
+    return SourceQuality.q1080;
+  }
   // "HD" sozinho é como muita fonte anuncia 720p.
-  check(SourceQuality.q720, r'\b(720[pi]?|hd)\b');
-  check(SourceQuality.q480, r'\b(480[pi]?|sd)\b');
-  check(SourceQuality.q360OrLess, r'\b(360|270|240|144)[pi]?\b');
-  final found = [byDimensions, byName].whereType<SourceQuality>().toList()
-    ..sort((a, b) => b.rank.compareTo(a.rank));
-  return found.isEmpty ? SourceQuality.unknown : found.first;
+  if (RegExp(r'\bhd\b').hasMatch(t)) return SourceQuality.q720;
+  if (RegExp(r'\bsd\b').hasMatch(t)) return SourceQuality.q480;
+  return SourceQuality.unknown;
 }
 
 /// Dublado/legendado detectável no texto da fonte. Vazio = a
@@ -697,6 +725,8 @@ class ExternalSubtitle {
   int get hashCode => Object.hash(lang, url);
 }
 
+enum SourceTransport { adaptive, progressive, unknown }
+
 /// Uma fonte devolvida por uma extensão (recurso stream).
 class StreamSource {
   const StreamSource({
@@ -809,8 +839,59 @@ class StreamSource {
   );
 
   String? get normalizedInfoHash => normalizeInfoHash(infoHash);
-  bool get isP2p => normalizedInfoHash != null;
-  bool get playable => (url != null && url!.isNotEmpty) || isP2p;
+
+  /// URL direta utilizável pelo player interno. Link
+  /// magnet/página/esquema estranho não é fonte HTTP só por
+  /// estar no campo url.
+  bool get hasDirectUrl {
+    final uri = Uri.tryParse(url?.trim() ?? '');
+    return uri != null &&
+        const {
+          'http',
+          'https',
+          'file',
+          'content',
+          'rtsp',
+          'rtsps',
+        }.contains(uri.scheme.toLowerCase()) &&
+        (uri.host.isNotEmpty || uri.path.isNotEmpty);
+  }
+
+  /// P2P de verdade é hash SEM URL direta: fonte com HTTP e
+  /// infoHash toca pelo HTTP e pode entrar no automático;
+  /// tratar como torrent escondia a fonte boa.
+  bool get isP2p => normalizedInfoHash != null && !hasDirectUrl;
+  bool get playable => hasDirectUrl || normalizedInfoHash != null;
+
+  /// Automático só tenta rede direta HTTP(S): esquema
+  /// estranho/magnet gastava tentativa e virava "morta".
+  bool get automaticPlayable {
+    final uri = Uri.tryParse(url?.trim() ?? '');
+    return uri != null &&
+        (uri.scheme == 'http' || uri.scheme == 'https') &&
+        uri.host.isNotEmpty;
+  }
+
+  /// Transporte pelo contêiner da URL: adaptativo
+  /// (HLS/DASH/SmoothStreaming) deixa o TrackSelector
+  /// segurar a variante que a TV aguenta; progressive é
+  /// arquivo único; desconhecido não promete nada.
+  SourceTransport get transport {
+    final lower = (url ?? '').toLowerCase().split('?').first;
+    if (lower.endsWith('.m3u8') ||
+        lower.endsWith('.mpd') ||
+        lower.endsWith('.ism') ||
+        lower.endsWith('.isml') ||
+        lower.contains('.ism/') ||
+        lower.contains('.isml/')) {
+      return SourceTransport.adaptive;
+    }
+    if (RegExp(r'\.(mkv|mp4|m4v|mov|webm|ts|m2ts|mpg|mpeg|flv|f4v|3gp)$')
+        .hasMatch(lower)) {
+      return SourceTransport.progressive;
+    }
+    return SourceTransport.unknown;
+  }
 
   /// Texto completo que a extensão entregou, sem cortar linha.
   String get fullText => [
@@ -1019,6 +1100,59 @@ class StreamSource {
 /// Cast, canal e próximo episódio usam este mesmo comparador
 /// — duas lógicas divergindo foi o que deixou uma fonte em
 /// inglês passar na frente das em português.
+int compareSourceCriterion(
+  StreamSource a,
+  StreamSource b,
+  SourceCriterion criterion, {
+  String? languagePrimary,
+  String? languageSecondary,
+}) {
+  int bySignal() {
+    // HTTP direto toca na hora; P2P depende de seeders.
+    if (a.isP2p != b.isP2p) return a.isP2p ? 1 : -1;
+    if (a.isP2p) {
+      final bySeeders = (b.seeders ?? -1).compareTo(a.seeders ?? -1);
+      if (bySeeders != 0) return bySeeders;
+    }
+    // Adaptativo antes de progressive/desconhecido no mesmo
+    // grupo: HLS/DASH deixa o TrackSelector segurar a
+    // variante da TV; MKV único ou pega ou não pega.
+    final transportRank = {
+      SourceTransport.adaptive: 0,
+      SourceTransport.progressive: 1,
+      SourceTransport.unknown: 2,
+    };
+    final byTransport = transportRank[a.transport]!.compareTo(
+      transportRank[b.transport]!,
+    );
+    if (byTransport != 0) return byTransport;
+    // Tamanho é sanidade, não prêmio: arquivo minúsculo pra
+    // qualidade declarada (sample/errado/bitrate miserável)
+    // vai pro fim; entre tamanhos plausíveis, o menor
+    // começa antes; sem tamanho fica no meio.
+    int sizeBucket(StreamSource s) {
+      final size = s.sizeBytes;
+      if (size == null) return 1;
+      return size < 500 * 1024 * 1024 ? 2 : 0;
+    }
+
+    final byBucket = sizeBucket(a).compareTo(sizeBucket(b));
+    if (byBucket != 0) return byBucket;
+    return (a.sizeBytes ?? 1 << 62).compareTo(b.sizeBytes ?? 1 << 62);
+  }
+
+  return switch (criterion) {
+    // Primário (3) > secundário (2) > sem declaração (1,
+    // pode ser o seu idioma) > só outro idioma (0).
+    SourceCriterion.language =>
+      b
+          .languageScore(languagePrimary, languageSecondary)
+          .compareTo(a.languageScore(languagePrimary, languageSecondary)),
+    SourceCriterion.quality => b.quality.rank.compareTo(a.quality.rank),
+    SourceCriterion.signal => bySignal(),
+  };
+}
+
 int compareSourcesByHierarchy(
   StreamSource a,
   StreamSource b, {
@@ -1027,27 +1161,14 @@ int compareSourcesByHierarchy(
   String? languageSecondary,
 }) {
   final order = sanitizeSourceHierarchy(hierarchy.map((c) => c.name));
-  int bySignal() {
-    // HTTP direto toca na hora; P2P depende de seeders.
-    if (a.isP2p != b.isP2p) return a.isP2p ? 1 : -1;
-    if (a.isP2p) {
-      final bySeeders = (b.seeders ?? -1).compareTo(a.seeders ?? -1);
-      if (bySeeders != 0) return bySeeders;
-    }
-    // Arquivo menor começa antes; sem tamanho vai pro fim.
-    return (a.sizeBytes ?? 1 << 62).compareTo(b.sizeBytes ?? 1 << 62);
-  }
-
   for (final criterion in order) {
-    final result = switch (criterion) {
-      // Primário (3) > secundário (2) > sem declaração (1,
-      // pode ser o seu idioma) > só outro idioma (0).
-      SourceCriterion.language => b
-          .languageScore(languagePrimary, languageSecondary)
-          .compareTo(a.languageScore(languagePrimary, languageSecondary)),
-      SourceCriterion.quality => b.quality.rank.compareTo(a.quality.rank),
-      SourceCriterion.signal => bySignal(),
-    };
+    final result = compareSourceCriterion(
+      a,
+      b,
+      criterion,
+      languagePrimary: languagePrimary,
+      languageSecondary: languageSecondary,
+    );
     if (result != 0) return result;
   }
   return 0;
@@ -1136,16 +1257,31 @@ bool media3LikelyUnsupported(StreamSource source) {
   return RegExp(r'\b(xvid|divx|wmv3?|vc-?1)\b').hasMatch(text);
 }
 
-/// Assinatura de formato pra não repetir o mesmo erro:
-/// contêiner conhecido que o Media3 recusou vale pra qualquer
-/// extensão (repetir o mesmo contêiner mudando só a fonte era
-/// o loop do log 25/12/2026); sem contêiner declarado, a
-/// assinatura fica por extensão pra não condenar o resto.
+String? sourceDeclaredCodecToken(StreamSource source) {
+  final text = source.fullText.toLowerCase();
+  final raw = RegExp(
+    r'\b(hevc|h\.?265|x265|avc|h\.?264|x264|av1|vp9|vp8|10[ -]?bit|hdr10\+?|hdr)\b',
+  ).firstMatch(text)?.group(0);
+  return switch (raw) {
+    'h265' || 'h.265' || 'x265' => 'hevc',
+    'h264' || 'h.264' || 'x264' => 'avc',
+    '10bit' || '10-bit' || '10 bit' => '10bit',
+    _ => raw,
+  };
+}
+
+/// Assinatura de formato pra não repetir o mesmo erro sem
+/// condenar o formato inteiro: contêiner + codec declarado
+/// + faixa de altura. Um MKV HEVC quebrado não pula todos
+/// os MKV AVC da fila (a maioria das fontes). Sem codec
+/// declarado, a assinatura volta a ser por extensão.
 String sourceFormatSignature(StreamSource source) {
-  final container = sourceContainerOf(source);
-  return container != null
-      ? 'container|$container'
-      : '${source.addonId}|sem-formato';
+  final container = sourceContainerOf(source) ?? 'sem-formato';
+  final codec = sourceDeclaredCodecToken(source);
+  if (codec == null) {
+    return '${source.addonId}|$container|${source.quality.height}|codec?';
+  }
+  return 'container|$container|${source.quality.height}|$codec';
 }
 
 /// Erro de contêiner do Media3 (formato não suportado), pra
@@ -1153,6 +1289,21 @@ String sourceFormatSignature(StreamSource source) {
 bool media3ContainerUnsupported(Object error) =>
     '$error'.contains('PARSING_CONTAINER_UNSUPPORTED') ||
     '$error'.contains('ERROR_CODE_PARSING_CONTAINER');
+
+/// Falha de decoder/vídeo preto: repetir fonte irmã da mesma
+/// extensão, contêiner, altura e codec declarado só recria o
+/// mesmo decoder na TV fraca. Assinatura estreita de propósito:
+/// outra extensão ou outra qualidade continua tentável.
+String sourceDecoderFailureSignature(StreamSource source) {
+  final codec = sourceDeclaredCodecToken(source);
+  return '${source.addonId}|${sourceContainerOf(source) ?? 'sem-formato'}|'
+      '${source.quality.height}|${codec ?? 'codec?'}';
+}
+
+bool media3DecoderOrBlackFailure(Object error) =>
+    '$error'.contains('DECODER_INIT_FAILED') ||
+    '$error'.contains('ERROR_CODE_DECODING_FAILED') ||
+    '$error'.contains('video-preto');
 
 /// Fonte HTTP barrada pela política cleartext do Android
 /// (ERROR_CODE_IO_CLEARTEXT_NOT_PERMITTED, TCL 24/12/2026).
@@ -1170,18 +1321,54 @@ bool media3CleartextBlocked(Object error) =>
 /// por software quando falta hardware. Capacidade desconhecida
 /// não condena; fonte sem declaração de codec passa (quem
 /// decide é a tentativa, com erro marcado pra não repetir).
-bool sourceTechUnsupported(StreamSource source, DeviceCapabilities caps) {
-  if (!caps.known) return false;
+bool sourceTechUnsupported(
+  StreamSource source,
+  DeviceCapabilities caps, {
+  bool requireHardwareVideo = false,
+}) {
+  if (!caps.known && caps.decoders.isEmpty) return false;
   final text = source.fullText.toLowerCase();
   bool declared(String pattern) => RegExp(pattern).hasMatch(text);
-  if (declared(r'\b(hevc|h\.?265|x265)\b') &&
-      !caps.supportsVideoCodec('video/hevc')) {
+
+  bool videoUnsupported(String mime) {
+    if (requireHardwareVideo && caps.decoders.isNotEmpty) {
+      if (!caps.supportsHardwareVideoCodec(mime)) return true;
+      final maxHeight = caps.hardwareVideoCodecMaxHeight(mime);
+      final height = source.quality.height;
+      // Teto declarado absurdo já vem saneado; altura da
+      // fonte acima do hardware não entra no automático.
+      if (height > 0 && maxHeight > 0 && height > maxHeight + 8) {
+        return true;
+      }
+      return false;
+    }
+    return !caps.supportsVideoCodec(mime);
+  }
+
+  if (declared(r'\b(hevc|h\.?265|x265)\b') && videoUnsupported('video/hevc')) {
     return true;
   }
-  if (declared(r'\bav1\b') && !caps.supportsVideoCodec('video/av01')) {
+  if (declared(r'\bav1\b') && videoUnsupported('video/av01')) {
     return true;
   }
-  if (declared(r'\bvp9\b') && !caps.supportsVideoCodec('video/x-vnd.on2.vp9')) {
+  if (declared(r'\bvp9\b') && videoUnsupported('video/x-vnd.on2.vp9')) {
+    return true;
+  }
+  if (declared(r'\b(avc|h\.?264|x264)\b') &&
+      requireHardwareVideo &&
+      videoUnsupported('video/avc')) {
+    return true;
+  }
+  // Áudio: AC3/EAC3/DTS/TrueHD/AAC/MP3/FLAC têm rota
+  // MediaCodec ou FFmpeg do pacote; WMA/AC-4/IAMF sem
+  // decoder do aparelho não têm rota no Media3 da TV.
+  final audioMime = switch (true) {
+    _ when declared(r'\b(wma|windows media audio)\b') => 'audio/x-ms-wma',
+    _ when declared(r'\b(ac-?4|iamf|mpeg-h)\b') => 'audio/ac4',
+    _ => null,
+  };
+  if (audioMime != null &&
+      caps.codecRoute(audioMime) == CodecRoute.unsupported) {
     return true;
   }
   if (declared(r'\b(dolby[ -]?vision|dovi|dv)\b') &&
@@ -1218,12 +1405,12 @@ class WeakTvSourceAssessment {
   final WeakTvSourceRisk risk;
   final List<String> reasons;
 
-  /// Alto risco só pela combinação resolução + codec pesado/
-  /// 10-bit declarados. Na fila automática isso vai pro FIM,
-  /// não pra fora (25/12/2026): aparelho com decoder HEVC
-  /// tenta por último; sem decoder, [sourceTechUnsupported]
-  /// já cortou antes. HDR, 50/60 fps, bitrate alto ou acima
-  /// de 1080p continuam fora do automático.
+  /// Alto risco sem fator duro: codec pesado/10-bit ou
+  /// bitrate de 8–12 Mbps. Na fila automática isso vai pro
+  /// FIM do grupo, não pra fora: anime 1080p AVC de
+  /// ~8,3 Mbps é decodificável e não pode sumir. HDR,
+  /// 50/60 fps, bitrate acima de 12 Mbps ou acima de 1080p
+  /// continuam fora do automático.
   final bool codecOnlyHighRisk;
 
   /// Declarado no texto ou estimado por tamanho ÷ duração.
@@ -1270,7 +1457,7 @@ WeakTvSourceAssessment weakTvSourceAssessment(
     score += 2;
     reasons.add('50/60 fps declarado');
   }
-  if (sourceTechUnsupported(source, caps)) {
+  if (sourceTechUnsupported(source, caps, requireHardwareVideo: true)) {
     hardFactor = true;
     score += 3;
     reasons.add('tecnologia sem suporte no aparelho');
@@ -1300,7 +1487,7 @@ WeakTvSourceAssessment weakTvSourceAssessment(
       score += 3;
       reasons.add('bitrate estimado ${bitrateMbps.toStringAsFixed(1)} Mbps');
     } else if (bitrateMbps > 8) {
-      hardFactor = true;
+      // 8–12 Mbps: fim da fila, não fora dela.
       score += 2;
       reasons.add('bitrate estimado ${bitrateMbps.toStringAsFixed(1)} Mbps');
     } else if (height >= 1080 && bitrateMbps > 6) {
@@ -1321,7 +1508,10 @@ WeakTvSourceAssessment weakTvSourceAssessment(
     reasons,
     bitrateMbps,
     codecOnlyHighRisk:
-        risk == WeakTvSourceRisk.high && heavyCodec && !hardFactor,
+        risk == WeakTvSourceRisk.high &&
+        !hardFactor &&
+        (heavyCodec ||
+            (bitrateMbps != null && bitrateMbps > 8 && bitrateMbps <= 12)),
   );
 }
 
@@ -1339,33 +1529,53 @@ List<StreamSource> capSourcesForWeakTv(
   int? preferredMaxHeight,
   int? runtimeMinutes,
   DeviceCapabilities caps = const DeviceCapabilities(),
+  bool weakContainment = true,
+  List<SourceCriterion> hierarchy = defaultSourceHierarchy,
+  String? languagePrimary,
+  String? languageSecondary,
 }) {
+  final assessments = <StreamSource, WeakTvSourceAssessment>{};
   final compatible = sources.where((s) {
-    if (media3LikelyUnsupported(s) || sourceTechUnsupported(s, caps)) {
+    if (media3LikelyUnsupported(s) ||
+        sourceTechUnsupported(s, caps, requireHardwareVideo: weakContainment)) {
       return false;
     }
+    if (!weakContainment) return true;
     final assessment = weakTvSourceAssessment(
       s,
       runtimeMinutes: runtimeMinutes,
       caps: caps,
     );
+    assessments[s] = assessment;
     return assessment.risk != WeakTvSourceRisk.high ||
         assessment.codecOnlyHighRisk;
   }).toList();
   if (compatible.isEmpty) return const [];
 
-  var ceiling = preferredMaxHeight != null
-      ? (preferredMaxHeight <= 720 ? SourceQuality.q720 : SourceQuality.q1080)
-      : (availableMemoryMb > 0 && availableMemoryMb < 180)
-      ? SourceQuality.q720
-      : SourceQuality.q1080;
-  // Teto do aparelho: tela/decoder que só aguenta 720p não
-  // recebe fonte 1080p na fila automática, mesmo com RAM.
-  final deviceCeilingHeight = caps.resolutionCeilingHeight;
+  SourceQuality qualityForCeiling(int height) => switch (height) {
+    > 1800 => SourceQuality.q2160,
+    > 1200 => SourceQuality.q1440,
+    > 900 => SourceQuality.q1080,
+    > 600 => SourceQuality.q720,
+    > 360 => SourceQuality.q480,
+    _ => SourceQuality.q360OrLess,
+  };
+
+  var ceiling = weakContainment
+      ? (preferredMaxHeight != null
+            ? (preferredMaxHeight <= 720
+                  ? SourceQuality.q720
+                  : SourceQuality.q1080)
+            : (availableMemoryMb > 0 && availableMemoryMb < 180)
+            ? SourceQuality.q720
+            : SourceQuality.q1080)
+      : SourceQuality.q2160;
+  // Teto da fonte no aparelho: decoder que só aguenta 720p
+  // não recebe 1080p; UI 720p com decoder 1080p na TV não
+  // bloqueia 1080p (sourceCeilingHeight separa os dois).
+  final deviceCeilingHeight = caps.sourceCeilingHeight(tv: true);
   if (deviceCeilingHeight > 0) {
-    final deviceCeiling = deviceCeilingHeight <= 720
-        ? SourceQuality.q720
-        : SourceQuality.q1080;
+    final deviceCeiling = qualityForCeiling(deviceCeilingHeight);
     if (deviceCeiling.rank < ceiling.rank) ceiling = deviceCeiling;
   }
 
@@ -1373,23 +1583,50 @@ List<StreamSource> capSourcesForWeakTv(
   final within = compatible
       .where((s) => known(s) && s.quality.rank <= ceiling.rank)
       .toList();
-  final unknown = compatible.where((s) => !known(s)).toList();
-
-  // Segurança da TV fraca: codec pesado declarado vai pro
-  // fim, mas a ordem que chegou (hierarquia da pessoa) é
-  // preservada dentro de cada metade — AVC em outro idioma
-  // não fura na frente de fonte sem codec declarado no
-  // idioma escolhido só por declarar o codec.
-  List<StreamSource> byCodec(List<StreamSource> tier) => [
-    for (final s in tier)
-      if (!sourceHeavyCodecDeclared(s)) s,
-    for (final s in tier)
-      if (sourceHeavyCodecDeclared(s)) s,
+  final unknown = compatible
+      .where((s) => !known(s) && s.quality != SourceQuality.cam)
+      .toList();
+  // Desconhecida entra JUNTO, na ordem da hierarquia que
+  // chegou: fonte pt sem qualidade declarada (HLS comum)
+  // não some porque existe uma 720p em outro idioma. CAM
+  // é qualidade conhecida ruim, não desconhecida: só CAM
+  // na lista = fila automática vazia e escolha manual.
+  final allowed = <StreamSource>[
+    for (final s in compatible)
+      if (within.contains(s) || unknown.contains(s)) s,
   ];
+  if (allowed.isEmpty) return const [];
+  if (!weakContainment) return allowed;
 
-  if (within.isNotEmpty) return byCodec(within);
-  if (unknown.isNotEmpty) return byCodec(unknown);
-  return const [];
+  // Codec pesado por último DENTRO do primeiro grupo da
+  // hierarquia, nunca atravessando ele: pt HEVC continua
+  // antes de en AVC quando idioma manda; dentro do grupo
+  // pt, AVC tenta antes de HEVC.
+  final order = sanitizeSourceHierarchy(hierarchy.map((c) => c.name));
+  final indexed = allowed.indexed.toList();
+  indexed.sort((x, y) {
+    final byFirst = compareSourceCriterion(
+      x.$2,
+      y.$2,
+      order.first,
+      languagePrimary: languagePrimary,
+      languageSecondary: languageSecondary,
+    );
+    if (byFirst != 0) return byFirst;
+    bool endOfGroup(StreamSource s) =>
+        sourceHeavyCodecDeclared(s) ||
+        (assessments[s]?.codecOnlyHighRisk ?? false);
+    final byCodec = (endOfGroup(x.$2) ? 1 : 0).compareTo(
+      endOfGroup(y.$2) ? 1 : 0,
+    );
+    if (byCodec != 0) return byCodec;
+    // Desconhecida entra no grupo, mas atrás da conhecida do
+    // mesmo grupo: não fingir leveza nem roubar a vez.
+    final byKnown = (known(x.$2) ? 0 : 1).compareTo(known(y.$2) ? 0 : 1);
+    if (byKnown != 0) return byKnown;
+    return x.$1.compareTo(y.$1);
+  });
+  return [for (final e in indexed) e.$2];
 }
 
 /// Fila de tentativas do Assistir automático/canal: mesmo
@@ -1400,9 +1637,9 @@ List<StreamSource> capSourcesForWeakTv(
 /// pesado declarado tenta por último por segurança do
 /// aparelho — é a única coisa acima da hierarquia, junto
 /// dos cortes de incompatibilidade/teto.
-bool sourceHeavyCodecDeclared(StreamSource s) => RegExp(
-  r'\b(hevc|h\.?265|x265|av1|vp9|10[ -]?bit)\b',
-).hasMatch(s.fullText.toLowerCase());
+bool sourceHeavyCodecDeclared(StreamSource s) =>
+    RegExp(r'\b(hevc|h\.?265|x265|av1|vp9|10[ -]?bit)\b')
+        .hasMatch(s.fullText.toLowerCase());
 
 List<StreamSource> orderSourceAttempts(
   List<StreamSource> sources, {
@@ -1415,19 +1652,44 @@ List<StreamSource> orderSourceAttempts(
   bool includeP2p = false,
   bool heavyCodecLast = false,
 }) {
-  final dead = deadKeys ?? deadSourceKeys;
-  final indexed = sources.indexed
-      .where(
-        (e) =>
-            e.$2.playable &&
-            (includeP2p || !e.$2.isP2p) &&
-            !dead.contains(sourceAttemptKey(e.$2)) &&
-            !(skipFormatSignatures?.contains(sourceFormatSignature(e.$2)) ??
-                false),
-      )
-      .toList();
+  final seen = <String>{};
+  final indexed = sources.indexed.where((e) {
+    final source = e.$2;
+    if (!source.playable) return false;
+    if (!includeP2p && !source.automaticPlayable) return false;
+    if (includeP2p && source.isP2p) {
+      // P2P só entra quando quem chama pediu explicitamente.
+    } else if (source.isP2p) {
+      return false;
+    }
+    final key = sourceAttemptKey(source);
+    // Mesma URL vinda de várias extensões é uma tentativa
+    // só, não cinco: deduplica antes de contar o teto.
+    if (!seen.add(key)) return false;
+    if (deadKeys != null ? deadKeys.contains(key) : isSourceDead(source)) {
+      return false;
+    }
+    if (sourceHostCoolingDown(source)) return false;
+    if (skipFormatSignatures?.contains(sourceFormatSignature(source)) ??
+        false) {
+      return false;
+    }
+    return true;
+  }).toList();
+  final order = sanitizeSourceHierarchy(hierarchy.map((c) => c.name));
   indexed.sort((x, y) {
     if (heavyCodecLast) {
+      // Pesado por último dentro do primeiro grupo da
+      // hierarquia, sem atravessar idioma/qualidade que a
+      // pessoa pôs na frente.
+      final byFirst = compareSourceCriterion(
+        x.$2,
+        y.$2,
+        order.first,
+        languagePrimary: languagePrimary,
+        languageSecondary: languageSecondary,
+      );
+      if (byFirst != 0) return byFirst;
       final byCodec = (sourceHeavyCodecDeclared(x.$2) ? 1 : 0).compareTo(
         sourceHeavyCodecDeclared(y.$2) ? 1 : 0,
       );
@@ -1466,8 +1728,10 @@ bool sourceIsFastStartReady(
   int? runtimeMinutes,
   bool avoidHeavyCodec = false,
 }) {
-  if (!s.playable || s.isP2p || !allowed.contains(s.quality)) return false;
-  if (deadSourceKeys.contains(sourceAttemptKey(s))) return false;
+  if (!s.automaticPlayable || s.isP2p || !allowed.contains(s.quality)) {
+    return false;
+  }
+  if (isSourceDead(s) || sourceHostCoolingDown(s)) return false;
   if (avoidHeavyCodec && sourceHeavyCodecDeclared(s)) return false;
   final height = s.quality.height;
   if (height < 720) return false;
@@ -1508,20 +1772,85 @@ bool sourceIsFastStartReady(
   return true;
 }
 
-/// Identidade de uma fonte pra marca de morta: extensão +
-/// endereço (URL sem query — token muda, o arquivo é o mesmo).
+/// Identidade de uma fonte pra marca de morta: endereço
+/// sem query (token muda, o arquivo é o mesmo), sem a
+/// extensão — a mesma URL vinda de cinco extensões é o
+/// mesmo arquivo morto, não cinco tentativas.
 String sourceAttemptKey(StreamSource s) {
-  final url = s.url ?? '';
-  final clean = url.split('?').first;
-  return '${s.addonId}|$clean|${s.infoHash ?? ''}';
+  final url = (s.url ?? '').trim();
+  if (url.isNotEmpty) return 'url|${url.split('?').first.split('#').first}';
+  return 'hash|${s.normalizedInfoHash ?? ''}|${s.fileIdx ?? ''}';
 }
 
-/// Fontes que já falharam nesta sessão do app: não são
-/// tentadas de novo no automático (a escolha manual em
-/// Fontes continua livre — quem manda é a pessoa).
-final Set<String> deadSourceKeys = {};
+/// Fontes que já falharam: não são tentadas de novo no
+/// automático por 30 min (transitório de rede não condena
+/// a fonte boa até fechar o app). Escolha manual em
+/// Fontes continua livre — quem manda é a pessoa.
+final Map<String, DateTime> deadSourceKeys = {};
 
-void markSourceDead(StreamSource s) => deadSourceKeys.add(sourceAttemptKey(s));
+void markSourceDead(StreamSource s, {DateTime? now}) {
+  deadSourceKeys[sourceAttemptKey(s)] = now ?? DateTime.now();
+}
+
+bool isSourceDead(StreamSource s, {DateTime? now}) {
+  final at = deadSourceKeys[sourceAttemptKey(s)];
+  if (at == null) return false;
+  final current = now ?? DateTime.now();
+  if (current.difference(at) > const Duration(minutes: 30)) {
+    deadSourceKeys.remove(sourceAttemptKey(s));
+    return false;
+  }
+  return true;
+}
+
+/// Cooldown por host: CDN fora do ar queimava a fila
+/// inteira fonte a fonte (caso BXStream/IO_NETWORK).
+/// Depois de 2 falhas de rede/HTTP no mesmo host em
+/// 10 min, irmãs do host são puladas na fila automática.
+final Map<String, List<DateTime>> _sourceHostFailures = {};
+
+String? sourceHostOf(StreamSource s) {
+  final host = Uri.tryParse(s.url ?? '')?.host.toLowerCase();
+  return host == null || host.isEmpty ? null : host;
+}
+
+bool media3NetworkOrHttpFailure(Object error) {
+  final text = '$error'.toUpperCase();
+  return text.contains('IO_NETWORK') ||
+      text.contains('IO_BAD_HTTP_STATUS') ||
+      text.contains('ERROR_CODE_IO') ||
+      RegExp(r'\b(403|404|429|500|502|503|504)\b').hasMatch(text);
+}
+
+void markSourceHostFailure(StreamSource s, Object error, {DateTime? now}) {
+  if (!media3NetworkOrHttpFailure(error)) return;
+  final host = sourceHostOf(s);
+  if (host == null) return;
+  final current = now ?? DateTime.now();
+  final list = _sourceHostFailures.putIfAbsent(host, () => []);
+  list.removeWhere(
+    (at) => current.difference(at) > const Duration(minutes: 10),
+  );
+  list.add(current);
+}
+
+bool sourceHostCoolingDown(StreamSource s, {DateTime? now}) {
+  final host = sourceHostOf(s);
+  if (host == null) return false;
+  final current = now ?? DateTime.now();
+  final list = _sourceHostFailures[host];
+  if (list == null) return false;
+  list.removeWhere(
+    (at) => current.difference(at) > const Duration(minutes: 10),
+  );
+  if (list.isEmpty) _sourceHostFailures.remove(host);
+  return list.length >= 2;
+}
+
+void clearSourceFailureMemoryForTest() {
+  deadSourceKeys.clear();
+  _sourceHostFailures.clear();
+}
 
 /// Fontes do próximo episódio: a hierarquia configurada
 /// manda primeiro, em agrupamento estrito
@@ -2049,8 +2378,8 @@ class StremioClient {
   /// GET com teto de bytes, lendo em fluxo e abortando ao
   /// passar do teto (não espera baixar tudo pra descobrir).
   /// Erro nunca carrega a URL inteira: query pode ter token.
-  Future<List<int>> getBytesCapped(String url) =>
-      _getBytesCapped(url).timeout(_timeout);
+  Future<List<int>> getBytesCapped(String url, {Duration? timeout}) =>
+      _getBytesCapped(url).timeout(timeout ?? _timeout);
 
   Future<List<int>> _getBytesCapped(String url) async {
     final uri = Uri.parse(url);
@@ -2081,8 +2410,10 @@ class StremioClient {
     }
   }
 
-  Future<Map<String, dynamic>> _getJson(String url) async {
-    final body = jsonDecode(utf8.decode(await getBytesCapped(url)));
+  Future<Map<String, dynamic>> _getJson(String url, {Duration? timeout}) async {
+    final body = jsonDecode(
+      utf8.decode(await getBytesCapped(url, timeout: timeout)),
+    );
     if (body is! Map) throw const FormatException('Resposta inválida.');
     return body.cast<String, dynamic>();
   }
@@ -2128,11 +2459,13 @@ class StremioClient {
   Future<List<StreamSource>> streams(
     InstalledAddon addon,
     String type,
-    String id,
-  ) async {
+    String id, {
+    Duration? timeout,
+  }) async {
     final j = await _getJson(
       '${addon.baseUrl}stream/$type/${Uri.encodeComponent(id)}.json'
       '${addon.querySuffix}',
+      timeout: timeout,
     );
     final raw = j['streams'];
     if (raw is! List) return const [];
@@ -2310,12 +2643,17 @@ class SourceBatch {
     required this.done,
     required this.total,
     this.error,
+    this.addonIndex = 0,
   });
   final InstalledAddon addon;
   final List<StreamSource> sources;
   final int done;
   final int total;
   final String? error;
+
+  /// Posição na hierarquia das extensões: empate de fonte
+  /// desempata por ela, não por quem respondeu primeiro.
+  final int addonIndex;
 }
 
 /// Resultado da busca de fontes num título/episódio.
@@ -2619,6 +2957,7 @@ class AddonStore extends ChangeNotifier {
     EpisodeItem? episode,
     SourceSearchMode mode = SourceSearchMode.simultaneous,
     int concurrency = 4,
+    Duration? deadline,
   ]) async* {
     final type = stremioType(item);
     final candidates = streamIdCandidates(item, episode);
@@ -2629,22 +2968,38 @@ class AddonStore extends ChangeNotifier {
         )
         .toList();
     var done = 0;
+    final startedAt = DateTime.now();
+    Duration? remaining() {
+      if (deadline == null) return null;
+      final left = deadline - DateTime.now().difference(startedAt);
+      return left <= Duration.zero ? Duration.zero : left;
+    }
 
-    Future<SourceBatch> ask(InstalledAddon addon) async {
+    Future<SourceBatch> ask(InstalledAddon addon, int addonIndex) async {
       final usable = candidates
           .where((id) => addon.manifest.supports('stream', type, id))
           .toList();
       Object? lastError;
+      final collected = <StreamSource>[];
       for (final id in usable) {
+        final left = remaining();
+        if (left == Duration.zero) break;
         try {
-          final found = await client.streams(addon, type, id);
-          if (found.isNotEmpty) {
-            return SourceBatch(
-              addon: addon,
-              sources: found,
-              done: ++done,
-              total: targets.length,
-            );
+          final found = await client.streams(
+            addon,
+            type,
+            id,
+            timeout: left == null || left > const Duration(seconds: 12)
+                ? const Duration(seconds: 12)
+                : left,
+          );
+          collected.addAll(found);
+          // Primeiro ID com qualquer coisa não vence mais:
+          // lote só P2P/morto/incompatível continua pro
+          // próximo candidato (kitsu -> imdb etc.) até achar
+          // HTTP tocável pro automático.
+          if (found.any((s) => s.automaticPlayable && !isSourceDead(s))) {
+            break;
           }
         } catch (e) {
           lastError = e;
@@ -2652,10 +3007,11 @@ class AddonStore extends ChangeNotifier {
       }
       return SourceBatch(
         addon: addon,
-        sources: const [],
+        sources: collected,
         done: ++done,
         total: targets.length,
-        error: lastError?.toString(),
+        error: collected.isEmpty ? lastError?.toString() : null,
+        addonIndex: addonIndex,
       );
     }
 
@@ -2666,15 +3022,42 @@ class AddonStore extends ChangeNotifier {
     final pending = <Future<SourceBatch>>[];
     void fill() {
       while (pending.length < limit && next < targets.length) {
-        pending.add(ask(targets[next++]));
+        if (remaining() == Duration.zero) return;
+        final index = next++;
+        pending.add(ask(targets[index], index));
       }
     }
 
     fill();
     while (pending.isNotEmpty) {
-      final batch = await Future.any(
+      final left = remaining();
+      if (left == Duration.zero) break;
+      final batchFuture = Future.any(
         pending.map((f) => f.then((b) => (future: f, batch: b))),
       );
+      final batch = left == null
+          ? await batchFuture
+          : await batchFuture
+                .timeout(
+                  left,
+                  onTimeout: () => throw TimeoutException('prazo da busca'),
+                )
+                .catchError((Object e) {
+                  if (e is TimeoutException) {
+                    return (
+                      future: pending.first,
+                      batch: SourceBatch(
+                        addon: targets.first,
+                        sources: const [],
+                        done: done,
+                        total: targets.length,
+                        error: 'prazo da busca de fontes',
+                      ),
+                    );
+                  }
+                  throw e;
+                });
+      if (batch.batch.error == 'prazo da busca de fontes') break;
       pending.remove(batch.future);
       fill();
       yield batch.batch;
@@ -2688,6 +3071,7 @@ class AddonStore extends ChangeNotifier {
     EpisodeItem? episode,
     SourceSearchMode mode = SourceSearchMode.simultaneous,
     int concurrency = 4,
+    Duration? deadline,
   ]) async {
     if (streamIdCandidates(item, episode).isEmpty) {
       return const SourcesResult(
@@ -2706,6 +3090,7 @@ class AddonStore extends ChangeNotifier {
       episode,
       mode,
       concurrency,
+      deadline,
     )) {
       byAddon[batch.addon.manifest.id] = batch.sources;
       if (batch.error != null) errors[batch.addon.manifest.name] = batch.error!;

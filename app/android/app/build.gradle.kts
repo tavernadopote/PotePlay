@@ -148,10 +148,9 @@ dependencies {
     // decoder de hardware. Artefato Jellyfin GPL-3.0 (compativel
     // com o GPL-3.0 do PotePlay), construido contra Media3 1.9.0
     // e compativel em binario com 1.11.x; Google nao publica
-    // esse modulo. So audio: na TV fraca entra PRIMEIRO
-    // (EXTENSION_RENDERER_MODE_PREFER, AAC/MP3/AC3/EAC3/DTS/
-    // TrueHD/ALAC/FLAC/MLP/PCM por software do pacote), fora
-    // dela depois do hardware (ON). Nao pesa residente: a lib
+    // esse modulo. So audio, atras do MediaCodec (ON, como
+    // na 0.2.0): AAC/MP3 pelo aparelho (software primeiro),
+    // FFmpeg so pro codec sem decoder. Nao pesa residente: a lib
     // nativa so carrega quando uma faixa precisa dela.
     implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.9.0+1")
     // Chromecast sender (Default Media Receiver do Google:

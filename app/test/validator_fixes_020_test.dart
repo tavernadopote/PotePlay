@@ -203,7 +203,7 @@ void main() {
     expect(LocalPoster.maxPosterBytes, 512 * 1024);
   });
 
-  test('fonte desconhecida não finge ser leve na fila da TV', () {
+  test('fonte desconhecida entra atrás da conhecida na fila da TV', () {
     StreamSource src(String name) => StreamSource(
       addonId: 'a',
       addonName: 'A',
@@ -211,10 +211,11 @@ void main() {
       url: 'https://x/$name.mkv',
     );
     final mixed = [src('sem qualidade'), src('720p'), src('2160p')];
-    // Teto 720: só a conhecida leve entra na frente.
+    // Teto 720: conhecida leve na frente; desconhecida entra
+    // atrás no mesmo grupo, sem fingir leveza.
     expect(
       capSourcesForWeakTv(mixed, preferredMaxHeight: 720).map((s) => s.name),
-      ['720p'],
+      ['720p', 'sem qualidade'],
     );
     // Sem 720, teto é teto: 1080 não sobe sozinha; a
     // desconhecida sem sinal pesado é a única automática.
@@ -361,7 +362,13 @@ void main() {
     expect(find.byType(BackdropFilter), findsNWidgets(2));
   });
 
-  testWidgets('alvos de 48 e rótulo acessível nos componentes', (tester) async {
+  testWidgets('alvos de 48 na TV e rótulo acessível nos componentes', (
+    tester,
+  ) async {
+    // Fora da TV o desenho compactou pra 40/36 (Leandro,
+    // 25/12/2026); o alvo de 48 segue valendo na TV, onde
+    // ele também é a pintura do foco do controle.
+    appSettings.layout = LayoutMode.tv;
     final handle = tester.ensureSemantics();
     await tester.pumpWidget(
       MaterialApp(

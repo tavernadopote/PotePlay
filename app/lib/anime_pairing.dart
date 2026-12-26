@@ -444,7 +444,6 @@ MediaItem preferAniListMetadata(MediaItem simkl, MediaItem anilist) {
   for (final key in [
     'title',
     'enTitle',
-    'overview',
     'genres',
     'tags',
     'studios',
@@ -459,6 +458,12 @@ MediaItem preferAniListMetadata(MediaItem simkl, MediaItem anilist) {
   // Capa AniList é URL completa: some o caminho Simkl pra
   // não disputar com ela na hora de exibir.
   if (has(over['externalPosterUrl'])) base['posterPath'] = null;
+  // Sinopse: AniList não rebaixa a completa que já existe
+  // (mesmo defeito do outdoor, Leandro 25/12/2026: página
+  // abria com sinopse longa e o enriquecimento trocava por
+  // uma encurtada). Só entra se for mais completa no mesmo
+  // idioma; português conhecido não cai pra inglês dela.
+  base['overview'] = betterOverview(simkl.overview, anilist.overview);
   // Outdoor: banner AniList é faixa larga e baixa
   // (~1900x400), não fanart 16:9 — nunca rebaixa o
   // outdoor que já existe (print PC JoJo 25/12/2026:

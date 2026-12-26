@@ -13,6 +13,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:poteplay/main.dart';
 import 'visual_fonts.dart';
 import 'package:poteplay/settings.dart';
+import 'package:poteplay/settings/design_system.dart';
 import 'package:poteplay/simkl.dart';
 
 Future<void> _loadFont() async {
@@ -36,6 +37,7 @@ void main() {
     appSettings.navPlacement = NavPlacement.left;
     appSettings.navStyle = NavStyle.island;
     appSettings.navVisibility = NavVisibility.always;
+    appSettings.uiScale = 1;
     shellTabNotifier.value = 0;
     SimklApi.clearCachesForTest();
   });
@@ -44,6 +46,7 @@ void main() {
     appSettings.navPlacement = NavPlacement.left;
     appSettings.navStyle = NavStyle.island;
     appSettings.navVisibility = NavVisibility.always;
+    appSettings.uiScale = 1;
     shellTabNotifier.value = 0;
   });
 
@@ -181,6 +184,10 @@ void main() {
     );
     expect(island.bottom, lessThan(800));
     expect(island.width, lessThan(400));
+    // Ilha de dedo (Leandro, 25/12/2026): 6 botões de 48
+    // + respiros = 320x60, não o dock minimalista 268x48.
+    expect(island.width, closeTo(320, 1));
+    expect(island.height, closeTo(PoteDock.phoneIslandHeight, 1));
     for (final label in [
       'Início',
       'Descobrir',

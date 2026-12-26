@@ -12,7 +12,7 @@ fi
 
 APPDIR="$(mktemp -d -p "$PWD/build")/PotePlay.AppDir"
 mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" \
-         "$APPDIR/usr/share/icons/hicolor/256x256/apps"
+         "$APPDIR/usr/share/icons/hicolor/512x512/apps"
 cp -r "$BUNDLE"/. "$APPDIR/usr/bin/"
 
 # libmpv (player): embutimos o libmpv + o fechamento COMPLETO de
@@ -55,13 +55,28 @@ Terminal=false
 EOF
 cp "$APPDIR/poteplay.desktop" "$APPDIR/usr/share/applications/"
 
-# Ícone provisório: usa o do launcher Android se existir.
-ICON="android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png"
-if [ -f "$ICON" ]; then
-  cp "$ICON" "$APPDIR/poteplay.png"
-  cp "$ICON" "$APPDIR/.DirIcon"
-  cp "$ICON" "$APPDIR/usr/share/icons/hicolor/256x256/apps/poteplay.png"
+# Ícone oficial versionado no repo (512x512). O launcher Android é
+# binário fora do snapshot do GitHub: usá-lo aqui fazia o AppImage da
+# CI nascer sem ícone em silêncio (Gear Lever mostrava o genérico).
+# Sem ícone é erro de empacotamento, nunca AppImage pela metade.
+ICON="assets/icon.png"
+if [ ! -f "$ICON" ]; then
+  echo "Ícone do AppImage não encontrado: $ICON" >&2
+  exit 1
 fi
+cp "$ICON" "$APPDIR/poteplay.png"
+ln -s poteplay.png "$APPDIR/.DirIcon"
+cp "$ICON" "$APPDIR/usr/share/icons/hicolor/512x512/apps/poteplay.png"
+for f in "$APPDIR/poteplay.desktop" \
+         "$APPDIR/usr/share/applications/poteplay.desktop" \
+         "$APPDIR/poteplay.png" "$APPDIR/.DirIcon" \
+         "$APPDIR/usr/share/icons/hicolor/512x512/apps/poteplay.png"; do
+  if [ ! -s "$f" ]; then
+    echo "AppDir incompleto, faltando: $f" >&2
+    exit 1
+  fi
+done
+grep -qx 'Icon=poteplay' "$APPDIR/poteplay.desktop"
 
 cat > "$APPDIR/AppRun" <<'EOF'
 #!/bin/sh

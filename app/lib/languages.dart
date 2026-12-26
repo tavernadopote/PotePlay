@@ -80,15 +80,44 @@ const appLanguages = <AppLanguage>[
 ];
 
 AppLanguage? languageByCode(String? code) {
-  if (code == null || code.isEmpty) return null;
+  if (code == null || code.trim().isEmpty) return null;
+  final raw = code.trim().toLowerCase().replaceAll('_', '-');
+  // Extensão de legenda escreve nome, não só código:
+  // "Portuguese (Brazil)", "Brazilian Portuguese", "English
+  // (US)" precisam casar igual a pt/en, senão a fonte com
+  // legenda no idioma da pessoa cai no grupo errado.
+  final base = raw.split(RegExp(r'[\s(/]')).first;
+  const names = {
+    'portuguese': 'pt',
+    'português': 'pt',
+    'brazilian': 'pt',
+    'brasileiro': 'pt',
+    'english': 'en',
+    'inglês': 'en',
+    'spanish': 'es',
+    'español': 'es',
+    'japanese': 'ja',
+    'japonês': 'ja',
+    'korean': 'ko',
+    'coreano': 'ko',
+    'french': 'fr',
+    'français': 'fr',
+    'german': 'de',
+    'deutsch': 'de',
+    'italian': 'it',
+    'italiano': 'it',
+  };
+  final normalized = names[base] ?? base;
   for (final l in appLanguages) {
-    if (l.code == code || l.aliases.contains(code.toLowerCase())) return l;
+    if (l.code == normalized || l.aliases.contains(normalized)) return l;
+    if (l.aliases.contains(raw)) return l;
   }
   return null;
 }
 
-String languageName(String? code) =>
-    code == null || code.isEmpty ? 'Nenhum' : (languageByCode(code)?.name ?? code);
+String languageName(String? code) => code == null || code.isEmpty
+    ? 'Nenhum'
+    : (languageByCode(code)?.name ?? code);
 
 /// Valor de alang/slang do mpv: primário, depois secundário, com
 /// todos os aliases. Vazio = sem preferência (primeira faixa).
@@ -108,16 +137,30 @@ int pickTrackIndex(
   String? primary,
   String? secondary,
 ) {
-  if (trackLanguages.isEmpty) return -1;
+  final matched = pickTrackIndexOrNull(trackLanguages, primary, secondary);
+  if (matched != null) return matched;
+  return trackLanguages.isEmpty ? -1 : 0;
+}
+
+/// Igual a [pickTrackIndex], mas sem inventar a primeira
+/// faixa quando nenhum idioma casa. Trocar faixa cedo sem
+/// casamento pode derrubar seleção/decoder em fonte frágil;
+/// quem chama só força a primeira se a seleção atual ainda
+/// é automática/nenhuma.
+int? pickTrackIndexOrNull(
+  List<String?> trackLanguages,
+  String? primary,
+  String? secondary,
+) {
   for (final wanted in [primary, secondary]) {
     final lang = languageByCode(wanted);
     if (lang == null) continue;
     for (var i = 0; i < trackLanguages.length; i++) {
-      final t = trackLanguages[i]?.toLowerCase();
-      if (t != null && lang.aliases.contains(t)) return i;
+      final t = languageByCode(trackLanguages[i])?.code;
+      if (t == lang.code) return i;
     }
   }
-  return 0;
+  return null;
 }
 
 /// Migra o valor antigo ('pt,por,pob,eng') para o código primário.

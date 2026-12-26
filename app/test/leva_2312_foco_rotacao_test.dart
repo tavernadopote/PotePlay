@@ -272,6 +272,127 @@ void main() {
     expect(_painters(tester).isNotEmpty || selfPaints, isTrue);
   });
 
+  testWidgets('overlay global acompanha layout que muda sem trocar '
+      'o foco (busca de fontes terminando)', (tester) async {
+    appSettings.layout = LayoutMode.tv;
+    final node = FocusNode();
+    addTearDown(node.dispose);
+    var searching = true;
+    late StateSetter update;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: appSettings.theme(Brightness.dark),
+        home: TvGlobalFocusRing(
+          child: Scaffold(
+            body: StatefulBuilder(
+              builder: (context, setState) {
+                update = setState;
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (searching) const SizedBox(height: 40),
+                    Material(
+                      type: MaterialType.transparency,
+                      child: InkWell(
+                        focusNode: node,
+                        borderRadius: BorderRadius.circular(12),
+                        onTap: () {},
+                        child: const SizedBox(width: 160, height: 48),
+                      ),
+                    ),
+                  ],
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+    Finder overlay() => find.byWidgetPredicate(
+      (w) => w is CustomPaint && w.foregroundPainter is TvFocusOverlayPainter,
+    );
+    node.requestFocus();
+    await tester.pump();
+    await tester.pump();
+    expect(tester.getRect(overlay()), tester.getRect(find.byType(InkWell)));
+
+    // A linha "Buscando…" some: o controle sobe sem o foco
+    // trocar de nó — o overlay tem que subir junto, não
+    // ficar pintado no retângulo antigo.
+    update(() => searching = false);
+    await tester.pump();
+    await tester.pump();
+    expect(tester.getRect(overlay()), tester.getRect(find.byType(InkWell)));
+    expect(tester.getRect(overlay()).top, 0);
+  });
+
+  testWidgets('fontes na TV: busca termina só com fonte escondida, '
+      'foco desce pra Mostrar mesmo assim', (tester) async {
+    appSettings.layout = LayoutMode.tv;
+    appSettings.allowedQualities.remove(SourceQuality.q1080);
+    addTearDown(
+      () => appSettings.allowedQualities.add(SourceQuality.q1080),
+    );
+    HttpOverrides.global = _FakeOverrides();
+    addonStore.addons
+      ..clear()
+      ..add(
+        InstalledAddon(
+          manifestUrl: 'https://fake.example/manifest.json',
+          manifest: const AddonManifest(
+            id: 'fake-fontes-escondida',
+            name: 'Fake',
+            types: ['movie'],
+            resources: [
+              AddonResource(
+                name: 'stream',
+                types: ['movie'],
+                idPrefixes: ['tt'],
+              ),
+            ],
+          ),
+        ),
+      );
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: appSettings.theme(Brightness.dark),
+        home: TvGlobalFocusRing(
+          child: Scaffold(
+            body: SourcesPanel(
+              item: const MediaItem(
+                title: 'Filme Escondido',
+                endpointType: 'movies',
+                ids: {'imdb': 'tt7654322'},
+              ),
+              onClose: () {},
+            ),
+          ),
+        ),
+      ),
+    );
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(find.textContaining('escondida(s) pelo seu filtro'), findsOneWidget);
+    expect(
+      FocusManager.instance.primaryFocus?.debugLabel,
+      'sources-show-hidden',
+      reason: 'resultado da busca atualiza a navegação',
+    );
+    // Chip Todas com moldura própria: acompanha o layout da
+    // folha em vez de depender da medição do overlay global.
+    expect(
+      find.ancestor(
+        of: find.textContaining('Todas'),
+        matching: find.byType(TvFocusFrame),
+      ),
+      findsOneWidget,
+    );
+  });
+
   testWidgets('overlay global: chip no raio do chip, segmentado e '
       'ícone sem duplicar, interruptor pílula', (tester) async {
     appSettings.layout = LayoutMode.tv;

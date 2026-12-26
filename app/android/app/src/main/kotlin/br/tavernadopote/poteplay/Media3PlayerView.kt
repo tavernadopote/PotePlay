@@ -4,9 +4,13 @@ import android.app.ActivityManager
 import android.content.Context
 import android.graphics.Color
 import android.net.Uri
+import android.os.Debug
 import android.os.Handler
 import android.os.Looper
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import android.view.View
+import android.view.ViewGroup
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.Format
@@ -119,14 +123,32 @@ private class Media3PlayerPlatformView(
     private var totalMemoryMb: Long? = null
     private var decoderName: String? = null
     private var audioDecoderName: String? = null
+    // Vídeo preto com áudio (TCL 0.2.7): decoder engajar não
+    // prova frame na tela. Primeiro frame renderizado +
+    // superfície válida + faixa selecionada separam faixa
+    // deselecionada, decoder sem apresentar e Surface morta.
+    private var firstFrameRendered = false
+    private var surfaceCreatedCount = 0
+    private var surfaceDestroyedCount = 0
+    private var surfaceChangedReport = "nunca"
+    private var videoSizeChangedReport = "nunca"
+    private var surfaceCallback: SurfaceHolder.Callback? = null
     private var tracksDirty = true
     private val player: ExoPlayer
     private val playerView: PlayerView
 
+    private var tickCount = 0
     private val ticker = object : Runnable {
         override fun run() {
             if (disposed) return
-            sendState()
+            tickCount++
+            // Tick leve na maioria das vezes; diagnóstico
+            // pesado (Surface, memória, PSS) a cada 5 ticks.
+            // Pausado e sem erro, o listener já cobre mudança:
+            // não acordar a thread de plataforma à toa.
+            if (player.playWhenReady || player.isLoading || lastError != null) {
+                sendState(full = tickCount % 5 == 0)
+            }
             // TV fraca: 1 estado/s basta pro HUD; 4/s disputava
             // a thread de plataforma com a composição híbrida.
             handler.postDelayed(this, if (weakTv) 1_000 else 250)
@@ -160,13 +182,13 @@ private class Media3PlayerPlatformView(
             // só sem plano (0), senão diagnóstico divergia.
             bufferTargetBytes = if (bufferTargetBytesPlan > 0) {
                 bufferTargetBytesPlan.coerceIn(
-                    6 * 1024 * 1024,
-                    12 * 1024 * 1024
+                    8 * 1024 * 1024,
+                    24 * 1024 * 1024
                 )
             } else if (weakTv && mem.availMem > 0) {
                 (mem.availMem / 4).coerceIn(
                     8L * 1024 * 1024,
-                    16L * 1024 * 1024
+                    24L * 1024 * 1024
                 ).toInt()
             } else if (mem.totalMem > 0) {
                 (mem.totalMem / 18).coerceIn(
@@ -203,61 +225,39 @@ private class Media3PlayerPlatformView(
             .setLoadControl(loadControl)
             .setRenderersFactory(
                 DefaultRenderersFactory(context)
-                    // TV fraca: PREFER, não ON. ON põe o
-                    // renderer FFmpeg ATRÁS do MediaCodec — e
-                    // falha de init do MediaCodecAudioRenderer
-                    // (AAC na TCL, DECODER_INIT_FAILED repetido
-                    // 25/12/2026) é erro de reprodução, sem
-                    // queda pro renderer seguinte: o software
-                    // presente nunca era tentado. PREFER põe o
-                    // FFmpeg na frente do áudio (AAC/MP3/AC3/
-                    // DTS por software, barato) e o MediaCodec
-                    // vira reserva. Fora da TV fraca, ON.
+                    // ON, como na 0.2.0 que tocava liso na TCL:
+                    // MediaCodec primeiro (AAC/MP3 software
+                    // primeiro pelo seletor abaixo, hardware de
+                    // reserva no fallback) e FFmpeg do pacote só
+                    // pro codec que o aparelho não tem
+                    // (AC3/EAC3/DTS/TrueHD). PREFER (0.2.5c+)
+                    // punha o FFmpeg na frente de TODO áudio:
+                    // com a .so finalmente carregando na 0.2.7,
+                    // decode de áudio por software + lib nativa
+                    // residente disputavam CPU/RAM com o decoder
+                    // de vídeo 1080p e a composição híbrida.
                     .setExtensionRendererMode(
-                        if (weakTv) {
-                            DefaultRenderersFactory
-                                .EXTENSION_RENDERER_MODE_PREFER
-                        } else {
-                            DefaultRenderersFactory
-                                .EXTENSION_RENDERER_MODE_ON
-                        }
+                        DefaultRenderersFactory
+                            .EXTENSION_RENDERER_MODE_ON
                     )
                     .setEnableDecoderFallback(true)
-                    // Áudio: hardware primeiro é a regra (modelo
-                    // SmartTube), com UMA exceção provada na TCL:
-                    // o decoder AAC de hardware falhou ao iniciar
-                    // (ERROR_CODE_DECODER_INIT_FAILED, mp4a.40.2
-                    // 48 kHz, foto 22/12/2026). Sem reserva libmpv
-                    // na TV, repetir hardware primeiro no AAC
-                    // arrisca não tocar nada; AAC/MP3 em software
-                    // é barato e o decoder que engajou vai pro
-                    // diagnóstico. Software PRIMEIRO, nunca só
-                    // software: filtrar o hardware fora deixava a
-                    // lista sem reserva e, com RAM crítica
-                    // (99–152 MB livres, log 25/12/2026), o
-                    // decoder de software falhando ao iniciar
-                    // repetia DECODER_INIT_FAILED fonte após
-                    // fonte. Com a lista completa ordenada, o
-                    // fallback de decoder tenta o hardware em
-                    // seguida. AC3/DTS e vídeo seguem hardware
-                    // (DEFAULT). Forçar hardware de volta é ajuste
-                    // fino nomeado pra subcategoria Avançado
-                    // (forceHardwareAudio, desligado por padrão).
-                    .setMediaCodecSelector { mimeType, secure, tunneling ->
-                        if (weakTv && !forceHardwareAudio &&
-                            (mimeType == MimeTypes.AUDIO_AAC ||
-                                mimeType == MimeTypes.AUDIO_MPEG)
-                        ) {
-                            // Ordena software na frente e mantém
-                            // o hardware atrás como reserva do
-                            // fallback — nunca lista só-software.
-                            MediaCodecSelector.PREFER_SOFTWARE
-                                .getDecoderInfos(mimeType, secure, tunneling)
-                        } else {
-                            MediaCodecSelector.DEFAULT
-                                .getDecoderInfos(mimeType, secure, tunneling)
-                        }
-                    }
+                    // Sistema inteligente de codecs: hardware
+                    // do fabricante do SoC/TV primeiro (OMX.MS
+                    // na TCL, OMX.MTK/c2.mtk, c2.amlogic,
+                    // c2.qti, c2.exynos etc.), depois hardware
+                    // de plataforma, software do fabricante e
+                    // software da plataforma. Vale vídeo
+                    // (AVC/HEVC/VP9/AV1) e áudio (AC3/EAC3/
+                    // AAC/MP3/DTS...). Na TV fraca, vídeo por
+                    // software sai da lista: sem hardware, a
+                    // fonte falha nomeada e a fila desce.
+                    // FFmpeg continua atrás do renderer
+                    // MediaCodec inteiro (modo ON acima): só
+                    // entra quando o aparelho não tem decoder
+                    // MediaCodec pra faixa. forceHardwareAudio
+                    // virou compatibilidade de ajuste antigo;
+                    // hardware primeiro agora é a regra geral.
+                    .setMediaCodecSelector(CodecPolicy.selector(weakTv))
             )
             .setAudioAttributes(
                 AudioAttributes.Builder()
@@ -281,6 +281,35 @@ private class Media3PlayerPlatformView(
             isFocusableInTouchMode = false
             this.player = this@Media3PlayerPlatformView.player
         }
+        // Ciclo de vida da Surface no diagnóstico: separa
+        // decoder que nunca nasceu de Surface que nunca
+        // existiu/foi destruída sob o PlatformView. Só conta
+        // e mede; quem liga/desliga a saída é o PlayerView.
+        (playerView.videoSurfaceView as? SurfaceView)?.holder?.let { holder ->
+            val callback = object : SurfaceHolder.Callback {
+                override fun surfaceCreated(holder: SurfaceHolder) {
+                    surfaceCreatedCount++
+                    sendState()
+                }
+
+                override fun surfaceChanged(
+                    holder: SurfaceHolder,
+                    format: Int,
+                    width: Int,
+                    height: Int
+                ) {
+                    surfaceChangedReport = "${width}x$height"
+                    sendState()
+                }
+
+                override fun surfaceDestroyed(holder: SurfaceHolder) {
+                    surfaceDestroyedCount++
+                    sendState()
+                }
+            }
+            surfaceCallback = callback
+            holder.addCallback(callback)
+        }
         player.addListener(this)
         player.addAnalyticsListener(object : AnalyticsListener {
             override fun onVideoDecoderInitialized(
@@ -289,6 +318,15 @@ private class Media3PlayerPlatformView(
                 initializationDurationMs: Long
             ) {
                 this@Media3PlayerPlatformView.decoderName = decoderName
+            }
+
+            override fun onRenderedFirstFrame(
+                eventTime: AnalyticsListener.EventTime,
+                output: Any,
+                renderTimeMs: Long
+            ) {
+                firstFrameRendered = true
+                sendState()
             }
 
             override fun onAudioDecoderInitialized(
@@ -319,6 +357,11 @@ private class Media3PlayerPlatformView(
         player.playWhenReady = false
         player.stop()
         player.clearMediaItems()
+        surfaceCallback?.let { callback ->
+            (playerView.videoSurfaceView as? SurfaceView)
+                ?.holder?.removeCallback(callback)
+        }
+        surfaceCallback = null
         playerView.player = null
         player.release()
         decoderName = null
@@ -399,6 +442,8 @@ private class Media3PlayerPlatformView(
         // desta: até engajar, o diagnóstico diz que não engajou.
         decoderName = null
         audioDecoderName = null
+        firstFrameRendered = false
+        videoSizeChangedReport = "nunca"
         tracksDirty = true
         externalSubtitles.clear()
         val subs = args["subtitles"] as? List<*> ?: emptyList<Any>()
@@ -449,21 +494,27 @@ private class Media3PlayerPlatformView(
             .clearOverrides()
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
             .setMaxVideoSize(maxWidth, maxHeight)
-            // TV fraca: teto de bitrate/fps na variante
-            // adaptativa (reinício da TCL em anime
-            // 25/12/2026) — 1080p de bitrate alto/60fps
-            // estoura decoder e RAM mesmo "cabendo" no
-            // tamanho. Fonte progressiva única segue a
-            // escolha da fila automática (720p/AVC).
-            .setMaxVideoBitrate(
-                if (weakTv) 8_000_000 else Int.MAX_VALUE
-            )
-            .setMaxVideoFrameRate(if (weakTv) 30 else Int.MAX_VALUE)
-            // Limite duro na TV fraca: sem isto o Media3 pode
-            // exceder tamanho/bitrate/fps "se necessário" e a
-            // variante pesada entra mesmo com teto declarado —
-            // erro/troca de fonte é melhor que reiniciar a TV.
-            .setExceedVideoConstraintsIfNecessary(!weakTv)
+            // Preferência, nunca rejeição da única faixa.
+            // Regressão pós-0.2.0 (áudio tocando, vídeo preto
+            // na TCL 0.2.7, fonte BXStream): teto duro de
+            // tamanho/bitrate/fps com
+            // exceedVideoConstraintsIfNecessary=false
+            // DESELECIONA a faixa de vídeo quando a fonte real
+            // passa do declarado (ex.: rotulada 720p, arquivo
+            // 1080p; ou >8 Mbps/30 fps) — sobra só o áudio,
+            // sem erro nenhum. Na 0.2.0 não havia teto de
+            // bitrate/fps e exceder era permitido: tamanho
+            // aqui só escolhe variante adaptativa; quem barra
+            // fonte pesada é a fila Dart, antes de abrir.
+            // Exatamente como na 0.2.0: sem preferência de
+            // bitrate/fps por cima da fonte escolhida. Mesmo
+            // com exceed=true, 8 Mbps/30 fps podia rebaixar a
+            // variante adaptativa (HLS/DASH) sem a fila Dart
+            // saber; contenção é escolha de fonte, não um
+            // segundo limitador escondido no TrackSelector.
+            .setMaxVideoBitrate(Int.MAX_VALUE)
+            .setMaxVideoFrameRate(Int.MAX_VALUE)
+            .setExceedVideoConstraintsIfNecessary(true)
             .setPreferredAudioLanguage(args["audioLanguage"] as? String)
             .setPreferredTextLanguage(args["subtitleLanguage"] as? String)
             .build()
@@ -526,14 +577,14 @@ private class Media3PlayerPlatformView(
             }
             .build()
         val lower = url.lowercase().substringBefore('?')
-        // TV fraca: 1 retry de carga e desce pra próxima fonte —
-        // insistir na fonte morta segurava a tela congelada
-        // (análise 25/12/2026). A política mora na fábrica de
-        // MediaSource nesta versão do Media3, não no Builder do
-        // ExoPlayer (CI 143). Tunneling segue desligado (padrão;
-        // nunca foi ligado aqui).
-        val loadErrorPolicy =
-            DefaultLoadErrorHandlingPolicy(if (weakTv) 1 else 3)
+        // Retry padrão do Media3 (3), como na 0.2.0. O corte
+        // pra 1 na TV fraca transformava soluço de rede
+        // (IO_NETWORK no log BXStream 0.2.7) em troca de fonte:
+        // derrubar e recriar decoder/superfície custa muito
+        // mais RAM/CPU nesta TV do que repetir a carga na
+        // mesma fonte. Fonte morta ainda falha e desce a fila;
+        // só não desce no primeiro soluço.
+        val loadErrorPolicy = DefaultLoadErrorHandlingPolicy(3)
         return when {
             lower.startsWith("rtsp://") || lower.startsWith("rtsps://") ->
                 RtspMediaSource.Factory()
@@ -681,7 +732,11 @@ private class Media3PlayerPlatformView(
         tracksDirty = true
         sendState()
     }
-    override fun onVideoSizeChanged(videoSize: VideoSize) = sendState()
+    override fun onVideoSizeChanged(videoSize: VideoSize) {
+        videoSizeChangedReport =
+            "${videoSize.width}x${videoSize.height}"
+        sendState()
+    }
     override fun onPlayerError(error: PlaybackException) {
         lastError = error
         sendState()
@@ -709,14 +764,42 @@ private class Media3PlayerPlatformView(
             "FFmpeg do pacote erro ao carregar: " +
                 e.javaClass.simpleName
         }
-        val aac = try {
-            MediaCodecSelector.PREFER_SOFTWARE.getDecoderInfos(
-                MimeTypes.AUDIO_AAC, false, false
-            ).joinToString(" > ") {
-                it.name + if (it.hardwareAccelerated) " (hw)" else " (sw)"
-            }.ifEmpty { "nenhum" }
-        } catch (_: Exception) { "?" }
-        val report = "$ffmpeg · AAC do aparelho: $aac"
+        fun ladder(label: String, mime: String, ffmpegFallback: Boolean): String {
+            val infos = try {
+                CodecPolicy.order(
+                    MediaCodecSelector.DEFAULT
+                        .getDecoderInfos(mime, false, false),
+                    mimeType = mime,
+                    weakTv = weakTv,
+                    secure = false,
+                    tunneling = false
+                )
+            } catch (_: Exception) { emptyList() }
+            val route = if (infos.isEmpty()) {
+                if (ffmpegFallback) {
+                    "sem MediaCodec > FFmpeg do pacote"
+                } else {
+                    "sem decoder"
+                }
+            } else {
+                infos.joinToString(" > ") {
+                    "${it.name} (${CodecPolicy.routeLabel(it)})"
+                } + if (ffmpegFallback) " > FFmpeg do pacote" else ""
+            }
+            return "$label: $route"
+        }
+        val ladders = listOf(
+            ladder("AVC", "video/avc", false),
+            ladder("HEVC", "video/hevc", false),
+            ladder("VP9", "video/x-vnd.on2.vp9", false),
+            ladder("AV1", "video/av01", false),
+            ladder("AAC", "audio/mp4a-latm", true),
+            ladder("AC3", "audio/ac3", true),
+            ladder("EAC3", "audio/eac3", true),
+            ladder("DTS", "audio/vnd.dts", true),
+            ladder("TrueHD", "audio/true-hd", true)
+        ).joinToString(" · ")
+        val report = "$ffmpeg · escada de codecs: $ladders"
         audioCodecsCache = report
         return report
     }
@@ -761,7 +844,51 @@ private class Media3PlayerPlatformView(
         return null
     }
 
-    private fun sendState() {
+    private fun surfaceReport(): String {
+        fun findSurface(view: View): SurfaceView? {
+            if (view is SurfaceView) return view
+            if (view is ViewGroup) {
+                for (i in 0 until view.childCount) {
+                    findSurface(view.getChildAt(i))?.let { return it }
+                }
+            }
+            return null
+        }
+        val surface = findSurface(playerView)
+        return if (surface == null) {
+            "sem SurfaceView na PlayerView " +
+                "${playerView.width}x${playerView.height}"
+        } else {
+            "SurfaceView ${surface.width}x${surface.height} " +
+                "válida=${surface.holder.surface?.isValid == true} " +
+                "anexada=${surface.isAttachedToWindow} " +
+                "visível=${surface.visibility == View.VISIBLE} " +
+                "criada=${surfaceCreatedCount}x " +
+                "destruída=${surfaceDestroyedCount}x " +
+                "mudou=$surfaceChangedReport " +
+                "videoSize=$videoSizeChangedReport"
+        }
+    }
+
+    private fun selectedVideoReport(): String {
+        for (group in player.currentTracks.groups) {
+            if (group.type != C.TRACK_TYPE_VIDEO) continue
+            for (i in 0 until group.length) {
+                if (!group.isTrackSelected(i)) continue
+                val f = group.getTrackFormat(i)
+                return "${f.codecs ?: f.sampleMimeType} " +
+                    "${f.width}x${f.height} " +
+                    "${if (f.bitrate > 0) "${f.bitrate / 1000000.0}Mbps" else "bitrate?"} " +
+                    "${if (f.frameRate > 0) "${f.frameRate}fps" else "fps?"} " +
+                    "suporte=${group.getTrackSupport(i)}"
+            }
+            return "nenhuma faixa de vídeo selecionada " +
+                "(${group.length} no grupo)"
+        }
+        return "sem grupo de vídeo"
+    }
+
+    private fun sendState(full: Boolean = true) {
         val sink = eventSink ?: return
         if (disposed) return
         val duration = player.duration
@@ -770,62 +897,82 @@ private class Media3PlayerPlatformView(
         // cada tick alocava à toa na TV fraca.
         val includeTracks = tracksDirty
         tracksDirty = false
-        val am = playerView.context
-            .getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-        val mem = ActivityManager.MemoryInfo()
-        am?.getMemoryInfo(mem)
-        val runtime = Runtime.getRuntime()
-        sink.success(
-            mapOf(
-                "playing" to player.isPlaying,
-                "buffering" to
-                    (player.playbackState == Player.STATE_BUFFERING || player.isLoading),
-                "positionMs" to player.currentPosition.coerceAtLeast(0),
-                "durationMs" to if (duration == C.TIME_UNSET) 0L else duration,
-                "bufferedMs" to player.bufferedPosition.coerceAtLeast(0),
-                "volume" to (player.volume * 100f).toDouble(),
-                "videoWidth" to videoSize.width.takeIf { it > 0 },
-                "videoHeight" to videoSize.height.takeIf { it > 0 },
-                "tracksIncluded" to includeTracks,
-                "videoTracks" to
-                    if (includeTracks) trackMaps(C.TRACK_TYPE_VIDEO)
-                    else emptyList(),
-                "audioTracks" to
-                    if (includeTracks) trackMaps(C.TRACK_TYPE_AUDIO)
-                    else emptyList(),
-                "subtitleTracks" to
-                    if (includeTracks) trackMaps(C.TRACK_TYPE_TEXT)
-                    else emptyList(),
-                "decoderName" to decoderName,
-                "audioDecoderName" to audioDecoderName,
-                "audioPolicy" to if (weakTv && !forceHardwareAudio) {
-                    "FFmpeg primeiro no áudio (PREFER), MediaCodec " +
-                        "reserva; tunneling desligado"
-                } else {
-                    "hardware primeiro"
-                },
-                "audioCodecs" to audioCodecsReport(),
-                "bufferBytes" to allocator.totalBytesAllocated,
-                "bufferTargetBytes" to bufferTargetBytes,
-                "bufferMinMs" to bufferMinMs,
-                "bufferMaxMs" to bufferMaxMs,
-                "totalMemoryMb" to totalMemoryMb,
-                "availableMemoryMb" to
-                    if (mem.availMem > 0) mem.availMem / (1024 * 1024) else null,
-                "lowMemory" to mem.lowMemory,
-                "heapUsedMb" to
-                    (runtime.totalMemory() - runtime.freeMemory()) / (1024 * 1024),
-                "droppedFrames" to
-                    player.videoDecoderCounters?.droppedBufferCount,
-                "selectedVideoId" to selectedId(C.TRACK_TYPE_VIDEO),
-                "selectedAudioId" to selectedId(C.TRACK_TYPE_AUDIO),
-                "selectedSubtitleId" to selectedId(C.TRACK_TYPE_TEXT),
-                "subtitlesOff" to
-                    trackSelector.parameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT),
-                "completed" to (player.playbackState == Player.STATE_ENDED),
-                "errorCode" to lastError?.errorCodeName,
-                "errorMessage" to lastError?.message
-            )
+        val state = mutableMapOf<String, Any?>(
+            "playing" to player.isPlaying,
+            "playWhenReady" to player.playWhenReady,
+            "buffering" to
+                (player.playbackState == Player.STATE_BUFFERING || player.isLoading),
+            "positionMs" to player.currentPosition.coerceAtLeast(0),
+            "durationMs" to if (duration == C.TIME_UNSET) 0L else duration,
+            "bufferedMs" to player.bufferedPosition.coerceAtLeast(0),
+            "volume" to (player.volume * 100f).toDouble(),
+            "videoWidth" to videoSize.width.takeIf { it > 0 },
+            "videoHeight" to videoSize.height.takeIf { it > 0 },
+            "tracksIncluded" to includeTracks,
+            "videoTracks" to
+                if (includeTracks) trackMaps(C.TRACK_TYPE_VIDEO)
+                else emptyList(),
+            "audioTracks" to
+                if (includeTracks) trackMaps(C.TRACK_TYPE_AUDIO)
+                else emptyList(),
+            "subtitleTracks" to
+                if (includeTracks) trackMaps(C.TRACK_TYPE_TEXT)
+                else emptyList(),
+            "firstFrameRendered" to firstFrameRendered,
+            "hasVideoTrack" to player.currentTracks.groups.any {
+                it.type == C.TRACK_TYPE_VIDEO && it.length > 0
+            },
+            "hasSelectedVideoTrack" to
+                (selectedId(C.TRACK_TYPE_VIDEO) != null),
+            "selectedVideoId" to selectedId(C.TRACK_TYPE_VIDEO),
+            "selectedAudioId" to selectedId(C.TRACK_TYPE_AUDIO),
+            "selectedSubtitleId" to selectedId(C.TRACK_TYPE_TEXT),
+            "subtitlesOff" to
+                trackSelector.parameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT),
+            "completed" to (player.playbackState == Player.STATE_ENDED),
+            "errorCode" to lastError?.errorCodeName,
+            "errorMessage" to lastError?.message
         )
+        if (full) {
+            val am = playerView.context
+                .getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            val mem = ActivityManager.MemoryInfo()
+            am?.getMemoryInfo(mem)
+            val runtime = Runtime.getRuntime()
+            state.putAll(
+                mapOf(
+                    "decoderName" to decoderName,
+                    "surfaceReport" to surfaceReport(),
+                    "selectedVideoReport" to selectedVideoReport(),
+                    "audioDecoderName" to audioDecoderName,
+                    "audioPolicy" to
+                        "hardware do fabricante primeiro, depois " +
+                        "hardware de plataforma, software do " +
+                        "fabricante e software da plataforma; " +
+                        "FFmpeg só sem decoder MediaCodec; " +
+                        "tunneling desligado" +
+                        if (forceHardwareAudio) {
+                            " (ajuste antigo de hardware ligado)"
+                        } else { "" },
+                    "audioCodecs" to audioCodecsReport(),
+                    "bufferBytes" to allocator.totalBytesAllocated,
+                    "bufferTargetBytes" to bufferTargetBytes,
+                    "bufferMinMs" to bufferMinMs,
+                    "bufferMaxMs" to bufferMaxMs,
+                    "totalMemoryMb" to totalMemoryMb,
+                    "availableMemoryMb" to
+                        if (mem.availMem > 0) mem.availMem / (1024 * 1024) else null,
+                    "lowMemory" to mem.lowMemory,
+                    "heapUsedMb" to
+                        (runtime.totalMemory() - runtime.freeMemory()) / (1024 * 1024),
+                    "heapMaxMb" to runtime.maxMemory() / (1024 * 1024),
+                    "pssMb" to Debug.getPss() / 1024,
+                    "droppedFrames" to
+                        player.videoDecoderCounters?.droppedBufferCount
+                )
+            )
+        }
+        sink.success(state)
     }
+
 }

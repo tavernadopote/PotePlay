@@ -87,3 +87,4 @@ antes de cada push com `[publicar ...]`.
   concorrência até prova em contrário; republicar a mesma
   versão e ler as anotações da rodada nova antes de mexer
   em código que já provou local.
+- AppImage sem ícone na CI (26/12/2026): empacotamento não pode depender de binário fora do snapshot (launcher Android) nem pular em silêncio. Ícone vem de `app/assets/icon.png` versionado e o script falha sem ele; conferir `.DirIcon`/`poteplay.png`/desktop no AppImage extraído.

@@ -237,6 +237,7 @@ class MainActivity : FlutterActivity() {
         val video = mutableMapOf<String, Int>()
         val audio = mutableSetOf<String>()
         val decoderDetails = mutableListOf<String>()
+        val decoderInventory = mutableListOf<Map<String, Any?>>()
         try {
             val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
             for (info in list.codecInfos) {
@@ -257,6 +258,9 @@ class MainActivity : FlutterActivity() {
                         audio.add(lower)
                     }
                     decoderDetails.add(decoderDetail(info, lower, caps))
+                    decoderInventory.add(
+                        decoderInventoryEntry(info, lower, caps)
+                    )
                 }
             }
         } catch (_: Exception) {
@@ -332,6 +336,9 @@ class MainActivity : FlutterActivity() {
             "displayWidth" to displayWidth,
             "displayHeight" to displayHeight,
             "decoderDetails" to decoderDetails.distinct(),
+            "decoderInventory" to decoderInventory.distinctBy {
+                "${it["name"]}|${it["mime"]}"
+            },
             "displayModes" to displayModes.distinct(),
             "hdrDetails" to hdrDetails,
             "apiLevel" to Build.VERSION.SDK_INT,
@@ -339,6 +346,82 @@ class MainActivity : FlutterActivity() {
             "ramTotalMb" to (mem["totalMb"] as? Int ?: 0),
             "ramAvailableMb" to (mem["availableMb"] as? Int ?: 0),
             "lowRamDevice" to (mem["lowRamDevice"] as? Boolean ?: false)
+        )
+    }
+
+    private fun decoderInventoryEntry(
+        info: android.media.MediaCodecInfo,
+        mime: String,
+        caps: android.media.MediaCodecInfo.CodecCapabilities?
+    ): Map<String, Any?> {
+        val lowerName = info.name.lowercase()
+        val platformSoftware = lowerName.startsWith("c2.android.") ||
+            lowerName.startsWith("omx.google.")
+        val hardware: Boolean
+        val softwareOnly: Boolean
+        val vendor: Boolean
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            hardware = info.isHardwareAccelerated && !info.isSoftwareOnly
+            softwareOnly = info.isSoftwareOnly || platformSoftware
+            vendor = info.isVendor
+        } else {
+            // Antes da API 29 as flags oficiais não existem:
+            // nome da plataforma denuncia software; o resto é
+            // tratado como vendor provável, sem fingir certeza.
+            softwareOnly = platformSoftware
+            hardware = !platformSoftware
+            vendor = !platformSoftware
+        }
+        val vc = caps?.videoCapabilities
+        val ac = caps?.audioCapabilities
+        fun feature(name: String): Boolean = try {
+            caps?.isFeatureSupported(name) == true
+        } catch (_: Exception) { false }
+        val fps1080 = try {
+            vc?.getSupportedFrameRatesFor(1920, 1080)?.upper?.toDouble()
+        } catch (_: Exception) { null }
+        val fps720 = try {
+            vc?.getSupportedFrameRatesFor(1280, 720)?.upper?.toDouble()
+        } catch (_: Exception) { null }
+        return mapOf(
+            "name" to info.name,
+            "canonicalName" to if (
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+            ) info.canonicalName else info.name,
+            "alias" to if (
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+            ) info.isAlias else false,
+            "mime" to mime,
+            "hardware" to hardware,
+            "softwareOnly" to softwareOnly,
+            "vendor" to vendor,
+            "maxWidth" to (vc?.supportedWidths?.upper ?: 0),
+            "maxHeight" to (vc?.supportedHeights?.upper ?: 0),
+            "fps720" to fps720,
+            "fps1080" to fps1080,
+            "bitrateMax" to (vc?.bitrateRange?.upper ?: ac?.bitrateRange?.upper ?: 0),
+            "profiles" to (caps?.profileLevels?.map {
+                "p${it.profile}/l${it.level}"
+            }?.distinct().orEmpty()),
+            "adaptive" to feature(
+                android.media.MediaCodecInfo.CodecCapabilities
+                    .FEATURE_AdaptivePlayback
+            ),
+            "tunneling" to feature(
+                android.media.MediaCodecInfo.CodecCapabilities
+                    .FEATURE_TunneledPlayback
+            ),
+            "secure" to feature(
+                android.media.MediaCodecInfo.CodecCapabilities
+                    .FEATURE_SecurePlayback
+            ),
+            "maxInstances" to try {
+                caps?.maxSupportedInstances ?: 0
+            } catch (_: Exception) { 0 },
+            "audioMaxChannels" to (ac?.maxInputChannelCount ?: 0),
+            "audioSampleRateMax" to (
+                ac?.supportedSampleRateRanges?.maxOfOrNull { it.upper } ?: 0
+            )
         )
     }
 

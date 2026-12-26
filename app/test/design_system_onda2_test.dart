@@ -106,42 +106,60 @@ void main() {
     }
   });
 
-  testWidgets('botão/chip altura 48, linha única, padding grade', (
+  testWidgets('botão/chip compacto fora da TV, 48 nela, linha única', (
     tester,
   ) async {
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: appSettings.theme(Brightness.dark),
-        home: Scaffold(
-          body: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              FilledButton(onPressed: () {}, child: const Text('Assistir')),
-              OutlinedButton(onPressed: () {}, child: const Text('Fontes')),
-              ChoiceChip(
-                label: const Text('Todos'),
-                selected: true,
-                onSelected: (_) {},
-              ),
-              PoteButton(
-                label: 'Rótulo bem comprido que não pode quebrar',
-                onPressed: () {},
-              ),
-            ],
-          ),
+    Widget scene() => MaterialApp(
+      theme: appSettings.theme(Brightness.dark),
+      home: Scaffold(
+        body: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            FilledButton(onPressed: () {}, child: const Text('Assistir')),
+            OutlinedButton(onPressed: () {}, child: const Text('Fontes')),
+            IconButton(onPressed: () {}, icon: const Icon(Icons.settings)),
+            ChoiceChip(
+              label: const Text('Todos'),
+              selected: true,
+              onSelected: (_) {},
+            ),
+            PoteButton(
+              label: 'Rótulo bem comprido que não pode quebrar',
+              onPressed: () {},
+            ),
+          ],
         ),
       ),
     );
-    expect(tester.getSize(find.byType(FilledButton).first).height, 48);
-    expect(tester.getSize(find.byType(OutlinedButton)).height, 48);
-    expect(tester.getSize(find.byType(ChoiceChip)).height, 48);
+    // PC/celular: desenho e ocupação 40 (chip menor).
+    appSettings.layout = LayoutMode.pc;
+    await tester.pumpWidget(scene());
+    await tester.pumpAndSettle();
+    expect(tester.getSize(find.byType(FilledButton).first).height, 40);
+    expect(tester.getSize(find.byType(OutlinedButton)).height, 40);
+    expect(tester.getSize(find.byType(IconButton)).height, 40);
+    expect(
+      tester.getSize(find.byType(ChoiceChip)).height,
+      lessThanOrEqualTo(PoteSpace.visualChipHeight),
+    );
+    expect(find.byType(PoteButton), findsOneWidget);
     final label = tester.widget<Text>(
       find.text('Rótulo bem comprido que não pode quebrar'),
     );
     expect(label.maxLines, 1);
     expect(label.overflow, TextOverflow.ellipsis);
-    expect(PoteSpace.button.horizontal, 32);
-    expect(PoteSpace.chip.vertical, 32);
+    expect(PoteSpace.button.horizontal, 24);
+    expect(PoteSpace.chip.vertical, 16);
+    // TV: desenho e pintura do foco seguem 48.
+    appSettings.layout = LayoutMode.tv;
+    await tester.pumpWidget(scene());
+    await tester.pumpAndSettle();
+    expect(tester.getSize(find.byType(FilledButton).first).height, 48);
+    expect(tester.getSize(find.byType(OutlinedButton)).height, 48);
+    expect(tester.getSize(find.byType(IconButton)).height, 48);
+    expect(tester.getSize(find.byType(ChoiceChip)).height, 48);
+    expect(PoteSpace.tvButton.horizontal, 32);
+    expect(PoteSpace.tvChip.vertical, 32);
   });
 
   test('foco preenchido TV: overlay onSurface + fio exato', () {

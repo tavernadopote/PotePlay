@@ -181,16 +181,17 @@ Duration? fallbackResumePosition({
   return best > Duration.zero ? best : null;
 }
 
-/// VOD travado de verdade: aberto, tocando (não pausado pela
-/// pessoa), carregando e sem avançar há [stallFor]. Pausa do
-/// usuário não é queda de sinal.
+/// VOD travado de verdade: aberto, intenção de tocar
+/// (playWhenReady — bufferizando, playing é falso no
+/// Media3 e a vigia nunca disparava), carregando e sem
+/// avançar há [stallFor]. Pausa do usuário não é queda.
 bool vodStalled({
   required bool opened,
-  required bool playing,
+  required bool playWhenReady,
   required bool buffering,
   required Duration sinceAdvance,
   Duration stallFor = const Duration(seconds: 20),
-}) => opened && playing && buffering && sinceAdvance >= stallFor;
+}) => opened && playWhenReady && buffering && sinceAdvance >= stallFor;
 
 /// Spinner do player (Leandro, 24/12/2026): baixar mais vídeo
 /// com a posição avançando é buffer normal, não travamento —
@@ -969,6 +970,7 @@ enum _PlayerPanel {
   audio,
   subtitles,
   episodes,
+  channels,
   speed,
   aspect,
   quality,
@@ -1482,6 +1484,7 @@ enum PlayerShortcut {
   exitFullscreenOrPanel,
   nextEpisode,
   episodesPanel,
+  channelsPanel,
   sourcesPanel,
   audioPanel,
   subtitlesPanel,
@@ -1517,6 +1520,7 @@ PlayerShortcut? playerShortcutFor(
   if (key == LogicalKeyboardKey.keyM) return PlayerShortcut.mute;
   if (key == LogicalKeyboardKey.keyN) return PlayerShortcut.nextEpisode;
   if (key == LogicalKeyboardKey.keyE) return PlayerShortcut.episodesPanel;
+  if (key == LogicalKeyboardKey.keyG) return PlayerShortcut.channelsPanel;
   if (key == LogicalKeyboardKey.keyS) return PlayerShortcut.sourcesPanel;
   if (key == LogicalKeyboardKey.keyA) return PlayerShortcut.audioPanel;
   if (key == LogicalKeyboardKey.keyC) return PlayerShortcut.subtitlesPanel;
@@ -1565,6 +1569,7 @@ bool playerShortcutAllowedInContext({
   if (panelOpen) {
     return shortcut == PlayerShortcut.exitFullscreenOrPanel ||
         shortcut == PlayerShortcut.episodesPanel ||
+        shortcut == PlayerShortcut.channelsPanel ||
         shortcut == PlayerShortcut.sourcesPanel ||
         shortcut == PlayerShortcut.audioPanel ||
         shortcut == PlayerShortcut.subtitlesPanel ||
@@ -1625,6 +1630,7 @@ class PlayerPage extends StatefulWidget {
     this.watchedEpisodes = const {},
     this.onWatched,
     this.sourcesPanelBuilder,
+    this.channelListPanelBuilder,
     this.embedded = false,
     this.ephemeral = false,
     this.titleOverride,
@@ -1688,6 +1694,12 @@ class PlayerPage extends StatefulWidget {
     VoidCallback onClose,
   )?
   sourcesPanelBuilder;
+
+  /// Navegação rápida de canais (Leandro, 25/12/2026): painel
+  /// lateral com os canais do contexto atual, trocando sem
+  /// sair do player. Null = sem botão Canais (filme/episódio).
+  final Widget Function(BuildContext context, VoidCallback onClose)?
+  channelListPanelBuilder;
 
   /// Player embutido no topo de outra página (canais no celular:
   /// vídeo em cima, EPG embaixo). Sem botão voltar próprio — quem
@@ -1787,7 +1799,7 @@ class PlayerPage extends StatefulWidget {
   State<PlayerPage> createState() => _PlayerPageState();
 }
 
-class _PlayerPageState extends State<PlayerPage> {
+class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   // libmpv preguiçoso: no Media3 (TV) ele nem nasce — criar
   // Player+VideoController sempre disputava RAM/EGL com o
   // ExoPlayer na TCL de ~1 GB (TV reiniciou reproduzindo,
@@ -1827,6 +1839,7 @@ class _PlayerPageState extends State<PlayerPage> {
   final List<StreamSubscription<dynamic>> _subs = [];
 
   bool _playing = false;
+  bool _playWhenReady = false;
   bool _buffering = true;
 
   /// Chromecast (celular → TV, Default Media Receiver sem
@@ -1853,6 +1866,9 @@ class _PlayerPageState extends State<PlayerPage> {
   int? _videoHeight;
   bool _prefetchedNext = false;
   bool _autoNextFired = false;
+  EpisodeItem? _nextEpisodeCache;
+  EpisodeItem? _previousEpisodeCache;
+  List<SkipSegment>? _allSegmentsCache;
 
   /// Segmentos dos capítulos do arquivo (detectados ao abrir).
   List<SkipSegment> _segments = const [];
@@ -1940,6 +1956,7 @@ class _PlayerPageState extends State<PlayerPage> {
   DateTime _lastHudUpdate = DateTime.fromMillisecondsSinceEpoch(0);
   Timer? _diagTimer;
   String? _diagnostic;
+  DateTime _lastDiagnosticSave = DateTime.fromMillisecondsSinceEpoch(0);
 
   /// Últimas linhas de log do motor (sem query/token): é o
   /// que separa "401 do servidor" de "variante recusada" de
@@ -1970,12 +1987,28 @@ class _PlayerPageState extends State<PlayerPage> {
 
   bool _fallbackLoadTried = false;
   bool _handlingFailure = false;
+  int _initialAttemptCount = 0;
+  int? _failureGeneration;
+  bool _switchingSource = false;
+
+  /// Abertura provada: primeiro frame ou posição avançando.
+  /// _opened nasce no comando play e não prova nada; o
+  /// watchdog só desarma quando isto vira true.
+  bool _playbackProven = false;
+  Duration _proofBasePosition = Duration.zero;
+
+  /// Tempo acumulado tocando sem primeiro frame (vídeo
+  /// preto com áudio, TCL 0.2.7). Buffering/pausa não zera:
+  /// oscilação de playing não pode adiar a falha pra sempre.
+  Duration _blackVideoAccumulated = Duration.zero;
+  DateTime? _blackVideoLastTick;
 
   /// Formatos que o Media3 já recusou nesta abertura
   /// (contêiner não suportado): fontes irmãs da mesma
   /// extensão/formato são puladas sem repetir o erro 3x
   /// gastando RAM da TV fraca (diagnóstico TCL 23/12/2026).
   final Set<String> _deadFormatSignatures = {};
+  final Set<String> _deadDecoderSignatures = {};
 
   /// Cleartext barrado nesta abertura: fontes HTTP são
   /// puladas na fila em vez de repetir o mesmo erro.
@@ -1990,78 +2023,124 @@ class _PlayerPageState extends State<PlayerPage> {
   /// Fonte caiu (erro, travamento ou fim prematuro): desce a
   /// fila da hierarquia; fila vazia busca alternativas uma vez
   /// pelo [PlayerPage.fallbackLoader]. True se tentou outra.
-  Future<bool> _handleSourceFailure({Duration? resumeAt, Object? error}) async {
-    if (error != null && media3ContainerUnsupported(error)) {
-      _deadFormatSignatures.add(sourceFormatSignature(_source));
+  Future<bool> _handleSourceFailure({
+    Duration? resumeAt,
+    Object? error,
+    int? generation,
+  }) async {
+    if (widget.ephemeral || _handlingFailure || _switchingSource) {
+      return false;
     }
-    if (error != null && media3CleartextBlocked(error)) {
-      _cleartextDead = true;
-    }
-    if (widget.ephemeral || _handlingFailure) return false;
-    final at = fallbackResumePosition(
-      explicit: resumeAt,
-      position: _position,
-      lastPosition: _lastPosition,
-      errorResumeAt: _errorResumeAt,
-    );
-    if (_tryNextSource(resumeAt: at)) return true;
-    final loader = widget.fallbackLoader;
-    if (loader == null || _fallbackLoadTried) return false;
-    _fallbackLoadTried = true;
+    final gen = generation ?? _openGeneration;
+    if (gen != _openGeneration) return false;
+    // Trava desde a entrada até a próxima abertura assentar:
+    // erro repetido + stall + completed juntos consumiam
+    // várias fontes e marcavam a nova como morta.
     _handlingFailure = true;
-    if (mounted) {
-      setState(() {
-        _error = null;
-        _buffering = true;
-        _attemptNotice = 'O sinal caiu — procurando outra fonte…';
-        _controlsVisible = true;
-      });
-    }
+    _failureGeneration = gen;
+    final failedSource = _source;
     try {
-      final loaded = await loader().timeout(const Duration(seconds: 30));
-      if (!mounted) return true;
-      _attemptQueue.addAll(
-        loaded.where(
-          (src) =>
-              !src.isP2p &&
-              !sameSourceIdentity(src, _source) &&
-              !deadSourceKeys.contains(sourceAttemptKey(src)) &&
-              !_deadFormatSignatures.contains(sourceFormatSignature(src)) &&
-              !(_cleartextDead && sourceIsCleartextHttp(src)) &&
-              !(AppSettings.deviceIsTv && media3LikelyUnsupported(src)),
-        ),
+      if (error != null && media3ContainerUnsupported(error)) {
+        _deadFormatSignatures.add(sourceFormatSignature(failedSource));
+      }
+      if (error != null && media3DecoderOrBlackFailure(error)) {
+        _deadDecoderSignatures.add(sourceDecoderFailureSignature(failedSource));
+      }
+      if (error != null && media3CleartextBlocked(error)) {
+        _cleartextDead = true;
+      }
+      if (error != null) markSourceHostFailure(failedSource, error);
+      final at = fallbackResumePosition(
+        explicit: resumeAt,
+        position: _position,
+        lastPosition: _lastPosition,
+        errorResumeAt: _errorResumeAt,
       );
-    } catch (_) {
-      // Sem alternativa buscável: cai no erro amigável.
+      if (await _tryNextSource(resumeAt: at, generation: gen)) {
+        return true;
+      }
+      final loader = widget.fallbackLoader;
+      // Loader é busca nova durante a falha: só quando a fila
+      // nasceu vazia/curta. Fila boa que esgotou não dispara
+      // outra varredura inteira disputando RAM com o erro.
+      if (loader == null || _fallbackLoadTried || _initialAttemptCount >= 4) {
+        return false;
+      }
+      _fallbackLoadTried = true;
+      if (mounted) {
+        setState(() {
+          _error = null;
+          _buffering = true;
+          _attemptNotice = 'O sinal caiu — procurando outra fonte…';
+          _controlsVisible = true;
+        });
+      }
+      try {
+        final loaded = await loader().timeout(const Duration(seconds: 30));
+        if (!mounted || gen != _openGeneration) return true;
+        _attemptQueue.addAll(
+          loaded.where(
+            (src) =>
+                src.automaticPlayable &&
+                !sameSourceIdentity(src, failedSource) &&
+                !isSourceDead(src) &&
+                !sourceHostCoolingDown(src) &&
+                !_deadFormatSignatures.contains(sourceFormatSignature(src)) &&
+                !_deadDecoderSignatures.contains(
+                  sourceDecoderFailureSignature(src),
+                ) &&
+                !(_cleartextDead && sourceIsCleartextHttp(src)) &&
+                !(AppSettings.deviceIsTv && media3LikelyUnsupported(src)),
+          ),
+        );
+      } catch (_) {
+        // Sem alternativa buscável: cai no erro amigável.
+      }
+      if (!mounted || gen != _openGeneration) return true;
+      return await _tryNextSource(resumeAt: at, generation: gen);
     } finally {
-      _handlingFailure = false;
+      if (_failureGeneration == gen) {
+        _handlingFailure = false;
+        _failureGeneration = null;
+      }
     }
-    if (!mounted) return true;
-    return _tryNextSource(resumeAt: at);
   }
 
   /// Desce pra próxima fonte da fila. True se havia próxima.
-  bool _tryNextSource({Duration? resumeAt}) {
+  /// Espera a troca assentar: quem chamou segura a trava de
+  /// falha até a nova fonte nascer.
+  Future<bool> _tryNextSource({Duration? resumeAt, int? generation}) async {
     if (widget.ephemeral) return false;
+    final gen = generation ?? _openGeneration;
+    if (gen != _openGeneration) return false;
     markSourceDead(_source);
     while (_attemptQueue.isNotEmpty) {
       final next = _attemptQueue.removeAt(0);
       if (sameSourceIdentity(next, _source)) continue;
-      if (deadSourceKeys.contains(sourceAttemptKey(next))) continue;
+      if (!next.automaticPlayable) continue;
+      if (isSourceDead(next)) continue;
+      if (sourceHostCoolingDown(next)) continue;
       if (_deadFormatSignatures.contains(sourceFormatSignature(next))) {
+        continue;
+      }
+      if (_deadDecoderSignatures.contains(
+        sourceDecoderFailureSignature(next),
+      )) {
         continue;
       }
       if (_cleartextDead && sourceIsCleartextHttp(next)) continue;
       if (AppSettings.deviceIsTv && media3LikelyUnsupported(next)) continue;
       _liveRetries = 0;
-      setState(() {
-        _error = null;
-        _buffering = true;
-        _attemptNotice =
-            'Tentando outra fonte… ${next.addonName} · ${next.quality.label}';
-        _controlsVisible = true;
-      });
-      unawaited(_switchSource(next, resumeAt: resumeAt));
+      if (mounted) {
+        setState(() {
+          _error = null;
+          _buffering = true;
+          _attemptNotice =
+              'Tentando outra fonte… ${next.addonName} · ${next.quality.label}';
+          _controlsVisible = true;
+        });
+      }
+      await _switchSource(next, resumeAt: resumeAt, manual: false);
       return true;
     }
     return false;
@@ -2459,6 +2538,7 @@ class _PlayerPageState extends State<PlayerPage> {
   }
 
   final GlobalKey _currentEpisodeKey = GlobalKey();
+  final ScrollController _episodesScroll = ScrollController();
 
   /// Textura do vídeo no máximo no tamanho físico da janela:
   /// renderizar 4K numa janela 1080p (e o Flutter reduzir
@@ -2537,6 +2617,12 @@ class _PlayerPageState extends State<PlayerPage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _nextEpisodeCache = nextEpisodeAfter(widget.episodes, widget.episode);
+    _previousEpisodeCache = previousEpisodeBefore(
+      widget.episodes,
+      widget.episode,
+    );
     // Setas do teclado do PC valem mesmo com botão/slider
     // focado: sem isso, o foco da barra consumia ←/→/↑/↓
     // (navegação/slider) e o atalho nunca chegava — espaço
@@ -2576,10 +2662,13 @@ class _PlayerPageState extends State<PlayerPage> {
         (s) =>
             !s.isP2p &&
             !sameSourceIdentity(s, widget.source) &&
-            !deadSourceKeys.contains(sourceAttemptKey(s)) &&
+            s.automaticPlayable &&
+            !isSourceDead(s) &&
+            !sourceHostCoolingDown(s) &&
             !(AppSettings.deviceIsTv && media3LikelyUnsupported(s)),
       ),
     );
+    _initialAttemptCount = _attemptQueue.length;
     if (widget.initialSpeed != null) {
       _speed = clampPlayerSpeed(widget.initialSpeed!);
       _speedTouched = true;
@@ -2659,7 +2748,7 @@ class _PlayerPageState extends State<PlayerPage> {
       (_) => _hudStallTick(),
     );
     if (!widget.item.isLive) {
-      _saveTimer = Timer.periodic(const Duration(seconds: 5), (_) => _save());
+      _saveTimer = Timer.periodic(const Duration(seconds: 15), (_) => _save());
     }
     _scheduleHide();
   }
@@ -2669,7 +2758,65 @@ class _PlayerPageState extends State<PlayerPage> {
     super.didUpdateWidget(oldWidget);
     if (widget.skipSegmentsFuture != oldWidget.skipSegmentsFuture) {
       _futureSegments = const [];
+      _allSegmentsCache = null;
       _watchSkipSegmentsFuture(widget.skipSegmentsFuture);
+    }
+    if (widget.episodes != oldWidget.episodes ||
+        widget.episode?.key != oldWidget.episode?.key) {
+      _nextEpisodeCache = nextEpisodeAfter(widget.episodes, widget.episode);
+      _previousEpisodeCache = previousEpisodeBefore(
+        widget.episodes,
+        widget.episode,
+      );
+      _prefetchedNext = false;
+      _autoNextFired = false;
+    }
+    // Zapping de canal reusa ESTE player/PlatformView:
+    // trocar a chave da página recriava ExoPlayer+decoder
+    // a cada canal (dois vivos por um instante na TCL).
+    if (widget.item.isLive && !sameSourceIdentity(widget.source, _source)) {
+      _attemptQueue
+        ..clear()
+        ..addAll(
+          widget.fallbackSources.where(
+            (s) =>
+                s.automaticPlayable &&
+                !sameSourceIdentity(s, widget.source) &&
+                !isSourceDead(s) &&
+                !sourceHostCoolingDown(s) &&
+                !(AppSettings.deviceIsTv && media3LikelyUnsupported(s)),
+          ),
+        );
+      _initialAttemptCount = _attemptQueue.length;
+      _fallbackLoadTried = false;
+      _deadFormatSignatures.clear();
+      _deadDecoderSignatures.clear();
+      _cleartextDead = false;
+      _liveRetries = 0;
+      unawaited(
+        _switchSource(widget.source, manual: true, saveProgress: false),
+      );
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden) {
+      // Home durante o vídeo: pausa e salva. Sem isto a
+      // Surface morre, o áudio segue sem serviço e a volta
+      // pode ser áudio com vídeo preto.
+      if (_playing || _playWhenReady) {
+        _playWhenReady = false;
+        unawaited(_enginePause().catchError((_) {}));
+      }
+      unawaited(_save(report: true));
+    } else if (state == AppLifecycleState.resumed) {
+      _lastAdvance = DateTime.now();
+      _blackVideoLastTick = null;
+      if (_media3Diag?.firstFrameRendered != true) {
+        _blackVideoAccumulated = Duration.zero;
+      }
     }
   }
 
@@ -2678,7 +2825,12 @@ class _PlayerPageState extends State<PlayerPage> {
     unawaited(
       future
           .then((segments) {
-            if (mounted) setState(() => _futureSegments = segments);
+            if (mounted) {
+              setState(() {
+                _futureSegments = segments;
+                _allSegmentsCache = null;
+              });
+            }
           })
           .catchError((_) {
             // Base fora do ar: segue só com capítulos.
@@ -2690,7 +2842,7 @@ class _PlayerPageState extends State<PlayerPage> {
   /// base externa (parâmetro e futuro). Trailer/live: nenhum.
   List<SkipSegment> get _allSegments {
     if (widget.ephemeral || widget.item.isLive) return const [];
-    return mergeSkipSegments(_segments, [
+    return _allSegmentsCache ??= mergeSkipSegments(_segments, [
       ...widget.skipSegments,
       ..._futureSegments,
     ]);
@@ -2857,11 +3009,21 @@ class _PlayerPageState extends State<PlayerPage> {
 
   Future<void> _engineSeek(Duration target) =>
       _usingMedia3 ? _media3.seek(target) : _player.seek(target);
-  Future<void> _enginePlay() => _usingMedia3 ? _media3.play() : _player.play();
-  Future<void> _enginePause() =>
-      _usingMedia3 ? _media3.pause() : _player.pause();
-  Future<void> _enginePlayOrPause() =>
-      _usingMedia3 ? _media3.playOrPause() : _player.playOrPause();
+  Future<void> _enginePlay() {
+    _playWhenReady = true;
+    return _usingMedia3 ? _media3.play() : _player.play();
+  }
+
+  Future<void> _enginePause() {
+    _playWhenReady = false;
+    return _usingMedia3 ? _media3.pause() : _player.pause();
+  }
+
+  Future<void> _enginePlayOrPause() {
+    _playWhenReady = !_playWhenReady;
+    return _usingMedia3 ? _media3.playOrPause() : _player.playOrPause();
+  }
+
   Future<void> _engineStop() => _usingMedia3 ? _media3.stop() : _player.stop();
   Future<void> _engineSetVolume(double v) =>
       _usingMedia3 ? _media3.setVolume(v) : _player.setVolume(v);
@@ -2996,6 +3158,7 @@ class _PlayerPageState extends State<PlayerPage> {
     _subs.add(
       _media3.states.listen((state) {
         if (!mounted || !_usingMedia3) return;
+        final gen = _openGeneration;
         final wasCompleted = state.completed;
         _media3Diag = state;
         // Sem rebuild com HUD escondido: o ticker nativo chega
@@ -3017,6 +3180,7 @@ class _PlayerPageState extends State<PlayerPage> {
             state.selected.video.id != _selected.video.id;
         void apply() {
           _playing = state.playing;
+          _playWhenReady = state.playWhenReady;
           _buffering = state.buffering;
           _position = state.position;
           if (state.duration > Duration.zero) _duration = state.duration;
@@ -3046,6 +3210,15 @@ class _PlayerPageState extends State<PlayerPage> {
           _lastPosition = state.position;
           _lastAdvance = DateTime.now();
           if (_opened) _liveRetries = 0;
+        }
+        if (!_playbackProven &&
+            (state.firstFrameRendered ||
+                state.position >
+                    _proofBasePosition + const Duration(seconds: 1))) {
+          _playbackProven = true;
+          _watchdog?.cancel();
+          _blackVideoAccumulated = Duration.zero;
+          _blackVideoLastTick = null;
         }
         _maybeWatched();
         _maybePrefetchNext();
@@ -3078,16 +3251,92 @@ class _PlayerPageState extends State<PlayerPage> {
             _guard(() => _engineSeek(seg.end));
           }
         }
+        // Vídeo preto com áudio não é sucesso: _opened nasce
+        // no comando play, então sem esta vigia a fonte
+        // tocava o filme inteiro sem imagem e sem erro.
+        // Tempo ACUMULADO tocando: buffering/pausa não zera,
+        // senão oscilação de playing adiava a falha pra
+        // sempre. VOD espera vídeo mesmo se a faixa foi
+        // deselecionada; rádio/live sem vídeo é exceção.
+        if (state.firstFrameRendered) {
+          _blackVideoAccumulated = Duration.zero;
+          _blackVideoLastTick = null;
+        } else if (_opened && _error == null && !_switchingSource) {
+          final now = DateTime.now();
+          if (state.playing) {
+            final last = _blackVideoLastTick;
+            if (last != null) {
+              _blackVideoAccumulated += now.difference(last);
+            }
+            _blackVideoLastTick = now;
+          } else {
+            _blackVideoLastTick = null;
+          }
+          if (!_handlingFailure &&
+              blackVideoFailure(
+                playing: state.playing,
+                firstFrameRendered: state.firstFrameRendered,
+                hasVideoTrack: state.hasVideoTrack,
+                expectedVideo: !widget.item.isLive,
+                playingFor: _blackVideoAccumulated,
+              )) {
+            _blackVideoAccumulated = Duration.zero;
+            _blackVideoLastTick = null;
+            final at = _resumePosition;
+            final failure = Media3PlaybackException(
+              'video-preto',
+              'áudio tocando sem frame de vídeo '
+                  '(${state.selectedVideoReport ?? 'faixa?'} · '
+                  '${state.surfaceReport ?? 'superfície?'})',
+            );
+            unawaited(() async {
+              if (await _handleSourceFailure(
+                resumeAt: at,
+                error: failure,
+                generation: gen,
+              )) {
+                return;
+              }
+              if (!mounted || _error != null || gen != _openGeneration) {
+                return;
+              }
+              _errorResumeAt = at;
+              _saveEngineLogDiagnostic('Vídeo preto: $failure');
+              setState(() {
+                _error =
+                    'Esta fonte tocou o áudio sem mostrar o vídeo.\n'
+                    'vídeo preto (sem primeiro frame)';
+                _opened = false;
+                _buffering = false;
+                _attemptNotice = null;
+              });
+              unawaited(_engineStop().catchError((_) {}));
+            }());
+            return;
+          }
+        }
         final error = state.error;
-        if (error != null && _error == null && !_handlingFailure) {
+        if (error != null &&
+            _error == null &&
+            !_handlingFailure &&
+            !_switchingSource) {
           if (widget.item.isLive && _opened) {
-            _reconnectLive();
+            _reconnectLive(
+              immediateNext: media3NetworkOrHttpFailure(error),
+              error: error,
+            );
             return;
           }
           final at = _resumePosition;
           unawaited(() async {
             if (await _fallbackToLibmpv(error, resumeAt: at)) return;
-            if (await _handleSourceFailure(resumeAt: at, error: error)) return;
+            if (await _handleSourceFailure(
+              resumeAt: at,
+              error: error,
+              generation: gen,
+            )) {
+              return;
+            }
             if (!mounted || _error != null) return;
             _errorResumeAt = at;
             _saveEngineLogDiagnostic('Erro Media3: $error');
@@ -3100,7 +3349,7 @@ class _PlayerPageState extends State<PlayerPage> {
           }());
           return;
         }
-        if (wasCompleted && _opened) {
+        if (wasCompleted && _opened && !_switchingSource && !_handlingFailure) {
           if (widget.item.isLive) {
             _reconnectLive();
             return;
@@ -3160,6 +3409,11 @@ class _PlayerPageState extends State<PlayerPage> {
           _lastAdvance = DateTime.now();
           if (_opened) _liveRetries = 0;
         }
+        if (!_playbackProven &&
+            v > _proofBasePosition + const Duration(seconds: 1)) {
+          _playbackProven = true;
+          _watchdog?.cancel();
+        }
         // setState no máximo 4x/s: posição chega em rajada e
         // reconstruir o HUD inteiro a cada evento rouba frame
         // do vídeo embutido. O campo fica sempre atual.
@@ -3202,6 +3456,10 @@ class _PlayerPageState extends State<PlayerPage> {
       _player.stream.videoParams.listen((params) {
         _videoWidth = params.w;
         _videoHeight = params.h;
+        if ((params.w ?? 0) > 0 && (params.h ?? 0) > 0) {
+          _playbackProven = true;
+          _watchdog?.cancel();
+        }
         _capTextureSize(params);
       }),
       _player.stream.volume.listen((v) {
@@ -3331,11 +3589,22 @@ class _PlayerPageState extends State<PlayerPage> {
               title: remembered.audioTitle,
             );
       if (ai < 0) {
-        ai = pickTrackIndex(
-          [for (final t in tracks.audio) t.language],
-          appSettings.audioPrimary,
-          appSettings.audioSecondary,
-        );
+        ai =
+            pickTrackIndexOrNull(
+              [for (final t in tracks.audio) t.language],
+              appSettings.audioPrimary,
+              appSettings.audioSecondary,
+            ) ??
+            -1;
+        // Sem casamento de idioma, não força a primeira se
+        // já há seleção válida: trocar faixa cedo pode
+        // derrubar decoder em fonte frágil.
+        if (ai < 0 &&
+            (_selected.audio.id == 'auto' ||
+                _selected.audio.id == 'no' ||
+                _selected.audio.id.isEmpty)) {
+          ai = 0;
+        }
       }
       if (ai >= 0) {
         _guard(() => _engineSetAudioTrack(tracks.audio[ai]));
@@ -3367,11 +3636,13 @@ class _PlayerPageState extends State<PlayerPage> {
       if (si < 0 &&
           (appSettings.subPrimary != null ||
               appSettings.subSecondary != null)) {
-        si = pickTrackIndex(
-          [for (final t in tracks.subtitle) t.language],
-          appSettings.subPrimary,
-          appSettings.subSecondary,
-        );
+        si =
+            pickTrackIndexOrNull(
+              [for (final t in tracks.subtitle) t.language],
+              appSettings.subPrimary,
+              appSettings.subSecondary,
+            ) ??
+            -1;
       }
       if (si >= 0) {
         _guard(() => _engineSetSubtitleTrack(tracks.subtitle[si]));
@@ -3532,6 +3803,10 @@ class _PlayerPageState extends State<PlayerPage> {
     // stall disparar na hora ou nunca.
     _lastPosition = Duration.zero;
     _lastAdvance = DateTime.now();
+    _playbackProven = false;
+    _proofBasePosition = resumeAt ?? Duration.zero;
+    _blackVideoAccumulated = Duration.zero;
+    _blackVideoLastTick = null;
     _externalSubsAdded = false;
     // Arquivo novo derruba legendas externas adicionadas antes.
     _addedExtSubUrls.clear();
@@ -3554,18 +3829,31 @@ class _PlayerPageState extends State<PlayerPage> {
     // reconectar na mesma sessão só piorava. Só a geração
     // dele pode disparar.
     final watchdogSecs = widget.item.isLive ? 60 : 25;
-    _watchdog?.cancel();
-    _watchdog = Timer(Duration(seconds: watchdogSecs), () async {
-      if (gen != _openGeneration || !mounted) return;
-      if (!_opened && _error == null) {
-        _saveEngineLogDiagnostic('Timeout de abertura (${watchdogSecs}s)');
+    void armWatchdog() {
+      _watchdog?.cancel();
+      _watchdog = Timer(Duration(seconds: watchdogSecs), () async {
+        if (gen != _openGeneration || !mounted) return;
+        if (_playbackProven || _error != null) return;
+        // Pergunta de retomada aberta: a pessoa está decidindo,
+        // não é fonte travada. Reagenda em vez de trocar de
+        // fonte atrás da pergunta.
+        if (_resumePromptAt != null) {
+          armWatchdog();
+          return;
+        }
+        _saveEngineLogDiagnostic(
+          'Timeout de abertura sem prova de reprodução '
+          '(${watchdogSecs}s)',
+        );
         if (await _fallbackToLibmpv(
           'timeout de abertura (${watchdogSecs}s)',
           resumeAt: resumeAt,
         )) {
           return;
         }
-        if (await _handleSourceFailure(resumeAt: resumeAt)) return;
+        if (await _handleSourceFailure(resumeAt: resumeAt, generation: gen)) {
+          return;
+        }
         if (gen != _openGeneration || !mounted || _error != null) return;
         setState(
           () => _error =
@@ -3573,8 +3861,10 @@ class _PlayerPageState extends State<PlayerPage> {
               'timeout de abertura (${watchdogSecs}s)',
         );
         unawaited(_engineStop().catchError((_) {}));
-      }
-    });
+      });
+    }
+
+    armWatchdog();
     try {
       final identity = playbackIdentity(
         _source.httpHeaders,
@@ -3725,6 +4015,8 @@ class _PlayerPageState extends State<PlayerPage> {
         } catch (_) {}
         if (stale()) return;
       }
+      _proofBasePosition = resume ?? Duration.zero;
+      _lastAdvance = DateTime.now();
       await _enginePlay().timeout(const Duration(seconds: 10));
       if (stale()) return;
       if (resume != null) {
@@ -3733,7 +4025,8 @@ class _PlayerPageState extends State<PlayerPage> {
       if (stale()) return;
       // loadfile pode resetar a velocidade: reaplica a escolhida.
       _applySpeed();
-      _watchdog?.cancel();
+      // Watchdog continua armado até frame/avanço provar a
+      // abertura; comando play aceito não prova nada.
       _lastAdvance = DateTime.now();
       if (mounted) {
         setState(() {
@@ -3969,16 +4262,23 @@ class _PlayerPageState extends State<PlayerPage> {
 
   /// Live caiu/travou: reconecta até 3 vezes com espera
   /// crescente; depois erro amigável. Nunca fecha o app.
-  void _reconnectLive() {
+  void _reconnectLive({bool immediateNext = false, Object? error}) {
     if (!mounted || _reopening || _error != null) return;
-    if (_liveRetries >= 3) {
-      if (_tryNextSource()) return;
-      setState(
-        () => _error =
-            'O canal caiu e não voltou depois de tentar de novo.\n'
-            'live desconectou',
-      );
-      unawaited(_engineStop().catchError((_) {}));
+    // Erro de rede/HTTP nomeado: desce pra próxima variante
+    // na primeira falha. Reconectar 3x na mesma URL morta
+    // só gastava tempo/RAM; reconexão repetida fica pro
+    // travamento sem erro nomeado.
+    if ((immediateNext && _attemptQueue.isNotEmpty) || _liveRetries >= 3) {
+      unawaited(() async {
+        if (await _handleSourceFailure(error: error)) return;
+        if (!mounted) return;
+        setState(
+          () => _error =
+              'O canal caiu e não voltou depois de tentar de novo.\n'
+              'live desconectou',
+        );
+        unawaited(_engineStop().catchError((_) {}));
+      }());
       return;
     }
     _liveRetries++;
@@ -4034,8 +4334,8 @@ class _PlayerPageState extends State<PlayerPage> {
       return;
     }
     if (!vodStalled(
-      opened: _opened,
-      playing: _playing,
+      opened: _opened || _playWhenReady,
+      playWhenReady: _playWhenReady,
       buffering: _buffering,
       sinceAdvance: DateTime.now().difference(_lastAdvance),
     )) {
@@ -4135,6 +4435,7 @@ class _PlayerPageState extends State<PlayerPage> {
       if (mounted && gen == _openGeneration) {
         setState(() {
           _segments = found;
+          _allSegmentsCache = null;
           _chapters = realChapters;
         });
       }
@@ -4274,6 +4575,18 @@ class _PlayerPageState extends State<PlayerPage> {
   /// é justamente aí que o diagnóstico precisa dizer o motor,
   /// o decoder que engajou (ou não) e o motivo do erro/reserva
   /// recusada.
+  void _saveDiagnosticThrottled(String text, {bool force = false}) {
+    final now = DateTime.now();
+    if (!force &&
+        !appSettings.playbackDiagnostic &&
+        _error == null &&
+        now.difference(_lastDiagnosticSave) < const Duration(minutes: 2)) {
+      return;
+    }
+    _lastDiagnosticSave = now;
+    appSettings.saveLastDiagnostic(sanitizePlayerLog(text));
+  }
+
   Future<void> _collectDiagnostic({bool force = false}) async {
     if (_usingMedia3) {
       if (!_opened && !force) return;
@@ -4288,20 +4601,32 @@ class _PlayerPageState extends State<PlayerPage> {
           '${video.codec ?? ''} '
           '${video.bitrate == null ? '' : '${(video.bitrate! / 1000000).toStringAsFixed(1)}Mbps '}'
           'decoder ${d?.decoderName ?? 'não engajou'} '
+          'primeiro frame ${d?.firstFrameRendered == true ? 'sim' : 'NÃO'} '
+          'faixa ${d?.selectedVideoReport ?? '?'} '
+          '${d?.surfaceReport ?? 'superfície?'} '
           'áudio ${d?.audioDecoderName ?? 'não engajou'}'
           '${d?.audioPolicy == null ? '' : ' (${d!.audioPolicy})'}'
           '${d?.audioCodecs == null ? '' : ' · ${d!.audioCodecs}'} · '
-          'buffer ${_buffer.inSeconds}s/${mib(d?.bufferBytes)}'
+          // _buffer é a posição absoluta até onde carregou,
+          // não quanto há à frente: 214s no log BXStream era
+          // posição carregada, não 214s de folga. Diagnóstico
+          // mostra folga real + posição carregada separadas.
+          'buffer à frente '
+          '${(_buffer - _position).inSeconds.clamp(0, 1 << 30)}s '
+          '(carregado até ${_buffer.inSeconds}s)/${mib(d?.bufferBytes)}'
           ' de teto ${mib(d?.bufferTargetBytes)}'
           ' janela ${(d?.bufferMinMs ?? 0) ~/ 1000}–${(d?.bufferMaxMs ?? 0) ~/ 1000}s · '
           'RAM ${d?.availableMemoryMb ?? '?'}MB livres de '
           '${d?.totalMemoryMb ?? '?'}MB'
           '${d?.lowMemory == true ? ' (lowMemory)' : ''} · '
-          'heap ${d?.heapUsedMb ?? '?'}MB · '
+          'heap ${d?.heapUsedMb ?? '?'}MB de máx ${d?.heapMaxMb ?? '?'}MB · '
+          'PSS ${d?.pssMb ?? '?'}MB · '
+          'PlatformView ${_media3.platformViewId ?? '?'} '
+          '(criações ${_media3.platformViewCreations}) · '
           'descartados ${d?.droppedFrames ?? '?'} · '
           'fonte ${_sourceReport()}'
           '${_fallbackRefusedReason == null ? '' : ' · $_fallbackRefusedReason'}';
-      appSettings.saveLastDiagnostic(sanitizePlayerLog(text));
+      _saveDiagnosticThrottled(text, force: force);
       if (mounted && appSettings.playbackDiagnostic) {
         setState(() => _diagnostic = text);
       }
@@ -4330,7 +4655,7 @@ class _PlayerPageState extends State<PlayerPage> {
         'textura ${_textureWidth ?? '?'}x${_textureHeight ?? '?'} · '
         'fonte ${_sourceReport()}'
         '${_fallbackRefusedReason == null ? '' : ' · $_fallbackRefusedReason'}';
-    appSettings.saveLastDiagnostic(sanitizePlayerLog(text));
+    _saveDiagnosticThrottled(text, force: force);
     if (mounted && appSettings.playbackDiagnostic) {
       setState(() => _diagnostic = text);
     }
@@ -4387,6 +4712,7 @@ class _PlayerPageState extends State<PlayerPage> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     ramLighterSourceSuggestion.removeListener(_onRamSuggestion);
     _castSub?.cancel();
     unawaited(CastService.instance.stopDiscovery());
@@ -4429,6 +4755,7 @@ class _PlayerPageState extends State<PlayerPage> {
     _hudStallTimer?.cancel();
     _pendingSeekTimer?.cancel();
     _gotoController.dispose();
+    _episodesScroll.dispose();
     _diagTimer?.cancel();
     if (!widget.item.isLive) _save(report: true);
     _hideTimer?.cancel();
@@ -4465,11 +4792,9 @@ class _PlayerPageState extends State<PlayerPage> {
     return h > 0 ? '$h:$m:$s' : '$m:$s';
   }
 
-  EpisodeItem? get _nextEpisode =>
-      nextEpisodeAfter(widget.episodes, widget.episode);
+  EpisodeItem? get _nextEpisode => _nextEpisodeCache;
 
-  EpisodeItem? get _previousEpisode =>
-      previousEpisodeBefore(widget.episodes, widget.episode);
+  EpisodeItem? get _previousEpisode => _previousEpisodeCache;
 
   void _showFeedback(IconData icon, String label) {
     _feedbackTimer?.cancel();
@@ -4625,9 +4950,14 @@ class _PlayerPageState extends State<PlayerPage> {
     _pairedVolume = true;
     _guard(() => _engineSetVolume(100));
     setState(() => _volume = current.toDouble());
-    _systemVolumeTimer = Timer.periodic(const Duration(milliseconds: 700), (
-      _,
-    ) async {
+    _systemVolumeTimer = Timer.periodic(const Duration(seconds: 2), (_) async {
+      // HUD escondido não precisa de volume fresco a cada
+      // instante; botão físico continua mandando no sistema.
+      if (!_controlsVisible &&
+          _panel == _PlayerPanel.none &&
+          _feedback == null) {
+        return;
+      }
       final v = await DeviceBridge.systemVolume();
       if (!mounted || v == null) return;
       if ((v - _volume).abs() >= 1) {
@@ -4761,6 +5091,7 @@ class _PlayerPageState extends State<PlayerPage> {
                                 )
                               : Image.network(
                                   next.imgUrl!,
+                                  cacheWidth: 380,
                                   fit: BoxFit.cover,
                                   errorBuilder: (_, _, _) => const ColoredBox(
                                     color: Colors.white12,
@@ -5286,8 +5617,7 @@ class _PlayerPageState extends State<PlayerPage> {
     final editingText =
         focusContext != null &&
         (focusContext.widget is EditableText ||
-            focusContext.findAncestorWidgetOfExactType<EditableText>() !=
-                null);
+            focusContext.findAncestorWidgetOfExactType<EditableText>() != null);
     if (!playerShortcutAllowedInContext(
       shortcut: shortcut,
       key: event.logicalKey,
@@ -5342,6 +5672,10 @@ class _PlayerPageState extends State<PlayerPage> {
       case PlayerShortcut.episodesPanel:
         if (widget.episodes.isEmpty) return KeyEventResult.ignored;
         _togglePanel(_PlayerPanel.episodes);
+      case PlayerShortcut.channelsPanel:
+        if (widget.channelListPanelBuilder != null) {
+          _togglePanel(_PlayerPanel.channels);
+        }
       case PlayerShortcut.sourcesPanel:
         if (widget.sourcesPanelBuilder == null) {
           return KeyEventResult.ignored;
@@ -5442,8 +5776,9 @@ class _PlayerPageState extends State<PlayerPage> {
                       // Dois cliques do mouse = tela cheia; toque
                       // duplo nos lados avança/volta 10s, no
                       // centro pausa. Só na área livre do vídeo.
-                      onDoubleTapDown:
-                          doubleTapRegistered ? _onDoubleTapDown : null,
+                      onDoubleTapDown: doubleTapRegistered
+                          ? _onDoubleTapDown
+                          : null,
                       onDoubleTap: doubleTapRegistered ? () {} : null,
                       child: _useNativeTvPlayer
                           // Tela nativa da TV por cima: aqui só
@@ -5451,26 +5786,24 @@ class _PlayerPageState extends State<PlayerPage> {
                           // composição híbrida disputando.
                           ? const ColoredBox(color: Colors.black)
                           : _usingMedia3
-                          // SurfaceView nativa (composição
-                          // híbrida): frame fora da textura do
-                          // Flutter. Formato fixo recorta a caixa.
-                          ? (_aspectMode.aspectRatio != null
-                                ? Center(
-                                    child: AspectRatio(
-                                      aspectRatio:
-                                          _aspectMode.aspectRatio!,
-                                      child: Media3PlayerView(
-                                        controller: _media3,
-                                        weakTv: AppSettings.weakDevice,
-                                        live: widget.item.isLive,
-                                      ),
-                                    ),
-                                  )
-                                : Media3PlayerView(
-                                    controller: _media3,
-                                    weakTv: AppSettings.weakDevice,
-                                    live: widget.item.isLive,
-                                  ))
+                          // Estrutura FIXA sempre: trocar
+                          // Caber<->16:9 mudava a árvore e
+                          // recriava PlatformView+ExoPlayer,
+                          // matando a reprodução. Só a razão
+                          // muda; a Surface é a mesma.
+                          ? Center(
+                              child: AspectRatio(
+                                aspectRatio:
+                                    _aspectMode.aspectRatio ??
+                                    (MediaQuery.sizeOf(context).width /
+                                        MediaQuery.sizeOf(context).height),
+                                child: Media3PlayerView(
+                                  controller: _media3,
+                                  weakTv: AppSettings.weakDevice,
+                                  live: widget.item.isLive,
+                                ),
+                              ),
+                            )
                           : RepaintBoundary(
                               child: ClipRect(
                                 child: Transform.scale(
@@ -5479,8 +5812,7 @@ class _PlayerPageState extends State<PlayerPage> {
                                     controller: _controller,
                                     controls: NoVideoControls,
                                     fit: _aspectMode.boxFit,
-                                    aspectRatio:
-                                        _aspectMode.aspectRatio,
+                                    aspectRatio: _aspectMode.aspectRatio,
                                   ),
                                 ),
                               ),
@@ -5488,278 +5820,290 @@ class _PlayerPageState extends State<PlayerPage> {
                     ),
                   ),
                 ),
-                    // Véu do brilho do gesto (ver
-                    // playerBrightnessVeilAlpha): só sobre o
-                    // vídeo, HUD e painéis ficam por cima.
-                    if (playerBrightnessVeilAlpha(_brightness) != 0)
-                      Positioned.fill(
-                        child: IgnorePointer(
-                          child: ColoredBox(
-                            color:
-                                (playerBrightnessVeilAlpha(_brightness) < 0
-                                        ? Colors.black
-                                        : Colors.white)
-                                    .withValues(
-                                      alpha: playerBrightnessVeilAlpha(
-                                        _brightness,
-                                      ).abs(),
-                                    ),
-                          ),
-                        ),
+                // Véu do brilho do gesto (ver
+                // playerBrightnessVeilAlpha): só sobre o
+                // vídeo, HUD e painéis ficam por cima.
+                if (playerBrightnessVeilAlpha(_brightness) != 0)
+                  Positioned.fill(
+                    child: IgnorePointer(
+                      child: ColoredBox(
+                        color:
+                            (playerBrightnessVeilAlpha(_brightness) < 0
+                                    ? Colors.black
+                                    : Colors.white)
+                                .withValues(
+                                  alpha: playerBrightnessVeilAlpha(_brightness)
+                                      .abs(),
+                                ),
                       ),
-                    if ((_attemptNotice != null || _ramNoticeShown) &&
-                        _error == null)
-                      Positioned(
-                        top: 64,
-                        left: 0,
-                        right: 0,
-                        child: Center(
-                          child: Container(
-                            margin: const EdgeInsets.symmetric(
-                              horizontal: PoteSpace.md,
-                            ),
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: PoteSpace.md,
-                              vertical: PoteSpace.xs,
-                            ),
-                            decoration: BoxDecoration(
-                              color: Colors.black87,
-                              borderRadius: BorderRadius.circular(999),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                if (_attemptNotice != null) ...[
-                                  const SizedBox(
-                                    width: 14,
-                                    height: 14,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                      color: Colors.white,
-                                    ),
+                    ),
+                  ),
+                if ((_attemptNotice != null || _ramNoticeShown) &&
+                    _error == null)
+                  Positioned(
+                    top: 64,
+                    left: 0,
+                    right: 0,
+                    child: Center(
+                      child: Container(
+                        margin: const EdgeInsets.symmetric(
+                          horizontal: PoteSpace.md,
+                        ),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: PoteSpace.md,
+                          vertical: PoteSpace.xs,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.black87,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (_attemptNotice != null) ...[
+                              if (AppSettings.weakDevice)
+                                const Icon(
+                                  Icons.hourglass_top,
+                                  color: Colors.white,
+                                  size: 14,
+                                )
+                              else
+                                const SizedBox(
+                                  width: 14,
+                                  height: 14,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: Colors.white,
                                   ),
-                                  const SizedBox(width: PoteSpace.xs),
-                                ] else ...[
-                                  const Icon(
-                                    Icons.memory_outlined,
+                                ),
+                              const SizedBox(width: PoteSpace.xs),
+                            ] else ...[
+                              const Icon(
+                                Icons.memory_outlined,
+                                color: Colors.white,
+                                size: 16,
+                              ),
+                              const SizedBox(width: PoteSpace.xs),
+                            ],
+                            Flexible(
+                              child: Text(
+                                _attemptNotice ??
+                                    'RAM apertada: uma fonte mais leve '
+                                        'pode tocar melhor',
+                                maxLines: 2,
+                                textAlign: TextAlign.center,
+                                style: const TextStyle(color: Colors.white),
+                              ),
+                            ),
+                            if (_attemptNotice == null) ...[
+                              const SizedBox(width: PoteSpace.xs),
+                              // Dispensável no controle (↑ da
+                              // barra de baixo chega aqui) e no
+                              // toque; não repete na sessão.
+                              Focus(
+                                canRequestFocus: false,
+                                onKeyEvent: _onFloatingKey,
+                                child: IconButton(
+                                  focusNode: _ramNoticeFocusNode,
+                                  icon: const Icon(
+                                    Icons.close,
                                     color: Colors.white,
                                     size: 16,
                                   ),
-                                  const SizedBox(width: PoteSpace.xs),
-                                ],
-                                Flexible(
-                                  child: Text(
-                                    _attemptNotice ??
-                                        'RAM apertada: uma fonte mais leve '
-                                            'pode tocar melhor',
-                                    maxLines: 2,
-                                    textAlign: TextAlign.center,
-                                    style: const TextStyle(color: Colors.white),
-                                  ),
-                                ),
-                                if (_attemptNotice == null) ...[
-                                  const SizedBox(width: PoteSpace.xs),
-                                  // Dispensável no controle (↑ da
-                                  // barra de baixo chega aqui) e no
-                                  // toque; não repete na sessão.
-                                  Focus(
-                                    canRequestFocus: false,
-                                    onKeyEvent: _onFloatingKey,
-                                    child: IconButton(
-                                      focusNode: _ramNoticeFocusNode,
-                                      icon: const Icon(
-                                        Icons.close,
-                                        color: Colors.white,
-                                        size: 16,
+                                  tooltip: 'Dispensar aviso',
+                                  visualDensity: VisualDensity.compact,
+                                  style:
+                                      IconButton.styleFrom(
+                                        backgroundColor: Colors.white12,
+                                      ).copyWith(
+                                        overlayColor:
+                                            WidgetStateProperty.resolveWith(
+                                              (states) =>
+                                                  states.contains(
+                                                    WidgetState.focused,
+                                                  )
+                                                  ? Colors.white.withValues(
+                                                      alpha: PoteAlpha.focusTv,
+                                                    )
+                                                  : null,
+                                            ),
                                       ),
-                                      tooltip: 'Dispensar aviso',
-                                      visualDensity: VisualDensity.compact,
-                                      style:
-                                          IconButton.styleFrom(
-                                            backgroundColor: Colors.white12,
-                                          ).copyWith(
-                                            overlayColor:
-                                                WidgetStateProperty.resolveWith(
-                                                  (states) =>
-                                                      states.contains(
-                                                        WidgetState.focused,
-                                                      )
-                                                      ? Colors.white.withValues(
-                                                          alpha:
-                                                              PoteAlpha.focusTv,
-                                                        )
-                                                      : null,
-                                                ),
-                                          ),
-                                      onPressed: _dismissRamNotice,
-                                    ),
-                                  ),
-                                ],
-                              ],
-                            ),
+                                  onPressed: _dismissRamNotice,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                if (_error == null &&
+                    (_spinnerShown || (!_opened && _buffering)))
+                  Center(
+                    child: AppSettings.weakDevice
+                        // Spinner animado rasteriza a 60fps
+                        // sobre a composição híbrida justamente
+                        // no buffering, quando a TCL menos pode.
+                        ? Icon(Icons.hourglass_top, color: accent, size: 36)
+                        : CircularProgressIndicator(color: accent),
+                  ),
+                if (_error != null) _errorBox(),
+                // Diálogo de continuar aberto: HUD fora da
+                // travessia de foco (IgnorePointer só bloqueia
+                // toque; o controle continuava preso atrás).
+                if (_controlsVisible ||
+                    _panel != _PlayerPanel.none ||
+                    appSettings.effectiveLayout != LayoutMode.tv)
+                  ExcludeFocus(
+                    excluding: _resumePromptAt != null,
+                    child: AnimatedOpacity(
+                      opacity: _controlsVisible && _resumePromptAt == null
+                          ? 1
+                          : 0,
+                      duration: appSettings.effectiveLayout == LayoutMode.tv
+                          ? Duration.zero
+                          : const Duration(milliseconds: 250),
+                      child: IgnorePointer(
+                        ignoring: !_controlsVisible || _resumePromptAt != null,
+                        child: Column(
+                          children: [
+                            _topBar(accent),
+                            const Spacer(),
+                            if (_panel != _PlayerPanel.none &&
+                                !_fullScreenPanels)
+                              _panelBox(accent),
+                            _bottomBar(accent),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                if (_panel != _PlayerPanel.none && _fullScreenPanels)
+                  Positioned.fill(child: _panelBox(accent)),
+                // Botões grandes no centro (compacto, HUD
+                // visível): anterior/play/próximo com
+                // episódios, senão -10/play/+10; live só play.
+                // Na TV não: play/pause central é desnecessário
+                // no controle (OK e barra de baixo resolvem) e
+                // só roubava foco/quadros (Leandro, 21/12/2026).
+                if (compact &&
+                    _controlsVisible &&
+                    appSettings.effectiveLayout != LayoutMode.tv &&
+                    _panel == _PlayerPanel.none &&
+                    _error == null)
+                  AnimatedOpacity(
+                    opacity: _controlsVisible && _resumePromptAt == null
+                        ? 1
+                        : 0,
+                    duration: const Duration(milliseconds: 250),
+                    child: IgnorePointer(
+                      ignoring: !_controlsVisible || _resumePromptAt != null,
+                      child: Center(child: _centerControls()),
+                    ),
+                  ),
+                if (appSettings.playbackDiagnostic && _diagnostic != null)
+                  Positioned(
+                    left: 12,
+                    top: 64,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: Colors.black54,
+                        borderRadius: BorderRadius.circular(
+                          appSettings.geoRadius(6),
+                        ),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
+                        ),
+                        child: Text(
+                          _diagnostic!,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 12,
                           ),
                         ),
                       ),
-                    if (_error == null &&
-                        (_spinnerShown || (!_opened && _buffering)))
-                      Center(child: CircularProgressIndicator(color: accent)),
-                    if (_error != null) _errorBox(),
-                    // Diálogo de continuar aberto: HUD fora da
-                    // travessia de foco (IgnorePointer só bloqueia
-                    // toque; o controle continuava preso atrás).
-                    ExcludeFocus(
-                      excluding: _resumePromptAt != null,
-                      child: AnimatedOpacity(
-                        opacity: _controlsVisible && _resumePromptAt == null
-                            ? 1
-                            : 0,
-                        duration: appSettings.effectiveLayout == LayoutMode.tv
-                            ? Duration.zero
-                            : const Duration(milliseconds: 250),
-                        child: IgnorePointer(
-                          ignoring:
-                              !_controlsVisible || _resumePromptAt != null,
+                    ),
+                  ),
+                // Pular abertura nunca sobre painel aberto.
+                if (appSettings.skipMode == SkipMode.button &&
+                    _activeSegment != null &&
+                    _panel == _PlayerPanel.none)
+                  _skipButton(),
+                // Aviso do arrasto em andamento (brilho/
+                // volume com %, seek com o tempo alvo).
+                if (_showNextCard) _nextEpisodeCard(),
+                if (_dragGesture != null)
+                  Positioned(
+                    left: _dragGesture == PlayerDragGesture.brightness
+                        ? 28
+                        : null,
+                    right: _dragGesture == PlayerDragGesture.volume ? 28 : null,
+                    top: 0,
+                    bottom: 0,
+                    child: Center(
+                      child: IgnorePointer(child: _dragOverlay(accent)),
+                    ),
+                  ),
+                // Aviso rápido do gesto/atalho (±10s, mudo...).
+                if (_feedback != null && _dragGesture == null)
+                  Center(
+                    child: IgnorePointer(
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: Colors.black54,
+                          borderRadius: BorderRadius.circular(
+                            appSettings.geoRadius(16),
+                          ),
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 20,
+                            vertical: 14,
+                          ),
                           child: Column(
+                            mainAxisSize: MainAxisSize.min,
                             children: [
-                              _topBar(accent),
-                              const Spacer(),
-                              if (_panel != _PlayerPanel.none &&
-                                  !_fullScreenPanels)
-                                _panelBox(accent),
-                              _bottomBar(accent),
+                              Icon(
+                                _feedback!.$1,
+                                color: Colors.white,
+                                size: 40,
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                _feedback!.$2,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
                             ],
                           ),
                         ),
                       ),
                     ),
-                    if (_panel != _PlayerPanel.none && _fullScreenPanels)
-                      Positioned.fill(child: _panelBox(accent)),
-                    // Botões grandes no centro (compacto, HUD
-                    // visível): anterior/play/próximo com
-                    // episódios, senão -10/play/+10; live só play.
-                    // Na TV não: play/pause central é desnecessário
-                    // no controle (OK e barra de baixo resolvem) e
-                    // só roubava foco/quadros (Leandro, 21/12/2026).
-                    if (compact &&
-                        appSettings.effectiveLayout != LayoutMode.tv &&
-                        _panel == _PlayerPanel.none &&
-                        _error == null)
-                      AnimatedOpacity(
-                        opacity: _controlsVisible && _resumePromptAt == null
-                            ? 1
-                            : 0,
-                        duration: const Duration(milliseconds: 250),
-                        child: IgnorePointer(
-                          ignoring:
-                              !_controlsVisible || _resumePromptAt != null,
-                          child: Center(child: _centerControls()),
-                        ),
-                      ),
-                    if (appSettings.playbackDiagnostic && _diagnostic != null)
-                      Positioned(
-                        left: 12,
-                        top: 64,
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            color: Colors.black54,
-                            borderRadius: BorderRadius.circular(
-                              appSettings.geoRadius(6),
-                            ),
-                          ),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 4,
-                            ),
-                            child: Text(
-                              _diagnostic!,
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 12,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    // Pular abertura nunca sobre painel aberto.
-                    if (appSettings.skipMode == SkipMode.button &&
-                        _activeSegment != null &&
-                        _panel == _PlayerPanel.none)
-                      _skipButton(),
-                    // Aviso do arrasto em andamento (brilho/
-                    // volume com %, seek com o tempo alvo).
-                    if (_showNextCard) _nextEpisodeCard(),
-                    if (_dragGesture != null)
-                      Positioned(
-                        left: _dragGesture == PlayerDragGesture.brightness
-                            ? 28
-                            : null,
-                        right: _dragGesture == PlayerDragGesture.volume
-                            ? 28
-                            : null,
-                        top: 0,
-                        bottom: 0,
-                        child: Center(
-                          child: IgnorePointer(child: _dragOverlay(accent)),
-                        ),
-                      ),
-                    // Aviso rápido do gesto/atalho (±10s, mudo...).
-                    if (_feedback != null && _dragGesture == null)
-                      Center(
-                        child: IgnorePointer(
-                          child: DecoratedBox(
-                            decoration: BoxDecoration(
-                              color: Colors.black54,
-                              borderRadius: BorderRadius.circular(
-                                appSettings.geoRadius(16),
-                              ),
-                            ),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 20,
-                                vertical: 14,
-                              ),
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(
-                                    _feedback!.$1,
-                                    color: Colors.white,
-                                    size: 40,
-                                  ),
-                                  const SizedBox(height: 4),
-                                  Text(
-                                    _feedback!.$2,
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 14,
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    if (_resumePromptAt != null) _resumePrompt(),
-                    // Anota tipo/botão do pointer down pro onTap
-                    // decidir (singleTapAction) e acompanha o
-                    // arrasto dos gestos: translúcido, fora da
-                    // arena, não rouba gesto de botão, painel,
-                    // slider nem scroll.
-                    Positioned.fill(
-                      child: Listener(
-                        behavior: HitTestBehavior.translucent,
-                        onPointerDown: _onDragPointerDown,
-                        onPointerMove: _onDragPointerMove,
-                        onPointerUp: _onDragPointerUp,
-                        onPointerCancel: (event) {
-                          if (event.pointer == _dragPointer) _cancelDrag();
-                        },
-                        child: const SizedBox.expand(),
-                      ),
-                    ),
+                  ),
+                if (_resumePromptAt != null) _resumePrompt(),
+                // Anota tipo/botão do pointer down pro onTap
+                // decidir (singleTapAction) e acompanha o
+                // arrasto dos gestos: translúcido, fora da
+                // arena, não rouba gesto de botão, painel,
+                // slider nem scroll.
+                Positioned.fill(
+                  child: Listener(
+                    behavior: HitTestBehavior.translucent,
+                    onPointerDown: _onDragPointerDown,
+                    onPointerMove: _onDragPointerMove,
+                    onPointerUp: _onDragPointerUp,
+                    onPointerCancel: (event) {
+                      if (event.pointer == _dragPointer) _cancelDrag();
+                    },
+                    child: const SizedBox.expand(),
+                  ),
+                ),
               ],
             ),
           ),
@@ -6035,7 +6379,10 @@ class _PlayerPageState extends State<PlayerPage> {
                         autofocus: true,
                         style:
                             FilledButton.styleFrom(
-                              minimumSize: const Size(0, 52),
+                              minimumSize: Size(
+                                0,
+                                appSettings.isTvLayout ? 52 : 44,
+                              ),
                             ).copyWith(
                               side: WidgetStateProperty.resolveWith(
                                 (states) => states.contains(WidgetState.focused)
@@ -6055,7 +6402,10 @@ class _PlayerPageState extends State<PlayerPage> {
                         focusNode: _resumeRestartFocusNode,
                         style:
                             OutlinedButton.styleFrom(
-                              minimumSize: const Size(0, 52),
+                              minimumSize: Size(
+                                0,
+                                appSettings.isTvLayout ? 52 : 44,
+                              ),
                             ).copyWith(
                               side: WidgetStateProperty.resolveWith(
                                 (states) => states.contains(WidgetState.focused)
@@ -6807,6 +7157,13 @@ class _PlayerPageState extends State<PlayerPage> {
                     () => _togglePanel(_PlayerPanel.episodes),
                     active: _panel == _PlayerPanel.episodes,
                   ),
+                if (widget.channelListPanelBuilder != null)
+                  _smallButton(
+                    Icons.live_tv_outlined,
+                    'Canais',
+                    () => _togglePanel(_PlayerPanel.channels),
+                    active: _panel == _PlayerPanel.channels,
+                  ),
                 if (widget.sourcesPanelBuilder != null)
                   _smallButton(
                     Icons.list_alt,
@@ -6941,8 +7298,13 @@ class _PlayerPageState extends State<PlayerPage> {
                         style: TextButton.styleFrom(
                           foregroundColor: Colors.white70,
                           padding: const EdgeInsets.symmetric(horizontal: 4),
-                          minimumSize: const Size(0, PoteSpace.controlHeight),
-                          tapTargetSize: MaterialTapTargetSize.padded,
+                          minimumSize: const Size(
+                            0,
+                            PoteSpace.visualControlHeight,
+                          ),
+                          tapTargetSize: appSettings.isTvLayout
+                              ? MaterialTapTargetSize.padded
+                              : MaterialTapTargetSize.shrinkWrap,
                         ),
                         child: Text(
                           _fmt(
@@ -7151,6 +7513,7 @@ class _PlayerPageState extends State<PlayerPage> {
     final isListPanel =
         isSources ||
         _panel == _PlayerPanel.episodes ||
+        _panel == _PlayerPanel.channels ||
         _panel == _PlayerPanel.chapters;
     final width = (isListPanel ? PoteSpace.dialogMaxWidth : 440.0).clamp(
       0.0,
@@ -7166,6 +7529,10 @@ class _PlayerPageState extends State<PlayerPage> {
         _switchSource,
         _closePanel,
       ),
+      _PlayerPanel.channels => widget.channelListPanelBuilder!(
+        context,
+        _closePanel,
+      ),
       _PlayerPanel.audio => _trackPanel(audio: true, accent: accent),
       _PlayerPanel.subtitles => _trackPanel(audio: false, accent: accent),
       _PlayerPanel.episodes => _episodesPanel(accent),
@@ -7179,7 +7546,12 @@ class _PlayerPageState extends State<PlayerPage> {
     final theme = Theme(
       // Painel do player é sempre escuro e coerente com a
       // paleta/geometria, mesmo com o app no tema claro.
-      data: appSettings.theme(Brightness.dark),
+      data: appSettings.theme(
+        Brightness.dark,
+        elementScale: appSettings.elementScaleForWidth(
+          MediaQuery.sizeOf(context).width,
+        ),
+      ),
       child: isListPanel ? content : SingleChildScrollView(child: content),
     );
     if (_fullScreenPanels) {
@@ -7234,18 +7606,6 @@ class _PlayerPageState extends State<PlayerPage> {
   /// marcado. Tocar noutro fecha o player devolvendo o
   /// episódio pra quem abriu tocar.
   Widget _episodesPanel(Color accent) {
-    // Abre rolado até o episódio atual — uma vez por abertura.
-    // Antes era a cada build: qualquer rebuild (posição 4x/s)
-    // puxava a lista de volta e lutava com a rolagem do usuário.
-    if (!_episodesScrolled) {
-      _episodesScrolled = true;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        final ctx = _currentEpisodeKey.currentContext;
-        if (mounted && ctx != null && _panel == _PlayerPanel.episodes) {
-          Scrollable.ensureVisible(ctx, alignment: 0.3);
-        }
-      });
-    }
     final seasons = <String, List<EpisodeItem>>{};
     for (final ep in widget.episodes) {
       final label = ep.isSpecial
@@ -7254,6 +7614,31 @@ class _PlayerPageState extends State<PlayerPage> {
                 ? 'Temporada ${ep.season}'
                 : 'Episódios');
       seasons.putIfAbsent(label, () => []).add(ep);
+    }
+    // Linhas achatadas + builder: anime de 1000 episódios
+    // não constrói 1000 tiles a cada tick do player.
+    final rows = <Object>[];
+    var currentRow = 0;
+    for (final entry in seasons.entries) {
+      rows.add(entry.key);
+      for (final ep in entry.value) {
+        if (ep.key == widget.episode?.key) currentRow = rows.length;
+        rows.add(ep);
+      }
+    }
+    if (!_episodesScrolled) {
+      _episodesScrolled = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _panel != _PlayerPanel.episodes) return;
+        if (_episodesScroll.hasClients) {
+          final target = (currentRow - 3).clamp(0, rows.length) * 52.0;
+          _episodesScroll.jumpTo(
+            target.clamp(0, _episodesScroll.position.maxScrollExtent),
+          );
+        }
+        final ctx = _currentEpisodeKey.currentContext;
+        if (ctx != null) Scrollable.ensureVisible(ctx, alignment: 0.3);
+      });
     }
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -7283,25 +7668,28 @@ class _PlayerPageState extends State<PlayerPage> {
           ),
         ),
         Flexible(
-          child: ListView(
+          child: ListView.builder(
+            controller: _episodesScroll,
             shrinkWrap: true,
             padding: const EdgeInsets.only(bottom: 12),
-            children: [
-              for (final entry in seasons.entries) ...[
-                Padding(
+            itemCount: rows.length,
+            itemBuilder: (context, index) {
+              final row = rows[index];
+              if (row is String) {
+                return Padding(
                   padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
                   child: Text(
-                    entry.key,
+                    row,
                     style: const TextStyle(
                       color: Colors.white54,
                       fontSize: 12,
                       fontWeight: FontWeight.w700,
                     ),
                   ),
-                ),
-                for (final ep in entry.value) _episodeTile(ep, accent),
-              ],
-            ],
+                );
+              }
+              return _episodeTile(row as EpisodeItem, accent);
+            },
           ),
         ),
       ],
@@ -7928,65 +8316,94 @@ class _PlayerPageState extends State<PlayerPage> {
   }
 
   /// Troca de fonte sem sair do vídeo, na mesma posição.
-  Future<void> _switchSource(StreamSource chosen, {Duration? resumeAt}) async {
-    _closePanel();
+  Future<void> _switchSource(
+    StreamSource chosen, {
+    Duration? resumeAt,
+    bool manual = true,
+    bool saveProgress = true,
+  }) async {
     if (sameSourceIdentity(chosen, _source)) {
       return; // mesma fonte de verdade: não reinicia nada
     }
-    _attemptQueue.removeWhere((s) => sameSourceIdentity(s, chosen));
-    widget.onSourceChanged?.call(chosen);
-    // Maior posição conhecida: depois do erro _position zera
-    // e a troca manual recomeçava do início.
-    final at = fallbackResumePosition(
-      explicit: resumeAt,
-      position: _position,
-      lastPosition: _lastPosition,
-      errorResumeAt: _errorResumeAt,
-    );
-    await _save();
-    if (!mounted) return;
-    if (!chosen.isP2p) {
-      unawaited(_torrentResolution?.dispose?.call() ?? Future.value());
-      _torrentResolution = null;
-    }
-    setState(() {
-      _source = chosen;
-      // Na TV cada fonte nova tenta o Media3 de novo: decoder
-      // que falhou numa fonte não condena as próximas pro
-      // libmpv/`mediacodec-copy` (era o caminho da 0.1.12).
-      _engine = chooseInternalPlayerEngine(
-        mode: appSettings.internalPlayerEngineMode,
-        android: Platform.isAndroid,
-        tv: AppSettings.deviceIsTv,
-        hasSeparateAudio: chosen.audioUrl != null,
+    // Geração nova ANTES de qualquer await: evento atrasado
+    // da fonte velha não pode marcar a nova como morta.
+    _openGeneration++;
+    _switchingSource = true;
+    _watchdog?.cancel();
+    try {
+      _closePanel();
+      _attemptQueue.removeWhere((s) => sameSourceIdentity(s, chosen));
+      widget.onSourceChanged?.call(chosen);
+      if (manual) {
+        // Escolha manual reabre o orçamento: loader e
+        // assinaturas da tentativa anterior não condenam a
+        // fonte que a pessoa acabou de escolher. Mortas
+        // exatas da sessão continuam mortas.
+        _fallbackLoadTried = false;
+        _deadFormatSignatures.clear();
+        _deadDecoderSignatures.clear();
+        _cleartextDead = false;
+      }
+      // Maior posição conhecida: depois do erro _position zera
+      // e a troca manual recomeçava do início.
+      final at = fallbackResumePosition(
+        explicit: resumeAt,
+        position: _position,
+        lastPosition: _lastPosition,
+        errorResumeAt: _errorResumeAt,
       );
-      if (_engine == InternalPlayerEngine.libmpv) _ensureLibmpv();
-      _media3FallbackTried = false;
-      _fallbackTrackPreference = null;
-      _tracks = const Tracks();
-      _selected = const Track();
-      _segments = const [];
-      _chapters = const [];
-      _autoSkipped.clear();
-      _audioPreferredApplied = false;
-      _subtitlePreferredApplied = false;
-      _externalSubsAdded = false;
-      // Duração/posição/buffer da fonte velha não vazam pra
-      // nova (barra e "restante" errados até o motor responder);
-      // a posição de retomada já está guardada em [at].
-      _duration = Duration.zero;
-      _position = Duration.zero;
-      _buffer = Duration.zero;
-      _lastPosition = Duration.zero;
-      _lastAdvance = DateTime.now();
-      _opened = false;
-      _error = null;
-      _errorResumeAt = null;
-      _buffering = true;
-      _controlsVisible = true;
-    });
-    await _open(resumeAt: widget.item.isLive ? null : at);
-    _poke();
+      if (saveProgress && !widget.item.isLive) await _save();
+      if (!mounted) return;
+      if (!chosen.isP2p) {
+        unawaited(_torrentResolution?.dispose?.call() ?? Future.value());
+        _torrentResolution = null;
+      }
+      setState(() {
+        _source = chosen;
+        // Na TV cada fonte nova tenta o Media3 de novo: decoder
+        // que falhou numa fonte não condena as próximas pro
+        // libmpv/`mediacodec-copy` (era o caminho da 0.1.12).
+        _engine = chooseInternalPlayerEngine(
+          mode: appSettings.internalPlayerEngineMode,
+          android: Platform.isAndroid,
+          tv: AppSettings.deviceIsTv,
+          hasSeparateAudio: chosen.audioUrl != null,
+        );
+        if (_engine == InternalPlayerEngine.libmpv) _ensureLibmpv();
+        _media3FallbackTried = false;
+        _fallbackTrackPreference = null;
+        _tracks = const Tracks();
+        _selected = const Track();
+        _segments = const [];
+        _allSegmentsCache = null;
+        _chapters = const [];
+        _autoSkipped.clear();
+        _audioPreferredApplied = false;
+        _subtitlePreferredApplied = false;
+        _externalSubsAdded = false;
+        _playbackProven = false;
+        _proofBasePosition = at ?? Duration.zero;
+        _blackVideoAccumulated = Duration.zero;
+        _blackVideoLastTick = null;
+        // Duração/posição/buffer da fonte velha não vazam pra
+        // nova (barra e "restante" errados até o motor responder);
+        // a posição de retomada já está guardada em [at].
+        _duration = Duration.zero;
+        _position = Duration.zero;
+        _buffer = Duration.zero;
+        _lastPosition = Duration.zero;
+        _lastAdvance = DateTime.now();
+        _opened = false;
+        _error = null;
+        _errorResumeAt = null;
+        _buffering = true;
+        _controlsVisible = true;
+      });
+      await _open(resumeAt: widget.item.isLive ? null : at);
+      _poke();
+    } finally {
+      _switchingSource = false;
+    }
   }
 
   Future<void> _setMpvProperty(String name, String value) async {
@@ -8060,8 +8477,10 @@ class _PlayerPageState extends State<PlayerPage> {
           horizontal: PoteSpace.sm,
           vertical: PoteSpace.xs,
         ),
-        minimumSize: const Size(0, PoteSpace.controlHeight),
-        tapTargetSize: MaterialTapTargetSize.padded,
+        minimumSize: const Size(0, PoteSpace.visualControlHeight),
+        tapTargetSize: appSettings.isTvLayout
+            ? MaterialTapTargetSize.padded
+            : MaterialTapTargetSize.shrinkWrap,
       ),
       child: Text(label, style: const TextStyle(fontSize: 12)),
     );
@@ -8497,8 +8916,10 @@ class _PlayerPageState extends State<PlayerPage> {
                 horizontal: PoteSpace.sm,
                 vertical: PoteSpace.xs,
               ),
-              minimumSize: const Size(0, PoteSpace.controlHeight),
-              tapTargetSize: MaterialTapTargetSize.padded,
+              minimumSize: const Size(0, PoteSpace.visualControlHeight),
+              tapTargetSize: appSettings.isTvLayout
+                  ? MaterialTapTargetSize.padded
+                  : MaterialTapTargetSize.shrinkWrap,
             ),
             icon: _extSubsLoading
                 ? const SizedBox(
@@ -8604,8 +9025,10 @@ class _PlayerPageState extends State<PlayerPage> {
                 horizontal: PoteSpace.sm,
                 vertical: PoteSpace.xs,
               ),
-              minimumSize: const Size(0, PoteSpace.controlHeight),
-              tapTargetSize: MaterialTapTargetSize.padded,
+              minimumSize: const Size(0, PoteSpace.visualControlHeight),
+              tapTargetSize: appSettings.isTvLayout
+                  ? MaterialTapTargetSize.padded
+                  : MaterialTapTargetSize.shrinkWrap,
             ),
             icon: const Icon(Icons.sync, size: 14),
             label: const Text(

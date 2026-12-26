@@ -1,12 +1,13 @@
 # Auditoria de codecs, contêineres e dependências internas
 
-Data: 25/12/2026. Princípio do Leandro: o app deve ser
-autossuficiente, como um Flatpak — o que dá pra garantir dentro do
-pacote fica dentro do pacote, com uso interno tendo prioridade; o
-aparelho entra onde só ele pode (decodificação de vídeo por
+Data: 25/12/2026, atualizado na investigação de 25–26/12/2026.
+Princípio do Leandro: o app deve ser autossuficiente, como um
+Flatpak, mas codec do aparelho vem primeiro, com prioridade do
+fabricante; o FFmpeg interno só entra na ausência de MediaCodec. O
+aparelho também manda onde só ele pode (decodificação de vídeo por
 hardware, tela/HDR, DRM, saída de áudio, câmera, receptor Cast).
 
-## Dentro do pacote, com prioridade de uso interno
+## Dentro do pacote e rota inteligente de codec
 
 ### Media3/ExoPlayer 1.11.2 (Android, motor da TV)
 
@@ -26,10 +27,12 @@ hardware, tela/HDR, DRM, saída de áudio, câmera, receptor Cast).
 
 - Decodificadores de áudio embutidos: AAC, AAC-LATM, AC3, ALAC,
   DTS (DCA), E-AC3, FLAC, MLP, MP3, PCM A-law/μ-law e TrueHD.
-- Na TV fraca ele entra primeiro
-  (`EXTENSION_RENDERER_MODE_PREFER`): áudio não depende do decoder
-  do aparelho, que já falhou no AAC da TCL. Fora da TV fraca entra
-  depois do hardware (`ON`), como reserva.
+- Ele entra só na ausência de MediaCodec
+  (`EXTENSION_RENDERER_MODE_ON`): hardware do fabricante primeiro
+  (na TCL, `OMX.MS` para AVC/HEVC/VP9/AV1/AC3/EAC3 quando presente),
+  depois hardware da plataforma, software do fabricante e software da
+  plataforma. O modo `PREFER` da 0.2.7 punha decode de áudio por
+  software disputando CPU/RAM com o vídeo e foi revertido.
 - Não cobre Opus, Vorbis, MP2, AMR, AC-4, IAMF/MPEG-H nem WMA:
   esses seguem pelo decoder do aparelho quando existe.
 
@@ -81,10 +84,13 @@ hardware, tela/HDR, DRM, saída de áudio, câmera, receptor Cast).
 ## Verificação
 
 - Diagnóstico do app prova na TV: FFmpeg do pacote disponível e
-  versão, decodificadores AAC do aparelho em ordem, capacidade de
-  mídia (codecs/HDR) e RAM antes/liberado/durante/depois.
-- Kotlin novo (SmoothStreaming/RTSP/DefaultDataSource) precisa da
-  CI pra compilar: sem SDK Android na VM, a prova é o build.
+  versão, escada AVC/HEVC/VP9/AV1/AAC/AC3/EAC3/DTS/TrueHD em ordem,
+  capacidade de mídia (codecs/HDR), heap usado/máximo, PSS,
+  PlatformView e RAM antes/liberado/durante/depois/restaurado.
+- Inventário estruturado por decoder/MIME alimenta a decisão Dart;
+  `CodecPolicy.kt` aplica a mesma escada no seletor Media3.
+- Kotlin novo precisa da CI pra compilar: sem prova local de Gradle
+  nesta VM, a prova é o build. Nada desta leva foi publicado.
 
 ## Aparelhos antigos
 

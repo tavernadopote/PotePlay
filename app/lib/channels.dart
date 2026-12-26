@@ -393,11 +393,35 @@ String? channelVariantCodecMime(Channel c) {
   return null;
 }
 
-/// Chave de mescla: nome base; tvg-id só desempata quando o
-/// nome base é vazio (nome só de tokens).
+/// Selo de país/idioma do canal: `[BR]`/`(US)` no nome ou
+/// sufixo do tvg-id (`.br`, `@US`, `-pt`). Sem isso
+/// "HBO [BR]" e "HBO [US]" mesclavam e o fallback trocava
+/// o conteúdo de país no meio do vídeo.
+String? channelLocaleSeal(Channel c) {
+  for (final m in RegExp(r'[\[\(]([^\]\)]+)[\]\)]').allMatches(c.name)) {
+    final inside = _stripAccentsLower(m.group(1)!).trim();
+    if (RegExp(r'^[a-z]{2,3}$').hasMatch(inside)) return inside;
+    final named = RegExp(
+      r'\b(brasil|brazil|portugal|espana|spain|mexico|argentina|usa|eua)\b',
+    ).firstMatch(inside);
+    if (named != null) return named.group(1);
+  }
+  final tvg = (c.tvgId ?? '').trim().toLowerCase();
+  final suffix = RegExp(r'[.@_-]([a-z]{2,3})$').firstMatch(tvg);
+  if (suffix != null) return suffix.group(1);
+  return null;
+}
+
+/// Chave de mescla: nome base + selo de país/idioma quando
+/// existe; tvg-id inteiro só desempata nome base vazio
+/// (usar o id inteiro separaria a mesma variante com e sem
+/// tvg-id em canais diferentes).
 String channelMergeKey(Channel c) {
   final base = channelBaseName(c.name);
-  if (base.isNotEmpty) return 'nome:$base';
+  if (base.isNotEmpty) {
+    final seal = channelLocaleSeal(c);
+    return seal == null ? 'nome:$base' : 'nome:$base|$seal';
+  }
   final tvg = (c.tvgId ?? '').trim().toLowerCase();
   return tvg.isNotEmpty ? 'id:$tvg' : 'key:${c.key}';
 }
@@ -1719,8 +1743,7 @@ class ChannelStore extends ChangeNotifier {
           : null,
       hierarchy: appSettings.sourceHierarchy,
       languagePrimary: appSettings.audioPrimary,
-      languageSecondary:
-          appSettings.audioSecondary ?? appSettings.subPrimary,
+      languageSecondary: appSettings.audioSecondary ?? appSettings.subPrimary,
     );
   }
 
@@ -2704,20 +2727,17 @@ class ChannelStore extends ChangeNotifier {
       Object? firstError;
       // Resolver variantes também respeita o teto de
       // concorrência (lote pequeno em aparelho fraco).
-      final resolved = await runLimitedTasks(
-        [
-          for (final variant in channel.mergedVariants.take(8))
-            () async {
-              try {
-                return await resolveSources(variant);
-              } catch (e) {
-                firstError ??= e;
-                return const <StreamSource>[];
-              }
-            },
-        ],
-        limit: appSettings.effectiveSourceSearchConcurrency,
-      );
+      final resolved = await runLimitedTasks([
+        for (final variant in channel.mergedVariants.take(5))
+          () async {
+            try {
+              return await resolveSources(variant);
+            } catch (e) {
+              firstError ??= e;
+              return const <StreamSource>[];
+            }
+          },
+      ], limit: appSettings.effectiveSourceSearchConcurrency);
       for (final sources in resolved) {
         for (final source in sources) {
           final url = source.url ?? '';
@@ -2728,21 +2748,33 @@ class ChannelStore extends ChangeNotifier {
       // Fontes resolvidas das variantes seguem a mesma
       // hierarquia estrita (chegar de outra variante antes
       // não fura grupo), com codec pesado por último na TV.
+      final alive = out
+          .where(
+            (src) =>
+                src.automaticPlayable &&
+                !isSourceDead(src) &&
+                !sourceHostCoolingDown(src),
+          )
+          .toList();
       return orderSourceAttempts(
         AppSettings.deviceIsTv
             ? capSourcesForWeakTv(
-                out,
+                alive,
                 availableMemoryMb: AppSettings.deviceAvailableMemoryMb,
                 preferredMaxHeight: ramBrain.plan?.preferredMaxHeight,
                 caps: AppSettings.deviceCapabilities,
+                weakContainment: AppSettings.weakTv,
+                hierarchy: appSettings.sourceHierarchy,
+                languagePrimary: appSettings.audioPrimary,
+                languageSecondary:
+                    appSettings.audioSecondary ?? appSettings.subPrimary,
               )
-            : out,
+            : alive,
         hierarchy: appSettings.sourceHierarchy,
-        heavyCodecLast: AppSettings.deviceIsTv,
+        heavyCodecLast: AppSettings.weakTv,
         languagePrimary: appSettings.audioPrimary,
-        languageSecondary:
-            appSettings.audioSecondary ?? appSettings.subPrimary,
-        maxAttempts: out.length,
+        languageSecondary: appSettings.audioSecondary ?? appSettings.subPrimary,
+        maxAttempts: 5,
       );
     }
     if (channel.isExtension && addonStore != null) {
@@ -2756,7 +2788,12 @@ class ChannelStore extends ChangeNotifier {
           channel.sourceId ?? '',
         );
         final http = sources
-            .where((s) => s.url != null && s.url!.isNotEmpty)
+            .where(
+              (s) =>
+                  s.automaticPlayable &&
+                  !isSourceDead(s) &&
+                  !sourceHostCoolingDown(s),
+            )
             .toList();
         if (http.isNotEmpty) {
           final ordered = filterAndSortSources(
@@ -2766,7 +2803,6 @@ class ChannelStore extends ChangeNotifier {
             languagePrimary: appSettings.audioPrimary,
             languageSecondary:
                 appSettings.audioSecondary ?? appSettings.subPrimary,
-            showHidden: true,
           );
           return orderSourceAttempts(
             AppSettings.deviceIsTv
@@ -2775,13 +2811,19 @@ class ChannelStore extends ChangeNotifier {
                     availableMemoryMb: AppSettings.deviceAvailableMemoryMb,
                     preferredMaxHeight: ramBrain.plan?.preferredMaxHeight,
                     caps: AppSettings.deviceCapabilities,
+                    weakContainment: AppSettings.weakTv,
+                    hierarchy: appSettings.sourceHierarchy,
+                    languagePrimary: appSettings.audioPrimary,
+                    languageSecondary:
+                        appSettings.audioSecondary ?? appSettings.subPrimary,
                   )
                 : ordered.visible,
             hierarchy: appSettings.sourceHierarchy,
-            heavyCodecLast: AppSettings.deviceIsTv,
+            heavyCodecLast: AppSettings.weakTv,
             languagePrimary: appSettings.audioPrimary,
             languageSecondary:
                 appSettings.audioSecondary ?? appSettings.subPrimary,
+            maxAttempts: 5,
           );
         }
       }
@@ -3236,6 +3278,7 @@ class ChannelsPage extends StatefulWidget {
     required this.store,
     required this.settings,
     required this.openChannel,
+    this.openChannelInList,
     this.embeddedPlayerBuilder,
     this.retapTick,
   });
@@ -3244,6 +3287,11 @@ class ChannelsPage extends StatefulWidget {
 
   /// Abre o canal no player (injetado pra não acoplar navegação).
   final Future<void> Function(BuildContext, Channel) openChannel;
+
+  /// Igual, levando a lista do contexto (categoria/fonte/busca
+  /// atual) pra navegação rápida lateral dentro do player.
+  final Future<void> Function(BuildContext, Channel, List<Channel>, String)?
+  openChannelInList;
 
   /// Player embutido da página de assistir no celular (vídeo no
   /// topo, EPG embaixo). Null = PlayerPage ao vivo de verdade;
@@ -3572,7 +3620,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
         title: mobileTitle,
       );
     } else {
-      _open(channel);
+      _open(channel, channels: mobileChannels, title: mobileTitle);
     }
   }
 
@@ -3814,7 +3862,7 @@ class _ChannelsPageState extends State<ChannelsPage> {
         _searchBar(),
         if (sources.length > 1)
           SizedBox(
-            height: PoteSpace.controlHeight,
+            height: PoteSpace.visualControlHeight,
             child: ListView(
               scrollDirection: Axis.horizontal,
               padding: EdgeInsets.symmetric(
@@ -4487,14 +4535,23 @@ class _ChannelsPageState extends State<ChannelsPage> {
     );
   }
 
-  Future<void> _open(Channel channel) async {
+  Future<void> _open(
+    Channel channel, {
+    List<Channel> channels = const [],
+    String title = 'Canais',
+  }) async {
     if (_openingChannel) return;
     _openingChannel = true;
     try {
       // Gate + tela de carregamento + resolução moram no
       // openChannelPlayer: aqui só a trava de reentrada, pra
       // clique repetido nem começar outra abertura.
-      await widget.openChannel(context, channel);
+      final inList = widget.openChannelInList;
+      if (inList != null && channels.length > 1) {
+        await inList(context, channel, channels, title);
+      } else {
+        await widget.openChannel(context, channel);
+      }
     } finally {
       _openingChannel = false;
     }
@@ -4536,12 +4593,26 @@ class _ChannelsPageState extends State<ChannelsPage> {
                   (context, ch) =>
                       _livePlayer(ch, embedded: true, store: widget.store),
               initialFallbackSources: resolvedAll.sources.skip(1).toList(),
+              initialSources: resolvedAll.sources,
               playerWithFallbackBuilder: widget.embeddedPlayerBuilder == null
                   ? (context, ch, fallbacks) => _livePlayer(
                       ch,
                       embedded: true,
                       store: widget.store,
                       fallbackSources: fallbacks,
+                      sources: [
+                        StreamSource(
+                          addonId: 'canais',
+                          addonName: ch.group ?? 'Canais',
+                          name: ch.name,
+                          url: ch.url,
+                          httpHeaders: playbackHeaders(
+                            ch.httpHeaders,
+                            isLive: true,
+                          ),
+                        ),
+                        ...fallbacks,
+                      ],
                     )
                   : null,
               onEditNumber: (ch) =>
@@ -4750,7 +4821,21 @@ Widget _livePlayer(
   bool embedded = false,
   ChannelStore? store,
   List<StreamSource> fallbackSources = const [],
+  List<StreamSource> sources = const [],
+  Widget Function(BuildContext, VoidCallback)? channelListPanelBuilder,
 }) {
+  final allSources = sources.isNotEmpty
+      ? sources
+      : [
+          StreamSource(
+            addonId: 'canais',
+            addonName: channel.group ?? 'Canais',
+            name: channel.name,
+            url: channel.url,
+            httpHeaders: playbackHeaders(channel.httpHeaders, isLive: true),
+          ),
+          ...fallbackSources,
+        ];
   return PlayerPage(
     item: MediaItem(
       title: channel.name,
@@ -4758,23 +4843,280 @@ Widget _livePlayer(
       externalPosterUrl: channel.logo,
       isLive: true,
     ),
-    source: StreamSource(
-      addonId: 'canais',
-      addonName: channel.group ?? 'Canais',
-      name: channel.name,
-      url: channel.url,
-      // UA de navegador já na fonte: vale pro player interno
-      // (extrai pra propriedade do mpv) e pro externo.
-      httpHeaders: playbackHeaders(channel.httpHeaders, isLive: true),
-    ),
+    source: allSources.first,
     embedded: embedded,
-    fallbackSources: fallbackSources,
+    fallbackSources: allSources.skip(1).toList(),
+    // Fontes do canal na barra (Leandro, 25/12/2026): as
+    // variantes mescladas do mesmo canal, trocar na mão sem
+    // sair do vídeo; o automático continua descendo sozinho.
+    sourcesPanelBuilder: (context, current, onChosen, onClose) =>
+        _ChannelSourcesPanel(
+          sources: allSources,
+          current: current,
+          onChosen: onChosen,
+          onClose: onClose,
+        ),
+    channelListPanelBuilder: channelListPanelBuilder,
     // Reconexão live pede sessão Pluto nova (a invalidada
     // não volta na mesma URL).
     liveUrlRefresher: store == null
         ? null
         : () => store.plutoOwnSessionUrl(channel.url, force: true),
   );
+}
+
+/// Painel Fontes do canal: uma linha por variante/fonte do
+/// mesmo canal (nome limpo + origem), a tocando marcada.
+/// Fonte única diz isso em vez de fingir escolha.
+class _ChannelSourcesPanel extends StatelessWidget {
+  const _ChannelSourcesPanel({
+    required this.sources,
+    required this.current,
+    required this.onChosen,
+    required this.onClose,
+  });
+  final List<StreamSource> sources;
+  final StreamSource current;
+  final void Function(StreamSource) onChosen;
+  final VoidCallback onClose;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 8, 4),
+          child: Row(
+            children: [
+              const Expanded(
+                child: Text(
+                  'Fontes deste canal',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+                ),
+              ),
+              IconButton(
+                icon: const Icon(Icons.close, size: 20),
+                tooltip: 'Fechar',
+                onPressed: onClose,
+              ),
+            ],
+          ),
+        ),
+        if (sources.length <= 1)
+          const Padding(
+            padding: EdgeInsets.fromLTRB(16, 4, 16, 16),
+            child: Text(
+              'Este canal tem uma fonte só nesta lista. '
+              'Quando o mesmo canal existir em outra fonte ou '
+              'qualidade, as variantes aparecem aqui.',
+            ),
+          )
+        else
+          Flexible(
+            child: ListView.builder(
+              shrinkWrap: true,
+              itemCount: sources.length,
+              itemBuilder: (context, i) {
+                final source = sources[i];
+                final selected = source.url == current.url;
+                return ListTile(
+                  selected: selected,
+                  autofocus: selected,
+                  leading: Icon(
+                    selected ? Icons.graphic_eq : Icons.live_tv_outlined,
+                    size: 20,
+                  ),
+                  title: Text(
+                    source.name ?? source.title ?? 'Fonte ${i + 1}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  subtitle: Text(
+                    source.addonName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  trailing: selected ? const Icon(Icons.check) : null,
+                  onTap: () {
+                    onClose();
+                    if (!selected) onChosen(source);
+                  },
+                );
+              },
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// Player de canal cheio com navegação rápida lateral
+/// (estudo Leandro, 25/12/2026, modelo Pluto TV/IPTV): botão
+/// Canais (tecla G) abre painel lateral com os canais do
+/// contexto de onde a pessoa veio (categoria/fonte/busca),
+/// EPG de agora em cada linha e o tocando marcado; tocar
+/// troca de canal sem sair do player nem voltar pra grade.
+/// Voltar fecha o painel antes de sair (camadas do player).
+/// Na TV fraca a lista é a mesma já mesclada em memória —
+/// nada de prévia de vídeo nem imagem grande por linha.
+class ChannelPlayerPage extends StatefulWidget {
+  const ChannelPlayerPage({
+    super.key,
+    required this.store,
+    required this.initial,
+    required this.initialSources,
+    required this.channels,
+    required this.title,
+  });
+  final ChannelStore? store;
+  final Channel initial;
+  final List<StreamSource> initialSources;
+  final List<Channel> channels;
+  final String title;
+
+  @override
+  State<ChannelPlayerPage> createState() => _ChannelPlayerPageState();
+}
+
+class _ChannelPlayerPageState extends State<ChannelPlayerPage> {
+  late Channel _current = widget.initial;
+  late List<StreamSource> _sources = widget.initialSources;
+  bool _switching = false;
+
+  Future<void> _switch(Channel channel) async {
+    if (channel.key == _current.key || _switching) return;
+    final store = widget.store;
+    if (store == null) return;
+    setState(() => _switching = true);
+    try {
+      final sources = await store.resolveSources(channel);
+      if (!mounted) return;
+      if (sources.isEmpty) {
+        throw Exception('Nenhuma fonte respondeu pra ${channel.name}.');
+      }
+      setState(() {
+        _current = channel.withUrl(sources.first.url!);
+        _sources = sources;
+      });
+      unawaited(store.recordRecentChannel(channel));
+      store.loadShortEpg(_current);
+      appSettings.recordWatchedType(channel.isSports ? 'sports' : 'live');
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.toString())));
+      }
+    } finally {
+      if (mounted) setState(() => _switching = false);
+    }
+  }
+
+  Widget _channelListPanel(BuildContext context, VoidCallback onClose) {
+    final store = widget.store;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 8, 4),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '${widget.title} · ${widget.channels.length} canais',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              IconButton(
+                icon: const Icon(Icons.close, size: 20),
+                tooltip: 'Fechar',
+                onPressed: onClose,
+              ),
+            ],
+          ),
+        ),
+        Flexible(
+          child: ListView.builder(
+            shrinkWrap: true,
+            itemCount: widget.channels.length,
+            itemBuilder: (context, i) {
+              final channel = widget.channels[i];
+              final selected = channel.key == _current.key;
+              final epg = store?.epg?.nowNext(channel);
+              final short = store?.shortEpg[channel.key];
+              final nowTitle = epg?.now?.title ?? short?.now;
+              return ListTile(
+                selected: selected,
+                autofocus: selected,
+                leading: SmartLogo(
+                  url: channel.logo,
+                  width: 44,
+                  height: 44,
+                  radius: appSettings.geoRadius(6),
+                  padding: 3,
+                  fallback: const Icon(Icons.live_tv_outlined, size: 18),
+                ),
+                title: Text(
+                  channel.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                subtitle: nowTitle == null
+                    ? null
+                    : Text(
+                        'Agora · $nowTitle',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                trailing: selected
+                    ? const Icon(Icons.graphic_eq, size: 20)
+                    : null,
+                onTap: () {
+                  onClose();
+                  unawaited(_switch(channel));
+                },
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      children: [
+        // Sem KeyedSubtree por canal: zap reusa o mesmo
+        // PlayerPage/PlatformView/ExoPlayer (didUpdateWidget
+        // troca a fonte), como SmartTube/Arvio. Recriar
+        // decoder+surface a cada zap na TCL de 917 MB era
+        // candidato a tela preta/reinício.
+        _livePlayer(
+          _current,
+          store: widget.store,
+          sources: _sources,
+          channelListPanelBuilder: widget.channels.length > 1
+              ? _channelListPanel
+              : null,
+        ),
+        if (_switching)
+          Positioned.fill(
+            child: ColoredBox(
+              color: context.tokens.scrim.withValues(alpha: 0.45),
+              child: const PoteStateView.loading(),
+            ),
+          ),
+      ],
+    );
+  }
 }
 
 /// Celular: assistir estilo YouTube — player no topo (16:9,
@@ -4793,6 +5135,7 @@ class ChannelWatchPage extends StatefulWidget {
     required this.playerBuilder,
     required this.onEditNumber,
     this.initialFallbackSources = const [],
+    this.initialSources = const [],
     this.playerWithFallbackBuilder,
   });
   final ChannelStore store;
@@ -4805,6 +5148,7 @@ class ChannelWatchPage extends StatefulWidget {
   /// recebe: trocar de canal dentro da página resolve as
   /// variantes do novo canal e a fila acompanha.
   final List<StreamSource> initialFallbackSources;
+  final List<StreamSource> initialSources;
   final Widget Function(BuildContext, Channel, List<StreamSource>)?
   playerWithFallbackBuilder;
   final void Function(Channel) onEditNumber;
@@ -4815,7 +5159,9 @@ class ChannelWatchPage extends StatefulWidget {
 
 class _ChannelWatchPageState extends State<ChannelWatchPage> {
   late Channel _current = widget.initial;
-  late List<StreamSource> _fallbacks = widget.initialFallbackSources;
+  late List<StreamSource> _fallbacks = widget.initialFallbackSources.isNotEmpty
+      ? widget.initialFallbackSources
+      : widget.initialSources.skip(1).toList();
   final _scroll = ScrollController();
   bool _switching = false;
 
@@ -4878,16 +5224,13 @@ class _ChannelWatchPageState extends State<ChannelWatchPage> {
               children: [
                 AspectRatio(
                   aspectRatio: 16 / 9,
-                  child: KeyedSubtree(
-                    key: ValueKey(_current.key),
-                    child:
-                        widget.playerWithFallbackBuilder?.call(
-                          context,
-                          _current,
-                          _fallbacks,
-                        ) ??
-                        widget.playerBuilder(context, _current),
-                  ),
+                  child:
+                      widget.playerWithFallbackBuilder?.call(
+                        context,
+                        _current,
+                        _fallbacks,
+                      ) ??
+                      widget.playerBuilder(context, _current),
                 ),
                 Positioned(
                   left: 4,
@@ -5184,6 +5527,8 @@ Future<void> openChannelPlayer(
   BuildContext context,
   Channel channel, {
   ChannelStore? store,
+  List<Channel> channels = const [],
+  String title = 'Canais',
 }) async {
   if (!PlayerGate.tryEnter()) return;
   // Limite de conexões (local, honesto): sem sessão livre, avisa
@@ -5225,6 +5570,8 @@ Future<void> openChannelPlayer(
       resolved.channel,
       store: store,
       sources: resolved.sources,
+      channels: channels,
+      title: title,
     );
   } finally {
     session?.release();
@@ -5237,6 +5584,8 @@ Future<void> _openChannelPlayerInner(
   Channel channel, {
   ChannelStore? store,
   List<StreamSource> sources = const [],
+  List<Channel> channels = const [],
+  String title = 'Canais',
 }) async {
   final source = sources.isNotEmpty
       ? sources.first
@@ -5264,10 +5613,16 @@ Future<void> _openChannelPlayerInner(
   await playerHouseCoordinator.run(
     () => Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => _livePlayer(
-          channel,
+        builder: (_) => ChannelPlayerPage(
           store: store,
-          fallbackSources: sources.skip(1).toList(),
+          initial: channel,
+          initialSources: sources,
+          // Sem contexto (atalho/Home): a lista mesclada
+          // inteira é o contexto da navegação rápida.
+          channels: channels.length > 1
+              ? channels
+              : (store?.mergedChannels ?? const []),
+          title: channels.length > 1 ? title : 'Todos',
         ),
       ),
     ),

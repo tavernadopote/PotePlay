@@ -74,8 +74,11 @@ mexida, sem reabrir a remaquiagem inteira.
   fundação e viaja no tema (`PoteGeometry`); pill, painel,
   vidro fingido, vidro real e indicador da nav leem o
   preset (antes 999/24/16 fixos furavam o Quadrado).
-- **Botão/chip 48**: altura mínima 48, padding na grade
-  (16/12 botão, 12/12 chip), rótulo de linha única.
+- **Botão/chip por aparelho** (25/12/2026): fora da TV o
+  desenho é compacto — botão/ícone/segmentado 40, chip
+  até 36, padding 12/8, ocupando o que desenha (alvo
+  padded reservava 48 invisível no layout). Na TV desenho e foco
+  seguem 48 (padding 16/12). Rótulo de linha única.
 - **Vidro 0,72 único**: tema, fingido e real na mesma fonte
   (`PoteAlpha.glass`); forte 0,85.
 - **Blur com orçamento executado**: no máximo 2

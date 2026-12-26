@@ -158,6 +158,7 @@ class Media3PlaybackException implements Exception {
 class Media3PlayerState {
   const Media3PlayerState({
     this.playing = false,
+    this.playWhenReady = false,
     this.buffering = true,
     this.position = Duration.zero,
     this.duration = Duration.zero,
@@ -170,6 +171,11 @@ class Media3PlayerState {
     this.completed = false,
     this.error,
     this.decoderName,
+    this.firstFrameRendered = false,
+    this.hasVideoTrack = false,
+    this.hasSelectedVideoTrack = false,
+    this.surfaceReport,
+    this.selectedVideoReport,
     this.audioDecoderName,
     this.audioPolicy,
     this.audioCodecs,
@@ -181,11 +187,19 @@ class Media3PlayerState {
     this.availableMemoryMb,
     this.lowMemory = false,
     this.heapUsedMb,
+    this.heapMaxMb,
+    this.pssMb,
     this.droppedFrames,
     this.nativeActivity = false,
   });
 
   final bool playing;
+
+  /// Intenção de tocar: bufferizando, playing=false mas
+  /// playWhenReady=true. Vigia de travamento usa isto,
+  /// não playing, senão VOD carregando pra sempre nunca
+  /// desce pra próxima fonte.
+  final bool playWhenReady;
   final bool buffering;
   final Duration position;
   final Duration duration;
@@ -202,6 +216,20 @@ class Media3PlayerState {
   /// bytes alocados no buffer, RAM livre/lowMemory do sistema,
   /// heap Java usado e frames descartados pelo decoder.
   final String? decoderName;
+
+  /// Frame de verdade na tela (onRenderedFirstFrame), não só
+  /// decoder engajado: áudio tocando + isto falso por 10 s =
+  /// vídeo preto, falha de fonte/superfície nomeada.
+  final bool firstFrameRendered;
+
+  /// Presença real de faixa de vídeo no arquivo, vinda do
+  /// nativo. Não usar `tracks.video.isNotEmpty`: a lista da
+  /// UI sempre tem o item sintético "auto", então rádio
+  /// parecia ter vídeo e faixa deselecionada parecia normal.
+  final bool hasVideoTrack;
+  final bool hasSelectedVideoTrack;
+  final String? surfaceReport;
+  final String? selectedVideoReport;
   final String? audioDecoderName;
 
   /// Política de áudio que o nativo aplicou (ex.: software
@@ -224,6 +252,8 @@ class Media3PlayerState {
   final int? availableMemoryMb;
   final bool lowMemory;
   final int? heapUsedMb;
+  final int? heapMaxMb;
+  final int? pssMb;
   final int? droppedFrames;
 
   /// True quando quem tocou foi a tela nativa da TV (Activity
@@ -269,6 +299,7 @@ class Media3PlayerState {
     final errorCode = map['errorCode'] as String?;
     return Media3PlayerState(
       playing: map['playing'] == true,
+      playWhenReady: map['playWhenReady'] == true,
       buffering: map['buffering'] == true,
       position: _dur(map['positionMs']),
       duration: _dur(map['durationMs']),
@@ -283,19 +314,38 @@ class Media3PlayerState {
         subtitle: selectedSubtitle,
       ),
       completed: map['completed'] == true,
-      decoderName: map['decoderName'] as String?,
-      audioDecoderName: map['audioDecoderName'] as String?,
-      audioPolicy: map['audioPolicy'] as String?,
-      audioCodecs: map['audioCodecs'] as String?,
-      bufferBytes: (map['bufferBytes'] as num?)?.toInt(),
-      bufferTargetBytes: (map['bufferTargetBytes'] as num?)?.toInt(),
-      bufferMinMs: (map['bufferMinMs'] as num?)?.toInt(),
-      bufferMaxMs: (map['bufferMaxMs'] as num?)?.toInt(),
-      totalMemoryMb: (map['totalMemoryMb'] as num?)?.toInt(),
-      availableMemoryMb: (map['availableMemoryMb'] as num?)?.toInt(),
+      decoderName: map['decoderName'] as String? ?? previous?.decoderName,
+      firstFrameRendered: map['firstFrameRendered'] == true,
+      hasVideoTrack: map['hasVideoTrack'] == true,
+      hasSelectedVideoTrack: map['hasSelectedVideoTrack'] == true,
+      surfaceReport: map['surfaceReport'] as String? ?? previous?.surfaceReport,
+      selectedVideoReport:
+          map['selectedVideoReport'] as String? ??
+          previous?.selectedVideoReport,
+      audioDecoderName:
+          map['audioDecoderName'] as String? ?? previous?.audioDecoderName,
+      audioPolicy: map['audioPolicy'] as String? ?? previous?.audioPolicy,
+      audioCodecs: map['audioCodecs'] as String? ?? previous?.audioCodecs,
+      bufferBytes:
+          (map['bufferBytes'] as num?)?.toInt() ?? previous?.bufferBytes,
+      bufferTargetBytes:
+          (map['bufferTargetBytes'] as num?)?.toInt() ??
+          previous?.bufferTargetBytes,
+      bufferMinMs:
+          (map['bufferMinMs'] as num?)?.toInt() ?? previous?.bufferMinMs,
+      bufferMaxMs:
+          (map['bufferMaxMs'] as num?)?.toInt() ?? previous?.bufferMaxMs,
+      totalMemoryMb:
+          (map['totalMemoryMb'] as num?)?.toInt() ?? previous?.totalMemoryMb,
+      availableMemoryMb:
+          (map['availableMemoryMb'] as num?)?.toInt() ??
+          previous?.availableMemoryMb,
       lowMemory: map['lowMemory'] == true,
-      heapUsedMb: (map['heapUsedMb'] as num?)?.toInt(),
-      droppedFrames: (map['droppedFrames'] as num?)?.toInt(),
+      heapUsedMb: (map['heapUsedMb'] as num?)?.toInt() ?? previous?.heapUsedMb,
+      heapMaxMb: (map['heapMaxMb'] as num?)?.toInt() ?? previous?.heapMaxMb,
+      pssMb: (map['pssMb'] as num?)?.toInt() ?? previous?.pssMb,
+      droppedFrames:
+          (map['droppedFrames'] as num?)?.toInt() ?? previous?.droppedFrames,
       nativeActivity: map['nativeActivity'] == true,
       error: errorCode == null
           ? null
@@ -421,6 +471,12 @@ class Media3PlayerController {
   Media3PlayerState _state = const Media3PlayerState();
   bool _disposed = false;
   bool _nativeActivity = false;
+  int? _viewId;
+  int _platformViewCreations = 0;
+  Map<String, Object?>? _lastOpenArgs;
+
+  int? get platformViewId => _viewId;
+  int get platformViewCreations => _platformViewCreations;
 
   Stream<Media3PlayerState> get states => _states.stream;
   Stream<NativePlayerExit> get nativeExits => _nativeExits.stream;
@@ -482,7 +538,11 @@ class Media3PlayerController {
 
   void attach(int viewId) {
     if (_disposed || _nativeActivity) return;
+    final reattach = _methods != null && _viewId != viewId;
+    _viewId = viewId;
+    _platformViewCreations++;
     _methods = MethodChannel('poteplay/media3/$viewId');
+    unawaited(_events?.cancel() ?? Future.value());
     _events = EventChannel('poteplay/media3/$viewId/events')
         .receiveBroadcastStream()
         .listen((event) {
@@ -492,6 +552,24 @@ class Media3PlayerController {
           }
         }, onError: (_) {});
     if (!_ready.isCompleted) _ready.complete();
+    // PlatformView recriada (formato de tela, rota) nasce
+    // com ExoPlayer vazio: reabre a última fonte na
+    // posição conhecida em vez de deixar vídeo preto com
+    // comandos indo pro player novo sem mídia.
+    final args = _lastOpenArgs;
+    if (reattach && args != null) {
+      final position = _state.position;
+      final wasPlaying = _state.playWhenReady || _state.playing;
+      unawaited(() async {
+        try {
+          await _methods?.invokeMethod<void>('open', args);
+          if (position > Duration.zero) {
+            await _methods?.invokeMethod<void>('seek', position.inMilliseconds);
+          }
+          if (wasPlaying) await _methods?.invokeMethod<void>('play');
+        } catch (_) {}
+      }());
+    }
   }
 
   Future<void> _call(String method, [Object? args]) async {
@@ -513,23 +591,27 @@ class Media3PlayerController {
     String? audioLanguage,
     String? subtitleLanguage,
     String? title,
-  }) => _call('open', {
-    'url': url,
-    'headers': headers,
-    'live': live,
-    'weakTv': weakTv,
-    'quality': quality,
-    'declaredSourceHeight': declaredSourceHeight,
-    'speed': speed,
-    'volume': volume,
-    'subtitles': subtitles,
-    'audioLanguage': audioLanguage,
-    'subtitleLanguage': subtitleLanguage,
-    // Título só pra HUD da tela nativa; PlatformView ignora.
-    'title': title,
-    'forceHardwareAudio': currentTvPlayerAdvancedTweaks().forceHardwareAudio,
-    ...ramPlanBufferArgs(),
-  });
+  }) {
+    final args = <String, Object?>{
+      'url': url,
+      'headers': headers,
+      'live': live,
+      'weakTv': weakTv,
+      'quality': quality,
+      'declaredSourceHeight': declaredSourceHeight,
+      'speed': speed,
+      'volume': volume,
+      'subtitles': subtitles,
+      'audioLanguage': audioLanguage,
+      'subtitleLanguage': subtitleLanguage,
+      // Título só pra HUD da tela nativa; PlatformView ignora.
+      'title': title,
+      'forceHardwareAudio': currentTvPlayerAdvancedTweaks().forceHardwareAudio,
+      ...ramPlanBufferArgs(),
+    };
+    _lastOpenArgs = args;
+    return _call('open', args);
+  }
 
   Future<void> play() => _call('play');
   Future<void> pause() => _call('pause');
@@ -675,3 +757,19 @@ class Media3PlayerView extends StatelessWidget {
     );
   }
 }
+
+/// Vídeo preto com áudio: tocando, com faixa de vídeo, mas
+/// nenhum frame renderizado depois de tempo suficiente pra
+/// decoder+superfície apresentarem. Fonte só-áudio (rádio)
+/// não é falha; buffering/pausa não conta (playing falso).
+bool blackVideoFailure({
+  required bool playing,
+  required bool firstFrameRendered,
+  required bool hasVideoTrack,
+  required Duration playingFor,
+  bool expectedVideo = false,
+}) =>
+    playing &&
+    (hasVideoTrack || expectedVideo) &&
+    !firstFrameRendered &&
+    playingFor >= const Duration(seconds: 10);

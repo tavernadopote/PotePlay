@@ -45,6 +45,11 @@ void main() {
     final list = await api.library('plantowatch', 'all');
     expect(list.map((e) => e.simklId), [10]);
     expect(SimklApi.libraryKeysNotifier.value, contains('movies|10'));
+    // Selo do card lê o status, não só a presença na lista.
+    expect(
+      SimklApi.libraryStatusOf(filme, SimklApi.libraryStatusNotifier.value),
+      'plantowatch',
+    );
     final stats = await api.localLibraryStats();
     expect(stats, (1, 1));
   });
