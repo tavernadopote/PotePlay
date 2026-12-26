@@ -4540,15 +4540,21 @@ List<(FocusNode, Rect)> tvFocusableRects(Element root) {
   final seen = <FocusNode>{};
   void visit(Element e) {
     final w = e.widget;
-    if (w is Focus && w.focusNode != null) {
-      final node = w.focusNode!;
-      final ctx = node.context;
+    if (w is Focus) {
+      // InkWell e afins criam o nó interno sem expor no
+      // widget: sem isto o item focado some da travessia
+      // por linhas e a seta cai na travessia padrão
+      // (calendário ↑ ia pro Mês, não pra Semana).
+      final FocusNode focusNode =
+          w.focusNode ??
+          ((e as StatefulElement).state as dynamic).focusNode as FocusNode;
+      final ctx = focusNode.context;
       final box = ctx?.findRenderObject();
-      if (node.canRequestFocus &&
+      if (focusNode.canRequestFocus &&
           box is RenderBox &&
           box.hasSize &&
-          seen.add(node)) {
-        out.add((node, box.localToGlobal(Offset.zero) & box.size));
+          seen.add(focusNode)) {
+        out.add((focusNode, box.localToGlobal(Offset.zero) & box.size));
       }
     }
     e.visitChildren(visit);
