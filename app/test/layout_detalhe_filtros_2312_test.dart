@@ -152,7 +152,7 @@ void main() {
             )
           : buttonOf('Trailer');
       for (final rect in [assistir, fontes, trailer]) {
-        expect(rect.height, closeTo(48, 0.5));
+        expect(rect.height, closeTo(40, 0.5)); // fora da TV, botão compacto
       }
       if (w < 600) {
         // Mobile redesenho: Continuar/Assistir em destaque e
@@ -240,11 +240,23 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
 
-      // Ativos removíveis visíveis sem abrir o painel.
-      expect(find.byKey(const ValueKey('active-filter-Ação')), findsOneWidget);
-      expect(find.byKey(const ValueKey('active-filter-2024')), findsOneWidget);
+      // Ativos visíveis sem abrir o painel: no largo, gênero
+      // e ano moram na barra rápida; no estreito, o resumo
+      // pequeno nomeia os ocultos. Sem terceira fileira de
+      // chips removíveis repetindo o resumo (26/12/2026).
+      if (w >= 1100) {
+        expect(find.text('Ação'), findsWidgets);
+        expect(find.text('2024'), findsWidgets);
+      } else {
+        expect(
+          find.byKey(const ValueKey('hidden-filter-summary')),
+          findsOneWidget,
+        );
+      }
+      expect(find.byKey(const ValueKey('active-filter-Ação')), findsNothing);
+      expect(find.byKey(const ValueKey('active-filter-2024')), findsNothing);
 
-      await tester.tap(find.byTooltip('Filtros'));
+      await tester.tap(find.byTooltip('Mais filtros'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
 
@@ -294,7 +306,7 @@ void main() {
       }
 
       // Rodapé fixo sem truncar: estado inteiro acima das
-      // ações, Aplicar com 48 de altura dentro do painel.
+      // ações, Aplicar com 40 de altura fora da TV dentro do painel.
       final panel = tester.getRect(
         find.byKey(const ValueKey('discover-filters-panel')),
       );
@@ -304,7 +316,7 @@ void main() {
           matching: find.byType(FilledButton),
         ),
       );
-      expect(aplicar.height, closeTo(48, 0.5));
+      expect(aplicar.height, closeTo(40, 0.5)); // fora da TV, compacto
       expect(aplicar.bottom, lessThanOrEqualTo(panel.bottom));
       expect(
         find.byKey(const ValueKey('filters-footer-status')),

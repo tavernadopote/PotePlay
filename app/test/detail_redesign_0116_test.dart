@@ -150,9 +150,9 @@ void main() {
         expect(sources.top, closeTo(trailer.top, 1));
         expect(trailer.top, closeTo(list.top, 1));
         expect(sources.height, closeTo(list.height, 1));
-        for (final label in ['Início', 'Explorar', 'Minha Lista', 'Perfil']) {
-          expect(find.text(label), findsOneWidget, reason: label);
-        }
+        // Ilha do celular só com ícones (nome na legenda e na
+        // semântica), igual ao Shell.
+        expect(find.byKey(const ValueKey('phone-nav-island')), findsOneWidget);
       }
       expect(find.text('Continuar'), findsOneWidget);
       if (w < 900) {

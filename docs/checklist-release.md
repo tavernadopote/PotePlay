@@ -88,3 +88,18 @@ antes de cada push com `[publicar ...]`.
   versão e ler as anotações da rodada nova antes de mexer
   em código que já provou local.
 - AppImage sem ícone na CI (26/12/2026): empacotamento não pode depender de binário fora do snapshot (launcher Android) nem pular em silêncio. Ícone vem de `app/assets/icon.png` versionado e o script falha sem ele; conferir `.DirIcon`/`poteplay.png`/desktop no AppImage extraído.
+- CI 167 (0.2.8): 1071 testes passaram, 10 falharam em
+  detail/layout/tracking — expectativas velhas da leva
+  acumulada (botão 48 fora da TV virou 40, ilha do celular
+  só ícones sem rótulo de texto, gênero/ano no largo moram
+  na barra rápida e não viram chip de filtro ativo, ícone de
+  status duplicado legítimo popup+Detalhe, semântica da nota
+  sem árvore ligada no harness e toque na bolinha precisando
+  de frames da animação). Causa: desenho mudou em várias
+  frentes e só o teste novo de cada frente rodou. Prevenção:
+  ao fechar leva, rodar local os arquivos de teste de todas
+  as telas tocadas (Detalhe, layout/filtros, rastreio) com
+  TMPDIR no workspace — /tmp cheio trava a suíte local sem
+  erro claro — e regenerar/olhar os goldens 400/1280/1920
+  antes do push; golden local velho não vai pro repo, mas
+  esconde regressão visual se ninguém olhar.

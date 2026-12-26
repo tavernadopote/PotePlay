@@ -258,7 +258,7 @@ void main() {
       await tester.pump();
       expect(find.text('Já tenho'), findsOneWidget);
 
-      await tester.tap(find.text('Filtros'));
+      await tester.tap(find.text('Mais filtros'));
       await tester.pump();
       final toggle = find.byKey(const ValueKey('hide-in-library-toggle'));
       expect(toggle, findsOneWidget);

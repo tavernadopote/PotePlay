@@ -2157,15 +2157,33 @@ class _TvTextFieldState extends State<TvTextField> {
     final alignedDecoration = widget.maxLines == 1
         ? baseDecoration.copyWith(
             isDense: true,
+            // Caixa de ícone 48 só na TV: fora dela forçava
+            // campo de 48 por cima do tema compacto de 40
+            // (busca enorme ao lado da dock, Leandro
+            // 26/12/2026).
             contentPadding:
                 baseDecoration.contentPadding ??
-                const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                EdgeInsets.symmetric(horizontal: 16, vertical: tv ? 14 : 10),
             prefixIconConstraints:
                 baseDecoration.prefixIconConstraints ??
-                const BoxConstraints(minWidth: 48, minHeight: 48),
+                BoxConstraints(
+                  minWidth: tv
+                      ? PoteSpace.controlHeight
+                      : PoteSpace.visualControlHeight,
+                  minHeight: tv
+                      ? PoteSpace.controlHeight
+                      : PoteSpace.visualControlHeight,
+                ),
             suffixIconConstraints:
                 baseDecoration.suffixIconConstraints ??
-                const BoxConstraints(minWidth: 48, minHeight: 48),
+                BoxConstraints(
+                  minWidth: tv
+                      ? PoteSpace.controlHeight
+                      : PoteSpace.visualControlHeight,
+                  minHeight: tv
+                      ? PoteSpace.controlHeight
+                      : PoteSpace.visualControlHeight,
+                ),
           )
         : baseDecoration;
     final field = TextField(
@@ -10662,10 +10680,21 @@ class _DiscoverPageState extends State<DiscoverPage> {
     final draftAll = _draftSearchAll;
     final draftMode = _panelMode;
     final changed = _draftDirty;
+    final sourceChanged = _draftSource != discoverSourceNotifier.value;
+    final extExtraChanged =
+        _draftExtExtra.toString() != _appliedExtExtra.toString() ||
+        _draftExtCategory != _appliedExtCategory;
+    // Trocar só a fonte/categoria da extensão também é troca
+    // de escopo: sem entrar aqui, caía no caminho de "só
+    // ocultar biblioteca" abaixo e o Aplicar não recarregava
+    // a grade (Leandro, 26/12/2026: Sports Streams só entrava
+    // depois de alternar o tipo).
     final scopeChanged =
         draft.type != _f.type ||
         draftAll != _searchAll ||
-        draftMode != _effectiveMode;
+        draftMode != _effectiveMode ||
+        sourceChanged ||
+        extExtraChanged;
     // "Ocultar biblioteca" é filtro local de exibição: persistido
     // por perfil e aplicado na hora sobre o que já carregou —
     // sozinho, não dispara consulta nova (nem gasta cota).
@@ -10675,16 +10704,12 @@ class _DiscoverPageState extends State<DiscoverPage> {
         draft.copyWith(hideInLibrary: _f.hideInLibrary) == _f;
     appSettings.setDiscoverHideInLibrary(draft.hideInLibrary);
     appSettings.setDiscoverLocalizedOnly(draft.localizedOnly);
-    final sourceChanged = _draftSource != discoverSourceNotifier.value;
     if (sourceChanged) {
       discoverSourceNotifier.value = _draftSource;
       SharedPreferences.getInstance().then(
         (prefs) => prefs.setString('discover_source', _draftSource),
       );
     }
-    final extExtraChanged =
-        _draftExtExtra.toString() != _appliedExtExtra.toString() ||
-        _draftExtCategory != _appliedExtCategory;
     _appliedExtExtra = {..._draftExtExtra};
     _appliedExtCategory = _draftExtCategory;
     setState(() {
@@ -10706,7 +10731,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
         // Gênero/ano/país/nota/formato filtram localmente na
         // hora; troca de escopo ou de fonte busca de novo.
         if (scopeChanged || sourceChanged || extExtraChanged) {
-          if (extExtraChanged && _activeQuery.isNotEmpty) {
+          if ((sourceChanged || extExtraChanged) && _activeQuery.isNotEmpty) {
             unawaited(_searchExtensions(_activeQuery));
           }
           _search();
@@ -10767,6 +10792,17 @@ class _DiscoverPageState extends State<DiscoverPage> {
     _draftMode = _effectiveMode;
     _draftSource = discoverSourceNotifier.value;
     _draftSelectType(t);
+    _confirmFilters();
+  }
+
+  /// Filtro rápido da tela (Organizar/Gênero/Ano/Nota):
+  /// aplica na hora pelo mesmo caminho do painel; o resto
+  /// continua no Mais filtros.
+  void _applyQuickFilter(DiscoverFilters f) {
+    _draft = f;
+    _draftSearchAll = _searchAll;
+    _draftMode = _effectiveMode;
+    _draftSource = discoverSourceNotifier.value;
     _confirmFilters();
   }
 
@@ -10845,29 +10881,36 @@ class _DiscoverPageState extends State<DiscoverPage> {
     return KeyEventResult.handled;
   }
 
-  /// Resumo dos filtros ativos pra barrinha encolhida.
-  String get _filterSummary {
+  /// Só os filtros que a pessoa NÃO está vendo na tela
+  /// (Leandro, 26/12/2026): tipo e, no largo, Organizar/
+  /// Gênero/Ano/Nota já estão nos controles rápidos — repetir
+  /// no resumo ("Todos · Popularidade (mês)") só ocupava a
+  /// linha da busca. O resumo nomeia apenas o que mora no
+  /// Mais filtros; padrão/desligado não entra.
+  List<String> _hiddenFilterParts({required bool quickVisible}) {
     final mode = _effectiveMode;
     if (mode != 'titles') {
-      return _modes.firstWhere((m) => m.$1 == mode).$2;
+      return [_modes.firstWhere((m) => m.$1 == mode).$2];
     }
-    final parts = <String>[
-      _searchAll
-          ? 'Todos'
-          : switch (_f.type) {
-              'movie' => 'Filmes',
-              'tv' => 'Séries',
-              _ => 'Anime',
-            },
-    ];
-    if (_f.genre != 'all') {
-      for (final g in _genreOptions) {
-        if (g.$1 == _f.genre) parts.add(g.$2);
+    final parts = <String>[];
+    if (!quickVisible) {
+      if (_f.genre != 'all') {
+        for (final g in _genreOptions) {
+          if (g.$1 == _f.genre) parts.add(g.$2);
+        }
       }
-    }
-    if (_f.hasTag) parts.add(_f.tag);
-    if (_f.year != null) {
-      parts.add(_f.yearIsDecade ? 'Anos ${_f.year}' : '${_f.year}');
+      if (_f.hasTag) parts.add(_f.tag);
+      if (_f.year != null) {
+        parts.add(_f.yearIsDecade ? 'Anos ${_f.year}' : '${_f.year}');
+      }
+      if (_f.minRating != null) {
+        parts.add('Nota ${_f.minRating!.toStringAsFixed(0)}+');
+      }
+      for (final sort in _sorts) {
+        if (sort.$1 == _f.sort && sort.$1 != 'popular-this-month') {
+          parts.add(sort.$2);
+        }
+      }
     }
     if ((_searchAll || _f.type != 'anime') && _f.country != 'all') {
       for (final c in _countries) {
@@ -10879,8 +10922,24 @@ class _DiscoverPageState extends State<DiscoverPage> {
         if (n.$1 == _f.network) parts.add(n.$2);
       }
     }
-    if (_f.minRating != null) {
-      parts.add('Nota ${_f.minRating!.toStringAsFixed(0)}+');
+    if (_f.animeType != 'all') {
+      parts.add(switch (_f.animeType) {
+        'tv' => 'Formato: TV',
+        'movies' => 'Formato: Filme',
+        'ovas' => 'Formato: OVA',
+        'onas' => 'Formato: ONA',
+        'specials' => 'Formato: Especial',
+        'music' => 'Formato: Música',
+        _ => 'Formato: ${_f.animeType}',
+      });
+    }
+    if (_f.tvType != 'all') {
+      parts.add(switch (_f.tvType) {
+        'series' => 'Formato: Série',
+        'mini-series' => 'Formato: Minissérie',
+        'specials' => 'Formato: Especial',
+        _ => 'Formato: ${_f.tvType}',
+      });
     }
     if (_f.ageRatingLabel != null) parts.add(_f.ageRatingLabel!);
     if (_f.hideInLibrary) parts.add('Ocultando minha biblioteca');
@@ -10901,10 +10960,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
         parts.add(_appliedExtCategory.split('|').last);
       }
     }
-    for (final s in _sorts) {
-      if (s.$1 == _f.sort) parts.add(s.$2);
-    }
-    return parts.join(' · ');
+    return parts;
   }
 
   void _activate() {
@@ -11333,6 +11389,16 @@ class _DiscoverPageState extends State<DiscoverPage> {
     if (more && _discoverMoreFailedPage == _page + 1) return;
     final filters = _f;
     final all = _searchAll;
+    final source = discoverSourceNotifier.value;
+    final extExtra = _appliedExtExtra.toString();
+    final extCategory = _appliedExtCategory;
+    bool stale() =>
+        filters != _f ||
+        all != _searchAll ||
+        source != discoverSourceNotifier.value ||
+        extExtra != _appliedExtExtra.toString() ||
+        extCategory != _appliedExtCategory ||
+        _searching;
     setState(() {
       _loading = true;
       _error = null;
@@ -11346,7 +11412,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
       if (!mounted) return;
       // Filtro mudou no meio da consulta: a resposta velha não
       // pinta a grade; o finally dispara a consulta nova.
-      if (filters != _f || all != _searchAll || _searching) {
+      if (stale()) {
         _pendingDiscover = true;
         return;
       }
@@ -11363,7 +11429,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
       if (more) {
         // Falha paginando não apaga nada: mantém a grade, avisa
         // e o botão "Carregar mais" vira a nova tentativa.
-        if (mounted && filters == _f && all == _searchAll && !_searching) {
+        if (mounted && !stale()) {
           setState(() {
             _discoverMoreFailedPage = _page + 1;
             _warning =
@@ -11376,7 +11442,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
       // Sem rede/cota em tudo: aí sim a base local responde.
       final local = await _localDiscover(filters, all);
       if (!mounted) return;
-      if (filters != _f || all != _searchAll || _searching) {
+      if (stale()) {
         _pendingDiscover = true;
         return;
       }
@@ -12187,13 +12253,14 @@ class _DiscoverPageState extends State<DiscoverPage> {
     required T value,
     required List<(T, String)> options,
     required ValueChanged<T> onChanged,
+    double height = 48,
   }) {
     // Altura fixa de 48 e largura da célula da grade: todos
     // os dropdowns iguais, alvo generoso (Leandro, 22/12/2026).
     return TvFocusFrame(
       radius: 20,
       child: Container(
-        height: 48,
+        height: height,
         alignment: Alignment.center,
         padding: const EdgeInsets.symmetric(horizontal: PoteSpace.sm),
         decoration: BoxDecoration(
@@ -12272,11 +12339,15 @@ class _DiscoverPageState extends State<DiscoverPage> {
   /// estreito, 3 no largo, mesma largura/altura e
   /// espaçamento único de 8; célula que sobra na última
   /// fileira ocupa o lugar dela, sem órfão desalinhado.
-  Widget _dropdownGrid(List<Widget> cells) {
+  Widget _dropdownGrid(List<Widget> cells, {bool oneLineWide = false}) {
     if (cells.isEmpty) return const SizedBox.shrink();
     return LayoutBuilder(
       builder: (context, constraints) {
-        final cols = constraints.maxWidth >= 560 ? 3 : 2;
+        final cols = oneLineWide && constraints.maxWidth >= 820
+            ? cells.length
+            : constraints.maxWidth >= 560
+            ? 3
+            : 2;
         final rows = <Widget>[];
         for (var i = 0; i < cells.length; i += cols) {
           final slice = cells.sublist(
@@ -12307,25 +12378,11 @@ class _DiscoverPageState extends State<DiscoverPage> {
     );
   }
 
-  /// Quantos filtros fora do padrão (badge no botão Filtros:
-  /// no estreito não há resumo, então o estado precisa ser
-  /// visível sem abrir o painel).
-  int get _activeFilterCount => [
-    _f.genre != 'all',
-    _f.hasTag,
-    _f.year != null,
-    _f.country != 'all',
-    _f.network != 'all',
-    _f.animeType != 'all',
-    _f.tvType != 'all',
-    _f.sort != 'popular-this-month',
-    _f.minRating != null,
-    _f.ageRating != null,
-    _f.hideInLibrary,
-    _f.localizedOnly,
-    discoverSourceNotifier.value != 'auto',
-    _appliedExtCategory.isNotEmpty,
-  ].where((active) => active).length;
+  /// Badge do Mais filtros: conta só o que está escondido
+  /// nele. Controle rápido visível não infla o número, senão
+  /// o badge promete filtro oculto que a pessoa já está vendo.
+  int _hiddenFilterCount({required bool quickVisible}) =>
+      _hiddenFilterParts(quickVisible: quickVisible).length;
 
   /// Contagem de resultados, discreta na linha do topo (antes
   /// era uma linha própria entre os filtros e a grade).
@@ -12573,7 +12630,8 @@ class _DiscoverPageState extends State<DiscoverPage> {
 
   /// Grupo de filtros (Tipo/Fonte/Organizar/Refinar/Formato):
   /// unidade que vira coluna no PC e empilha no mobile/TV.
-  Widget _panelGroup(List<Widget> children) => Column(
+  Widget _panelGroup(List<Widget> children, {bool fullWidth = false}) => Column(
+    key: fullWidth ? const ValueKey('panel-group-full') : null,
     mainAxisSize: MainAxisSize.min,
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: children,
@@ -12685,7 +12743,15 @@ class _DiscoverPageState extends State<DiscoverPage> {
             spacing: PoteSpace.md,
             runSpacing: PoteSpace.md,
             crossAxisAlignment: WrapCrossAlignment.start,
-            children: [for (final g in groups) SizedBox(width: colW, child: g)],
+            children: [
+              for (final g in groups)
+                SizedBox(
+                  width: g.key == const ValueKey('panel-group-full')
+                      ? constraints.maxWidth - panelInset * 2
+                      : colW,
+                  child: g,
+                ),
+            ],
           ),
         );
       },
@@ -13010,8 +13076,8 @@ class _DiscoverPageState extends State<DiscoverPage> {
                                     : f.copyWith(minRating: v),
                               ),
                             ),
-                          ]),
-                        ]),
+                          ], oneLineWide: true),
+                        ], fullWidth: true),
                         if (!searchAll &&
                             (!_searching || f.type == 'anime') &&
                             (f.type == 'anime'
@@ -13152,128 +13218,6 @@ class _DiscoverPageState extends State<DiscoverPage> {
     );
   }
 
-  /// Filtros ativos removíveis acima dos resultados
-  /// (Leandro, 22/12/2026): dá pra ver o que está cortando
-  /// a lista e tirar um por um sem abrir o painel. Fileira
-  /// rolável de altura fixa — não empurra a grade além dela.
-  Widget _activeFilterChips(BuildContext context, double pad) {
-    if (_effectiveMode != 'titles' || _filtersOpen) {
-      return const SizedBox.shrink();
-    }
-    void apply(DiscoverFilters next, {bool reload = true}) {
-      appSettings.setDiscoverHideInLibrary(next.hideInLibrary);
-      appSettings.setDiscoverLocalizedOnly(next.localizedOnly);
-      setState(() => _f = next);
-      if (reload && !_searching) _loadDiscover();
-    }
-
-    String labelOf(List<(String, String)> options, String value) {
-      for (final o in options) {
-        if (o.$1 == value) return o.$2;
-      }
-      return value;
-    }
-
-    final chips = <(String, VoidCallback)>[
-      if (_f.genre != 'all')
-        (
-          labelOf(_genreOptions, _f.genre),
-          () => apply(_f.copyWith(genre: 'all')),
-        ),
-      if (_f.hasTag) (_f.tag, () => apply(_f.copyWith(clearTag: true))),
-      if (_f.year != null)
-        (
-          _f.yearIsDecade ? 'Anos ${_f.year}' : '${_f.year}',
-          () => apply(_f.copyWith(clearYear: true)),
-        ),
-      if (_f.country != 'all')
-        (
-          labelOf(_countries, _f.country),
-          () => apply(_f.copyWith(country: 'all')),
-        ),
-      if (_f.network != 'all')
-        (
-          labelOf(_networks[_f.type] ?? const [], _f.network),
-          () => apply(_f.copyWith(network: 'all')),
-        ),
-      if (_f.animeType != 'all')
-        (
-          'Formato: ${_f.animeType}',
-          () => apply(_f.copyWith(animeType: 'all')),
-        ),
-      if (_f.tvType != 'all')
-        ('Formato: ${_f.tvType}', () => apply(_f.copyWith(tvType: 'all'))),
-      if (_f.minRating != null)
-        (
-          'Nota ${_f.minRating!.toStringAsFixed(0)}+',
-          () => apply(_f.copyWith(clearRating: true), reload: false),
-        ),
-      if (_f.ageRatingLabel != null)
-        (
-          _f.ageRatingLabel!,
-          () => apply(_f.copyWith(clearAgeRating: true), reload: false),
-        ),
-      if (_f.hideInLibrary)
-        (
-          'Ocultando minha biblioteca',
-          () => apply(_f.copyWith(hideInLibrary: false), reload: false),
-        ),
-      if (_f.localizedOnly)
-        (
-          'Localizado (${localizationTarget.tag})',
-          () => apply(_f.copyWith(localizedOnly: false)),
-        ),
-      if (discoverSourceNotifier.value != 'auto')
-        (
-          discoverSourceNotifier.value.startsWith('ext:')
-              ? discoverSourceNotifier.value.substring(4)
-              : discoverSourceNotifier.value,
-          () {
-            discoverSourceNotifier.value = 'auto';
-            SharedPreferences.getInstance().then(
-              (prefs) => prefs.setString('discover_source', 'auto'),
-            );
-            if (!_searching) _loadDiscover();
-          },
-        ),
-      if (_appliedExtCategory.isNotEmpty)
-        (
-          _appliedExtCategory.split('|').last,
-          () {
-            setState(() => _appliedExtCategory = '');
-            if (!_searching) _loadDiscover();
-          },
-        ),
-    ];
-    if (chips.isEmpty) return const SizedBox.shrink();
-    return SizedBox(
-      height: PoteSpace.controlHeight,
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        padding: EdgeInsets.fromLTRB(pad, 0, pad, PoteSpace.xs),
-        itemCount: chips.length,
-        separatorBuilder: (_, _) => const SizedBox(width: PoteSpace.xs),
-        itemBuilder: (context, i) => TvFocusFrame(
-          exactRadius: appSettings.geometry.radii.chip,
-          child: InputChip(
-            key: ValueKey('active-filter-${chips[i].$1}'),
-            label: Text(
-              chips[i].$1,
-              style: const TextStyle(fontSize: 12),
-              maxLines: 1,
-              softWrap: false,
-            ),
-            labelPadding: const EdgeInsets.symmetric(horizontal: PoteSpace.xxs),
-            padding: const EdgeInsets.symmetric(horizontal: PoteSpace.xs),
-            deleteIcon: const Icon(Icons.close, size: 16),
-            onDeleted: chips[i].$2,
-            onPressed: chips[i].$2,
-          ),
-        ),
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
@@ -13291,8 +13235,64 @@ class _DiscoverPageState extends State<DiscoverPage> {
       ]),
       builder: (context, _) {
         final mode = _effectiveMode;
-        final wide = MediaQuery.sizeOf(context).width >= 900;
-        final narrow = MediaQuery.sizeOf(context).width < 600;
+        final width = MediaQuery.sizeOf(context).width;
+        final wide = width >= 900;
+        final narrow = width < 600;
+        // Cabeçalho na proporção dos chips do painel e da
+        // dock (Leandro, 26/12/2026): largo fora da TV usa
+        // 36 de altura e ícone 18; celular mantém alvo de
+        // dedo do tema e TV mantém 48 de foco/controle.
+        final compactHeader = wide && !appSettings.isTvLayout;
+        const headerH = PoteSpace.visualChipHeight;
+        // Tipos na mesma linha da busca/Mais filtros quando
+        // cabe sem espremer a busca; abaixo disso voltam pra
+        // fileira própria rolável (responsivo).
+        final inlineTypes = width >= 1100 && mode == 'titles';
+        final quickVisible = mode == 'titles' && width >= 1100;
+        final hiddenParts = _hiddenFilterParts(quickVisible: quickVisible);
+        final hiddenSummary = hiddenParts.isEmpty
+            ? null
+            : 'Também: ${hiddenParts.join(' · ')}';
+        final summaryText = [?hiddenSummary, ?_countText].join(' · ');
+        List<Widget> typeChips() => [
+          for (final t in const [
+            ('all', 'Todos'),
+            ('movie', 'Filmes'),
+            ('tv', 'Séries'),
+            ('anime', 'Anime'),
+          ])
+            ConstrainedBox(
+              constraints: BoxConstraints(
+                minHeight: compactHeader
+                    ? headerH
+                    : appSettings.isTvLayout
+                    ? PoteSpace.controlHeight
+                    : PoteSpace.visualChipHeight,
+              ),
+              child: ChoiceChip(
+                label: Text(
+                  t.$2,
+                  style: compactHeader ? const TextStyle(fontSize: 13) : null,
+                ),
+                selected: t.$1 == 'all'
+                    ? _searchAll
+                    : !_searchAll && _f.type == t.$1,
+                visualDensity: compactHeader ? VisualDensity.compact : null,
+                labelPadding: compactHeader
+                    ? const EdgeInsets.symmetric(horizontal: PoteSpace.xxs)
+                    : null,
+                padding: compactHeader
+                    ? const EdgeInsets.symmetric(
+                        horizontal: PoteSpace.xs,
+                        vertical: 6,
+                      )
+                    : null,
+                // Painel aberto edita rascunho: tipo inline
+                // fica visível sem aplicar por fora dele.
+                onSelected: _filtersOpen ? null : (_) => _applyTypeChip(t.$1),
+              ),
+            ),
+        ];
         final pad = PoteSpace.pageMargin(
           width: MediaQuery.sizeOf(context).width,
           tv: appSettings.isTvLayout,
@@ -13354,8 +13354,20 @@ class _DiscoverPageState extends State<DiscoverPage> {
                     children: [
                       if (!widget.embedded)
                         IconButton(
-                          icon: const Icon(Icons.arrow_back),
+                          icon: Icon(
+                            Icons.arrow_back,
+                            size: compactHeader ? PoteDock.icon : 24,
+                          ),
                           tooltip: 'Voltar',
+                          style: compactHeader
+                              ? IconButton.styleFrom(
+                                  minimumSize: const Size(headerH, headerH),
+                                  fixedSize: const Size(headerH, headerH),
+                                  padding: EdgeInsets.zero,
+                                  tapTargetSize:
+                                      MaterialTapTargetSize.shrinkWrap,
+                                )
+                              : null,
                           onPressed: () => Navigator.of(context).maybePop(),
                         ),
                       Expanded(
@@ -13384,14 +13396,56 @@ class _DiscoverPageState extends State<DiscoverPage> {
                               onChanged: (_) => setState(() {}),
                               decoration: InputDecoration(
                                 hintText: _hint,
-                                prefixIcon: const Icon(Icons.search),
+                                contentPadding: compactHeader
+                                    ? const EdgeInsets.symmetric(
+                                        horizontal: PoteSpace.sm,
+                                        vertical: PoteSpace.xs,
+                                      )
+                                    : null,
+                                prefixIcon: Icon(
+                                  Icons.search,
+                                  size: compactHeader ? PoteDock.icon : 24,
+                                ),
+                                prefixIconConstraints: compactHeader
+                                    ? const BoxConstraints(
+                                        minWidth: headerH,
+                                        minHeight: headerH,
+                                      )
+                                    : null,
+                                suffixIconConstraints: compactHeader
+                                    ? const BoxConstraints(
+                                        minWidth: headerH,
+                                        minHeight: headerH,
+                                      )
+                                    : null,
                                 suffixIcon: Row(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
                                     if (_controller.text.isNotEmpty)
                                       IconButton(
-                                        icon: const Icon(Icons.close),
+                                        icon: Icon(
+                                          Icons.close,
+                                          size: compactHeader
+                                              ? PoteDock.icon
+                                              : 24,
+                                        ),
                                         tooltip: 'Limpar busca',
+                                        style: compactHeader
+                                            ? IconButton.styleFrom(
+                                                minimumSize: const Size(
+                                                  headerH,
+                                                  headerH,
+                                                ),
+                                                fixedSize: const Size(
+                                                  headerH,
+                                                  headerH,
+                                                ),
+                                                padding: EdgeInsets.zero,
+                                                tapTargetSize:
+                                                    MaterialTapTargetSize
+                                                        .shrinkWrap,
+                                              )
+                                            : null,
                                         onPressed: _clearSearch,
                                       ),
                                     // No estreito o Enter do teclado
@@ -13399,8 +13453,29 @@ class _DiscoverPageState extends State<DiscoverPage> {
                                     // do seletor de fonte.
                                     if (!narrow)
                                       IconButton(
-                                        icon: const Icon(Icons.arrow_forward),
+                                        icon: Icon(
+                                          Icons.arrow_forward,
+                                          size: compactHeader
+                                              ? PoteDock.icon
+                                              : 24,
+                                        ),
                                         tooltip: 'Buscar',
+                                        style: compactHeader
+                                            ? IconButton.styleFrom(
+                                                minimumSize: const Size(
+                                                  headerH,
+                                                  headerH,
+                                                ),
+                                                fixedSize: const Size(
+                                                  headerH,
+                                                  headerH,
+                                                ),
+                                                padding: EdgeInsets.zero,
+                                                tapTargetSize:
+                                                    MaterialTapTargetSize
+                                                        .shrinkWrap,
+                                              )
+                                            : null,
                                         onPressed: _submitSearch,
                                       ),
                                   ],
@@ -13411,61 +13486,96 @@ class _DiscoverPageState extends State<DiscoverPage> {
                           },
                         ),
                       ),
-                      const SizedBox(width: PoteSpace.xs),
+                      if (inlineTypes) ...[
+                        const SizedBox(width: PoteSpace.xs),
+                        for (final chip in typeChips()) ...[
+                          chip,
+                          const SizedBox(width: PoteSpace.xs),
+                        ],
+                      ] else
+                        const SizedBox(width: PoteSpace.xs),
                       Badge(
                         offset: const Offset(-6, 6),
-                        isLabelVisible: _activeFilterCount > 0,
-                        label: Text('$_activeFilterCount'),
+                        isLabelVisible: hiddenParts.isNotEmpty,
+                        label: Text(
+                          '${_hiddenFilterCount(quickVisible: quickVisible)}',
+                        ),
                         // Estreito: Filtros só ícone (tooltip diz o
                         // nome) pra caber busca + seletor de fonte.
                         child: Tooltip(
-                          message: 'Filtros',
+                          // Tipos já visíveis na linha/fileira:
+                          // o botão abre o restante.
+                          message: 'Mais filtros',
                           child: _filtersOpen
                               ? FilledButton.tonalIcon(
                                   focusNode: _filtersButtonFocusNode,
                                   onPressed: _toggleFilters,
-                                  icon: const Icon(Icons.expand_less, size: 18),
+                                  style: compactHeader
+                                      ? FilledButton.styleFrom(
+                                          minimumSize: const Size(0, headerH),
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: PoteSpace.sm,
+                                          ),
+                                          textStyle: const TextStyle(
+                                            fontSize: 13,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                          tapTargetSize:
+                                              MaterialTapTargetSize.shrinkWrap,
+                                        )
+                                      : null,
+                                  icon: const Icon(
+                                    Icons.expand_less,
+                                    size: PoteDock.icon,
+                                  ),
                                   label: narrow
                                       ? const SizedBox.shrink()
-                                      : const Text('Filtros'),
+                                      : const Text('Mais filtros'),
                                 )
                               : FilledButton.icon(
                                   focusNode: _filtersButtonFocusNode,
                                   onPressed: _toggleFilters,
-                                  icon: const Icon(Icons.tune, size: 18),
+                                  style: compactHeader
+                                      ? FilledButton.styleFrom(
+                                          minimumSize: const Size(0, headerH),
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: PoteSpace.sm,
+                                          ),
+                                          textStyle: const TextStyle(
+                                            fontSize: 13,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                          tapTargetSize:
+                                              MaterialTapTargetSize.shrinkWrap,
+                                        )
+                                      : null,
+                                  icon: const Icon(
+                                    Icons.tune,
+                                    size: PoteDock.icon,
+                                  ),
                                   label: narrow
                                       ? const SizedBox.shrink()
-                                      : const Text('Filtros'),
+                                      : const Text('Mais filtros'),
                                 ),
                         ),
                       ),
                       _statusButton(context, wide: wide),
-                      if (wide)
-                        Flexible(
-                          flex: 2,
-                          fit: FlexFit.loose,
-                          child: Padding(
-                            padding: const EdgeInsets.only(left: PoteSpace.sm),
-                            child: Text(
-                              [_filterSummary, ?_countText].join(' · '),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.bodySmall
-                                  ?.copyWith(
-                                    color: Theme.of(context)
-                                        .colorScheme
-                                        .onSurfaceVariant,
-                                  ),
-                            ),
-                          ),
-                        ),
                       if (wide &&
                           (!_f.isDefault || !_searchAll) &&
                           !_filtersOpen)
                         IconButton(
-                          icon: const Icon(
+                          style: compactHeader
+                              ? IconButton.styleFrom(
+                                  minimumSize: const Size(headerH, headerH),
+                                  fixedSize: const Size(headerH, headerH),
+                                  padding: EdgeInsets.zero,
+                                  tapTargetSize:
+                                      MaterialTapTargetSize.shrinkWrap,
+                                )
+                              : null,
+                          icon: Icon(
                             Icons.filter_alt_off_outlined,
-                            size: 20,
+                            size: compactHeader ? PoteDock.icon : 20,
                           ),
                           tooltip: 'Limpar filtros',
                           onPressed: _clearAppliedFilters,
@@ -13473,50 +13583,135 @@ class _DiscoverPageState extends State<DiscoverPage> {
                     ],
                   ),
                 ),
-                if (narrow)
-                  Padding(
-                    padding: EdgeInsets.fromLTRB(pad, 0, pad, 10),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            _filterSummary,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context).textTheme.bodySmall
-                                ?.copyWith(
-                                  color: Theme.of(context)
-                                      .colorScheme
-                                      .onSurfaceVariant,
-                                ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                if (mode == 'titles' && !_filtersOpen)
+                if (mode == 'titles' && !_filtersOpen && !inlineTypes)
                   Padding(
                     padding: const EdgeInsets.only(bottom: PoteSpace.sm),
                     child: ChipRow(
                       tv: appSettings.isTvLayout,
+                      children: typeChips(),
+                    ),
+                  ),
+                if (quickVisible && !_filtersOpen)
+                  Padding(
+                    padding: EdgeInsets.fromLTRB(pad, 0, pad, PoteSpace.sm),
+                    child: Row(
                       children: [
-                        for (final t in const [
-                          ('all', 'Todos'),
-                          ('movie', 'Filmes'),
-                          ('tv', 'Séries'),
-                          ('anime', 'Anime'),
-                        ])
-                          ChoiceChip(
-                            label: Text(t.$2),
-                            selected: t.$1 == 'all'
-                                ? _searchAll
-                                : !_searchAll && _f.type == t.$1,
-                            onSelected: (_) => _applyTypeChip(t.$1),
+                        for (final item in <Widget>[
+                          SizedBox(
+                            width: 210,
+                            child: _dropdown<String>(
+                              height: headerH,
+                              value: _f.sort,
+                              options: _sorts,
+                              onChanged: (v) =>
+                                  _applyQuickFilter(_f.copyWith(sort: v)),
+                            ),
+                          ),
+                          SizedBox(
+                            width: 190,
+                            child: _dropdown<String>(
+                              height: headerH,
+                              value: _f.hasTag
+                                  ? 'tag:${_f.tag}'
+                                  : _genreOptionsFor(
+                                      _f,
+                                      searchAll: _searchAll,
+                                    ).any((g) => g.$1 == _f.genre)
+                                  ? _f.genre
+                                  : 'all',
+                              options: _genreOptionsFor(
+                                _f,
+                                searchAll: _searchAll,
+                              ),
+                              onChanged: (v) => _applyQuickFilter(
+                                v.startsWith('tag:')
+                                    ? _f.copyWith(
+                                        genre: 'all',
+                                        tag: v.substring(4),
+                                      )
+                                    : _f.copyWith(genre: v, clearTag: true),
+                              ),
+                            ),
+                          ),
+                          SizedBox(
+                            width: 170,
+                            child: _dropdown<int>(
+                              height: headerH,
+                              value: _f.year == null
+                                  ? 0
+                                  : (_f.yearIsDecade ? -_f.year! : _f.year!),
+                              options: years,
+                              onChanged: (v) => _applyQuickFilter(
+                                v == 0
+                                    ? _f.copyWith(clearYear: true)
+                                    : _f.copyWith(
+                                        year: v.abs(),
+                                        yearIsDecade: v < 0,
+                                      ),
+                              ),
+                            ),
+                          ),
+                          SizedBox(
+                            width: 170,
+                            child: _dropdown<double>(
+                              height: headerH,
+                              value: _f.minRating ?? 0,
+                              options: const [
+                                (0.0, 'Qualquer nota'),
+                                (5.0, 'Nota 5+'),
+                                (6.0, 'Nota 6+'),
+                                (7.0, 'Nota 7+'),
+                                (8.0, 'Nota 8+'),
+                                (9.0, 'Nota 9+'),
+                              ],
+                              onChanged: (v) => _applyQuickFilter(
+                                v == 0
+                                    ? _f.copyWith(clearRating: true)
+                                    : _f.copyWith(minRating: v),
+                              ),
+                            ),
+                          ),
+                        ]) ...[item, const SizedBox(width: PoteSpace.xs)],
+                        if (summaryText.isNotEmpty)
+                          Expanded(
+                            child: Tooltip(
+                              message: summaryText,
+                              child: Text(
+                                summaryText,
+                                key: const ValueKey('hidden-filter-summary'),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                textAlign: TextAlign.end,
+                                style: Theme.of(context).textTheme.bodySmall
+                                    ?.copyWith(
+                                      fontSize: 12,
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .onSurfaceVariant,
+                                    ),
+                              ),
+                            ),
                           ),
                       ],
                     ),
                   ),
-                _activeFilterChips(context, pad),
+                if (!quickVisible && !_filtersOpen && summaryText.isNotEmpty)
+                  Padding(
+                    padding: EdgeInsets.fromLTRB(pad, 0, pad, PoteSpace.xs),
+                    child: Tooltip(
+                      message: summaryText,
+                      child: Text(
+                        summaryText,
+                        key: const ValueKey('hidden-filter-summary'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          fontSize: 12,
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ),
                 Expanded(
                   child: LayoutBuilder(
                     builder: (context, stackConstraints) => Stack(
@@ -13539,7 +13734,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
                         // empurrar o conteúdo.
                         if (_historyOpen && _history.isNotEmpty)
                           Positioned(
-                            top: narrow ? -26 : 0,
+                            top: 0,
                             left: pad + (widget.embedded ? 0 : 48),
                             width: _searchBarWidth,
                             child: ConstrainedBox(
@@ -25880,11 +26075,27 @@ class _DetailPageState extends State<DetailPage> {
     var draftCount = _isSeries ? _watchedRegularCount() : 0;
     var draftRating = _userRating;
     final total = _regularEpisodes.length;
-    await showDialog<void>(
+    // Esc fecha o popup mesmo com foco numa bolinha/chip:
+    // a tecla não chegava ao DismissIntent da rota.
+    bool escHandler(KeyEvent event) {
+      if (event is KeyDownEvent &&
+          event.logicalKey == LogicalKeyboardKey.escape &&
+          mounted) {
+        Navigator.of(context).pop();
+        return true;
+      }
+      return false;
+    }
+
+    HardwareKeyboard.instance.addHandler(escHandler);
+    try {
+      await showDialog<void>(
       context: context,
       builder: (dialogContext) => StatefulBuilder(
         builder: (context, setDraft) => Dialog(
           key: const ValueKey('detail-tracking-popup'),
+          // Esc fecha e aplica o rascunho mesmo com o foco
+          // numa bolinha de nota (o InkWell consumia a tecla).
           child: ConstrainedBox(
             constraints: BoxConstraints(
               maxWidth: 540,
@@ -26047,6 +26258,9 @@ class _DetailPageState extends State<DetailPage> {
         ),
       ),
     );
+    } finally {
+      HardwareKeyboard.instance.removeHandler(escHandler);
+    }
     await _applyTrackingDraft(
       draftStatus: draftStatus,
       draftCount: draftCount,

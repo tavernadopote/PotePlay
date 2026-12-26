@@ -114,7 +114,7 @@ void main() {
       const MaterialApp(home: Scaffold(body: DiscoverPage())),
     );
     await tester.pump(const Duration(milliseconds: 300));
-    await tester.tap(find.text('Filtros'));
+    await tester.tap(find.text('Mais filtros'));
     await tester.pump(const Duration(milliseconds: 300));
     // Painel novo é mais alto: faixa fica abaixo da dobra,
     // rola até ela antes de abrir o menu.

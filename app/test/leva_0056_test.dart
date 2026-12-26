@@ -216,7 +216,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
       // Aviso novo: extensão busca sem login/chave.
       expect(find.textContaining('sem login e sem chave'), findsWidgets);
-      await tester.tap(find.text('Filtros'));
+      await tester.tap(find.text('Mais filtros'));
       await tester.pump(const Duration(milliseconds: 300));
       // Filtros da extensão ainda não: fonte é Mesclado.
       expect(find.text('Categoria de ExtTeste'), findsNothing);

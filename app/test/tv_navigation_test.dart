@@ -543,7 +543,7 @@ void main() {
       // próprio (só o "Descobrir" da pílula de navegação) e
       // painel fechado.
       expect(find.text('Descobrir'), findsOneWidget);
-      expect(find.text('Filtros'), findsOneWidget);
+      expect(find.text('Mais filtros'), findsOneWidget);
       expect(panelText('Filmes'), findsNothing);
 
       // Foco de navegação na barra de pesquisa (toque entra
@@ -597,12 +597,12 @@ void main() {
       await tester.drag(find.byType(PosterGrid), const Offset(0, -400));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
-      expect(find.text('Filtros'), findsOneWidget);
+      expect(find.text('Mais filtros'), findsOneWidget);
       expect(panelText('Filmes'), findsNothing);
 
       // Clicar em Filtros abre o painel flutuante e restaura
       // o foco no chip selecionado (Todos é o padrão).
-      await tester.tap(find.text('Filtros'));
+      await tester.tap(find.text('Mais filtros'));
       await tester.pump();
       expect(panelText('Filmes'), findsOneWidget);
       expect(
@@ -611,12 +611,12 @@ void main() {
       );
 
       // Clicar de novo fecha.
-      await tester.tap(find.text('Filtros'));
+      await tester.tap(find.text('Mais filtros'));
       await tester.pump();
       expect(panelText('Filmes'), findsNothing);
 
       // Abrir e tocar fora (nos resultados) fecha.
-      await tester.tap(find.text('Filtros'));
+      await tester.tap(find.text('Mais filtros'));
       await tester.pump();
       expect(panelText('Filmes'), findsOneWidget);
       await tester.tapAt(const Offset(640, 680));
@@ -624,7 +624,7 @@ void main() {
       expect(panelText('Filmes'), findsNothing);
 
       // Abrir e voltar: fecha e o foco volta pro botão.
-      await tester.tap(find.text('Filtros'));
+      await tester.tap(find.text('Mais filtros'));
       await tester.pump();
       expect(panelText('Filmes'), findsOneWidget);
       await tester.binding.handlePopRoute();
@@ -656,7 +656,7 @@ void main() {
       for (var i = 0; i < 30 && find.text('Erro').evaluate().isEmpty; i++) {
         await tester.pump(const Duration(milliseconds: 500));
       }
-      expect(find.byTooltip('Filtros'), findsOneWidget);
+      expect(find.byTooltip('Mais filtros'), findsOneWidget);
       expect(panelText('Filmes'), findsNothing);
       await expectLater(
         find.byKey(ValueKey('shot-discover-$w')),
@@ -669,7 +669,7 @@ void main() {
     ) async {
       appSettings.navPlacement = NavPlacement.top;
       await pumpDiscover(tester, w, h, goldenKey: 'shot-panel-$w');
-      await tester.tap(find.byTooltip('Filtros'));
+      await tester.tap(find.byTooltip('Mais filtros'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 350));
       // Erro da fonte chega assíncrono (fila de ritmo):
@@ -693,11 +693,11 @@ void main() {
     // Filtros logo ao lado da barra de busca (antes vinha
     // depois do botão de base local/resumo).
     final search = tester.getRect(find.byType(TextField));
-    final filters = tester.getRect(find.text('Filtros'));
+    final filters = tester.getRect(find.text('Mais filtros'));
     expect(filters.left - search.right, lessThan(80));
 
     // Abre o painel: foco no chip selecionado (Todos).
-    await tester.tap(find.text('Filtros'));
+    await tester.tap(find.text('Mais filtros'));
     await tester.pump();
     expect(panelText('Filmes'), findsOneWidget);
     expect(
@@ -768,7 +768,7 @@ void main() {
     expect(find.textContaining('Todos · Popularidade'), findsOneWidget);
 
     // Mexer no painel é rascunho: resumo/grade não mudam.
-    await tester.tap(find.text('Filtros'));
+    await tester.tap(find.text('Mais filtros'));
     await tester.pump();
     await tester.tap(panelText('Séries'));
     await tester.pump();
@@ -777,13 +777,13 @@ void main() {
     expect(find.textContaining('Séries · Popularidade'), findsNothing);
 
     // Fechar sem aplicar descarta.
-    await tester.tap(find.text('Filtros'));
+    await tester.tap(find.text('Mais filtros'));
     await tester.pump();
     expect(panelText('Filmes'), findsNothing);
     expect(find.textContaining('Todos · Popularidade'), findsOneWidget);
 
     // Aplicar confirma de uma vez e fecha o painel.
-    await tester.tap(find.text('Filtros'));
+    await tester.tap(find.text('Mais filtros'));
     await tester.pump();
     await tester.tap(panelText('Séries'));
     await tester.pump();

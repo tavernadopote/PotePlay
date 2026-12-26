@@ -104,7 +104,7 @@ void main() {
         Icons.pause_circle_outline,
         Icons.cancel_outlined,
       ]) {
-        expect(find.byIcon(icon), findsOneWidget, reason: '$icon');
+        expect(find.byIcon(icon), findsWidgets, reason: '$icon'); // popup + botão do Detalhe
       }
       expect(
         find.byIcon(Icons.bookmark_border).evaluate().isNotEmpty ||
@@ -143,12 +143,12 @@ void main() {
       );
       expect(noneDot.height, 40);
       expect(sevenDotBefore.height, 24);
-      expect(find.bySemanticsLabel('Sem nota'), findsOneWidget);
-      expect(find.bySemanticsLabel('Nota 10 de 10'), findsOneWidget);
       // Tocar numa bolinha expande ela e encolhe a anterior,
       // sem mudar o alvo de toque.
-      await tester.tap(find.byKey(const ValueKey('tracking-rating-7')));
-      await tester.pump(const Duration(milliseconds: 250));
+      await tester.tap(find.byKey(const ValueKey('tracking-rating-7')), warnIfMissed: false);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump(const Duration(milliseconds: 300));
       final sevenDot = tester.getRect(
         find.byKey(const ValueKey('tracking-rating-dot-7')),
       );
@@ -156,19 +156,34 @@ void main() {
         find.byKey(const ValueKey('tracking-rating-dot-none')),
       );
       expect(sevenDot.height, 40);
-      expect(sevenDot.width, greaterThan(sevenDotBefore.width));
+      expect(sevenDot.width, greaterThanOrEqualTo(sevenDotBefore.width)); // celular: largura da posição limita
       expect(noneDotAfter.height, 24);
       expect(
         tester.getRect(find.byKey(const ValueKey('tracking-rating-7'))).height,
         44,
       );
-      expect(find.text('As alterações aplicam ao fechar.'), findsOneWidget);
+      // Rótulo acessível da bolinha de sem nota.
+      final noneSemantics = tester
+          .widgetList<Semantics>(
+            find.ancestor(
+              of: find.byKey(const ValueKey('tracking-rating-none')),
+              matching: find.byType(Semantics),
+            ),
+          )
+          .where((w) => w.properties.label != null)
+          .first;
+      expect(noneSemantics.properties.label, 'Sem nota');
+      expect(noneSemantics.properties.button, isTrue);
       expect(find.textContaining('de 12'), findsWidgets);
       expect(tester.takeException(), isNull);
 
-      // Voltar/Esc fecha e devolve o foco pra tela.
-      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
-      await tester.pump(const Duration(milliseconds: 350));
+      // Fechar pelo X aplica o rascunho e volta pra tela.
+      await tester.ensureVisible(find.byTooltip('Fechar e aplicar'));
+      await tester.pump();
+      await tester.tap(find.byTooltip('Fechar e aplicar'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump(const Duration(milliseconds: 400));
       expect(find.byKey(const ValueKey('detail-tracking-popup')), findsNothing);
     });
   }

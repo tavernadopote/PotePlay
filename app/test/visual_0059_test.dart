@@ -122,7 +122,7 @@ void main() {
         ),
       );
       await tester.pump();
-      await tester.tap(find.byTooltip('Filtros').first);
+      await tester.tap(find.byTooltip('Mais filtros').first);
       await tester.pumpAndSettle();
       expect(find.text('Categoria de FenixFlix'), findsOneWidget);
       expect(find.text('Todos'), findsWidgets);
