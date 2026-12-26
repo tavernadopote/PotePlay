@@ -103,3 +103,16 @@ antes de cada push com `[publicar ...]`.
   erro claro — e regenerar/olhar os goldens 400/1280/1920
   antes do push; golden local velho não vai pro repo, mas
   esconde regressão visual se ninguém olhar.
+- CI 170 (0.2.9): 1100 testes passaram, 4 falharam —
+  voltar em camadas (guarda de fonte procurava a ordem
+  antiga do _onPlayerKey; a decisão virou playerBackAction
+  + _consumeBackLayer), privacidade (Otimização nova é a
+  11ª pasta trancada pro infantil, contagem cravada era
+  10), calendário (↑ do dia agora cai no chip de status
+  selecionado, não mais em Semana) e fanart (thumb do
+  Detalhe subiu de w=320 pra w=640 na escolha da melhor
+  fonte). Causa: expectativas velhas de desenho que mudou
+  de propósito na leva. Prevenção: ao mudar navegação,
+  categoria de Configurações ou tamanho de imagem, grep
+  nos testes pelo nome/contagem/tamanho antigo antes do
+  push — os 4 arquivos teriam aparecido.

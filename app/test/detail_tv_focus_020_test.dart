@@ -200,11 +200,16 @@ void main() {
     expect(src.contains('_hideControls();'), isTrue);
     // HUD visível esconde antes de sair da mídia; com a
     // pergunta de continuar aberta, voltar sai direto.
-    final back = src.indexOf('KeyEventResult _onPlayerKey');
+    // Decisão única playerBackAction consumida por
+    // _consumeBackLayer (tecla e PopScope): esconder o HUD
+    // é camada própria, sair só quando a ação é exit.
+    final back = src.indexOf('bool _consumeBackLayer()');
     final hide = src.indexOf('_hideControls();', back);
-    final pop = src.lastIndexOf('maybePop', src.indexOf('isArrow', back));
+    final pop = src.indexOf('maybePop', back);
+    expect(back, greaterThan(0));
     expect(hide, greaterThan(back));
     expect(pop, greaterThan(hide));
+    expect(src.contains('PlayerBackGuard'), isTrue);
     expect(src.contains('_resumePromptAt != null'), isTrue);
   });
 

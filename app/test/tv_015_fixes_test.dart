@@ -22,7 +22,7 @@ void main() {
     shellTabNotifier.value = 0;
   });
 
-  testWidgets('calendário: ↑ do dia cai em Semana, não na navegação', (
+  testWidgets('calendário: ↑ do dia cai no chip de status, não na navegação', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(1280, 720);
@@ -49,7 +49,7 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
     await tester.pump();
     final chipFocus = find.descendant(
-      of: find.byKey(const ValueKey('calendar-week')),
+      of: find.byKey(const ValueKey('calendar-filter-all')),
       matching: find.byType(Focus),
     );
     expect(
