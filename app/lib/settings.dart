@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -18,6 +19,41 @@ import 'system_colors.dart';
 
 /// Layout forçado ou automático pela largura da janela.
 enum LayoutMode { auto, pc, phone, tv }
+
+/// Modalidade que manda no anel de foco (Leandro,
+/// 27/12/2026): oculto por padrão em TODOS os aparelhos;
+/// tecla de navegação/controle mostra, toque/mouse apagam
+/// na hora e, sem tecla nova, ele some sozinho depois de
+/// [focusRingTimeout]. Foco continua existindo por baixo —
+/// só a pintura some.
+final focusRingKeyboardNotifier = ValueNotifier<bool>(false);
+
+/// Tempo do anel visível após a última tecla de navegação.
+const focusRingTimeout = Duration(seconds: 5);
+
+/// Teclas que contam como navegação por controle/teclado.
+/// Digitar texto não entra: quem está editando já tem caret
+/// e borda do campo, e letra não pode acender anel em botão.
+final focusRingNavigationKeys = <LogicalKeyboardKey>{
+  LogicalKeyboardKey.tab,
+  LogicalKeyboardKey.arrowUp,
+  LogicalKeyboardKey.arrowDown,
+  LogicalKeyboardKey.arrowLeft,
+  LogicalKeyboardKey.arrowRight,
+  LogicalKeyboardKey.enter,
+  LogicalKeyboardKey.numpadEnter,
+  LogicalKeyboardKey.select,
+  LogicalKeyboardKey.space,
+  LogicalKeyboardKey.escape,
+  LogicalKeyboardKey.goBack,
+  LogicalKeyboardKey.home,
+  LogicalKeyboardKey.end,
+  LogicalKeyboardKey.pageUp,
+  LogicalKeyboardKey.pageDown,
+  LogicalKeyboardKey.gameButtonA,
+  LogicalKeyboardKey.gameButtonB,
+  LogicalKeyboardKey.contextMenu,
+};
 
 /// Onde mora a navegação principal nos layouts largos — PC e
 /// TV (Leandro, 16 e 17/12/2026): coluna estreita à esquerda
@@ -86,10 +122,10 @@ extension NavVisibilityX on NavVisibility {
 
 /// Abas principais que cada perfil pode mostrar/esconder.
 /// Configurações NÃO entra aqui de propósito: é sempre visível
-/// (índice 5 no shell), senão esconder aba trancaria a pessoa
-/// fora do lugar onde desfaz a escolha. Os índices 0–4 batem
+/// (índice 6 no shell), senão esconder aba trancaria a pessoa
+/// fora do lugar onde desfaz a escolha. Os índices 0–5 batem
 /// com `shellDestinations` do main.dart.
-enum AppTab { inicio, descobrir, lista, calendario, canais }
+enum AppTab { inicio, descobrir, lista, calendario, canais, historico }
 
 /// Estilo de visualização da aba Canais (Leandro, 18/12/2026),
 /// estilo gerenciador de arquivos: lista com EPG, grade de
@@ -127,9 +163,10 @@ extension AppTabX on AppTab {
     AppTab.lista => 'Minha Lista',
     AppTab.calendario => 'Meu calendário',
     AppTab.canais => 'Canais',
+    AppTab.historico => 'Atividade',
   };
 
-  /// Índice no shell (Configurações é sempre o 5).
+  /// Índice no shell (Configurações é sempre o 6).
   int get shellIndex => index;
 }
 
@@ -656,6 +693,14 @@ class AppSettings extends ChangeNotifier {
       layout == LayoutMode.auto && deviceIsTv ? LayoutMode.tv : layout;
 
   bool get isTvLayout => effectiveLayout == LayoutMode.tv;
+
+  /// Anel/preenchimento de foco pode pintar agora?
+  /// Oculto por padrão em todo aparelho; só a janela após
+  /// tecla de navegação/controle pinta (modalidade e
+  /// timeout em [focusRingKeyboardNotifier], rastreados
+  /// na raiz). Layout automático no celular/PC NÃO é TV —
+  /// era ele que deixava o anel vazar fora da TV.
+  bool get showFocusRing => focusRingKeyboardNotifier.value;
 
   /// Escala de ELEMENTOS do celular: janela lógica
   /// intacta, texto/controles/ilha multiplicados. PC e TV
@@ -1266,7 +1311,9 @@ class AppSettings extends ChangeNotifier {
 
   /// Borrar a capa de conteúdo adulto nos cards (o título
   /// continua legível; abrir a página mostra normal).
-  bool blurAdultCovers = false;
+  /// Ligado de fábrica: mostrar adulto continua desligado,
+  /// e quem ligar já encontra esta camada de segurança.
+  bool blurAdultCovers = true;
 
   /// Nunca registrar conteúdo adulto automaticamente
   /// (progresso, marcação, base local). Ligado de fábrica;
@@ -1401,7 +1448,7 @@ class AppSettings extends ChangeNotifier {
     tvAllowLibmpvFallback = false;
     tvForceHardwareAudio = false;
     privateMode = false;
-    blurAdultCovers = false;
+    blurAdultCovers = true;
     neverRegisterAdult = true;
     PrivacyGuard.privateMode = false;
     PrivacyGuard.neverRegisterAdult = true;
@@ -1711,7 +1758,11 @@ class AppSettings extends ChangeNotifier {
         p.getBool('${keyPrefix}tv_force_hardware_audio') ?? false;
     errorReportsEnabled =
         p.getBool('${keyPrefix}error_reports_enabled') ?? false;
-    blurAdultCovers = p.getBool('${keyPrefix}blur_adult_covers') ?? false;
+    // Migração do padrão adulto (27/12/2026): chave ausente
+    // significa que a pessoa nunca escolheu, então borrar e
+    // nunca registrar nascem ligados. Um false salvo é escolha
+    // explícita e continua respeitado.
+    blurAdultCovers = p.getBool('${keyPrefix}blur_adult_covers') ?? true;
     neverRegisterAdult = p.getBool('${keyPrefix}never_register_adult') ?? true;
     PrivacyGuard.privateMode = privateMode;
     PrivacyGuard.neverRegisterAdult = neverRegisterAdult;
@@ -1734,9 +1785,23 @@ class AppSettings extends ChangeNotifier {
     navAutoHideSeconds =
         ((p.get('${keyPrefix}nav_auto_hide_seconds') as num?)?.round() ?? 4)
             .clamp(3, 5);
-    visibleTabs = sanitizeVisibleTabs(
-      p.getStringList('${keyPrefix}visible_tabs') ?? const [],
-    );
+    final savedTabs = p.getStringList('${keyPrefix}visible_tabs');
+    visibleTabs = sanitizeVisibleTabs(savedTabs ?? const []);
+    // Histórico virou aba (27/12/2026): quem tinha TODAS as
+    // abas antigas visíveis ganha a nova; quem escondeu alguma
+    // de propósito mantém a escolha e liga em Abas visíveis.
+    const oldTabs = {
+      AppTab.inicio,
+      AppTab.descobrir,
+      AppTab.lista,
+      AppTab.calendario,
+      AppTab.canais,
+    };
+    if (savedTabs != null &&
+        visibleTabs.length == oldTabs.length &&
+        visibleTabs.containsAll(oldTabs)) {
+      visibleTabs = {...AppTab.values};
+    }
     _seriesTracks
       ..clear()
       ..addAll(
@@ -2577,7 +2642,7 @@ class AppSettings extends ChangeNotifier {
       // religar traz de volta como estava).
       (tab != AppTab.canais || channelsEnabled);
 
-  /// Abas visíveis na ordem do shell (Configurações, índice 5,
+  /// Abas visíveis na ordem do shell (Configurações, índice 6,
   /// o main acrescenta sempre).
   List<AppTab> get visibleTabsOrdered => [
     for (final t in AppTab.values)
@@ -3281,6 +3346,11 @@ class AppSettings extends ChangeNotifier {
     final bg = dark
         ? (amoled ? Colors.black : (palette.darkBg ?? scheme.surfaceDim))
         : (palette.lightBg ?? scheme.surface);
+    // Anel só controle/teclado: toque/mouse não pintam foco
+    // no tema também (botão contornado ganhava borda primary
+    // ao clicar). A raiz reconstrói o tema na troca de
+    // modalidade; hover/pressed seguem como retorno do mouse.
+    final showFocus = showFocusRing;
     // Foco visível sem anel feio (onda 2): sobreposição no
     // formato exato do controle +, na TV, fio na mesma
     // forma (véu + borda interna). Botão PREENCHIDO usa
@@ -3300,11 +3370,9 @@ class AppSettings extends ChangeNotifier {
               alpha: onFilled ? PoteAlpha.focus : PoteAlpha.pressed,
             );
           }
-          if (states.contains(WidgetState.focused)) {
+          if (showFocus && states.contains(WidgetState.focused)) {
             return base.withValues(
-              alpha: onFilled
-                  ? (isTvLayout ? PoteAlpha.focusTv : PoteAlpha.fill)
-                  : (isTvLayout ? PoteAlpha.focusTv : PoteAlpha.fill),
+              alpha: isTvLayout ? PoteAlpha.focusTv : PoteAlpha.fill,
             );
           }
           if (states.contains(WidgetState.hovered)) {
@@ -3318,7 +3386,7 @@ class AppSettings extends ChangeNotifier {
     // borda do OutlinedButton/SegmentedButton sempre).
     WidgetStateProperty<BorderSide?> filledSide() =>
         WidgetStateProperty.resolveWith(
-          (states) => states.contains(WidgetState.focused) && isTvLayout
+          (states) => states.contains(WidgetState.focused) && showFocus
               ? BorderSide(color: scheme.onSurface, width: 2)
               : const BorderSide(color: Colors.transparent, width: 2),
         );
@@ -3327,13 +3395,13 @@ class AppSettings extends ChangeNotifier {
     // largura reservada pra não deslocar o rótulo.
     WidgetStateProperty<BorderSide?> plainSide() =>
         WidgetStateProperty.resolveWith(
-          (states) => states.contains(WidgetState.focused) && isTvLayout
+          (states) => states.contains(WidgetState.focused) && showFocus
               ? BorderSide(color: scheme.onSurface, width: 2)
               : const BorderSide(color: Colors.transparent, width: 2),
         );
     WidgetStateProperty<BorderSide?> outlinedSide(Color idle) =>
         WidgetStateProperty.resolveWith(
-          (states) => states.contains(WidgetState.focused)
+          (states) => showFocus && states.contains(WidgetState.focused)
               ? BorderSide(color: scheme.primary, width: isTvLayout ? 2 : 1)
               : BorderSide(color: idle),
         );
@@ -3380,7 +3448,7 @@ class AppSettings extends ChangeNotifier {
       // InkWell/ListTile/chip (branco triplicado com moldura
       // aninhada). Fora da TV ele segue sendo o destaque do
       // teclado em card/linha sem moldura.
-      focusColor: isTvLayout
+      focusColor: isTvLayout || !showFocus
           ? Colors.transparent
           : scheme.onSurface.withValues(alpha: PoteAlpha.fill),
       hoverColor: scheme.onSurface.withValues(alpha: PoteAlpha.veil),
@@ -3462,7 +3530,7 @@ class AppSettings extends ChangeNotifier {
             ).copyWith(
               overlayColor: strongOverlay(),
               side: WidgetStateProperty.resolveWith(
-                (states) => states.contains(WidgetState.focused) && isTvLayout
+                (states) => states.contains(WidgetState.focused) && showFocus
                     ? BorderSide(color: scheme.onSurface, width: 2)
                     : const BorderSide(color: Colors.transparent, width: 2),
               ),
@@ -3521,17 +3589,19 @@ class AppSettings extends ChangeNotifier {
             ? const WidgetStatePropertyAll(Colors.transparent)
             : strongOverlay(),
         trackOutlineColor: WidgetStateProperty.resolveWith(
-          (states) => !isTvLayout && states.contains(WidgetState.focused)
+          (states) =>
+              showFocus && !isTvLayout && states.contains(WidgetState.focused)
               ? scheme.primary
               : scheme.outline,
         ),
         trackOutlineWidth: const WidgetStatePropertyAll(1.0),
         thumbColor: WidgetStateProperty.resolveWith(
-          (states) =>
-              states.contains(WidgetState.focused) ? scheme.primary : null,
+          (states) => showFocus && states.contains(WidgetState.focused)
+              ? scheme.primary
+              : null,
         ),
         trackColor: WidgetStateProperty.resolveWith(
-          (states) => states.contains(WidgetState.focused)
+          (states) => showFocus && states.contains(WidgetState.focused)
               ? scheme.primary.withValues(alpha: PoteAlpha.pressed)
               : null,
         ),

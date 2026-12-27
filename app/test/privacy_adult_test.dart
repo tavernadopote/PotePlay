@@ -7,7 +7,9 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:poteplay/privacy.dart';
+import 'package:poteplay/profiles.dart';
 import 'package:poteplay/settings.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   setUp(() {
@@ -34,17 +36,44 @@ void main() {
     expect(PrivacyGuard.canAutoRegister(looksAdult: true), isTrue);
   });
 
-  test('padrões: privado desligado, nunca registrar adulto ligado', () {
+  test('padrões adultos: mostrar desligado, proteções ligadas', () {
     final settings = AppSettings();
     expect(settings.privateMode, isFalse);
-    expect(settings.blurAdultCovers, isFalse);
+    expect(settings.blurAdultCovers, isTrue);
     expect(settings.neverRegisterAdult, isTrue);
+    // Mostrar conteúdo adulto é o inverso de hideAdult.
+    expect(const Profile(id: 'novo', name: 'Novo').hideAdult, isTrue);
+    expect(
+      Profile.fromJson({'id': 'antigo', 'name': 'Antigo'}).hideAdult,
+      isTrue,
+    );
     // Privado é de sessão: não viaja na exportação.
     expect(settings.toTransferJson().containsKey('private_mode'), isFalse);
     expect(
       AppSettings.profileSettingKeys,
       containsAll(['blur_adult_covers', 'never_register_adult']),
     );
+  });
+
+  test('migração adulta só preenche chave ausente', () async {
+    // Perfil antigo que nunca mexeu nas proteções: a ausência
+    // das chaves migra para o padrão seguro.
+    SharedPreferences.setMockInitialValues({});
+    final migrated = AppSettings();
+    await migrated.loadForProfile('padrao');
+    expect(migrated.blurAdultCovers, isTrue);
+    expect(migrated.neverRegisterAdult, isTrue);
+
+    // False persistido é escolha explícita, não ausência:
+    // a migração não religa por cima da pessoa.
+    SharedPreferences.setMockInitialValues({
+      'blur_adult_covers': false,
+      'never_register_adult': false,
+    });
+    final explicit = AppSettings();
+    await explicit.loadForProfile('padrao');
+    expect(explicit.blurAdultCovers, isFalse);
+    expect(explicit.neverRegisterAdult, isFalse);
   });
 
   test('guarda ligada nos registros automáticos', () {

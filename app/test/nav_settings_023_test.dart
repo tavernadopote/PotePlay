@@ -296,6 +296,9 @@ void main() {
     }
     expect(tester.getRect(find.byKey(const ValueKey('top-nav-0'))).width, 40);
     // Foco: legenda ao lado, fora da ilha, largura igual.
+    // Legenda de foco só na janela pós-tecla (27/12/2026).
+    focusRingKeyboardNotifier.value = true;
+    addTearDown(() => focusRingKeyboardNotifier.value = false);
     shellNavFocusNodes[1].requestFocus();
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
@@ -407,12 +410,13 @@ void main() {
   }
 
   // Leandro, 25/12/2026: ilha no topo ficava em cima de
-  // voltar/compartilhar/bandeira do Detalhe. Botões da
-  // página entram pra dentro dos cantos e ilhas de canto
-  // são só ícone (não expandem por cima), em toda posição.
+  // voltar/compartilhar do Detalhe (bandeira da direita
+  // saiu em 27/12, duplicava o status sob o Assistir).
+  // Voltar ao lado do perfil e compartilhar ao lado de
+  // Configurações, sem sobrepor as ilhas, em toda posição.
   for (final placement in NavPlacement.values) {
     testWidgets('Detalhe ${placement.name}: ilhas sem cobrir '
-        'voltar/compartilhar/bandeira', (tester) async {
+        'voltar/compartilhar', (tester) async {
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
@@ -435,10 +439,10 @@ void main() {
       );
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byTooltip('Salvar na minha lista'), findsNothing);
       final pageButtons = [
         tester.getRect(find.byTooltip('Voltar')),
         tester.getRect(find.byTooltip('Compartilhar')),
-        tester.getRect(find.byTooltip('Salvar na minha lista')),
       ];
       for (final key in [
         'profile-nav-island',

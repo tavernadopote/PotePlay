@@ -215,6 +215,22 @@ class _AnchoredOptionTile<T> extends StatefulWidget {
 class _AnchoredOptionTileState<T> extends State<_AnchoredOptionTile<T>> {
   bool _focused = false;
 
+  void _onModality() {
+    if (mounted && _focused) setState(() {});
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    focusRingKeyboardNotifier.addListener(_onModality);
+  }
+
+  @override
+  void dispose() {
+    focusRingKeyboardNotifier.removeListener(_onModality);
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
@@ -223,7 +239,7 @@ class _AnchoredOptionTileState<T> extends State<_AnchoredOptionTile<T>> {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 2),
       child: Material(
-        color: _focused && enabled
+        color: _focused && enabled && appSettings.showFocusRing
             ? scheme.primary.withValues(alpha: PoteAlpha.focusTv)
             : Colors.transparent,
         borderRadius: radius,
@@ -251,7 +267,7 @@ class _AnchoredOptionTileState<T> extends State<_AnchoredOptionTile<T>> {
               // Borda interna na forma exata (sem anel externo):
               // só o preenchimento sumia pulando no menu.
               border: Border.all(
-                color: _focused && enabled
+                color: _focused && enabled && appSettings.showFocusRing
                     ? scheme.primary
                     : Colors.transparent,
                 width: 2,

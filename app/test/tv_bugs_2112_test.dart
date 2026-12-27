@@ -30,10 +30,13 @@ void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
     appSettings.layout = LayoutMode.tv;
+    // Janela pós-tecla: anel oculto por padrão (27/12/2026).
+    focusRingKeyboardNotifier.value = true;
     appSettings.navPlacement = NavPlacement.top;
     shellTabNotifier.value = 0;
   });
   tearDown(() {
+    focusRingKeyboardNotifier.value = false;
     appSettings.layout = LayoutMode.auto;
     appSettings.navPlacement = NavPlacement.top;
     shellTabNotifier.value = 0;
@@ -108,6 +111,7 @@ void main() {
     // Sobreposição é só do controle/TV; no celular o card se separa
     // pelo preenchimento leve (Leandro, 21/12/2026).
     appSettings.layout = LayoutMode.phone;
+    focusRingKeyboardNotifier.value = false;
     final node = FocusNode();
     addTearDown(node.dispose);
     await tester.pumpWidget(
@@ -162,6 +166,7 @@ void main() {
     tester,
   ) async {
     appSettings.layout = LayoutMode.phone;
+    focusRingKeyboardNotifier.value = false;
     tester.view.physicalSize = const Size(400, 800);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -230,11 +235,13 @@ void main() {
             as BoxDecoration;
     // Bolinha 40x40: raio efetivo fecha o círculo no preset
     // redondo (geoRadius(24) limitado a metade do lado).
-    expect(decoration.borderRadius!.resolve(TextDirection.ltr).topLeft.x,
-        greaterThanOrEqualTo(20));
+    expect(
+      decoration.borderRadius!.resolve(TextDirection.ltr).topLeft.x,
+      greaterThanOrEqualTo(20),
+    );
   });
 
-  testWidgets('banner TV: inteiro focável, lados trocam, limite sai', (
+  testWidgets('banner TV: inteiro focável, lados giram infinito', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(1280, 720);
@@ -291,39 +298,49 @@ void main() {
       ),
     );
     expect(ring, findsOneWidget);
-    expect(tester.getRect(ring), tester.getRect(find.byType(HomeBanner).first));
-    // Direita troca o banner; no limite sai pra navegação.
+    // Moldura colada no card central (não no trilho
+    // inteiro com os laterais), tolerância de fração de
+    // pixel da fração do PageView.
+    final ringRect = tester.getRect(ring);
+    final centerRect = tester.getRect(find.byType(HomeBanner).first);
+    expect(ringRect.left, closeTo(centerRect.left, 0.01));
+    expect(ringRect.top, closeTo(centerRect.top, 0.01));
+    expect(ringRect.width, closeTo(centerRect.width, 0.01));
+    expect(ringRect.height, closeTo(centerRect.height, 0.01));
+    // Direita troca o banner; carrossel infinito não tem
+    // limite pra sair pelo lado (sair é ↑ navegação).
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     await tester.pump();
     expect(find.text('Banner Dois'), findsWidgets);
     expect(FocusManager.instance.primaryFocus?.debugLabel, 'home-banner');
-    // Passa os convites Simkl/TMDB até o limite; aí sai pra nav.
+    // Passa os convites Simkl/TMDB e volta pro primeiro,
+    // ainda focado no banner.
     for (var i = 0; i < 3; i++) {
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
       await tester.pump();
     }
-    expect(shellNavFocusNodes[0].hasPrimaryFocus, isTrue);
-    // Voltar ao banner e descer sai pra fileira.
-    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
-    await tester.pump();
+    expect(find.text('Banner Um'), findsOneWidget);
+    expect(FocusManager.instance.primaryFocus?.debugLabel, 'home-banner');
+    // Descer sai pra fileira; subir volta ao banner.
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
     await tester.pump();
     expect(Focus.of(tester.element(find.text('Fileira'))).hasFocus, isTrue);
-    // OK no banner abre a página do conteúdo, não reproduz.
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
     await tester.pump();
     expect(FocusManager.instance.primaryFocus?.debugLabel, 'home-banner');
-    // Volta pros destaques (sai dos convites) e abre o título.
+    // Esquerda gira pra trás pelos convites até o Banner
+    // Dois; OK abre a página do conteúdo, não reproduz.
     for (var i = 0; i < 3; i++) {
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
       await tester.pump();
     }
+    expect(find.text('Banner Dois'), findsOneWidget);
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));

@@ -24,8 +24,13 @@ void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
     appSettings.layout = LayoutMode.tv;
+    // Janela pós-tecla: anel oculto por padrão (27/12/2026).
+    focusRingKeyboardNotifier.value = true;
   });
-  tearDown(() => appSettings.layout = LayoutMode.auto);
+  tearDown(() {
+    appSettings.layout = LayoutMode.auto;
+    focusRingKeyboardNotifier.value = false;
+  });
 
   testWidgets('card Home focado: só overlay exato, sem borda de foco', (
     tester,
@@ -132,7 +137,9 @@ void main() {
     );
     await tester.pump();
     final ep = find.byKey(const ValueKey('tv-episode-1:1'));
-    (tester.widget(find.descendant(of: ep, matching: find.byType(Focus)).first) as Focus).focusNode!.requestFocus();
+    (tester.widget(
+      find.descendant(of: ep, matching: find.byType(Focus)).first,
+    ) as Focus).focusNode!.requestFocus();
     await tester.pump();
     await tester.pump();
     expect(_overlayPaints(tester), 0);

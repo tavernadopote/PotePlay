@@ -2418,9 +2418,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   void _focusBottomReturn() {
     final last = _lastBottomNode;
     final target =
-        (last != null &&
-            _bottomOrder.contains(last) &&
-            last.context != null)
+        (last != null && _bottomOrder.contains(last) && last.context != null)
         ? last
         : _bottomFirstFocusNode;
     // Nome do botão focado na hora, junto da pintura forte:
@@ -2570,15 +2568,17 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   Widget _hudFocusFrame(FocusNode node, Widget child) {
     if (appSettings.effectiveLayout != LayoutMode.tv) return child;
     return ListenableBuilder(
-      listenable: node,
+      listenable: Listenable.merge([node, focusRingKeyboardNotifier]),
       builder: (context, _) => DecoratedBox(
         decoration: BoxDecoration(
-          color: node.hasPrimaryFocus
+          color: node.hasPrimaryFocus && appSettings.showFocusRing
               ? Colors.white.withValues(alpha: 0.38)
               : Colors.transparent,
           borderRadius: BorderRadius.circular(appSettings.geoRadius(10)),
           border: Border.all(
-            color: node.hasPrimaryFocus ? Colors.white : Colors.transparent,
+            color: node.hasPrimaryFocus && appSettings.showFocusRing
+                ? Colors.white
+                : Colors.transparent,
             width: 3,
           ),
         ),
@@ -4808,8 +4808,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
           _hudAutoHideReflex.armed(DateTime.now());
           _hudAutoHideReflexTimer?.cancel();
           _hudAutoHideReflexTimer = Timer(
-            HudAutoHideBackReflex.window +
-                const Duration(milliseconds: 50),
+            HudAutoHideBackReflex.window + const Duration(milliseconds: 50),
             () {
               _hudAutoHideReflex.clear();
               if (mounted) setState(() {});
@@ -6340,9 +6339,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                                         overlayColor:
                                             WidgetStateProperty.resolveWith(
                                               (states) =>
-                                                  states.contains(
-                                                    WidgetState.focused,
-                                                  )
+                                                  appSettings.showFocusRing &&
+                                                      states.contains(
+                                                        WidgetState.focused,
+                                                      )
                                                   ? Colors.white.withValues(
                                                       alpha: PoteAlpha.focusTv,
                                                     )
@@ -6806,12 +6806,17 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                               ),
                             ).copyWith(
                               side: WidgetStateProperty.resolveWith(
-                                (states) => states.contains(WidgetState.focused)
+                                (states) =>
+                                    appSettings.showFocusRing &&
+                                        states.contains(WidgetState.focused)
                                     ? const BorderSide(
                                         color: Colors.white,
                                         width: 3,
                                       )
-                                    : null,
+                                    : const BorderSide(
+                                        color: Colors.transparent,
+                                        width: 3,
+                                      ),
                               ),
                             ),
                         onPressed: () => choose(true),
@@ -6829,12 +6834,17 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                               ),
                             ).copyWith(
                               side: WidgetStateProperty.resolveWith(
-                                (states) => states.contains(WidgetState.focused)
+                                (states) =>
+                                    appSettings.showFocusRing &&
+                                        states.contains(WidgetState.focused)
                                     ? const BorderSide(
                                         color: Colors.white,
                                         width: 3,
                                       )
-                                    : null,
+                                    : const BorderSide(
+                                        color: Colors.transparent,
+                                        width: 3,
+                                      ),
                               ),
                             ),
                         onPressed: () => choose(false),
@@ -7341,14 +7351,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
             // compacto. Sem callback, sem botão.
             if (widget.onOpenShortcutSettings != null) ...[
               const SizedBox(width: 4),
-              _topIconButton(
-                Icons.settings_outlined,
-                'Atalhos e gestos',
-                () {
-                  widget.onOpenShortcutSettings!();
-                  _poke();
-                },
-              ),
+              _topIconButton(Icons.settings_outlined, 'Atalhos e gestos', () {
+                widget.onOpenShortcutSettings!();
+                _poke();
+              }),
             ],
           ],
         ),
@@ -7426,12 +7432,16 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                 textStyle: const TextStyle(fontSize: 12),
               ).copyWith(
                 side: WidgetStateProperty.resolveWith(
-                  (states) => states.contains(WidgetState.focused)
+                  (states) =>
+                      appSettings.showFocusRing &&
+                          states.contains(WidgetState.focused)
                       ? const BorderSide(color: Colors.white, width: 2)
-                      : null,
+                      : const BorderSide(color: Colors.transparent, width: 2),
                 ),
                 overlayColor: WidgetStateProperty.resolveWith(
-                  (states) => states.contains(WidgetState.focused)
+                  (states) =>
+                      appSettings.showFocusRing &&
+                          states.contains(WidgetState.focused)
                       ? Colors.white.withValues(alpha: PoteAlpha.focusTv)
                       : null,
                 ),
@@ -7714,12 +7724,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         focusNode: node,
         onPressed: () => _togglePanel(_PlayerPanel.speed),
         style: TextButton.styleFrom(
-          foregroundColor: _panel == _PlayerPanel.speed
-              ? accent
-              : Colors.white,
-          backgroundColor: _panel == _PlayerPanel.speed
-              ? Colors.white12
-              : null,
+          foregroundColor: _panel == _PlayerPanel.speed ? accent : Colors.white,
+          backgroundColor: _panel == _PlayerPanel.speed ? Colors.white12 : null,
           padding: EdgeInsets.zero,
           minimumSize: const Size(40, 40),
           fixedSize: const Size(40, 40),
@@ -7746,38 +7752,43 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     return _hudFocusFrame(
       node,
       IconButton(
-      focusNode: node,
-      icon: Icon(icon, color: active ? primary : Colors.white, size: 20),
-      // Foco = sobreposição clareada do tamanho/formato exato
-      // do botão (sem anel): na TV de longe é o que se enxerga
-      // na barra de baixo, e o ícone segue legível por cima.
-      style:
-          IconButton.styleFrom(
-            backgroundColor: active ? Colors.white12 : null,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(appSettings.geoRadius(10)),
+        focusNode: node,
+        icon: Icon(icon, color: active ? primary : Colors.white, size: 20),
+        // Foco = sobreposição clareada do tamanho/formato exato
+        // do botão (sem anel): na TV de longe é o que se enxerga
+        // na barra de baixo, e o ícone segue legível por cima.
+        style:
+            IconButton.styleFrom(
+              backgroundColor: active ? Colors.white12 : null,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(appSettings.geoRadius(10)),
+              ),
+            ).copyWith(
+              // Foco pintado pelo _hudFocusFrame (forte, sobre
+              // o vídeo); aqui só o hover do mouse.
+              overlayColor: WidgetStateProperty.resolveWith(
+                (states) => states.contains(WidgetState.hovered)
+                    ? Colors.white.withValues(alpha: 0.16)
+                    : null,
+              ),
             ),
-          ).copyWith(
-            // Foco pintado pelo _hudFocusFrame (forte, sobre
-            // o vídeo); aqui só o hover do mouse.
-            overlayColor: WidgetStateProperty.resolveWith(
-              (states) => states.contains(WidgetState.hovered)
-                  ? Colors.white.withValues(alpha: 0.16)
-                  : null,
-            ),
-          ),
-      tooltip: tooltip,
-      visualDensity: VisualDensity.compact,
-      onPressed: () {
-        onPressed();
-        _poke();
-      },
+        tooltip: tooltip,
+        visualDensity: VisualDensity.compact,
+        onPressed: () {
+          onPressed();
+          _poke();
+        },
       ),
     );
   }
 
   /// Timeline fina com buffer e marcas de abertura/encerramento.
   Widget _timeline(Color accent, double total, double pos) {
+    // Engrossar é destaque de foco do controle/teclado;
+    // tocar/arrastar no celular/PC não deixa a timeline
+    // branca e grossa depois do toque.
+    final timelineFocused =
+        _timelineFocusNode.hasFocus && appSettings.showFocusRing;
     return LayoutBuilder(
       builder: (context, constraints) {
         final width = constraints.maxWidth;
@@ -7811,15 +7822,15 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
               data: SliderTheme.of(context).copyWith(
                 // Timeline focada se destaca de longe: trilha e
                 // polegar maiores + véu branco forte, sem anel.
-                trackHeight: _timelineFocusNode.hasFocus ? 8 : 2,
+                trackHeight: timelineFocused ? 8 : 2,
                 thumbShape: RoundSliderThumbShape(
-                  enabledThumbRadius: _timelineFocusNode.hasFocus ? 11 : 6,
+                  enabledThumbRadius: timelineFocused ? 11 : 6,
                 ),
                 activeTrackColor: accent,
-                inactiveTrackColor: _timelineFocusNode.hasFocus
+                inactiveTrackColor: timelineFocused
                     ? Colors.white.withValues(alpha: PoteAlpha.focusTv)
                     : Colors.transparent,
-                thumbColor: _timelineFocusNode.hasFocus ? Colors.white : accent,
+                thumbColor: timelineFocused ? Colors.white : accent,
                 overlayColor: Colors.white.withValues(alpha: PoteAlpha.focusTv),
                 overlayShape: const RoundSliderOverlayShape(overlayRadius: 16),
               ),

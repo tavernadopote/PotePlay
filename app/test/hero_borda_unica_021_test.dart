@@ -19,12 +19,15 @@ void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
     appSettings.layout = LayoutMode.tv;
+    // Janela pós-tecla: anel oculto por padrão (27/12/2026).
+    focusRingKeyboardNotifier.value = true;
     appSettings.navPlacement = NavPlacement.top;
     // Pior caso: botão pílula 999 era o raio da borda extra.
     appSettings.geometry = GeometryPreset.redondo;
     shellTabNotifier.value = 0;
   });
   tearDown(() {
+    focusRingKeyboardNotifier.value = false;
     appSettings.layout = LayoutMode.auto;
     appSettings.geometry = GeometryPreset.redondo;
     shellTabNotifier.value = 0;

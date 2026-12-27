@@ -275,6 +275,10 @@ class MediaItem {
     this.sources = const [],
     this.extensionIconUrl,
     this.lastWatchedAt,
+    this.watchedEpisodeCount,
+    this.unairedEpisodeCount,
+    this.hasNextEpisode,
+    this.libraryAt,
   });
 
   final String title;
@@ -400,6 +404,21 @@ class MediaItem {
   /// Último episódio/progresso assistido de verdade — nunca
   /// data de adicionar/editar. Null = só adicionado.
   final DateTime? lastWatchedAt;
+
+  /// Progresso pessoal vindo da biblioteca (Simkl all-items):
+  /// episódios assistidos / ainda não lançados e se existe
+  /// próximo episódio esperando. Null = desconhecido (catálogo
+  /// público não traz). Dado pessoal: [withoutStatus] descarta.
+  final int? watchedEpisodeCount;
+  final int? unairedEpisodeCount;
+  final bool? hasNextEpisode;
+
+  /// Quando o título entrou ou foi editado na biblioteca
+  /// (added_at/last_watched_at do Simkl, updatedAt local):
+  /// ordem "Atualizado recentemente" da Minha Lista — título
+  /// recém-adicionado/editado sobe (Leandro, 27/12/2026).
+  /// Dado pessoal: [withoutStatus] descarta.
+  final DateTime? libraryAt;
 
   List<String> get effectiveSources {
     if (sources.isNotEmpty) return sources.take(3).toList();
@@ -990,6 +1009,13 @@ class MediaItem {
             false)
         ? other.lastWatchedAt
         : lastWatchedAt,
+    libraryAt:
+        (other.libraryAt?.isAfter(
+              libraryAt ?? DateTime.fromMillisecondsSinceEpoch(0),
+            ) ??
+            false)
+        ? other.libraryAt
+        : libraryAt,
     isSample: isSample,
     // União: detalhe costuma trazer mais IDs; nenhum dos dois perde.
     ids: {...ids, ...other.ids},
@@ -1081,6 +1107,12 @@ class MediaItem {
     tags: {...tags, ...other.tags}.toList(),
     sources: {...sources, ...other.sources}.toList(),
     extensionIconUrl: other.extensionIconUrl ?? extensionIconUrl,
+    watchedEpisodeCount: (other.watchedEpisodeCount ?? 0) >
+            (watchedEpisodeCount ?? 0)
+        ? other.watchedEpisodeCount
+        : watchedEpisodeCount,
+    unairedEpisodeCount: other.unairedEpisodeCount ?? unairedEpisodeCount,
+    hasNextEpisode: other.hasNextEpisode ?? hasNextEpisode,
   );
 
   /// Cópia sem o status pessoal da lista (assistindo/quero
@@ -1270,6 +1302,10 @@ class MediaItem {
     'usersCount': usersCount,
     'userRating': userRating,
     'lastWatchedAt': lastWatchedAt?.toIso8601String(),
+    'watchedEpisodeCount': watchedEpisodeCount,
+    'unairedEpisodeCount': unairedEpisodeCount,
+    'hasNextEpisode': hasNextEpisode,
+    'libraryAt': libraryAt?.toIso8601String(),
     'localizedSignalLanguages': localizedSignalLanguages.toList(),
     if (full) ...{
       'relations': [for (final m in relations) m.toCacheJson()],
@@ -1385,6 +1421,10 @@ class MediaItem {
       usersCount: (j['usersCount'] as num?)?.toInt(),
       userRating: parseUserRating(j['userRating'] ?? j['user_rating']),
       lastWatchedAt: date('lastWatchedAt'),
+      watchedEpisodeCount: (j['watchedEpisodeCount'] as num?)?.toInt(),
+      unairedEpisodeCount: (j['unairedEpisodeCount'] as num?)?.toInt(),
+      hasNextEpisode: j['hasNextEpisode'] as bool?,
+      libraryAt: date('libraryAt'),
     );
   }
 }
@@ -1747,23 +1787,26 @@ class SimklException implements Exception {
     this.message, {
     this.permanent = false,
     this.session = false,
-    this.discardPending = false,
+    this.unpairedTitle = false,
   });
   final String message;
 
-  /// Erro que repetir não resolve (título não reconhecido, sessão
-  /// expirada, identificação recusada): escrita nova com erro
-  /// permanente sobe pra tela em vez de entrar na fila — exceto
-  /// [session], que pausa na fila esperando novo login.
+  /// Erro que repetir agora não resolve (título não reconhecido,
+  /// sessão expirada, identificação recusada). Numa escrita de
+  /// rastreio ele NUNCA derruba a edição: o Local já gravou, os
+  /// outros destinos seguem e esta alteração espera na fila —
+  /// o título pode entrar no Simkl depois, o servidor voltar ou
+  /// uma atualização corrigir o pareamento (Leandro, 27/12/2026).
   final bool permanent;
 
   /// Sessão expirada/deslogada: a fila de pendentes PAUSA e
   /// mantém tudo (nunca descarta edição do usuário por login).
   final bool session;
 
-  /// Único caso em que a fila descarta a alteração: o Simkl não
-  /// reconheceu o título (not_found) — repetir nunca resolve.
-  final bool discardPending;
+  /// O Simkl não reconheceu o título (not_found): pareamento
+  /// pendente. A fila guarda e pula pra próxima alteração em vez
+  /// de travar nela ou descartar a edição do usuário.
+  final bool unpairedTitle;
   @override
   String toString() => message;
 }
@@ -1989,17 +2032,69 @@ class WatchHistoryEntry {
   }
 }
 
-/// Quem mora no Continuar assistindo (Leandro, 26/12/2026):
-/// status Assistindo (série/anime aguardando o próximo, filme
-/// começado) ou progresso local retomável — reassistindo um
-/// Assistido no meio volta pra fileira pelo progresso. Filme
-/// Assistido sem progresso NÃO entra: era a regra antiga
-/// ("últimos assistidos") vazando a biblioteca inteira de
-/// filmes concluídos pra fileira de continuar.
+/// Um card do Histórico agrupado por mídia (Leandro,
+/// 27/12/2026, referência Tachiyomi): 10 episódios seguidos
+/// da mesma série viram um card só, com os episódios listados
+/// dentro — em vez de 10 linhas repetindo a mesma capa.
+class WatchHistoryGroup {
+  const WatchHistoryGroup({required this.item, required this.entries});
+  final MediaItem item;
+  final List<WatchHistoryEntry> entries;
+  DateTime get latest => entries.first.at;
+}
+
+/// Agrupa mantendo a ordem recente: o grupo nasce na posição
+/// do registro mais novo da mídia e os episódios ficam do
+/// mais novo pro mais velho dentro dele.
+List<WatchHistoryGroup> groupWatchHistory(List<WatchHistoryEntry> entries) {
+  final groups = <String, List<WatchHistoryEntry>>{};
+  final order = <String>[];
+  for (final e in entries) {
+    final key = SimklApi.libraryKeyOf(e.item);
+    if (!groups.containsKey(key)) order.add(key);
+    groups.putIfAbsent(key, () => []).add(e);
+  }
+  return [
+    for (final key in order)
+      WatchHistoryGroup(item: groups[key]!.first.item, entries: groups[key]!),
+  ];
+}
+
+/// Quem mora no Continuar assistindo (Leandro, 26-27/12/2026):
+/// só Assistindo com algo pra continuar, ou progresso local
+/// retomável de título ainda não concluído (começado em Quero
+/// assistir entra). Assistido NUNCA entra — nem reassistindo:
+/// a fileira chegou a 210 itens com séries já terminadas
+/// (27/12/2026). Série/anime que o Simkl mantém em Assistindo
+/// mas sem próximo episódio esperando (terminado ou em dia)
+/// também sai: não há o que continuar agora; episódio novo
+/// aparece pelo calendário/alerta. Sem contagem conhecida,
+/// Assistindo continua entrando (desconhecido não condena).
 bool belongsInContinueWatching(
   MediaItem item, {
   required bool hasResumableProgress,
-}) => item.status == 'watching' || hasResumableProgress;
+  int? localWatchedCount,
+}) {
+  if (item.status == 'completed') return false;
+  // Terminado/em dia sai antes do progresso: posição salva em
+  // episódio já assistido é resto, não retomada.
+  if (item.endpointType != 'movies') {
+    final watched = [
+      item.watchedEpisodeCount ?? 0,
+      localWatchedCount ?? 0,
+    ].reduce((a, b) => a > b ? a : b);
+    if (watched > 0) {
+      if (item.hasNextEpisode == false) return false;
+      final total = item.epCount;
+      if (total != null && total > 0) {
+        final aired = total - (item.unairedEpisodeCount ?? 0);
+        if (aired > 0 && watched >= aired) return false;
+      }
+    }
+  }
+  if (hasResumableProgress) return true;
+  return item.status == 'watching';
+}
 
 /// Posição salva é retomável de verdade? Mesma régua do
 /// player: passou de 30s e não está no finzinho (>95% da
@@ -2023,6 +2118,20 @@ int compareLastWatched(MediaItem a, MediaItem b) {
   if (aw == null) return 1;
   if (bw == null) return -1;
   return bw.compareTo(aw);
+}
+
+/// Ordem da Minha Lista (Todos e demais status) em
+/// "Atualizado recentemente": adicionado/editado mais recente
+/// primeiro; sem carimbo de biblioteca, último assistido
+/// estima; sem nenhum, por último (Leandro, 27/12/2026).
+int compareLibraryRecent(MediaItem a, MediaItem b) {
+  final at = a.libraryAt ?? a.lastWatchedAt;
+  final bt = b.libraryAt ?? b.lastWatchedAt;
+  if (at == null && bt == null) return compareLastWatched(a, b);
+  if (at == null) return 1;
+  if (bt == null) return -1;
+  final byRecent = bt.compareTo(at);
+  return byRecent != 0 ? byRecent : compareLastWatched(a, b);
 }
 
 /// Lista personalizada do Simkl (Custom Lists, beta).
@@ -3368,6 +3477,7 @@ class SimklApi {
   Future<List<MediaItem>> personalCalendar({
     bool month = false,
     bool force = false,
+    DateTime? monthStart,
   }) async {
     // force é só dos arquivos CDN do calendário: forçar a
     // biblioteca junto gastaria o portão de activities à toa.
@@ -3388,8 +3498,9 @@ class SimklApi {
     final DateTime start;
     final Duration window;
     if (month) {
-      start = DateTime(now.year, now.month, 1);
-      window = DateTime(now.year, now.month + 1, 1).difference(start);
+      final base = monthStart ?? now;
+      start = DateTime(base.year, base.month, 1);
+      window = DateTime(base.year, base.month + 1, 1).difference(start);
     } else {
       final today = DateTime(now.year, now.month, now.day);
       start = today.subtract(Duration(days: today.weekday % 7));
@@ -3406,7 +3517,7 @@ class SimklApi {
         if (files.containsKey(type))
           () async {
             final path = month
-                ? '/calendar/v2/${now.year}/${now.month}/${files[type]}'
+                ? '/calendar/v2/${start.year}/${start.month}/${files[type]}'
                 : '/calendar/v2/${files[type]}';
             try {
               dataByType[type] = await _getCdn(path, force: force);
@@ -3422,6 +3533,46 @@ class SimklApi {
       window,
       libraryItems: libraryItems,
     );
+  }
+
+  /// Lançamentos recentes do que a pessoa acompanha
+  /// (Leandro, 27/12/2026, referência Tachiyomi): episódios
+  /// e filmes que saíram nos últimos 30 dias, mais novo
+  /// primeiro. Reusa o calendário pessoal (CDN público,
+  /// 0 cota) do mês atual e do anterior — no começo do mês
+  /// a janela de 30 dias atravessa a virada.
+  Future<List<MediaItem>> recentReleases({bool force = false}) async {
+    final now = DateTime.now();
+    final months = await Future.wait([
+      personalCalendar(month: true, force: force),
+      personalCalendar(
+        month: true,
+        force: force,
+        monthStart: DateTime(now.year, now.month - 1, 1),
+      ),
+    ]);
+    return filterRecentReleases([...months[0], ...months[1]], now);
+  }
+
+  /// Janela dos lançamentos recentes: já saiu, até 30 dias
+  /// atrás, sem repetir o mesmo episódio/filme.
+  static List<MediaItem> filterRecentReleases(
+    List<MediaItem> items,
+    DateTime now,
+  ) {
+    final since = now.subtract(const Duration(days: 30));
+    final seen = <String>{};
+    final out = <MediaItem>[];
+    for (final item in items) {
+      final at = item.airDate;
+      if (at == null || at.isAfter(now) || at.isBefore(since)) continue;
+      final key =
+          '${item.endpointType}|${item.simklId}|'
+          '${at.toIso8601String()}|${item.episodeLabel}';
+      if (seen.add(key)) out.add(item);
+    }
+    out.sort((a, b) => b.airDate!.compareTo(a.airDate!));
+    return out;
   }
 
   /// Parse testável do calendário pessoal.
@@ -3660,10 +3811,17 @@ class SimklApi {
         block.cast<String, dynamic>(),
         fallbackType: type,
       );
-      final when =
-          DateTime.tryParse('${entry['last_watched_at']}') ??
-          DateTime.tryParse('${entry['added_at']}') ??
-          DateTime.fromMillisecondsSinceEpoch(0);
+      final addedAt = DateTime.tryParse('${entry['added_at']}');
+      final lastWatched = DateTime.tryParse('${entry['last_watched_at']}');
+      // Adicionado/editado mais recente manda na ordem da
+      // Minha Lista: só assistido escondia o recém-adicionado.
+      final when = [
+        ?addedAt,
+        ?lastWatched,
+      ].fold<DateTime>(
+        DateTime.fromMillisecondsSinceEpoch(0),
+        (a, b) => b.isAfter(a) ? b : a,
+      );
       final next = entry['next_to_watch'];
       out.add((
         when,
@@ -3678,14 +3836,29 @@ class SimklApi {
           rating: item.rating,
           overview: item.overview,
           genres: item.genres,
-          epCount: item.epCount,
+          epCount: item.epCount ?? asInt(entry['total_episodes_count']),
           status: entry['status']?.toString() ?? item.status,
-          lastWatchedAt: DateTime.tryParse('${entry['last_watched_at']}'),
+          lastWatchedAt: lastWatched,
+          libraryAt: when.millisecondsSinceEpoch == 0 ? null : when,
           ids: item.ids,
           network: item.network,
           studios: item.studios,
           episodeLabel: next is Map
               ? 'Próximo: T${next['season']} E${next['episode']}'
+              : null,
+          // Contagens da entrada (all-items): é o que separa
+          // "assistindo com episódio esperando" de série/anime
+          // terminado que o Simkl mantém em watching.
+          watchedEpisodeCount: asInt(
+            entry['watched_episodes_count'] ??
+                entry['watched_episode_count'],
+          ),
+          unairedEpisodeCount: asInt(
+            entry['not_aired_episodes_count'] ??
+                entry['unaired_episodes_count'],
+          ),
+          hasNextEpisode: entry.containsKey('next_to_watch')
+              ? next is Map
               : null,
           // user_rating mora na ENTRADA do all-items (ao lado
           // de status), não dentro do bloco do título.
@@ -3975,6 +4148,7 @@ class SimklApi {
                   title: e.item.title,
                   endpointType: e.item.endpointType,
                   lastWatchedAt: e.lastWatchedAt,
+                  libraryAt: e.updatedAt,
                 ),
               )
               .withStatus(e.status),
@@ -4288,6 +4462,15 @@ class SimklApi {
       final activities = await _get(_uri('/sync/activities'), needsAuth: true);
       if (activities is! Map) return lib;
       final after = activities.cast<String, dynamic>();
+      // Cópia salva antes das contagens de episódio (27/12/2026,
+      // Continuar assistindo sem série terminada): uma releitura
+      // completa traz watched/total/next_to_watch; a marca no
+      // snapshot impede repetir a cada sincronização.
+      final needsEpisodeCounts =
+          lib.snapshot != null &&
+          lib.snapshot!['_episodeCounts'] != true &&
+          lib.entries.any((e) => e.$2.endpointType != 'movies');
+      if (needsEpisodeCounts) lib.snapshot = null;
       if (lib.snapshot != null && !_libraryMoved(lib.snapshot, after)) {
         lib.checkedAt = _clock();
         _sessionSyncedScopes.add(_scope);
@@ -4349,7 +4532,7 @@ class SimklApi {
         }
       }
       // Snapshot novo só depois de tudo ter dado certo.
-      lib.snapshot = after;
+      lib.snapshot = {...after, '_episodeCounts': true};
       lib.checkedAt = _clock();
       _sessionSyncedScopes.add(_scope);
       await _saveLibrary(lib);
@@ -4382,12 +4565,12 @@ class SimklApi {
     ];
   }
 
-  /// Continuar assistindo (Home): da cópia local. Entra quem
-  /// está Assistindo ou tem progresso local retomável (filme
-  /// começado, reassistida no meio); Assistido sem progresso
-  /// fica fora — filme concluído vazava em massa pra fileira
-  /// (Leandro, 26/12/2026). Histórico de assistidos é outra
-  /// tela ([historyEntries]).
+  /// Continuar assistindo (Home): da cópia local. Só Assistindo
+  /// com episódio esperando ou progresso retomável de título
+  /// não concluído; Assistido e série/anime terminado/em dia
+  /// ficam fora (Leandro, 26-27/12/2026 — a fileira chegou a
+  /// 210 itens). Histórico de assistidos é outra tela
+  /// ([historyEntries]).
   Future<List<MediaItem>> history({bool force = false}) async {
     if (_loggedIn && force) {
       try {
@@ -4404,9 +4587,26 @@ class SimklApi {
         .getKeys()
         .where((k) => k.startsWith('${prefix}progress_'))
         .toList();
+    // Episódios já marcados assistidos no aparelho: progresso
+    // velho de episódio concluído não é retomável (era o que
+    // ressuscitava série terminada na fileira) e a contagem
+    // local separa terminado de assistindo sem depender do
+    // Simkl trazer as contagens.
+    final local = await _loadLocal();
+    Set<String> localWatchedOf(MediaItem item) {
+      final keys = libraryKeysOf(item);
+      for (final e in local.values) {
+        if (libraryKeysOf(e.item).intersection(keys).isNotEmpty) {
+          return e.watched;
+        }
+      }
+      return const {};
+    }
+
     final out = <MediaItem>[];
     for (final e in entries) {
       final item = e.$2;
+      final localWatched = localWatchedOf(item);
       final id = item.simklId?.toString() ?? item.title;
       final marker = '${prefix}progress_${item.endpointType}_${id}_';
       var hasResumable = false;
@@ -4417,6 +4617,9 @@ class SimklApi {
             k.endsWith('_dur')) {
           continue;
         }
+        // Episódio já assistido: posição salva é resto, não
+        // retomada.
+        if (localWatched.contains(k.substring(marker.length))) continue;
         final secs = prefs.getInt(k);
         if (secs == null) continue;
         final dur =
@@ -4435,6 +4638,11 @@ class SimklApi {
       if (!belongsInContinueWatching(
         item,
         hasResumableProgress: hasResumable,
+        // Especiais (temporada 0) fora da contagem: total de
+        // episódios é dos regulares.
+        localWatchedCount: localWatched
+            .where((k) => !k.startsWith('0:'))
+            .length,
       )) {
         continue;
       }
@@ -4998,11 +5206,10 @@ class SimklApi {
     await _savePending(scope);
   }
 
-  /// Tenta subir tudo que está na fila, na ordem. Para no primeiro
-  /// erro (preserva a ordem e não martela um Simkl fora do ar).
-  /// Devolve quantas subiram; o resto continua guardado.
-  /// Sessão expirada/deslogada PAUSA mantendo a fila inteira —
-  /// só not_found descarta (título que o Simkl não reconhece).
+  /// Tenta subir tudo que está na fila, na ordem. Cota/rede/sessão
+  /// PAUSA (não martela um Simkl fora do ar); título que o Simkl
+  /// ainda não reconhece fica guardado e é pulado, sem travar o
+  /// resto nem descartar a edição. Devolve quantas subiram.
   Future<int> flushPending() {
     final scope = _scope;
     final running = _pendingFlushes[scope];
@@ -5024,28 +5231,28 @@ class SimklApi {
     var sent = 0;
     await _loadPending(scope);
     final queue = _pendingQueues[scope]!;
-    while (queue.isNotEmpty) {
-      final change = queue.first;
+    var i = 0;
+    while (i < queue.length) {
+      final change = queue[i];
       try {
         await _postSync(change.path, change.body);
       } on SimklException catch (e) {
-        if (e.discardPending) {
-          // not_found: repetir nunca resolve; sai pra não travar
-          // o resto da fila.
-          queue.removeAt(0);
-          await _savePending(scope);
+        queue[i] = change.retried(e.message);
+        await _savePending(scope);
+        if (e.permanent && !e.session) {
+          // not_found/recusa permanente: guarda pra parear depois
+          // e segue — um título sem par não trava os outros.
+          i++;
           continue;
         }
         // Cota/rede/sessão expirada: pausa e mantém tudo.
-        queue[0] = change.retried(e.message);
-        await _savePending(scope);
         break;
       } catch (e) {
-        queue[0] = change.retried('Sem conexão com o Simkl agora.');
+        queue[i] = change.retried('Sem conexão com o Simkl agora.');
         await _savePending(scope);
         break;
       }
-      queue.removeAt(0);
+      queue.removeAt(i);
       sent++;
       await _savePending(scope);
     }
@@ -5063,10 +5270,11 @@ class SimklApi {
     return sent;
   }
 
-  /// Escrita do usuário: tenta subir na hora; se o Simkl estiver
-  /// indisponível (cota/rede/5xx), guarda na fila local e segue —
-  /// o estado local já reflete a edição via [_afterWrite] de quem
-  /// chamou. Erro permanente sobe pra tela (não adianta guardar).
+  /// Escrita do usuário: o Local JÁ gravou (quem chama roda
+  /// [_afterWrite] antes); aqui tenta subir na hora e qualquer
+  /// falha — cota, rede, sessão ou título que o Simkl ainda não
+  /// reconhece — guarda na fila e segue sem lançar. Um destino
+  /// falhando nunca barra o Local nem os outros destinos.
   Future<void> _writeSync(
     String path,
     Map<String, dynamic> body, {
@@ -5088,12 +5296,6 @@ class SimklApi {
     try {
       await _postSync(path, body);
     } on SimklException catch (e) {
-      // Sessão expirada com login guardado: pausa na fila (sobe
-      // quando a sessão voltar), não perde a edição. Deslogado
-      // de verdade não tem conta pra fila: sobe pra tela.
-      if (e.permanent && !(e.session && (auth?.isLoggedIn ?? false))) {
-        rethrow;
-      }
       await _enqueuePending(
         PendingSyncChange(
           dedupeKey: dedupeKey,
@@ -5147,7 +5349,7 @@ class SimklApi {
         throw SimklException(
           'O Simkl não reconheceu este título.',
           permanent: true,
-          discardPending: true,
+          unpairedTitle: true,
         );
       }
     }
@@ -5232,6 +5434,12 @@ class SimklApi {
           },
         ],
     };
+    // Local primeiro, sempre: nuvem que falha não barra a edição.
+    await _afterWrite(
+      item,
+      watchedAdd: watched ? {ep.key} : null,
+      watchedRemove: watched ? null : {ep.key},
+    );
     if (syncToSimkl) {
       await _writeSync(
         watched ? '/sync/history' : '/sync/history/remove',
@@ -5245,11 +5453,6 @@ class SimklApi {
             '${ep.season != null && item.endpointType != 'anime' ? ' da temporada ${ep.season}' : ''}',
       );
     }
-    await _afterWrite(
-      item,
-      watchedAdd: watched ? {ep.key} : null,
-      watchedRemove: watched ? null : {ep.key},
-    );
     return watched
         ? _autoMoveToWatching(item, before, syncToSimkl: syncToSimkl)
         : false;
@@ -5285,6 +5488,12 @@ class SimklApi {
           },
       ];
     }
+    final keys = {for (final e in eps) e.key};
+    await _afterWrite(
+      item,
+      watchedAdd: watched ? keys : null,
+      watchedRemove: watched ? null : keys,
+    );
     if (syncToSimkl) {
       await _writeSync(
         watched ? '/sync/history' : '/sync/history/remove',
@@ -5297,12 +5506,6 @@ class SimklApi {
             '${watched ? 'Marcar' : 'Desmarcar'} ${eps.length} episódio(s)',
       );
     }
-    final keys = {for (final e in eps) e.key};
-    await _afterWrite(
-      item,
-      watchedAdd: watched ? keys : null,
-      watchedRemove: watched ? null : keys,
-    );
     return watched
         ? _autoMoveToWatching(item, before, syncToSimkl: syncToSimkl)
         : false;
@@ -5310,6 +5513,11 @@ class SimklApi {
 
   /// Filme: marca assistido / desmarca.
   Future<void> setMovieWatched(MediaItem item, bool watched) async {
+    await _afterWrite(
+      item,
+      status: watched ? 'completed' : null,
+      remove: !watched,
+    );
     await _writeSync(
       watched ? '/sync/history' : '/sync/history/remove',
       {
@@ -5321,11 +5529,6 @@ class SimklApi {
       title: item.title,
       description: watched ? 'Marcar como assistido' : 'Desmarcar assistido',
     );
-    await _afterWrite(
-      item,
-      status: watched ? 'completed' : null,
-      remove: !watched,
-    );
   }
 
   /// Manda o título p/ um status da lista (POST /sync/add-to-list):
@@ -5335,6 +5538,7 @@ class SimklApi {
     String status, {
     bool syncToSimkl = true,
   }) async {
+    await _afterWrite(item, status: status);
     if (syncToSimkl) {
       await _writeSync(
         '/sync/add-to-list',
@@ -5348,7 +5552,6 @@ class SimklApi {
         description: 'Mudar estado para ${_statusLabel(status)}',
       );
     }
-    await _afterWrite(item, status: status);
   }
 
   /// Remove o título da lista e do histórico (opção "Não adicionado"):
@@ -5358,6 +5561,7 @@ class SimklApi {
     MediaItem item, {
     bool syncToSimkl = true,
   }) async {
+    await _afterWrite(item, remove: true, clearWatched: true);
     if (syncToSimkl) {
       await _writeSync(
         '/sync/history/remove',
@@ -5371,7 +5575,6 @@ class SimklApi {
         description: 'Remover da lista e do histórico',
       );
     }
-    await _afterWrite(item, remove: true, clearWatched: true);
   }
 
   /// Nota do usuário conhecida SEM rede, do que já está no
@@ -5424,6 +5627,7 @@ class SimklApi {
     if (rating != null && (rating < 1 || rating > 10)) {
       throw ArgumentError.value(rating, 'rating', 'nota é de 1 a 10');
     }
+    await _afterWrite(item, userRating: rating, updateUserRating: true);
     if (syncToSimkl) {
       await _writeSync(
         rating == null ? '/sync/ratings/remove' : '/sync/ratings',
@@ -5437,7 +5641,6 @@ class SimklApi {
         description: rating == null ? 'Remover nota' : 'Dar nota $rating',
       );
     }
-    await _afterWrite(item, userRating: rating, updateUserRating: true);
     // Detalhe já em cache reflete a nota nova sem reler.
     final detailKey = 'detail-v2|${item.endpointType}|${item.simklId}';
     final cachedDetail = _detailCache[detailKey];

@@ -19,8 +19,13 @@ void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
     appSettings.layout = LayoutMode.tv;
+    // Janela pós-tecla: anel oculto por padrão (27/12/2026).
+    focusRingKeyboardNotifier.value = true;
   });
-  tearDown(() => appSettings.layout = LayoutMode.auto);
+  tearDown(() {
+    appSettings.layout = LayoutMode.auto;
+    focusRingKeyboardNotifier.value = false;
+  });
 
   test('TV fraca: hwdec nunca zero-copy, em nenhuma configuração', () {
     for (final mode in [DecoderMode.gpuSafe, DecoderMode.gpuAuto]) {

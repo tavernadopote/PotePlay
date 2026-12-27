@@ -29,6 +29,7 @@ void main() {
     SimklApi.clearCachesForTest();
   });
   tearDown(() {
+    focusRingKeyboardNotifier.value = false;
     appSettings.layout = LayoutMode.auto;
     shellTabNotifier.value = 0;
   });
@@ -109,7 +110,8 @@ void main() {
     tester.element(stack).visitChildElements(raw.add);
     final tabs = <Element>[];
     raw.single.visitChildElements(tabs.add);
-    expect(tabs, hasLength(6));
+    // 7 abas desde a Atividade (27/12/2026).
+    expect(tabs, hasLength(7));
     var excluding = 0;
     for (final tab in tabs) {
       // Desce a cadeia de filho único (Visibility interna ->
@@ -135,7 +137,7 @@ void main() {
       expect(semanticsWrap!.excluding, focusWrap!.excluding);
       if (focusWrap.excluding) excluding++;
     }
-    expect(excluding, 5);
+    expect(excluding, 6); // 7 abas, 1 ativa
   });
 
   testWidgets('Ctrl+K e / só com o Shell no topo; / em campo é texto', (
@@ -361,6 +363,8 @@ void main() {
     tester,
   ) async {
     appSettings.layout = LayoutMode.tv;
+    // Janela pós-tecla: anel oculto por padrão (27/12/2026).
+    focusRingKeyboardNotifier.value = true;
     tester.view.physicalSize = const Size(1920, 1080);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);

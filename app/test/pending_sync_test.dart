@@ -114,26 +114,68 @@ void main() {
     expect(pending.single.description, contains('Remover'));
   });
 
-  test('erro permanente não entra na fila e sobe pra tela', () async {
+  test('Simkl não reconhece: salva local, fila guarda e pareia depois',
+      () async {
     final auth = await loggedAuth();
+    var recognized = false;
     final api = SimklApi(
       'meu-client',
       auth: auth,
       delay: (_) async {},
-      client: MockClient(
-        (_) async => _json({
-          'not_found': {
-            'anime': [
-              {'ids': {'simkl': 42}},
-            ],
-          },
-        }, 201),
-      ),
+      client: MockClient((_) async => recognized
+          ? _json({'added': {}}, 201)
+          : _json({
+              'not_found': {
+                'anime': [
+                  {'ids': {'simkl': 42}},
+                ],
+              },
+            }, 201)),
     );
-    await expectLater(
-      api.setListStatus(anime, 'watching'),
-      throwsA(isA<SimklException>()),
-    );
+    // Não lança: Local vale e o pareamento fica pra depois.
+    await api.setListStatus(anime, 'plantowatch');
+    expect((await api.watchState(anime)).list, 'plantowatch');
+    expect(await api.pendingChanges(), hasLength(1));
+    // Flush com o título ainda sem par: guarda, não descarta.
+    expect(await api.flushPending(), 0);
+    expect(await api.pendingChanges(), hasLength(1));
+    // Título entra no Simkl depois: a mesma edição sobe.
+    recognized = true;
+    expect(await api.flushPending(), 1);
     expect(await api.pendingChanges(), isEmpty);
+  });
+
+  test('título sem par não trava o resto da fila', () async {
+    final auth = await loggedAuth();
+    var mode = 'offline';
+    final api = SimklApi(
+      'meu-client',
+      auth: auth,
+      delay: (_) async {},
+      client: MockClient((req) async {
+        if (mode == 'offline') return _json({}, 500);
+        if (req.body.contains('42')) {
+          return _json({
+            'not_found': {
+              'anime': [
+                {'ids': {'simkl': 42}},
+              ],
+            },
+          }, 201);
+        }
+        return _json({'added': {}}, 201);
+      }),
+    );
+    await api.setListStatus(anime, 'watching');
+    await api.setListStatus(
+      const MediaItem(title: 'Outro', endpointType: 'anime', simklId: 43),
+      'watching',
+    );
+    expect(await api.pendingChanges(), hasLength(2));
+    mode = 'online';
+    expect(await api.flushPending(), 1);
+    final pending = await api.pendingChanges();
+    expect(pending, hasLength(1));
+    expect(pending.single.title, 'Anime');
   });
 }

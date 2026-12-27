@@ -59,6 +59,41 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('card compacto: degradê do título recortado no raio '
+      'da capa', (tester) async {
+    appSettings.contentViewMode = ContentViewMode.compacta;
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: Align(
+            alignment: Alignment.topLeft,
+            child: PosterCard(item: item, adaptiveWidth: 150),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    // Recorte único da capa inteira (27/12/2026): o degradê
+    // quadrado vazava ponta nos cantos inferiores porque só
+    // o pôster tinha ClipRRect. Agora título/degradê, selos
+    // e progresso moram dentro do mesmo recorte arredondado.
+    final clip = tester.widget<ClipRRect>(
+      find.byKey(const ValueKey('poster-clip')),
+    );
+    expect(
+      clip.borderRadius,
+      BorderRadius.circular(appSettings.geoRadius(10)),
+    );
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('poster-clip')),
+        matching: find.text('Titulo Modelo Card'),
+      ),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('card confortável no carrossel: título embaixo, '
       'altura padrão', (tester) async {
     appSettings.contentViewMode = ContentViewMode.confortavel;

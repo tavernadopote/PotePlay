@@ -24,8 +24,13 @@ void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
     appSettings.layout = LayoutMode.tv;
+    // Janela pós-tecla: anel oculto por padrão (27/12/2026).
+    focusRingKeyboardNotifier.value = true;
   });
-  tearDown(() => appSettings.layout = LayoutMode.auto);
+  tearDown(() {
+    appSettings.layout = LayoutMode.auto;
+    focusRingKeyboardNotifier.value = false;
+  });
 
   test('preenchimento TV leve + borda 2px, sem anel externo', () {
     expect(PoteAlpha.focusTv, 0.14);

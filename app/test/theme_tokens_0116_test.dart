@@ -127,13 +127,15 @@ void main() {
     }
   }
 
-  testWidgets('blur adulto fraco usa opacidade, sem ImageFiltered', (
-    tester,
-  ) async {
+  testWidgets('blur adulto é só borrão, sem véu de cor', (tester) async {
+    // Leandro, 27/12/2026 (print PC, tema claro): opacidade
+    // sobre fundo claro + scrim virava sobreposição branca
+    // e apagava a capa. Borrão vem do decode minúsculo
+    // esticado em opacidade cheia; olho cortado fica.
     appSettings.economicMode = true;
     await tester.pumpWidget(
       MaterialApp(
-        theme: appSettings.theme(Brightness.dark),
+        theme: appSettings.theme(Brightness.light),
         home: Builder(
           builder: (context) => SizedBox(
             width: 100,
@@ -147,6 +149,16 @@ void main() {
       ),
     );
     expect(find.byType(ImageFiltered), findsNothing);
-    expect(find.byType(Opacity), findsOneWidget);
+    // Sem Opacity lavando a arte e sem caixa de cor por
+    // cima: o único ColoredBox opaco é a própria capa
+    // (vermelha); o círculo do olho é transparente.
+    expect(find.byType(Opacity), findsNothing);
+    final opaque = tester
+        .widgetList<ColoredBox>(find.byType(ColoredBox))
+        .where((box) => box.color.a > 0)
+        .toList();
+    expect(opaque, hasLength(1));
+    expect(opaque.single.color, Colors.red);
+    expect(find.byIcon(Icons.visibility_off_outlined), findsOneWidget);
   });
 }

@@ -52,6 +52,7 @@ void main() {
   group('destaque forte com geometria', () {
     test('sobreposição clareada visível nos dois layouts', () {
       appSettings.layout = LayoutMode.tv;
+      focusRingKeyboardNotifier.value = true;
       final tv = appSettings.theme(Brightness.dark);
       // 0.2: foco neutro (onSurface) — tingir de primary
       // derrubava o contraste do próprio texto. Na TV uma
@@ -64,20 +65,26 @@ void main() {
       expect(pc.focusColor.a, closeTo(0.16, 0.001));
       expect(pc.hoverColor.a, closeTo(0.12, 0.001));
       appSettings.layout = LayoutMode.auto;
+      focusRingKeyboardNotifier.value = false;
     });
 
     test('overlay dos botões resolve por estado, fio exato na TV', () {
       appSettings.layout = LayoutMode.tv;
+      focusRingKeyboardNotifier.value = true;
       final theme = appSettings.theme(Brightness.dark);
       final style = theme.filledButtonTheme.style!;
       final overlay = style.overlayColor!;
-      expect(overlay.resolve({WidgetState.focused})!.a, closeTo(PoteAlpha.focusTv, 0.001));
+      expect(
+        overlay.resolve({WidgetState.focused})!.a,
+        closeTo(PoteAlpha.focusTv, 0.001),
+      );
       expect(overlay.resolve({WidgetState.hovered})!.a, closeTo(0.12, 0.001));
       expect(overlay.resolve({}), isNull);
       expect(style.side!.resolve({WidgetState.focused})!.width, 2);
       final shape = style.shape!.resolve({});
       expect(shape, isA<RoundedRectangleBorder>());
       appSettings.layout = LayoutMode.auto;
+      focusRingKeyboardNotifier.value = false;
     });
   });
 
@@ -85,6 +92,7 @@ void main() {
     setUp(() {
       SharedPreferences.setMockInitialValues({});
       appSettings.layout = LayoutMode.tv;
+      focusRingKeyboardNotifier.value = true;
       // Idioma de título fixo: no aparelho de teste (en) o
       // alternativo 'en' viraria o título exibido e sairia
       // da lista de alternativos (não é duplicação).

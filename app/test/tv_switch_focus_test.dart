@@ -14,7 +14,9 @@ void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
     appSettings.layout = LayoutMode.tv;
+    focusRingKeyboardNotifier.value = true;
   });
+  tearDown(() => focusRingKeyboardNotifier.value = false);
 
   testWidgets('pílula: OK entra, lado escolhe Claro, OK confirma', (
     tester,

@@ -16,10 +16,13 @@ void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
     appSettings.layout = LayoutMode.tv;
+    // Janela pós-tecla: anel oculto por padrão (27/12/2026).
+    focusRingKeyboardNotifier.value = true;
     appSettings.navPlacement = NavPlacement.top;
     shellTabNotifier.value = 0;
   });
   tearDown(() {
+    focusRingKeyboardNotifier.value = false;
     appSettings.layout = LayoutMode.auto;
     shellTabNotifier.value = 0;
   });

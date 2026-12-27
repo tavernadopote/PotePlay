@@ -107,7 +107,7 @@ void main() {
       ids: {'mal': '7'},
     );
 
-    test('sessão expirada pausa mantendo; só not_found descarta', () async {
+    test('sessão expirada pausa mantendo; not_found guarda pra parear', () async {
       final auth = await _authWith(
         (_) async => _json({'error': 'x'}, 500), // refresh transitório
         expired: false,
@@ -149,7 +149,8 @@ void main() {
       expect(await api.pendingChanges(), hasLength(1)); // pausou, manteve
       expect(auth.isLoggedIn, isTrue);
 
-      // Sessão volta, mas o título não existe no Simkl: descarta.
+      // Sessão volta, mas o título ainda não existe no Simkl:
+      // guarda pra parear depois, sem descartar a edição.
       await prefs.setInt(
         'simkl_token_expires_at',
         DateTime.now().add(const Duration(days: 1)).millisecondsSinceEpoch,
@@ -157,7 +158,7 @@ void main() {
       await auth.load();
       mode = 'notfound';
       expect(await api.flushPending(), 0);
-      expect(await api.pendingChanges(), isEmpty);
+      expect(await api.pendingChanges(), hasLength(1));
     });
 
     test('forceSync não tenta subir a fila duas vezes', () async {

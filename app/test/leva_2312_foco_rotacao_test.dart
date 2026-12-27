@@ -145,6 +145,7 @@ void main() {
     appSettings.geometry = GeometryPreset.redondo;
   });
   tearDown(() {
+    focusRingKeyboardNotifier.value = false;
     appSettings.layout = LayoutMode.auto;
     appSettings.geometry = GeometryPreset.redondo;
     addonStore.addons.clear();
@@ -158,7 +159,10 @@ void main() {
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(
-      MaterialApp(theme: appSettings.theme(Brightness.dark), home: const Shell()),
+      MaterialApp(
+        theme: appSettings.theme(Brightness.dark),
+        home: const Shell(),
+      ),
     );
     await tester.pump();
     shellTabNotifier.value = 1; // Descobrir/pesquisa
@@ -179,19 +183,28 @@ void main() {
     await tester.pump();
     // Mesmo elemento/estado: termo, filtros, resultados e
     // rolagem moram nele.
-    expect(identical(before, tester.element(find.byType(DiscoverPage))), isTrue);
+    expect(
+      identical(before, tester.element(find.byType(DiscoverPage))),
+      isTrue,
+    );
     expect(find.text('yumi'), findsOneWidget);
 
     // E volta pra retrato sem zerar de novo.
     tester.view.physicalSize = const Size(400, 800);
     await tester.pump();
-    expect(identical(before, tester.element(find.byType(DiscoverPage))), isTrue);
+    expect(
+      identical(before, tester.element(find.byType(DiscoverPage))),
+      isTrue,
+    );
     expect(find.text('yumi'), findsOneWidget);
   });
 
   testWidgets('fontes na TV: foco nasce na primeira fonte, visível, '
       'no raio da geometria', (tester) async {
     appSettings.layout = LayoutMode.tv;
+    focusRingKeyboardNotifier.value = true;
+    // Janela pós-tecla: anel oculto por padrão (27/12/2026).
+    focusRingKeyboardNotifier.value = true;
     appSettings.geometry = GeometryPreset.quadrado;
     HttpOverrides.global = _FakeOverrides();
     addonStore.addons
@@ -275,6 +288,7 @@ void main() {
   testWidgets('overlay global acompanha layout que muda sem trocar '
       'o foco (busca de fontes terminando)', (tester) async {
     appSettings.layout = LayoutMode.tv;
+    focusRingKeyboardNotifier.value = true;
     final node = FocusNode();
     addTearDown(node.dispose);
     var searching = true;
@@ -329,10 +343,9 @@ void main() {
   testWidgets('fontes na TV: busca termina só com fonte escondida, '
       'foco desce pra Mostrar mesmo assim', (tester) async {
     appSettings.layout = LayoutMode.tv;
+    focusRingKeyboardNotifier.value = true;
     appSettings.allowedQualities.remove(SourceQuality.q1080);
-    addTearDown(
-      () => appSettings.allowedQualities.add(SourceQuality.q1080),
-    );
+    addTearDown(() => appSettings.allowedQualities.add(SourceQuality.q1080));
     HttpOverrides.global = _FakeOverrides();
     addonStore.addons
       ..clear()
@@ -396,6 +409,7 @@ void main() {
   testWidgets('overlay global: chip no raio do chip, segmentado e '
       'ícone sem duplicar, interruptor pílula', (tester) async {
     appSettings.layout = LayoutMode.tv;
+    focusRingKeyboardNotifier.value = true;
     appSettings.geometry = GeometryPreset.suave;
     final chipNode = FocusNode();
     final iconNode = FocusNode();
@@ -498,6 +512,7 @@ void main() {
   testWidgets('janela flutuante na TV nasce com foco visível no '
       'primeiro controle', (tester) async {
     appSettings.layout = LayoutMode.tv;
+    focusRingKeyboardNotifier.value = true;
     tester.view.physicalSize = const Size(1280, 720);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);

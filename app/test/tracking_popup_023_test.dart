@@ -1,6 +1,7 @@
 // Rastreio em popup central (Leandro, 24/12/2026): botão
 // de status abre em TV/PC/celular com status, nota,
 // episódios e Disponível em/Salva em; sem card fixo.
+import 'package:flutter/gestures.dart' show kSecondaryButton;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -104,7 +105,11 @@ void main() {
         Icons.pause_circle_outline,
         Icons.cancel_outlined,
       ]) {
-        expect(find.byIcon(icon), findsWidgets, reason: '$icon'); // popup + botão do Detalhe
+        expect(
+          find.byIcon(icon),
+          findsWidgets,
+          reason: '$icon',
+        ); // popup + botão do Detalhe
       }
       expect(
         find.byIcon(Icons.bookmark_border).evaluate().isNotEmpty ||
@@ -145,7 +150,10 @@ void main() {
       expect(sevenDotBefore.height, 24);
       // Tocar numa bolinha expande ela e encolhe a anterior,
       // sem mudar o alvo de toque.
-      await tester.tap(find.byKey(const ValueKey('tracking-rating-7')), warnIfMissed: false);
+      await tester.tap(
+        find.byKey(const ValueKey('tracking-rating-7')),
+        warnIfMissed: false,
+      );
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pump(const Duration(milliseconds: 300));
@@ -156,7 +164,10 @@ void main() {
         find.byKey(const ValueKey('tracking-rating-dot-none')),
       );
       expect(sevenDot.height, 40);
-      expect(sevenDot.width, greaterThanOrEqualTo(sevenDotBefore.width)); // celular: largura da posição limita
+      expect(
+        sevenDot.width,
+        greaterThanOrEqualTo(sevenDotBefore.width),
+      ); // celular: largura da posição limita
       expect(noneDotAfter.height, 24);
       expect(
         tester.getRect(find.byKey(const ValueKey('tracking-rating-7'))).height,
@@ -188,11 +199,226 @@ void main() {
     });
   }
 
+  // Atalho rápido (Leandro, 27/12/2026): segurar Adicionar
+  // e arrastar abre o radial de status; clique normal segue
+  // no popup completo, botão direito/tecla de opções no menu.
+  testWidgets('segurar e arrastar Adicionar aplica pelo radial', (
+    tester,
+  ) async {
+    appSettings.layout = LayoutMode.phone;
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: appSettings.theme(Brightness.dark),
+        home: DetailPage(item: _item, initialEpisodes: _episodes),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    final gesture = await tester.startGesture(
+      tester.getCenter(find.byKey(const ValueKey('detail-action-list'))),
+    );
+    await tester.pump(const Duration(milliseconds: 650));
+    expect(find.byKey(const ValueKey('radial-status-menu')), findsOneWidget);
+    expect(find.byKey(const ValueKey('detail-tracking-popup')), findsNothing);
+    expect(find.text('Rastreamento'), findsNothing);
+    // Bolinhas só com ícone: nome nenhum antes de apontar.
+    for (final label in [
+      'Quero assistir',
+      'Assistindo',
+      'Assistido',
+      'Em pausa',
+      'Abandonado',
+    ]) {
+      expect(find.text(label), findsNothing, reason: label);
+    }
+    // Quero assistir é a opção do topo do radial: apontar
+    // expande a bolinha em pílula, nome+ícone ao lado do
+    // dedo e a ponta sob o dedo seca.
+    final finger = tester.getCenter(
+      find.byKey(const ValueKey('detail-action-list')),
+    );
+    await gesture.moveBy(const Offset(0, -98));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('Quero assistir'), findsOneWidget);
+    final pill = tester.getRect(
+      find.byKey(const ValueKey('radial-status-status:plantowatch')),
+    );
+    expect(pill.width, greaterThan(pill.height * 2.5));
+    final labelCenter = tester.getCenter(find.text('Quero assistir'));
+    expect(
+      (labelCenter.dx - finger.dx).abs(),
+      greaterThan(40),
+      reason: 'nome fora debaixo do dedo',
+    );
+    await gesture.up();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.textContaining('Marcado como Quero assistir'), findsOneWidget);
+    // Clique normal continua abrindo o popup completo.
+    await tester.tap(find.byKey(const ValueKey('detail-action-list')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(find.byKey(const ValueKey('detail-tracking-popup')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('PC: botão direito no ícone abre status rápido', (tester) async {
+    appSettings.layout = LayoutMode.pc;
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: appSettings.theme(Brightness.dark),
+        home: DetailPage(item: _item, initialEpisodes: _episodes),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tap(
+      find.byKey(const ValueKey('detail-pc-action-list')),
+      buttons: kSecondaryButton,
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(find.byKey(const ValueKey('detail-tracking-popup')), findsNothing);
+    expect(find.text('Quero assistir'), findsOneWidget);
+    expect(find.text('Abandonado'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('card do carrossel: segurar e arrastar aplica status', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: appSettings.theme(Brightness.dark),
+        home: Scaffold(
+          body: Center(
+            child: SizedBox(
+              width: 150,
+              child: PosterCard(item: _item, adaptiveWidth: 150),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    final gesture = await tester.startGesture(
+      tester.getCenter(find.byType(PosterCard)),
+    );
+    await tester.pump(const Duration(milliseconds: 650));
+    expect(find.byKey(const ValueKey('radial-status-menu')), findsOneWidget);
+    // Soltar no centro cancela: nada aplicado, radial some.
+    await gesture.up();
+    await tester.pump();
+    expect(find.byKey(const ValueKey('radial-status-menu')), findsNothing);
+    expect(find.textContaining('Marcado como'), findsNothing);
+    // Segurar de novo e arrastar pro topo aplica Quero assistir.
+    final gesture2 = await tester.startGesture(
+      tester.getCenter(find.byType(PosterCard)),
+    );
+    await tester.pump(const Duration(milliseconds: 650));
+    await gesture2.moveBy(const Offset(0, -98));
+    await tester.pump();
+    await gesture2.up();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.textContaining('Marcado como Quero assistir'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  // Radial aberto toma o gesto pra si (Leandro, 27/12/2026):
+  // arrastar pro lado escolhe no radial, sem arrastar junto
+  // o carrossel horizontal embaixo; soltar no centro cancela.
+  testWidgets('card em carrossel: radial captura o arrastar', (tester) async {
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    final controller = ScrollController();
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: appSettings.theme(Brightness.dark),
+        home: Scaffold(
+          body: Center(
+            child: SizedBox(
+              height: 300,
+              child: ListView.builder(
+                controller: controller,
+                scrollDirection: Axis.horizontal,
+                itemCount: 8,
+                itemBuilder: (_, i) => SizedBox(
+                  width: 150,
+                  child: PosterCard(
+                    item: MediaItem(
+                      title: 'Série do carrossel $i',
+                      year: 2026,
+                      endpointType: 'tv',
+                      simklId: 1000 + i,
+                    ),
+                    adaptiveWidth: 150,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(controller.offset, 0);
+
+    // Segurar e soltar sem arrastar: cancela, nada aplicado
+    // e o carrossel não andou.
+    final cancel = await tester.startGesture(
+      tester.getCenter(find.byType(PosterCard).first),
+    );
+    await tester.pump(const Duration(milliseconds: 650));
+    expect(find.byKey(const ValueKey('radial-status-menu')), findsOneWidget);
+    await cancel.up();
+    await tester.pump();
+    expect(find.byKey(const ValueKey('radial-status-menu')), findsNothing);
+    expect(find.textContaining('Marcado como'), findsNothing);
+    expect(controller.offset, 0);
+
+    // Segurar de novo e arrastar pro lado: quem recebe o
+    // movimento é o radial; o carrossel fica parado.
+    final drag = await tester.startGesture(
+      tester.getCenter(find.byType(PosterCard).first),
+    );
+    await tester.pump(const Duration(milliseconds: 650));
+    expect(find.byKey(const ValueKey('radial-status-menu')), findsOneWidget);
+    await drag.moveBy(const Offset(-140, 0));
+    await tester.pump();
+    expect(controller.offset, 0, reason: 'carrossel não arrasta junto');
+    await drag.moveBy(const Offset(0, -140));
+    await tester.pump();
+    expect(controller.offset, 0, reason: 'carrossel segue parado');
+    await drag.up();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byKey(const ValueKey('radial-status-menu')), findsNothing);
+    expect(controller.offset, 0);
+    expect(tester.takeException(), isNull);
+  });
+
   // Selo de status compartilhado (Leandro, 26/12/2026): o
   // mesmo LibraryStatusBadge do card comum vai nos cards de
   // Relacionados/Recomendados/Similares do Detalhe.
-  testWidgets('selo de status aparece e repinta ao trocar estado',
-      (tester) async {
+  testWidgets('selo de status aparece e repinta ao trocar estado', (
+    tester,
+  ) async {
     addTearDown(() {
       SimklApi.libraryKeysNotifier.value = const {};
       SimklApi.libraryStatusNotifier.value = const {};
@@ -220,5 +446,58 @@ void main() {
     SimklApi.libraryKeysNotifier.value = const {};
     await tester.pump();
     expect(find.byKey(const ValueKey('poster-library-badge')), findsNothing);
+  });
+
+  // Botão de rastreio com ícone do status atual (Leandro,
+  // 27/12/2026, print PC): Assistindo mostra play, não o
+  // marcador genérico; fora da lista, marcador vazio.
+  test('ícone do botão segue o status atual', () {
+    expect(trackingStatusIcon(null), Icons.bookmark_border);
+    expect(
+      trackingStatusIcon('watching', selected: true),
+      Icons.play_circle_fill,
+    );
+    expect(
+      trackingStatusIcon('completed', selected: true),
+      Icons.check_circle,
+    );
+    expect(
+      trackingStatusIcon('dropped', selected: true),
+      Icons.cancel,
+    );
+  });
+
+  testWidgets('PC: botão só-ícone mostra o status, sem marcador', (
+    tester,
+  ) async {
+    appSettings.layout = LayoutMode.pc;
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: appSettings.theme(Brightness.dark),
+        home: DetailPage(
+          item: _item,
+          initialEpisodes: _episodes,
+          initialWatched: const {'1:1', '1:2'},
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    final button = find.byKey(const ValueKey('detail-pc-action-list'));
+    expect(button, findsOneWidget);
+    expect(
+      find.descendant(
+        of: button,
+        matching: find.byIcon(Icons.play_circle_fill),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: button, matching: find.byIcon(Icons.bookmark)),
+      findsNothing,
+    );
   });
 }

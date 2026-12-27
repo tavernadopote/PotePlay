@@ -19,6 +19,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => SharedPreferences.setMockInitialValues({}));
   tearDown(() {
+    focusRingKeyboardNotifier.value = false;
     appSettings.layout = LayoutMode.auto;
     appSettings.geometry = GeometryPreset.redondo;
     appSettings.amoledBlack = false;
@@ -164,6 +165,8 @@ void main() {
 
   test('foco preenchido TV: overlay onSurface + fio exato', () {
     appSettings.layout = LayoutMode.tv;
+    // Janela pós-tecla: anel oculto por padrão (27/12/2026).
+    focusRingKeyboardNotifier.value = true;
     final theme = appSettings.theme(Brightness.dark);
     final style = theme.filledButtonTheme.style!;
     final overlay = style.overlayColor!.resolve({WidgetState.focused})!;
