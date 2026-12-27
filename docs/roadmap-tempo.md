@@ -209,3 +209,4 @@ Regras que valem pro roadmap inteiro:
   descartados nas avaliações registradas.
 - Nomes de abertura/encerramento (OP/ED): sem falta por agora;
   só reconsiderar se o MAL virar rastreador completo.
+- Futuro: TV Linux/Vewd HTML5 leve, só planejamento (26/12/2026).

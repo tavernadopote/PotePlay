@@ -300,12 +300,14 @@ void main() {
       bool panel = false,
       bool seek = false,
       bool prompt = false,
+      bool reflex = false,
     }) => playerBackAction(
       tvLayout: tv,
       controlsVisible: visible,
       panelOpen: panel,
       pendingSeek: seek,
       resumePrompt: prompt,
+      hudAutoHideReflex: reflex,
     );
 
     test('HUD visível oculta, oculto fecha', () {
@@ -324,6 +326,54 @@ void main() {
       expect(a(tv: false, panel: true), PlayerBackAction.closePanel);
     });
 
+    test('reflexo pós-sumir automático absorve, não fecha', () {
+      // HUD sumiu sozinho e o voltar veio no reflexo de
+      // esconder: absorve. Sem reflexo (escondido pelo
+      // próprio voltar ou janela vencida), sai.
+      expect(
+        a(visible: false, reflex: true),
+        PlayerBackAction.absorbAutoHideReflex,
+      );
+      expect(a(visible: false), PlayerBackAction.exit);
+      // Camadas de cima continuam vencendo o reflexo.
+      expect(a(reflex: true), PlayerBackAction.hideControls);
+      expect(
+        a(visible: false, panel: true, reflex: true),
+        PlayerBackAction.closePanel,
+      );
+      expect(
+        a(visible: false, seek: true, reflex: true),
+        PlayerBackAction.cancelSeek,
+      );
+      expect(
+        a(visible: false, prompt: true, reflex: true),
+        PlayerBackAction.exit,
+      );
+      // Fora da TV não há tolerância: voltar sai.
+      expect(
+        a(tv: false, visible: false, reflex: true),
+        PlayerBackAction.exit,
+      );
+    });
+
+    test('janela do reflexo é de 2s e limpar desarma', () {
+      final reflex = HudAutoHideBackReflex();
+      final t0 = DateTime(2026, 12, 26, 18, 56);
+      expect(reflex.tolerates(t0), isFalse);
+      reflex.armed(t0);
+      expect(
+        reflex.tolerates(t0.add(const Duration(milliseconds: 1900))),
+        isTrue,
+      );
+      expect(
+        reflex.tolerates(t0.add(const Duration(milliseconds: 2100))),
+        isFalse,
+      );
+      reflex.armed(t0);
+      reflex.clear();
+      expect(reflex.tolerates(t0), isFalse);
+    });
+
     test('entrega dupla do mesmo aperto é ignorada', () {
       final guard = PlayerBackGuard();
       final t0 = DateTime(2026, 12, 26, 13, 59);
@@ -334,9 +384,14 @@ void main() {
         guard.isDuplicate(t0.add(const Duration(milliseconds: 80))),
         isTrue,
       );
-      // Segundo voltar de verdade, depois da janela: vale.
+      // Entrega dupla atrasada da TV fraca ainda é o mesmo
+      // aperto; segundo voltar depois da janela vale.
       expect(
         guard.isDuplicate(t0.add(const Duration(milliseconds: 600))),
+        isTrue,
+      );
+      expect(
+        guard.isDuplicate(t0.add(const Duration(milliseconds: 800))),
         isFalse,
       );
     });

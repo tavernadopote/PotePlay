@@ -45,43 +45,66 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('modos Rede/Hardware/Total na tela principal', (tester) async {
-    AppSettings.deviceIsTv = false;
+  testWidgets('economia só em Otimização, selecionável na TV fraca', (
+    tester,
+  ) async {
+    // TCL do Leandro: TV fraca medida, sem escolha salva.
+    AppSettings.deviceIsTv = true;
     AppSettings.deviceTotalMemoryMb = 917;
     AppSettings.deviceLowRam = false;
     appSettings.economicMode = false;
+    appSettings.economyChoiceSaved = false;
+    appSettings.applyWeakTvEconomyDefault();
     addTearDown(() {
+      AppSettings.deviceIsTv = false;
       AppSettings.deviceTotalMemoryMb = 0;
       appSettings.economicMode = false;
+      appSettings.economyChoiceSaved = false;
     });
     tester.view.physicalSize = const Size(1280, 800);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(const MaterialApp(home: SettingsPage()));
     await tester.pumpAndSettle();
-    expect(
-      find.byKey(const ValueKey('settings-mode-selector')),
-      findsOneWidget,
-    );
-    expect(find.text('Normal'), findsOneWidget);
-    expect(find.text('Rede'), findsOneWidget);
-    expect(find.text('Hardware'), findsOneWidget);
-    expect(find.text('Total'), findsOneWidget);
-    expect(find.textContaining('menos de 1 GB pede o Total'), findsOneWidget);
-    await tester.tap(find.text('Rede'));
-    await tester.pumpAndSettle();
-    expect(appSettings.economicNetworkMode, isTrue);
-    expect(appSettings.economicHardwareMode, isFalse);
-    await tester.tap(find.text('Total'));
-    await tester.pumpAndSettle();
-    expect(appSettings.economicMode, isTrue);
-    // Categoria Otimização mora no grupo Sistema, abaixo da dobra.
+    // Tela principal sem o seletor duplicado.
+    expect(find.byKey(const ValueKey('settings-mode-selector')), findsNothing);
+    expect(find.text('Modo do aparelho'), findsNothing);
+    // Otimização mora no grupo Sistema, abaixo da dobra.
     await tester.scrollUntilVisible(
       find.text('Otimização'),
       200,
       scrollable: find.byType(Scrollable).first,
     );
-    expect(find.text('Otimização'), findsOneWidget);
+    await tester.tap(find.text('Otimização').first);
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('settings-mode-selector')),
+      findsOneWidget,
+    );
+    expect(appSettings.economyModeLabel, 'Total');
+    expect(find.textContaining('Recomendado neste aparelho'), findsOneWidget);
+    // Cada modo seleciona de verdade, um por vez, mesmo na
+    // TV fraca — nada desabilitado.
+    Future<void> tapMode(String name) async {
+      final chip = find.byKey(ValueKey('economy-mode-$name'));
+      await tester.ensureVisible(chip);
+      await tester.pumpAndSettle();
+      await tester.tap(chip);
+      await tester.pumpAndSettle();
+      expect(appSettings.economyModeLabel, name);
+    }
+
+    await tapMode('Normal');
+    expect(appSettings.economicNetworkMode, isFalse);
+    expect(appSettings.economicHardwareMode, isFalse);
+    await tapMode('Rede');
+    expect(appSettings.economicNetworkMode, isTrue);
+    expect(appSettings.economicHardwareMode, isFalse);
+    await tapMode('Hardware');
+    expect(appSettings.economicNetworkMode, isFalse);
+    expect(appSettings.economicHardwareMode, isTrue);
+    await tapMode('Total');
+    expect(appSettings.economicMode, isTrue);
     expect(tester.takeException(), isNull);
   });
 }

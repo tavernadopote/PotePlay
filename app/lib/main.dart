@@ -951,6 +951,9 @@ Future<void> refreshDeviceMemory() async {
   }
   AppSettings.deviceLowMemory = mem.lowMemory;
   AppSettings.deviceLowRam = mem.lowRamDevice;
+  // TV fraca sem escolha salva nasce no Total; escolha da
+  // pessoa (inclusive Normal) nunca é sobrescrita aqui.
+  appSettings.applyWeakTvEconomyDefault();
   // Cérebro central de RAM decide o plano; aqui só aplica.
   final plan = ramBrain.observe(
     mem,
@@ -16536,112 +16539,94 @@ class _SettingsPageState extends State<SettingsPage> {
 
   /// Economia combinável (Leandro, 26/12/2026): Rede e
   /// Hardware separados, Total os dois, Normal nenhum.
-  /// TV fraca medida força Total, chips desabilitados.
-  Widget _modeSelector({bool inPage = false}) {
+  /// Mora SÓ dentro de Otimização — na tela principal das
+  /// Configurações era duplicado do mesmo seletor (relato
+  /// Leandro, 26/12/2026). Um modo selecionado por vez nos
+  /// chips; combinar continua nos interruptores abaixo.
+  /// TV fraca nasce no Total, mas nenhum chip nasce
+  /// desabilitado: selecionar é escolha da pessoa, com a
+  /// recomendação escrita embaixo.
+  Widget _modeSelector() {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final margin = inPage
-        ? 0.0
-        : PoteSpace.pageMargin(
-            width: MediaQuery.sizeOf(context).width,
-            tv: appSettings.isTvLayout,
-          );
     final ram = AppSettings.deviceTotalMemoryMb;
-    final forced = AppSettings.weakTv;
-    final note = forced
-        ? 'Recomendado neste aparelho${ram > 0 ? ' ($ram MB de RAM)' : ''}: '
-              'Total fica ligado pra navegação e vídeo caberem.'
-        : AppSettings.economyRecommended
-        ? 'Recomendado neste aparelho${ram > 0 ? ' ($ram MB de RAM)' : ''}: '
-              'menos de 1 GB pede o Total (Rede + Hardware).'
-        : switch (appSettings.economyModeLabel) {
-            'Rede' => 'Rede: menos download e dado extra; desenho normal.',
-            'Hardware' =>
-              'Hardware: menos animação, blur e custo de desenhar; '
-                  'downloads normais.',
-            'Total' => 'Total: Rede + Hardware, só o principal.',
-            _ =>
-              'Normal: tudo ligado. Rede economiza dados, '
-                  'Hardware economiza desenho, Total os dois.',
-          };
-    Widget chip(String label, IconData icon, bool selected, VoidCallback tap) =>
-        FilterChip(
-          avatar: Icon(icon, size: 18),
-          label: Text(label),
-          selected: selected,
-          showCheckmark: false,
-          onSelected: forced ? null : (_) => tap(),
-        );
-    return Padding(
-      padding: EdgeInsets.fromLTRB(margin, PoteSpace.xs, margin, PoteSpace.xxs),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Wrap(
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: PoteSpace.md,
-            runSpacing: PoteSpace.xs,
-            children: [
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.speed_outlined, size: 20, color: scheme.primary),
-                  const SizedBox(width: PoteSpace.xs),
-                  Text(
-                    'Modo do aparelho',
-                    style: theme.textTheme.titleSmall?.copyWith(
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ],
-              ),
-              Wrap(
-                key: const ValueKey('settings-mode-selector'),
-                spacing: PoteSpace.xs,
-                runSpacing: PoteSpace.xs,
-                children: [
-                  chip(
-                    'Normal',
-                    Icons.bolt_outlined,
-                    !appSettings.networkEconomyMode &&
-                        !appSettings.hardwareEconomyMode,
-                    () => appSettings.setEconomicMode(false),
-                  ),
-                  chip(
-                    'Rede',
-                    Icons.wifi_outlined,
-                    appSettings.networkEconomyMode,
-                    () => appSettings.setEconomicNetworkMode(
-                      !appSettings.economicNetworkMode,
-                    ),
-                  ),
-                  chip(
-                    'Hardware',
-                    Icons.memory_outlined,
-                    appSettings.hardwareEconomyMode,
-                    () => appSettings.setEconomicHardwareMode(
-                      !appSettings.economicHardwareMode,
-                    ),
-                  ),
-                  chip(
-                    'Total',
-                    Icons.eco_outlined,
-                    appSettings.generalEconomyMode,
-                    () => appSettings.setEconomicMode(true),
-                  ),
-                ],
-              ),
-            ],
-          ),
-          const SizedBox(height: PoteSpace.xxs),
-          Text(
-            note,
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: scheme.onSurfaceVariant,
+    final label = appSettings.economyModeLabel;
+    final recommended =
+        AppSettings.weakTv || AppSettings.economyRecommended;
+    final note = switch (label) {
+      'Rede' => 'Rede: menos download e dado extra; desenho normal.',
+      'Hardware' =>
+        'Hardware: menos animação, blur e custo de desenhar; '
+            'downloads normais.',
+      'Total' => 'Total: Rede + Hardware, só o principal.',
+      _ =>
+        'Normal: tudo ligado. Rede economiza dados, '
+            'Hardware economiza desenho, Total os dois.',
+    };
+    Widget chip(String name, IconData icon, bool network, bool hardware) =>
+        TvFocusFrame(
+          exactRadius: appSettings.geometry.radii.chip,
+          child: FilterChip(
+            key: ValueKey('economy-mode-$name'),
+            avatar: Icon(icon, size: 18),
+            label: Text(name),
+            selected: label == name,
+            showCheckmark: false,
+            onSelected: (_) => appSettings.setEconomyModes(
+              network: network,
+              hardware: hardware,
             ),
           ),
-        ],
-      ),
+        );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: PoteSpace.md,
+          runSpacing: PoteSpace.xs,
+          children: [
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.speed_outlined, size: 20, color: scheme.primary),
+                const SizedBox(width: PoteSpace.xs),
+                Text(
+                  'Modo do aparelho',
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ],
+            ),
+            Wrap(
+              key: const ValueKey('settings-mode-selector'),
+              spacing: PoteSpace.xs,
+              runSpacing: PoteSpace.xs,
+              children: [
+                chip('Normal', Icons.bolt_outlined, false, false),
+                chip('Rede', Icons.wifi_outlined, true, false),
+                chip('Hardware', Icons.memory_outlined, false, true),
+                chip('Total', Icons.eco_outlined, true, true),
+              ],
+            ),
+          ],
+        ),
+        const SizedBox(height: PoteSpace.xxs),
+        Text(
+          recommended && label != 'Total'
+              ? '$note Recomendado neste aparelho'
+                    '${ram > 0 ? ' ($ram MB de RAM)' : ''}: Total, '
+                    'pra navegação e vídeo caberem.'
+              : recommended
+              ? '$note Recomendado neste aparelho'
+                    '${ram > 0 ? ' ($ram MB de RAM)' : ''}.'
+              : note,
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: scheme.onSurfaceVariant,
+          ),
+        ),
+      ],
     );
   }
 
@@ -16771,7 +16756,6 @@ class _SettingsPageState extends State<SettingsPage> {
     return Column(
       children: [
         if (!searchInTitle) _searchField(),
-        if (_query.isEmpty) _modeSelector(),
         Expanded(
           child: visible.isEmpty
               ? Padding(
@@ -20922,7 +20906,7 @@ class _SettingsPageState extends State<SettingsPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _modeSelector(inPage: true),
+        _modeSelector(),
         const SizedBox(height: PoteSpace.md),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
@@ -20936,9 +20920,7 @@ class _SettingsPageState extends State<SettingsPage> {
             'Carregar mais e cache reaproveitado por mais tempo.',
           ),
           value: appSettings.networkEconomyMode,
-          onChanged: AppSettings.weakTv
-              ? null
-              : appSettings.setEconomicNetworkMode,
+          onChanged: appSettings.setEconomicNetworkMode,
         ),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
@@ -20951,9 +20933,7 @@ class _SettingsPageState extends State<SettingsPage> {
             'Hardware juntos são o modo Total.',
           ),
           value: appSettings.hardwareEconomyMode,
-          onChanged: AppSettings.weakTv
-              ? null
-              : appSettings.setEconomicHardwareMode,
+          onChanged: appSettings.setEconomicHardwareMode,
         ),
         const SizedBox(height: PoteSpace.sm),
         cuts(

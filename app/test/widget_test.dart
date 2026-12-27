@@ -188,10 +188,14 @@ void main() {
       }),
     );
     final history = await api.history();
-    expect(history.map((e) => e.title), ['Anime Visto', 'Filme Visto']);
+    // Continuar assistindo é só Assistindo/progresso: filme
+    // Assistido sem progresso não vaza pra fileira (26/12/2026),
+    // mas continua na biblioteca.
+    expect(history.map((e) => e.title), ['Anime Visto']);
     expect(history.first.episodeLabel, 'Próximo: T1 E6');
     expect(history.first.simklId, 10);
-    expect(history.last.imdbId, 'tt11');
+    final completed = await api.library('completed', 'movies');
+    expect(completed.single.imdbId, 'tt11');
     // Portão + biblioteca inteira: 2 chamadas, e repetir dentro
     // da janela do portão não chama nada.
     expect(paths, ['/sync/activities', '/sync/all-items']);

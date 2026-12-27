@@ -1989,6 +1989,31 @@ class WatchHistoryEntry {
   }
 }
 
+/// Quem mora no Continuar assistindo (Leandro, 26/12/2026):
+/// status Assistindo (série/anime aguardando o próximo, filme
+/// começado) ou progresso local retomável — reassistindo um
+/// Assistido no meio volta pra fileira pelo progresso. Filme
+/// Assistido sem progresso NÃO entra: era a regra antiga
+/// ("últimos assistidos") vazando a biblioteca inteira de
+/// filmes concluídos pra fileira de continuar.
+bool belongsInContinueWatching(
+  MediaItem item, {
+  required bool hasResumableProgress,
+}) => item.status == 'watching' || hasResumableProgress;
+
+/// Posição salva é retomável de verdade? Mesma régua do
+/// player: passou de 30s e não está no finzinho (>95% da
+/// duração conhecida; sem duração, o runtime do título
+/// estima; sem nenhum dos dois, a posição salva vale —
+/// o save já limpa perto do fim quando conhece a duração).
+bool isResumableProgress(int seconds, int? durationSeconds) {
+  if (seconds < 30) return false;
+  if (durationSeconds != null && durationSeconds > 0) {
+    return seconds <= durationSeconds * 0.95;
+  }
+  return true;
+}
+
 /// Ordem Continuar assistindo/Atualizado recentemente:
 /// último assistido primeiro, sem assistir por último.
 int compareLastWatched(MediaItem a, MediaItem b) {
@@ -4357,7 +4382,12 @@ class SimklApi {
     ];
   }
 
-  /// Últimos assistidos / assistindo (Home): da cópia local.
+  /// Continuar assistindo (Home): da cópia local. Entra quem
+  /// está Assistindo ou tem progresso local retomável (filme
+  /// começado, reassistida no meio); Assistido sem progresso
+  /// fica fora — filme concluído vazava em massa pra fileira
+  /// (Leandro, 26/12/2026). Histórico de assistidos é outra
+  /// tela ([historyEntries]).
   Future<List<MediaItem>> history({bool force = false}) async {
     if (_loggedIn && force) {
       try {
@@ -4365,36 +4395,60 @@ class SimklApi {
       } catch (_) {}
     }
     final entries = await _unionEntries();
-    final out = [
-      for (final e in entries)
-        if ((e.$2.endpointType != 'movies' && e.$2.status == 'watching') ||
-            (e.$2.endpointType == 'movies' && e.$2.status == 'completed'))
-          e.$2,
-    ];
-    // Progresso do player também é assistir de verdade:
-    // carimba o horário salvo junto da posição.
+    // Progresso do player é do perfil ativo (prefixo igual ao
+    // das chaves de PlaybackProgress): progresso de outro
+    // perfil não põe título nesta fileira nem carimba horário.
     final prefs = await SharedPreferences.getInstance();
-    for (var i = 0; i < out.length; i++) {
-      final item = out[i];
+    final prefix = auth?.keyPrefix ?? '';
+    final keys = prefs
+        .getKeys()
+        .where((k) => k.startsWith('${prefix}progress_'))
+        .toList();
+    final out = <MediaItem>[];
+    for (final e in entries) {
+      final item = e.$2;
       final id = item.simklId?.toString() ?? item.title;
-      final marker = 'progress_${item.endpointType}_${id}_';
+      final marker = '${prefix}progress_${item.endpointType}_${id}_';
+      var hasResumable = false;
       DateTime? latest = item.lastWatchedAt;
-      for (final k in prefs.getKeys()) {
-        if (!k.contains(marker) || !k.endsWith('_at')) continue;
-        final ms = prefs.getInt(k);
-        if (ms == null) continue;
-        final at = DateTime.fromMillisecondsSinceEpoch(ms);
-        if (latest == null || at.isAfter(latest)) latest = at;
+      for (final k in keys) {
+        if (!k.startsWith(marker) ||
+            k.endsWith('_at') ||
+            k.endsWith('_dur')) {
+          continue;
+        }
+        final secs = prefs.getInt(k);
+        if (secs == null) continue;
+        final dur =
+            prefs.getInt('${k}_dur') ??
+            (item.runtime != null ? item.runtime! * 60 : null);
+        if (!isResumableProgress(secs, dur)) continue;
+        hasResumable = true;
+        // Progresso também é assistir de verdade: carimba o
+        // horário salvo junto da posição pra ordem da fileira.
+        final ms = prefs.getInt('${k}_at');
+        if (ms != null) {
+          final at = DateTime.fromMillisecondsSinceEpoch(ms);
+          if (latest == null || at.isAfter(latest)) latest = at;
+        }
       }
-      if (latest != item.lastWatchedAt) {
-        out[i] = item.mergedWith(
-          MediaItem(
-            title: item.title,
-            endpointType: item.endpointType,
-            lastWatchedAt: latest,
-          ),
-        );
+      if (!belongsInContinueWatching(
+        item,
+        hasResumableProgress: hasResumable,
+      )) {
+        continue;
       }
+      out.add(
+        latest == item.lastWatchedAt
+            ? item
+            : item.mergedWith(
+                MediaItem(
+                  title: item.title,
+                  endpointType: item.endpointType,
+                  lastWatchedAt: latest,
+                ),
+              ),
+      );
     }
     // Continuar assistindo: último assistido de verdade no
     // topo; só adicionado (sem lastWatchedAt) nunca sobe.

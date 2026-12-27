@@ -907,6 +907,15 @@ class AppSettings extends ChangeNotifier {
   bool economicNetworkMode = false;
   bool economicHardwareMode = false;
 
+  /// A pessoa já escolheu um modo neste perfil. Sem escolha
+  /// salva, TV fraca medida nasce no Total uma vez (ver
+  /// [applyWeakTvEconomyDefault]); depois disso a escolha —
+  /// inclusive Normal na TV fraca — é dela e não é desfeita
+  /// pela contenção. Antes o efetivo somava `weakTv` e os
+  /// chips nasciam desabilitados: modo visível sem poder
+  /// selecionar (relato Leandro, TCL 26/12/2026).
+  bool economyChoiceSaved = false;
+
   /// Compatibilidade: o antigo interruptor único era o Total.
   bool get economicMode => economicNetworkMode && economicHardwareMode;
   set economicMode(bool v) {
@@ -914,11 +923,18 @@ class AppSettings extends ChangeNotifier {
     economicHardwareMode = v;
   }
 
-  /// Efetivos: TV fraca medida força Rede + Hardware, porque
-  /// ali não é preferência, é caber. Fora dela vale o perfil.
-  bool get networkEconomyMode => economicNetworkMode || weakTv;
-  bool get hardwareEconomyMode => economicHardwareMode || weakTv;
+  /// Efetivos são a escolha salva, sem soma escondida: o que
+  /// o seletor mostra selecionado é o que vale.
+  bool get networkEconomyMode => economicNetworkMode;
+  bool get hardwareEconomyMode => economicHardwareMode;
   bool get generalEconomyMode => networkEconomyMode && hardwareEconomyMode;
+
+  /// Padrão da TV fraca: sem escolha salva, Total. Chamar
+  /// quando a RAM real chega (a leitura é depois de carregar
+  /// o perfil); escolha explícita nunca é sobrescrita.
+  void applyWeakTvEconomyDefault() {
+    if (weakTv && !economyChoiceSaved) setEconomicMode(true);
+  }
 
   /// Nome curto do estado efetivo pra interface/resumo.
   String get economyModeLabel => generalEconomyMode
@@ -1518,11 +1534,16 @@ class AppSettings extends ChangeNotifier {
     hiddenHomeRows =
         (p.getStringList('${keyPrefix}home_hidden_rows') ?? const []).toSet();
     smoothScroll = p.getBool('${keyPrefix}smooth_scroll') ?? true;
-    final legacyEconomic = p.getBool('${keyPrefix}economic_mode') ?? false;
-    economicNetworkMode =
-        p.getBool('${keyPrefix}economic_network_mode') ?? legacyEconomic;
-    economicHardwareMode =
-        p.getBool('${keyPrefix}economic_hardware_mode') ?? legacyEconomic;
+    final legacyEconomic = p.getBool('${keyPrefix}economic_mode');
+    final savedNetwork = p.getBool('${keyPrefix}economic_network_mode');
+    final savedHardware = p.getBool('${keyPrefix}economic_hardware_mode');
+    // Qualquer chave presente é escolha da pessoa (inclusive
+    // Normal salvo); nenhuma presente deixa o padrão da TV
+    // fraca decidir uma vez.
+    economyChoiceSaved =
+        legacyEconomic != null || savedNetwork != null || savedHardware != null;
+    economicNetworkMode = savedNetwork ?? legacyEconomic ?? false;
+    economicHardwareMode = savedHardware ?? legacyEconomic ?? false;
     favoriteProviders = {
       for (final e
           in p.getStringList('${keyPrefix}favorite_providers') ??
@@ -2147,6 +2168,7 @@ class AppSettings extends ChangeNotifier {
   void setEconomyModes({required bool network, required bool hardware}) {
     economicNetworkMode = network;
     economicHardwareMode = hardware;
+    economyChoiceSaved = true;
     _save('economic_network_mode', network);
     _save('economic_hardware_mode', hardware);
     _save('economic_mode', network && hardware);

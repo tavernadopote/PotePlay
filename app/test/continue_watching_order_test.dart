@@ -1,10 +1,19 @@
 // Continuar assistindo por último assistido de verdade
 // (Leandro, 23/12/2026): só adicionado não sobe pro topo.
+// E só Assistindo/progresso retomável mora na fileira: filme
+// Assistido sem progresso vazava em massa (26/12/2026).
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:poteplay/auth.dart';
 import 'package:poteplay/main.dart';
 import 'package:poteplay/simkl.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   MediaItem item(String title, DateTime? watched) => MediaItem(
     title: title,
     endpointType: 'anime',
@@ -57,5 +66,101 @@ void main() {
     );
     expect(out.first.$2.lastWatchedAt, isNull);
     expect(out.last.$2.lastWatchedAt, isNotNull);
+  });
+
+  test('belongsInContinueWatching: Assistido sem progresso fora', () {
+    MediaItem byStatus(String status) => MediaItem(
+      title: status,
+      endpointType: 'movies',
+      status: status,
+    );
+    expect(
+      belongsInContinueWatching(
+        byStatus('completed'),
+        hasResumableProgress: false,
+      ),
+      isFalse,
+    );
+    expect(
+      belongsInContinueWatching(
+        byStatus('completed'),
+        hasResumableProgress: true,
+      ),
+      isTrue,
+      reason: 'reassistindo no meio volta pelo progresso',
+    );
+    expect(
+      belongsInContinueWatching(
+        byStatus('watching'),
+        hasResumableProgress: false,
+      ),
+      isTrue,
+    );
+    expect(
+      belongsInContinueWatching(
+        byStatus('plantowatch'),
+        hasResumableProgress: false,
+      ),
+      isFalse,
+    );
+    // Régua do progresso: 30s e finzinho fora.
+    expect(isResumableProgress(29, 3600), isFalse);
+    expect(isResumableProgress(600, 3600), isTrue);
+    expect(isResumableProgress(3500, 3600), isFalse);
+    expect(isResumableProgress(600, null), isTrue);
+  });
+
+  test('history: filme Assistido fora, começado/reassistindo dentro', () async {
+    SharedPreferences.setMockInitialValues({
+      // Quero assistir começado no player.
+      'progress_movies_30_filme': 600,
+      'progress_movies_30_filme_dur': 3600,
+      'progress_movies_30_filme_at': DateTime(2026, 12, 26)
+          .millisecondsSinceEpoch,
+      // Assistido reassistindo no meio.
+      'progress_movies_40_filme': 900,
+      'progress_movies_40_filme_dur': 3600,
+      // Assistido com progresso no finzinho: não retoma.
+      'progress_movies_50_filme': 3500,
+      'progress_movies_50_filme_dur': 3600,
+      // Progresso de outro perfil não põe título na fileira.
+      'profile_outro_progress_movies_10_filme': 600,
+      'profile_outro_progress_movies_10_filme_dur': 3600,
+    });
+    SimklApi.clearCachesForTest();
+    final auth = SimklAuth(
+      client: MockClient(
+        (_) async => http.Response.bytes(utf8.encode('{}'), 500),
+      ),
+    );
+    await auth.load();
+    final api = SimklApi(
+      'meu-client',
+      auth: auth,
+      delay: (_) async {},
+      client: MockClient(
+        (_) async => http.Response.bytes(utf8.encode('{}'), 500),
+      ),
+    );
+    MediaItem movie(int id) =>
+        MediaItem(title: 'Filme $id', endpointType: 'movies', simklId: id);
+    await api.setListStatus(movie(10), 'completed');
+    await api.setListStatus(
+      const MediaItem(title: 'Série', endpointType: 'tv', simklId: 20),
+      'watching',
+    );
+    await api.setListStatus(movie(30), 'plantowatch');
+    await api.setListStatus(movie(40), 'completed');
+    await api.setListStatus(movie(50), 'completed');
+    await api.setListStatus(movie(60), 'watching');
+    final history = await api.history();
+    expect(
+      history.map((e) => e.simklId).toSet(),
+      {20, 30, 40, 60},
+      reason: 'Assistido sem progresso (10, 50) fora da fileira',
+    );
+    // O começado carimba o horário do progresso pra ordem.
+    final started = history.firstWhere((e) => e.simklId == 30);
+    expect(started.lastWatchedAt, DateTime(2026, 12, 26));
   });
 }

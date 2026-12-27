@@ -1606,7 +1606,20 @@ bool playerShortcutAllowedInContext({
 /// o HUD visível o primeiro voltar só esconde a interface e
 /// o vídeo continua; HUD oculto, o voltar sai. Pergunta de
 /// continuar aberta sai direto, nunca esconde atrás dela.
-enum PlayerBackAction { cancelSeek, closePanel, hideControls, exit }
+/// Exceção do reflexo: HUD que sumiu sozinho (timer) tolera
+/// o voltar por 2s como se ele fosse o de esconder — apertar
+/// voltar no exato momento em que o HUD some fechava o
+/// episódio em vez de só ocultar a interface (26/12/2026).
+/// HUD escondido pelo próprio voltar não arma a tolerância:
+/// o segundo voltar fecha sempre, mesmo logo em seguida —
+/// dois voltares manuais são desejo de sair, não reflexo.
+enum PlayerBackAction {
+  cancelSeek,
+  closePanel,
+  hideControls,
+  absorbAutoHideReflex,
+  exit,
+}
 
 PlayerBackAction playerBackAction({
   required bool tvLayout,
@@ -1614,12 +1627,35 @@ PlayerBackAction playerBackAction({
   required bool panelOpen,
   required bool pendingSeek,
   required bool resumePrompt,
+  required bool hudAutoHideReflex,
 }) {
   if (resumePrompt) return PlayerBackAction.exit;
   if (pendingSeek) return PlayerBackAction.cancelSeek;
   if (panelOpen) return PlayerBackAction.closePanel;
   if (tvLayout && controlsVisible) return PlayerBackAction.hideControls;
+  if (tvLayout && hudAutoHideReflex) {
+    return PlayerBackAction.absorbAutoHideReflex;
+  }
   return PlayerBackAction.exit;
+}
+
+/// Janela de tolerância do voltar logo depois que o HUD
+/// some sozinho pelo timer (Leandro, 26/12/2026; janela reduzida pra 2s em 27/12/2026): 2s de
+/// reflexo em que o voltar é absorvido sem fechar o player.
+/// Só o sumir automático arma; esconder pelo voltar, não.
+class HudAutoHideBackReflex {
+  static const window = Duration(seconds: 2);
+
+  DateTime? _hiddenAt;
+
+  void armed(DateTime now) => _hiddenAt = now;
+
+  void clear() => _hiddenAt = null;
+
+  bool tolerates(DateTime now) {
+    final at = _hiddenAt;
+    return at != null && now.difference(at) < window;
+  }
 }
 
 /// O mesmo voltar físico pode chegar duas vezes na TV: como
@@ -1630,7 +1666,7 @@ PlayerBackAction playerBackAction({
 /// 26/12/2026). Sinal repetido dentro da janela é o mesmo
 /// aperto; fora dela é o segundo voltar de verdade.
 class PlayerBackGuard {
-  static const window = Duration(milliseconds: 400);
+  static const window = Duration(milliseconds: 700);
 
   DateTime? _consumedAt;
 
@@ -1914,6 +1950,12 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   /// sistema) no mesmo aperto; ver [PlayerBackGuard].
   final _backGuard = PlayerBackGuard();
   Timer? _backGuardTimer;
+
+  /// Tolerância de 2s do voltar depois que o HUD some
+  /// sozinho; ver [HudAutoHideBackReflex]. O timer só
+  /// reabre o canPop quando a janela vence.
+  final _hudAutoHideReflex = HudAutoHideBackReflex();
+  Timer? _hudAutoHideReflexTimer;
   bool _watchedFired = false;
   String? _error;
   Duration _position = Duration.zero;
@@ -2326,6 +2368,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   /// (tooltip não existe no controle).
   final Map<FocusNode, String> _hudLabels = {};
   String? _focusedHudLabel;
+  bool _tvFocusRecoveryScheduled = false;
 
   void _watchHudLabel(FocusNode node) {
     node.addListener(() {
@@ -2356,9 +2399,28 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       _activeSegment != null &&
       _panel == _PlayerPanel.none;
 
+  /// Pouso inicial/recuperação do HUD na TV: sempre o
+  /// play/pause, já pintado e nomeado. Voltar pro "último
+  /// botão" aqui fazia a navegação nascer oculta — na TCL o
+  /// Leandro pausou, não achou foco nenhum e só na terceira
+  /// ← a pintura apareceu, como se a travessia passasse por
+  /// paradas invisíveis (26/12/2026). Memória de botão vale
+  /// só voltando de outra fileira (topo/timeline/painel).
+  void _focusPlayPause() {
+    _lastBottomNode = _bottomFirstFocusNode;
+    final label = _hudLabels[_bottomFirstFocusNode];
+    if (label != null && label != _focusedHudLabel && mounted) {
+      setState(() => _focusedHudLabel = label);
+    }
+    _bottomFirstFocusNode.requestFocus();
+  }
+
   void _focusBottomReturn() {
     final last = _lastBottomNode;
-    final target = (last != null && _bottomOrder.contains(last))
+    final target =
+        (last != null &&
+            _bottomOrder.contains(last) &&
+            last.context != null)
         ? last
         : _bottomFirstFocusNode;
     // Nome do botão focado na hora, junto da pintura forte:
@@ -2368,6 +2430,136 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       setState(() => _focusedHudLabel = label);
     }
     target.requestFocus();
+  }
+
+  bool _isLiveHudFocus(FocusNode? node) {
+    if (node == null || node.context == null) return false;
+    if (_bottomOrder.contains(node) || _topOrder.contains(node)) return true;
+    if (node == _timelineFocusNode && !widget.item.isLive) return true;
+    if (node == _skipFocusNode && _skipVisible) return true;
+    if (node == _nextCardFocusNode && _showNextCard) return true;
+    if (node == _ramNoticeFocusNode && _ramNoticeShown) return true;
+    return false;
+  }
+
+  /// Recupera o foco do controle quando ele se perde numa
+  /// transição (pergunta continuar fechando, erro que some,
+  /// troca/descida de fonte, PlatformView nascendo): o HUD
+  /// ficava visível com rótulo velho, sem pintura de foco, e
+  /// seta nenhuma chegava em botão (TCL, 26/12/2026).
+  void _scheduleTvFocusRecovery() {
+    if (_tvFocusRecoveryScheduled ||
+        widget.embedded ||
+        appSettings.effectiveLayout != LayoutMode.tv) {
+      return;
+    }
+    _tvFocusRecoveryScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _tvFocusRecoveryScheduled = false;
+      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+      final primary = FocusManager.instance.primaryFocus;
+      if (_resumePromptAt != null) {
+        if (primary != _resumeContinueFocusNode &&
+            primary != _resumeRestartFocusNode) {
+          _resumeContinueFocusNode.requestFocus();
+        }
+        return;
+      }
+      // Painel tem entrada de foco própria (_togglePanel);
+      // recuperar aqui com nextFocus pularia o primeiro item.
+      if (_panel != _PlayerPanel.none) return;
+      if (_error != null) {
+        if (!_errorOrder.contains(primary) && !_isLiveHudFocus(primary)) {
+          (_lastErrorNode != null && _errorOrder.contains(_lastErrorNode)
+                  ? _lastErrorNode!
+                  : _errorOrder.firstOrNull)
+              ?.requestFocus();
+        }
+        return;
+      }
+      if (_controlsVisible) {
+        if (_isLiveHudFocus(primary)) {
+          final label = _hudLabels[primary];
+          if (label != null && label != _focusedHudLabel) {
+            setState(() => _focusedHudLabel = label);
+          }
+        } else {
+          // Foco perdido com HUD visível: pousa no play/pause
+          // visível, nunca num botão lembrado sem pintura.
+          _focusPlayPause();
+        }
+      } else if (primary != _playerFocusNode) {
+        _playerFocusNode.requestFocus();
+      }
+    });
+  }
+
+  /// Rede de segurança do controle: se o foco primário caiu
+  /// fora do player (transição/PlatformView), a tecla ainda
+  /// chega ao Flutter mas não a nenhum Focus do HUD. Este
+  /// handler global só age nesse caso; com foco válido ele
+  /// devolve false e a travessia normal manda.
+  bool _tvRemoteFallbackKeyHandler(KeyEvent event) {
+    if (!mounted ||
+        widget.embedded ||
+        appSettings.effectiveLayout != LayoutMode.tv ||
+        ModalRoute.of(context)?.isCurrent != true ||
+        _panel != _PlayerPanel.none ||
+        _resumePromptAt != null ||
+        _error != null) {
+      return false;
+    }
+    final primary = FocusManager.instance.primaryFocus;
+    if (_isLiveHudFocus(primary) || primary == _playerFocusNode) {
+      return false;
+    }
+    final key = event.logicalKey;
+    final isBack =
+        key == LogicalKeyboardKey.goBack ||
+        key == LogicalKeyboardKey.browserBack ||
+        key == LogicalKeyboardKey.escape;
+    if (isBack) {
+      if (event is! KeyDownEvent) return true;
+      if (_backGuardActive) return true;
+      if (!_consumeBackLayer()) Navigator.of(context).maybePop();
+      return true;
+    }
+    final isArrow =
+        key == LogicalKeyboardKey.arrowLeft ||
+        key == LogicalKeyboardKey.arrowRight ||
+        key == LogicalKeyboardKey.arrowUp ||
+        key == LogicalKeyboardKey.arrowDown;
+    if (isArrow && (event is KeyDownEvent || event is KeyRepeatEvent)) {
+      if (_controlsVisible) {
+        if (event is KeyDownEvent) {
+          _poke();
+          _focusPlayPause();
+        }
+      } else if (key == LogicalKeyboardKey.arrowLeft) {
+        _queueTvSeek(-1);
+        _showControlsAndFocusTimeline();
+      } else if (key == LogicalKeyboardKey.arrowRight) {
+        _queueTvSeek(1);
+        _showControlsAndFocusTimeline();
+      } else if (event is KeyDownEvent) {
+        _showControlsAndFocusBottom();
+      }
+      return true;
+    }
+    if (event is KeyDownEvent &&
+        (key == LogicalKeyboardKey.select ||
+            key == LogicalKeyboardKey.enter ||
+            key == LogicalKeyboardKey.gameButtonA)) {
+      if (_controlsVisible) {
+        _poke();
+        _focusPlayPause();
+      } else {
+        _playerFocusNode.requestFocus();
+        _togglePlayPauseWithFeedback();
+      }
+      return true;
+    }
+    return false;
   }
 
   /// Pintura de foco garantida do HUD na TV: preenchimento
@@ -2382,12 +2574,12 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       builder: (context, _) => DecoratedBox(
         decoration: BoxDecoration(
           color: node.hasPrimaryFocus
-              ? Colors.white.withValues(alpha: 0.30)
+              ? Colors.white.withValues(alpha: 0.38)
               : Colors.transparent,
           borderRadius: BorderRadius.circular(appSettings.geoRadius(10)),
           border: Border.all(
             color: node.hasPrimaryFocus ? Colors.white : Colors.transparent,
-            width: 2,
+            width: 3,
           ),
         ),
         child: child,
@@ -2607,9 +2799,16 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     if (idx < 0) return KeyEventResult.ignored;
     switch (key) {
       case LogicalKeyboardKey.arrowLeft:
-        if (idx > 0) _bottomOrder[idx - 1].requestFocus();
+        if (idx > 0) {
+          // Registra onde está: sem isto a memória apontava
+          // pra botão velho e o retorno de outra fileira
+          // pousava em parada que a pessoa não via.
+          _lastBottomNode = _bottomOrder[idx - 1];
+          _bottomOrder[idx - 1].requestFocus();
+        }
       case LogicalKeyboardKey.arrowRight:
         if (idx < _bottomOrder.length - 1) {
+          _lastBottomNode = _bottomOrder[idx + 1];
           _bottomOrder[idx + 1].requestFocus();
         }
       case LogicalKeyboardKey.arrowDown:
@@ -2718,6 +2917,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     // funcionava porque ativava o botão focado (Leandro,
     // 18/12/2026). Handler global só pras setas, fora do
     // modo TV (controle navega) e sem painel/pergunta abertos.
+    HardwareKeyboard.instance.addHandler(_tvRemoteFallbackKeyHandler);
     HardwareKeyboard.instance.addHandler(_arrowKeyHandler);
     HardwareKeyboard.instance.addHandler(_timelineKeyHandler);
     // HUD já nasce visível: foco visível no Tocar desde a
@@ -2730,7 +2930,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
           _error == null &&
           _panel == _PlayerPanel.none &&
           _resumePromptAt == null) {
-        _bottomFirstFocusNode.requestFocus();
+        _focusPlayPause();
       }
     });
     _watchHudLabel(_bottomFirstFocusNode);
@@ -3249,6 +3449,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         if (!mounted || !_usingMedia3) return;
         final gen = _openGeneration;
         final wasCompleted = state.completed;
+        final wasPlaying = _playing;
         _media3Diag = state;
         // Sem rebuild com HUD escondido: o ticker nativo chega
         // 2-4x/s e reconstruir a árvore inteira do player com
@@ -3295,6 +3496,16 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         } else {
           apply();
         }
+        // Abertura lenta: o timer inicial de esconder vencia
+        // ainda em buffering/pausa e nunca reagendava — HUD
+        // ficava pra sempre sobre o vídeo tocando.
+        if (!wasPlaying &&
+            _playing &&
+            _controlsVisible &&
+            _panel == _PlayerPanel.none) {
+          _scheduleHide();
+        }
+        _scheduleTvFocusRecovery();
         if (state.position > _lastPosition) {
           _lastPosition = state.position;
           _lastAdvance = DateTime.now();
@@ -3478,7 +3689,16 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   void _listen() {
     _subs.addAll([
       _player.stream.playing.listen((v) {
-        if (mounted) setState(() => _playing = v);
+        if (!mounted) return;
+        final wasPlaying = _playing;
+        setState(() => _playing = v);
+        if (!wasPlaying &&
+            v &&
+            _controlsVisible &&
+            _panel == _PlayerPanel.none) {
+          _scheduleHide();
+        }
+        _scheduleTvFocusRecovery();
       }),
       _player.stream.buffering.listen((v) {
         if (mounted) setState(() => _buffering = v);
@@ -4581,6 +4801,21 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     _hideTimer = Timer(const Duration(seconds: 4), () {
       // Painel aberto segura os controles na tela.
       if (mounted && _playing && _panel == _PlayerPanel.none) {
+        // Sumir sozinho arma a tolerância do voltar-reflexo
+        // (só TV: fora dela voltar sai como sempre). O timer
+        // reabre o canPop quando os 2s vencem.
+        if (appSettings.effectiveLayout == LayoutMode.tv) {
+          _hudAutoHideReflex.armed(DateTime.now());
+          _hudAutoHideReflexTimer?.cancel();
+          _hudAutoHideReflexTimer = Timer(
+            HudAutoHideBackReflex.window +
+                const Duration(milliseconds: 50),
+            () {
+              _hudAutoHideReflex.clear();
+              if (mounted) setState(() {});
+            },
+          );
+        }
         _hideControls();
       }
     });
@@ -4617,6 +4852,13 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
 
   bool get _backGuardActive => _backGuard.isDuplicate(DateTime.now());
 
+  /// HUD sumiu sozinho há menos de 2s: voltar agora é
+  /// reflexo de esconder, não pedido de sair.
+  bool get _hudAutoHideReflexActive =>
+      appSettings.effectiveLayout == LayoutMode.tv &&
+      !_controlsVisible &&
+      _hudAutoHideReflex.tolerates(DateTime.now());
+
   /// Consome uma camada do voltar (busca/painel/HUD) e arma
   /// a guarda contra a entrega dupla do mesmo aperto.
   /// Retorna false quando não há camada: aí o voltar sai.
@@ -4627,6 +4869,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       panelOpen: _panel != _PlayerPanel.none,
       pendingSeek: _pendingSeekTarget != null,
       resumePrompt: _resumePromptAt != null,
+      hudAutoHideReflex: _hudAutoHideReflexActive,
     );
     if (action == PlayerBackAction.exit) return false;
     // Arma antes da ação: o setState dela já reconstrói o
@@ -4646,7 +4889,17 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       case PlayerBackAction.closePanel:
         _closePanel();
       case PlayerBackAction.hideControls:
+        // Esconder pelo voltar não arma tolerância: o
+        // próximo voltar sai, como sempre.
+        _hudAutoHideReflex.clear();
+        _hudAutoHideReflexTimer?.cancel();
         _hideControls();
+      case PlayerBackAction.absorbAutoHideReflex:
+        // Reflexo absorvido: HUD já estava oculto, vídeo
+        // continua; a guarda de 700ms cobre a entrega dupla
+        // e o próximo voltar de verdade sai.
+        _hudAutoHideReflex.clear();
+        _hudAutoHideReflexTimer?.cancel();
       case PlayerBackAction.exit:
         break;
     }
@@ -4661,10 +4914,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     _poke();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && _panel == _PlayerPanel.none) {
-        // Memória de foco: volta pro último botão usado, não
-        // sempre pro play — quem estava em Legendas continua
-        // em Legendas (SmartTube/Just Player).
-        _focusBottomReturn();
+        // Acordar o HUD pousa no play/pause pintado: voltar
+        // pro último botão fazia a navegação nascer oculta
+        // na TCL (terceira ← pra pintura aparecer).
+        _focusPlayPause();
       }
     });
   }
@@ -4680,6 +4933,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   }
 
   void _poke() {
+    // HUD de volta: tolerância do sumir anterior não vale
+    // mais; o próximo sumir automático arma de novo.
+    _hudAutoHideReflex.clear();
+    _hudAutoHideReflexTimer?.cancel();
     if (!_controlsVisible) setState(() => _controlsVisible = true);
     _syncSystemUi();
     _scheduleHide();
@@ -4866,6 +5123,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       );
       unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
     }
+    HardwareKeyboard.instance.removeHandler(_tvRemoteFallbackKeyHandler);
     HardwareKeyboard.instance.removeHandler(_arrowKeyHandler);
     HardwareKeyboard.instance.removeHandler(_timelineKeyHandler);
     _openGeneration++;
@@ -4903,6 +5161,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     if (!widget.item.isLive) _save(report: true);
     _hideTimer?.cancel();
     _backGuardTimer?.cancel();
+    _hudAutoHideReflexTimer?.cancel();
     _clockTimer?.cancel();
     _saveTimer?.cancel();
     _watchdog?.cancel();
@@ -5323,6 +5582,25 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       pausing ? 'Pausado' : 'Tocando',
     );
     _poke();
+    // Na TV o OK que pausa/toca mostra o HUD já com a
+    // navegação pintada sobre o play/pause: sem isto o foco
+    // ficava no nó invisível do player e a pessoa não sabia
+    // onde estava (Leandro, TCL 26/12/2026). Pós-frame: a
+    // barra remontou e o rótulo já é Tocar/Pausar novo.
+    if (appSettings.effectiveLayout == LayoutMode.tv &&
+        _panel == _PlayerPanel.none &&
+        _resumePromptAt == null &&
+        _error == null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted &&
+            _controlsVisible &&
+            _panel == _PlayerPanel.none &&
+            _resumePromptAt == null &&
+            _error == null) {
+          _focusPlayPause();
+        }
+      });
+    }
   }
 
   /// Clique/toque simples na área do vídeo (ver
@@ -5841,6 +6119,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    _scheduleTvFocusRecovery();
     final accent = appSettings.playerAccent;
     final compact = playerCompactLayout(MediaQuery.sizeOf(context));
     // Duplo toque desligado no compacto: nem registra o
@@ -5860,6 +6139,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         canPop:
             _resumePromptAt != null ||
             (!_backGuardActive &&
+                !_hudAutoHideReflexActive &&
                 _pendingSeekTarget == null &&
                 _panel == _PlayerPanel.none &&
                 !(appSettings.effectiveLayout == LayoutMode.tv &&
@@ -5933,10 +6213,15 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                                     _aspectMode.aspectRatio ??
                                     (MediaQuery.sizeOf(context).width /
                                         MediaQuery.sizeOf(context).height),
-                                child: Media3PlayerView(
-                                  controller: _media3,
-                                  weakTv: AppSettings.weakDevice,
-                                  live: widget.item.isLive,
+                                // PlatformView fora da travessia:
+                                // ela roubava o foco do HUD na
+                                // TCL e as setas caíam no vazio.
+                                child: ExcludeFocus(
+                                  child: Media3PlayerView(
+                                    controller: _media3,
+                                    weakTv: AppSettings.weakDevice,
+                                    live: widget.item.isLive,
+                                  ),
                                 ),
                               ),
                             )

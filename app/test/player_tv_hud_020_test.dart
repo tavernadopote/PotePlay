@@ -235,9 +235,12 @@ void main() {
     test('foco do HUD pintado forte sobre o vídeo', () {
       final src = File('lib/player.dart').readAsStringSync();
       expect(src, contains('_hudFocusFrame'));
-      expect(src, contains('alpha: 0.30'));
+      expect(src, contains('alpha: 0.38'));
       expect(src, contains('_topIconButton('));
       expect(src, contains('_speedButton(accent)'));
+      expect(src, contains('_scheduleTvFocusRecovery()'));
+      expect(src, contains('_tvRemoteFallbackKeyHandler'));
+      expect(src, contains('ExcludeFocus('));
     });
 
     test('busca acumulada executa uma vez; voltar cancela', () {
@@ -292,5 +295,50 @@ void main() {
     test('voltar com pergunta aberta sai do player', () {
       expect(src, contains('canPop:\n            _resumePromptAt != null'));
     });
+    test('reflexo de 2s só arma no sumir automático', () {
+      // Arma dentro do timer de esconder, nunca no voltar
+      // manual; canPop fecha durante a janela pro voltar do
+      // sistema passar pela camada em vez de sair direto.
+      final schedule = src.substring(
+        src.indexOf('void _scheduleHide()'),
+        src.indexOf('void _hideControls()'),
+      );
+      expect(schedule, contains('_hudAutoHideReflex.armed('));
+      expect(src, contains('!_hudAutoHideReflexActive &&'));
+      final consume = src.substring(
+        src.indexOf('bool _consumeBackLayer()'),
+        src.indexOf('void _showControlsAndFocusBottom()'),
+      );
+      expect(consume, contains('PlayerBackAction.absorbAutoHideReflex'));
+      expect(consume, isNot(contains('_hudAutoHideReflex.armed(')));
+    });
+  });
+
+  group('foco inicial no play/pause (TCL 26/12/2026)', () {
+    final src = File('lib/player.dart').readAsStringSync();
+    test('OK pausar/tocar mostra HUD com navegação no play/pause', () {
+      // Pausou e não achou foco; só na terceira ← a pintura
+      // apareceu. O toggle pousa no play/pause pós-frame.
+      expect(src, contains('void _focusPlayPause()'));
+      expect(src, contains('_lastBottomNode = _bottomFirstFocusNode;'));
+      final toggle = src.substring(
+        src.indexOf('void _togglePlayPauseWithFeedback()'),
+      );
+      expect(toggle, contains('_focusPlayPause();'));
+    });
+    test('acordar/recuperar HUD pousa no play, não em botão lembrado', () {
+      final wake = src.substring(
+        src.indexOf('void _showControlsAndFocusBottom()'),
+        src.indexOf('void _showControlsAndFocusTimeline()'),
+      );
+      expect(wake, contains('_focusPlayPause();'));
+      expect(wake, isNot(contains('_focusBottomReturn();')));
+    });
+    test('travessia ←/→ registra onde está; retorno exige nó vivo', () {
+      expect(src, contains('_lastBottomNode = _bottomOrder[idx - 1];'));
+      expect(src, contains('_lastBottomNode = _bottomOrder[idx + 1];'));
+      expect(src, contains('last.context != null'));
+    });
   });
 }
+

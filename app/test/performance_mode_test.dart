@@ -24,15 +24,26 @@ void main() {
     AppSettings.deviceLowMemory = false;
     AppSettings.deviceLowRam = false;
     appSettings.economicMode = false;
+    appSettings.economyChoiceSaved = false;
   });
 
-  test('desempenho força só em TV fraca medida, não em qualquer TV', () {
+  test('TV fraca nasce no Total sem escolha, mas Normal explícito vale', () {
     AppSettings.deviceIsTv = true;
     AppSettings.deviceTotalMemoryMb = 4096;
     expect(appSettings.performanceMode, isFalse);
     AppSettings.deviceTotalMemoryMb = 917;
     expect(AppSettings.weakTv, isTrue);
+    // Sem escolha salva, o padrão da TV fraca é Total.
+    appSettings.applyWeakTvEconomyDefault();
+    expect(appSettings.economyModeLabel, 'Total');
     expect(appSettings.performanceMode, isTrue);
+    // Escolha explícita não é desfeita pela contenção:
+    // Normal selecionado na TV fraca continua Normal.
+    appSettings.setEconomicMode(false);
+    appSettings.applyWeakTvEconomyDefault();
+    expect(appSettings.economyModeLabel, 'Normal');
+    expect(appSettings.performanceMode, isFalse);
+    appSettings.setEconomicMode(true);
     // TV fraca: simultânea em lote pequeno, não uma por vez.
     appSettings.sourceMode = SourceSearchMode.simultaneous;
     appSettings.sourceSearchConcurrency = 4;

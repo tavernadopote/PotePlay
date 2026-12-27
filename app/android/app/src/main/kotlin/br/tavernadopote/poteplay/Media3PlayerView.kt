@@ -272,6 +272,9 @@ private class Media3PlayerPlatformView(
             keepScreenOn = true
             isFocusable = false
             isFocusableInTouchMode = false
+            // Nenhum filho do PlayerView pode roubar o D-pad
+            // do HUD Flutter (foco invisível na TCL).
+            descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
             this.player = this@Media3PlayerPlatformView.player
         }
         // Ciclo de vida da Surface no diagnóstico: separa
