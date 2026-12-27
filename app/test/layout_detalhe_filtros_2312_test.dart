@@ -175,8 +175,16 @@ void main() {
           find.byKey(const ValueKey('detail-tracking-card')),
           findsNothing,
         );
+        // Tooltip ganhou o atalho radial (27/12/2026).
         expect(
-          find.byTooltip('Adicionar — abrir rastreamento'),
+          find.byWidgetPredicate(
+            (widget) =>
+                widget is Tooltip &&
+                (widget.message?.startsWith(
+                      'Adicionar — abrir rastreamento',
+                    ) ??
+                    false),
+          ),
           findsOneWidget,
         );
       }

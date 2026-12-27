@@ -130,3 +130,7 @@ antes de cada push com `[publicar ...]`.
   no harness). Prevenção: aba nova ou regra de foco nova =
   grep nos testes por índice/contagem de abas e por
   requestFocus/tap esperando anel, antes do push.
+- CI 177 (0.2.11): 1130 passaram, 2 falharam — tooltip do
+  Adicionar ganhou o atalho radial e o teste cravava o
+  texto exato. Prevenção: tooltip que ganha sufixo =
+  finder por prefixo, nunca texto inteiro cravado.
