@@ -122,3 +122,11 @@ antes de cada push com `[publicar ...]`.
   Prevenção: teste que toca setter que salva inicializa
   TestWidgetsFlutterBinding + SharedPreferences mock no
   setUp, mesmo sendo teste "puro".
+- CI 176 (0.2.11): 1126 testes passaram, 6 falharam —
+  expectativas velhas da leva (dock ganhou a aba Atividade
+  e Configurações virou índice 6; legenda/expansão de foco
+  e anel do menu só na janela pós-tecla; contagem de abas
+  do IndexedStack 6→7; botão de status sem status semeado
+  no harness). Prevenção: aba nova ou regra de foco nova =
+  grep nos testes por índice/contagem de abas e por
+  requestFocus/tap esperando anel, antes do push.

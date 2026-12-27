@@ -269,6 +269,10 @@ void main() {
 
   testWidgets('PC: botão direito no ícone abre status rápido', (tester) async {
     appSettings.layout = LayoutMode.pc;
+    // Status Assistindo semeado no Local: episódio marcado
+    // sozinho não define o status do botão.
+    SimklApi.clearCachesForTest();
+    await api.setListStatus(_item, 'watching');
     tester.view.physicalSize = const Size(1280, 800);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -471,6 +475,10 @@ void main() {
     tester,
   ) async {
     appSettings.layout = LayoutMode.pc;
+    // Status Assistindo semeado no Local: episódio marcado
+    // sozinho não define o status do botão.
+    SimklApi.clearCachesForTest();
+    await api.setListStatus(_item, 'watching');
     tester.view.physicalSize = const Size(1280, 800);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -485,7 +493,9 @@ void main() {
       ),
     );
     await tester.pump();
-    await tester.pump(const Duration(milliseconds: 100));
+    for (var i = 0; i < 6; i++) {
+      await tester.pump(const Duration(milliseconds: 350));
+    }
     final button = find.byKey(const ValueKey('detail-pc-action-list'));
     expect(button, findsOneWidget);
     expect(

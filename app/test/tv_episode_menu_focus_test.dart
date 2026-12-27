@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:poteplay/floating.dart';
+import 'package:poteplay/settings.dart';
 
 void main() {
   testWidgets('menu ancorado: sobreposição visível, setas, OK e voltar', (
@@ -34,6 +35,10 @@ void main() {
       ),
     );
 
+    // Anel só na janela pós-tecla (27/12/2026): na TV o
+    // menu abre pela tecla de opções, não por toque.
+    focusRingKeyboardNotifier.value = true;
+    addTearDown(() => focusRingKeyboardNotifier.value = false);
     await tester.tap(find.text('Abrir'));
     await tester.pumpAndSettle();
 
