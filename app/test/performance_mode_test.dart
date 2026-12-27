@@ -6,6 +6,7 @@ import 'package:poteplay/device.dart';
 import 'package:poteplay/extensions.dart';
 import 'package:poteplay/main.dart';
 import 'package:poteplay/settings.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 StreamSource src(String name, {String? filename, String addon = 'a'}) =>
     StreamSource(
@@ -17,7 +18,9 @@ StreamSource src(String name, {String? filename, String addon = 'a'}) =>
     );
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() {
+    SharedPreferences.setMockInitialValues({});
     AppSettings.deviceIsTv = false;
     AppSettings.deviceTotalMemoryMb = 0;
     AppSettings.deviceAvailableMemoryMb = 0;

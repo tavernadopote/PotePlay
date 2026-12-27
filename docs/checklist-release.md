@@ -116,3 +116,9 @@ antes de cada push com `[publicar ...]`.
   categoria de Configurações ou tamanho de imagem, grep
   nos testes pelo nome/contagem/tamanho antigo antes do
   push — os 4 arquivos teriam aparecido.
+- CI 173 (0.2.10): 1111 testes passaram, 1 falhou — teste
+  puro de economia chamava setEconomicMode, que persiste via
+  SharedPreferences sem binding inicializado no harness.
+  Prevenção: teste que toca setter que salva inicializa
+  TestWidgetsFlutterBinding + SharedPreferences mock no
+  setUp, mesmo sendo teste "puro".
