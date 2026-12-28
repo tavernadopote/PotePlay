@@ -2120,6 +2120,81 @@ int compareLastWatched(MediaItem a, MediaItem b) {
   return bw.compareTo(aw);
 }
 
+/// Atividade que manda na ordem do Continuar assistindo
+/// (Leandro, 27/12/2026): o instante mais recente entre
+/// assistir/progredir de verdade e um episódio novo ter
+/// ficado disponível depois disso. Série assistida há dias
+/// volta ao destaque quando sai episódio; lançamento antigo
+/// ou futuro não inventa atividade. Só adicionar/editar
+/// continua sem atropelar quem foi assistido — [libraryAt]
+/// é só desempate/fallback no comparador.
+DateTime? continueWatchingActivityAt(
+  MediaItem item, {
+  DateTime? progressAt,
+  DateTime? localHistoryAt,
+  DateTime? latestReleaseAt,
+  DateTime? now,
+}) {
+  DateTime? latestOf(Iterable<DateTime?> dates) {
+    DateTime? latest;
+    for (final date in dates) {
+      if (date != null && (latest == null || date.isAfter(latest))) {
+        latest = date;
+      }
+    }
+    return latest;
+  }
+
+  final watchedAt = latestOf([
+    item.lastWatchedAt,
+    progressAt,
+    localHistoryAt,
+  ]);
+  final limit = now ?? DateTime.now();
+  final releasedAt = latestOf([
+    item.lastAired,
+    item.airDate,
+    latestReleaseAt,
+  ].where((date) => date == null || !date.isAfter(limit)));
+  if (releasedAt != null &&
+      (watchedAt == null || releasedAt.isAfter(watchedAt))) {
+    return releasedAt;
+  }
+  return watchedAt;
+}
+
+/// Um título do Continuar com sua atividade já resolvida
+/// (assistido/progresso/histórico local/lançamento).
+typedef ContinueWatchingEntry = ({MediaItem item, DateTime? activityAt});
+
+/// Mais atividade recente primeiro; sem atividade, o
+/// adicionado/editado mais recente primeiro. Desempate
+/// determinístico por título/id — a ordenação do Dart não
+/// é estável e dezenas de Assistindo antigos sem carimbo
+/// apareciam em ordem arbitrária.
+int compareContinueWatchingActivity(
+  ContinueWatchingEntry a,
+  ContinueWatchingEntry b,
+) {
+  final aa = a.activityAt;
+  final ba = b.activityAt;
+  if (aa == null && ba != null) return 1;
+  if (aa != null && ba == null) return -1;
+  if (aa != null && ba != null) {
+    final byActivity = ba.compareTo(aa);
+    if (byActivity != 0) return byActivity;
+  }
+  final byLibrary = compareLibraryRecent(a.item, b.item);
+  if (byLibrary != 0) return byLibrary;
+  final byTitle = a.item.title.toLowerCase().compareTo(
+    b.item.title.toLowerCase(),
+  );
+  if (byTitle != 0) return byTitle;
+  final byType = a.item.endpointType.compareTo(b.item.endpointType);
+  if (byType != 0) return byType;
+  return (a.item.simklId ?? 0).compareTo(b.item.simklId ?? 0);
+}
+
 /// Ordem da Minha Lista (Todos e demais status) em
 /// "Atualizado recentemente": adicionado/editado mais recente
 /// primeiro; sem carimbo de biblioteca, último assistido
@@ -3526,13 +3601,88 @@ class SimklApi {
             }
           }(),
     ]);
-    return parsePersonalCalendar(
+    final out = parsePersonalCalendar(
       dataByType,
       followed,
       start,
       window,
       libraryItems: libraryItems,
     );
+    // Guarda só a data do lançamento mais recente de cada
+    // título acompanhado: o Continuar assistindo usa isso
+    // pra destacar episódio novo sem baixar o calendário
+    // de novo (inclusive em economia de rede, depois que
+    // Calendário/Atividade já passaram por aqui).
+    await _recordContinueReleaseDates(out);
+    return out;
+  }
+
+  String get _continueReleaseDatesKey =>
+      '${auth?.keyPrefix ?? ''}continue_release_dates';
+
+  static String continueReleaseKey(MediaItem item) =>
+      '${item.endpointType}|${item.simklId}';
+
+  Future<Map<String, DateTime>> _loadContinueReleaseDates() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_continueReleaseDatesKey);
+      if (raw == null) return const {};
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return const {};
+      final since = _clock().subtract(const Duration(days: 45));
+      return {
+        for (final e in decoded.entries)
+          if (e.value is num &&
+              !DateTime.fromMillisecondsSinceEpoch(
+                (e.value as num).toInt(),
+              ).isBefore(since))
+            '${e.key}': DateTime.fromMillisecondsSinceEpoch(
+              (e.value as num).toInt(),
+            ),
+      };
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  Future<void> _recordContinueReleaseDates(
+    Iterable<MediaItem> items,
+  ) async {
+    final now = _clock();
+    final since = now.subtract(const Duration(days: 45));
+    final dates = {...await _loadContinueReleaseDates()};
+    var changed = false;
+    for (final item in items) {
+      final at = item.airDate;
+      if (item.simklId == null ||
+          at == null ||
+          at.isAfter(now) ||
+          at.isBefore(since)) {
+        continue;
+      }
+      final key = continueReleaseKey(item);
+      if (dates[key] == null || at.isAfter(dates[key]!)) {
+        dates[key] = at;
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    // Teto pequeno: só o lançamento recente importa pra ordem.
+    final kept = dates.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        _continueReleaseDatesKey,
+        jsonEncode({
+          for (final e in kept.take(500))
+            e.key: e.value.millisecondsSinceEpoch,
+        }),
+      );
+    } catch (_) {
+      // Ordem é otimização; falhar aqui não derruba o calendário.
+    }
   }
 
   /// Lançamentos recentes do que a pessoa acompanha
@@ -3839,6 +3989,9 @@ class SimklApi {
           epCount: item.epCount ?? asInt(entry['total_episodes_count']),
           status: entry['status']?.toString() ?? item.status,
           lastWatchedAt: lastWatched,
+          // Se o bloco trouxer o último episódio lançado, ele
+          // alimenta a atividade do Continuar assistindo.
+          lastAired: item.lastAired,
           libraryAt: when.millisecondsSinceEpoch == 0 ? null : when,
           ids: item.ids,
           network: item.network,
@@ -4569,14 +4722,39 @@ class SimklApi {
   /// com episódio esperando ou progresso retomável de título
   /// não concluído; Assistido e série/anime terminado/em dia
   /// ficam fora (Leandro, 26-27/12/2026 — a fileira chegou a
-  /// 210 itens). Histórico de assistidos é outra tela
+  /// 210 itens). Ordem por atividade mais recente: assistir/
+  /// progredir ou episódio novo disponível depois disso
+  /// (27/12/2026). Histórico de assistidos é outra tela
   /// ([historyEntries]).
-  Future<List<MediaItem>> history({bool force = false}) async {
+  ///
+  /// [includeRecentReleases] deixa a Home fora da economia de
+  /// rede conferir o calendário pessoal da semana (CDN público,
+  /// cache de 6 h, teto curto de espera) pra episódio que
+  /// acabou de sair destacar já nesta abertura. Em economia,
+  /// vale a data guardada da última passagem pelo Calendário/
+  /// Atividade — sem baixar nada de novo.
+  Future<List<MediaItem>> history({
+    bool force = false,
+    bool includeRecentReleases = false,
+  }) async {
     if (_loggedIn && force) {
       try {
         await _ensureLibrary(force: true);
       } catch (_) {}
     }
+    if (_loggedIn && includeRecentReleases) {
+      final check = personalCalendar(force: force).then(
+        (_) {},
+        onError: (_) {},
+      );
+      // Calendário lento/fora não segura a Home: o que chegar
+      // depois fica guardado e ordena na próxima abertura.
+      await check.timeout(
+        const Duration(seconds: 3),
+        onTimeout: () {},
+      );
+    }
+    final releaseDates = await _loadContinueReleaseDates();
     final entries = await _unionEntries();
     // Progresso do player é do perfil ativo (prefixo igual ao
     // das chaves de PlaybackProgress): progresso de outro
@@ -4593,23 +4771,25 @@ class SimklApi {
     // local separa terminado de assistindo sem depender do
     // Simkl trazer as contagens.
     final local = await _loadLocal();
-    Set<String> localWatchedOf(MediaItem item) {
+    LocalLibraryEntry? localEntryOf(MediaItem item) {
       final keys = libraryKeysOf(item);
       for (final e in local.values) {
         if (libraryKeysOf(e.item).intersection(keys).isNotEmpty) {
-          return e.watched;
+          return e;
         }
       }
-      return const {};
+      return null;
     }
 
-    final out = <MediaItem>[];
+    final out = <ContinueWatchingEntry>[];
     for (final e in entries) {
       final item = e.$2;
-      final localWatched = localWatchedOf(item);
+      final localEntry = localEntryOf(item);
+      final localWatched = localEntry?.watched ?? const <String>{};
       final id = item.simklId?.toString() ?? item.title;
       final marker = '${prefix}progress_${item.endpointType}_${id}_';
       var hasResumable = false;
+      DateTime? progressAt;
       DateTime? latest = item.lastWatchedAt;
       for (final k in keys) {
         if (!k.startsWith(marker) ||
@@ -4632,6 +4812,9 @@ class SimklApi {
         final ms = prefs.getInt('${k}_at');
         if (ms != null) {
           final at = DateTime.fromMillisecondsSinceEpoch(ms);
+          if (progressAt == null || at.isAfter(progressAt)) {
+            progressAt = at;
+          }
           if (latest == null || at.isAfter(latest)) latest = at;
         }
       }
@@ -4646,22 +4829,44 @@ class SimklApi {
       )) {
         continue;
       }
-      out.add(
-        latest == item.lastWatchedAt
-            ? item
-            : item.mergedWith(
-                MediaItem(
-                  title: item.title,
-                  endpointType: item.endpointType,
-                  lastWatchedAt: latest,
-                ),
+      // Histórico local também é assistir de verdade, mesmo
+      // quando a cópia do Simkl venceu a união sem carimbo.
+      DateTime? localHistoryAt = localEntry?.lastWatchedAt;
+      for (final h in localEntry?.history ?? const <(String, DateTime)>[]) {
+        if (localHistoryAt == null || h.$2.isAfter(localHistoryAt)) {
+          localHistoryAt = h.$2;
+        }
+      }
+      if (localHistoryAt != null &&
+          (latest == null || localHistoryAt.isAfter(latest))) {
+        latest = localHistoryAt;
+      }
+      final shown = latest == item.lastWatchedAt
+          ? item
+          : item.mergedWith(
+              MediaItem(
+                title: item.title,
+                endpointType: item.endpointType,
+                lastWatchedAt: latest,
               ),
-      );
+            );
+      out.add((
+        item: shown,
+        activityAt: continueWatchingActivityAt(
+          shown,
+          progressAt: progressAt,
+          localHistoryAt: localHistoryAt,
+          latestReleaseAt: releaseDates[continueReleaseKey(item)],
+          now: _clock(),
+        ),
+      ));
     }
-    // Continuar assistindo: último assistido de verdade no
-    // topo; só adicionado (sem lastWatchedAt) nunca sobe.
-    out.sort(compareLastWatched);
-    return out;
+    // Atividade mais recente primeiro: assistido/progresso
+    // ou episódio novo disponível depois disso. Só adicionado
+    // continua abaixo de quem tem atividade; entre os sem
+    // atividade, adicionado/editado recente primeiro.
+    out.sort(compareContinueWatchingActivity);
+    return [for (final e in out) e.item];
   }
 
   /// Histórico de assistidos (Leandro, 23/12/2026): episódios/

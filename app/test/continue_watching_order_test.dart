@@ -1,5 +1,7 @@
-// Continuar assistindo por último assistido de verdade
-// (Leandro, 23/12/2026): só adicionado não sobe pro topo.
+// Continuar assistindo por atividade mais recente
+// (Leandro, 23 e 27/12/2026): assistido/progresso manda,
+// episódio novo disponível depois disso destaca a série,
+// e só adicionado não sobe pro topo.
 // E só Assistindo com episódio esperando (ou progresso
 // retomável de não concluído) mora na fileira: filme Assistido
 // vazava em massa (26/12/2026) e série terminada mantida em
@@ -30,6 +32,97 @@ void main() {
       item('Recente', DateTime(2026, 12, 23)),
     ]..sort(compareLastWatched);
     expect(items.map((i) => i.title), ['Recente', 'Antigo', 'Só adicionado']);
+  });
+
+  test('atividade: episódio novo depois do assistido destaca', () {
+    final now = DateTime(2026, 12, 27, 23);
+    final series = item('Série em lançamento', DateTime(2026, 12, 20));
+    expect(
+      continueWatchingActivityAt(
+        series,
+        latestReleaseAt: DateTime(2026, 12, 27, 21),
+        now: now,
+      ),
+      DateTime(2026, 12, 27, 21),
+    );
+    // Lançamento anterior ao último assistido não muda nada;
+    // futuro também não inventa atividade.
+    expect(
+      continueWatchingActivityAt(
+        series,
+        latestReleaseAt: DateTime(2026, 12, 19),
+        now: now,
+      ),
+      DateTime(2026, 12, 20),
+    );
+    expect(
+      continueWatchingActivityAt(
+        series,
+        latestReleaseAt: DateTime(2026, 12, 28),
+        now: now,
+      ),
+      DateTime(2026, 12, 20),
+    );
+    // Progresso e histórico local contam como assistir.
+    expect(
+      continueWatchingActivityAt(
+        item('Começado', null),
+        progressAt: DateTime(2026, 12, 26),
+        localHistoryAt: DateTime(2026, 12, 25),
+        now: now,
+      ),
+      DateTime(2026, 12, 26),
+    );
+  });
+
+  test('ordem: atividade recente, depois adicionado/editado', () {
+    MediaItem watching(
+      String title, {
+      DateTime? watched,
+      DateTime? libraryAt,
+    }) => MediaItem(
+      title: title,
+      endpointType: 'tv',
+      status: 'watching',
+      lastWatchedAt: watched,
+      libraryAt: libraryAt,
+    );
+    final now = DateTime(2026, 12, 27, 23);
+    ContinueWatchingEntry entry(
+      MediaItem item, {
+      DateTime? release,
+    }) => (
+      item: item,
+      activityAt: continueWatchingActivityAt(
+        item,
+        latestReleaseAt: release,
+        now: now,
+      ),
+    );
+    final out = [
+      entry(
+        watching('Só adicionado hoje', libraryAt: DateTime(2026, 12, 27)),
+      ),
+      entry(watching('Anime de ontem', watched: DateTime(2026, 12, 26))),
+      entry(
+        watching(
+          'Série antiga com episódio novo',
+          watched: DateTime(2026, 12, 20),
+        ),
+        release: DateTime(2026, 12, 27, 21),
+      ),
+      entry(
+        watching('Assistindo velho editado', libraryAt: DateTime(2026, 12, 25)),
+      ),
+      entry(watching('Assistindo velho sem carimbo')),
+    ]..sort(compareContinueWatchingActivity);
+    expect(out.map((e) => e.item.title), [
+      'Série antiga com episódio novo',
+      'Anime de ontem',
+      'Só adicionado hoje',
+      'Assistindo velho editado',
+      'Assistindo velho sem carimbo',
+    ]);
   });
 
   test('Minha Lista/Todos: adicionado/editado recente primeiro', () {
@@ -105,7 +198,11 @@ void main() {
             'watched_episodes_count': 5,
             'total_episodes_count': 12,
             'next_to_watch': {'season': 1, 'episode': 6},
-            'show': {'title': 'Andando', 'ids': {'simkl': 4}},
+            'show': {
+              'title': 'Andando',
+              'ids': {'simkl': 4},
+              'last_aired': '2026-12-27T21:00:00Z',
+            },
           },
         ],
       },
@@ -122,6 +219,13 @@ void main() {
       isFalse,
     );
     expect(counted.last.$2.hasNextEpisode, isTrue);
+    // dateOf converte pra hora local; compara o instante, não o fuso.
+    expect(
+      counted.last.$2.lastAired!.isAtSameMomentAs(
+        DateTime.parse('2026-12-27T21:00:00Z'),
+      ),
+      isTrue,
+    );
     expect(
       belongsInContinueWatching(
         counted.last.$2,
@@ -250,6 +354,11 @@ void main() {
       // Progresso de outro perfil não põe título na fileira.
       'profile_outro_progress_movies_10_filme': 600,
       'profile_outro_progress_movies_10_filme_dur': 3600,
+      // Episódio novo da série 20 guardado pelo calendário:
+      // destaca na frente do progresso de 26/12.
+      'continue_release_dates': jsonEncode({
+        'tv|20': DateTime(2026, 12, 27, 21).millisecondsSinceEpoch,
+      }),
     });
     SimklApi.clearCachesForTest();
     final auth = SimklAuth(
@@ -286,5 +395,8 @@ void main() {
     // O começado carimba o horário do progresso pra ordem.
     final started = history.firstWhere((e) => e.simklId == 30);
     expect(started.lastWatchedAt, DateTime(2026, 12, 26));
+    // Episódio novo guardado (27/12) destaca a série 20 na
+    // frente do filme começado em 26/12.
+    expect(history.first.simklId, 20);
   });
 }

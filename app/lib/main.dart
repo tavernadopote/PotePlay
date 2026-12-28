@@ -730,6 +730,118 @@ Future<List<MediaItem>> enrichLocalizedTitles(
   return out;
 }
 
+/// Localiza os títulos dos carrosséis do Detalhe
+/// (Relacionados/Recomendados/Similares) ANTES de abrir cada
+/// um: o card mostra o mesmo nome que o Detalhe dele vai
+/// mostrar (Leandro, 28/12/2026 — "Spice Up Our Love" no
+/// carrossel, "Amor Apimentado" ao abrir). Ordem barata
+/// primeiro: versão já conhecida na base local, ponte
+/// IMDb→TMDB quando falta o id, e só então a consulta leve
+/// de título localizado (cacheada, em lotes). Sem ponte
+/// nenhuma, o nome do Simkl fica — parear por busca parecida
+/// erraria a obra. Economia de rede nem chama: quem chama
+/// decide, aqui só o trabalho.
+Future<
+  ({
+    List<MediaItem> relations,
+    List<MediaItem> recommendations,
+    List<MediaItem> similar,
+  })
+>
+localizeRelatedTitles({
+  required List<MediaItem> relations,
+  required List<MediaItem> recommendations,
+  required List<MediaItem> similar,
+  TmdbApi? apiOverride,
+}) async {
+  final all = [...relations, ...recommendations, ...similar];
+  if (all.isEmpty ||
+      !tmdbAvailable ||
+      !tmdbFeaturesNotifier.value.localizedTitles) {
+    return (
+      relations: relations,
+      recommendations: recommendations,
+      similar: similar,
+    );
+  }
+  final api = apiOverride ?? TmdbApi(tmdbKeyNotifier.value.trim());
+  var out = [
+    for (final item in all)
+      () {
+        final known = localBase.knownItemFor(item);
+        if (known == null) return item;
+        var filled = item;
+        if (filled.tmdbId == null && known.tmdbId != null) {
+          filled = filled.withIds({'tmdb': known.tmdbId!});
+        }
+        final knownTitle = known.localizedTitle?.trim();
+        if ((filled.localizedTitle?.trim().isEmpty ?? true) &&
+            knownTitle != null &&
+            knownTitle.isNotEmpty) {
+          filled = filled.withLocalizedTitle(
+            knownTitle,
+            known.localizedTitleLanguage ??
+                titleLanguageTagOf(filled) ??
+                titleTmdbLanguage,
+          );
+        }
+        return filled;
+      }(),
+  ];
+  // Ponte IMDb→TMDB pros que vieram do Simkl sem id TMDB:
+  // sem ela, a consulta de título localizado nem tem onde
+  // perguntar. Lote pequeno, resultado cacheado no TmdbApi.
+  final bridgePending = <int>[
+    for (var i = 0; i < out.length; i++)
+      if (out[i].tmdbId == null &&
+          (out[i].ids['imdb']?.startsWith('tt') ?? false) &&
+          titleLanguageTagOf(out[i]) != null &&
+          (out[i].localizedTitle?.trim().isEmpty ?? true))
+        i,
+  ];
+  const batch = 8;
+  for (var start = 0; start < bridgePending.length; start += batch) {
+    final slice = bridgePending.sublist(
+      start,
+      start + batch > bridgePending.length
+          ? bridgePending.length
+          : start + batch,
+    );
+    await Future.wait([
+      for (final i in slice)
+        () async {
+          final found = await api.findTmdbIdByImdb(
+            out[i].endpointType,
+            out[i].ids['imdb']!,
+            animeType: out[i].animeType,
+          );
+          if (found != null) out[i] = out[i].withIds({'tmdb': found});
+        }(),
+    ]);
+  }
+  out = await enrichLocalizedTitles(out, apiOverride: api);
+  // O que localizou entra na base: próxima visita/carrossel
+  // reaproveita sem rede (privacidade manda dentro dela).
+  unawaited(
+    localBase.remember([
+      for (final item in out)
+        if (item.localizedTitle?.trim().isNotEmpty ?? false) item,
+    ]),
+  );
+  var at = 0;
+  List<MediaItem> take(int count) {
+    final slice = out.sublist(at, at + count);
+    at += count;
+    return slice;
+  }
+
+  return (
+    relations: take(relations.length),
+    recommendations: take(recommendations.length),
+    similar: take(similar.length),
+  );
+}
+
 bool _preloadStarted = false;
 
 /// Economia máxima (Leandro, 26/12/2026): rastreio, imagens,
@@ -741,7 +853,33 @@ bool _preloadStarted = false;
 /// extra simplesmente não aparece, como em falha de rede.
 bool get economyCutsExtras => appSettings.networkEconomyMode;
 int get economyHomeRowLimit => economyCutsExtras ? 12 : 20;
-int get economyBannerLimit => economyCutsExtras ? 1 : 5;
+
+/// Na TV o hero é carrossel com cards laterais: economia
+/// de rede não pode deixar um destaque só, senão o card
+/// único estica pela tela e volta o outdoor com laterais
+/// borradas que o Leandro descartou na TCL (27/12/2026).
+/// Três é o mínimo pra centro + anterior + próximo; os
+/// títulos já vieram nas listas em alta da Home (nenhuma
+/// chamada nova) e a arte lateral decodifica no tamanho
+/// do desempenho. Fora da TV, economia segue com um.
+int get economyBannerLimit =>
+    economyCutsExtras ? (appSettings.isTvLayout ? 3 : 1) : 5;
+
+/// Intervalo do giro automático do hero. Economia de
+/// hardware corta o giro fora da TV; na TV o desenho
+/// aprovado é o carrossel com laterais (Leandro,
+/// 27/12/2026), então otimização não pode fixar um
+/// outdoor só — gira mais devagar (10s em vez de 6s),
+/// sem chamada nova e pausando sob foco como sempre.
+Duration? homeBannerAutoRotateInterval({
+  required int count,
+  required bool performanceMode,
+  required bool tv,
+}) {
+  if (count < 2) return null;
+  if (!performanceMode) return const Duration(seconds: 6);
+  return tv ? const Duration(seconds: 10) : null;
+}
 
 /// Pré-carga automática da base local (texto primeiro): populares
 /// de filme/série do TMDB, no máximo 1×/24 h, em segundo plano e
@@ -4156,11 +4294,15 @@ Future<void> applyMediaStatusChoice(
 
 /// Radial de status segurar-e-arrastar (Leandro, 27/12/2026):
 /// segurar o card do carrossel (ou o Adicionar do Detalhe)
-/// abre as opções em volta do dedo/mouse, arrastar aponta,
-/// soltar aplica; soltar no centro cancela. Bolinha só com
-/// ícone; a apontada expande em pílula pro lado livre, com
-/// nome+ícone ao lado do dedo — sob o dedo fica só a parte
-/// seca da pílula, nada escondido embaixo dele. É atalho de
+/// abre as opções em arco na metade de cima do dedo/mouse,
+/// arrastar aponta, soltar aplica; voltar ao centro (ou
+/// arrastar pra baixo, rumo à mão) cancela. Bolinha só com
+/// ícone e nome em pílula separada acima do arco, deslocada
+/// pro lado oposto da mão que segura: pressão na metade
+/// esquerda é polegar esquerdo (corpo do dedo cobre o
+/// sudoeste, nome vai pro nordeste) e na direita é o
+/// contrário — nem ponta nem corpo do dedo escondem o nome,
+/// como no Pinterest. É atalho de
 /// ponteiro — o menu ancorado continua sendo o caminho
 /// acessível: botão direito do mouse e tecla de opções do
 /// controle/TV abrem a lista de sempre, sem depender de
@@ -4202,6 +4344,8 @@ class _RadialStatusHoldState extends State<RadialStatusHold> {
   OverlayEntry? _entry;
   final _selected = ValueNotifier<int?>(null);
   Offset _center = Offset.zero;
+  Offset _origin = Offset.zero;
+  bool _leftHand = false;
   Size _screenSize = Size.zero;
   List<(String, String, IconData)> _options = const [];
   String? _current;
@@ -4242,16 +4386,14 @@ class _RadialStatusHoldState extends State<RadialStatusHold> {
     ];
     final size = MediaQuery.sizeOf(context);
     _screenSize = size;
-    const margin = 132.0;
+    _origin = details.globalPosition;
+    _leftHand = _origin.dx < size.width / 2;
+    // Arco só pra cima: centro pode encostar embaixo, mas
+    // precisa de teto pro arco + pílula do nome acima dele.
+    const marginX = 148.0;
     _center = Offset(
-      details.globalPosition.dx.clamp(
-        margin,
-        math.max(margin, size.width - margin),
-      ),
-      details.globalPosition.dy.clamp(
-        margin,
-        math.max(margin, size.height - margin),
-      ),
+      _origin.dx.clamp(marginX, math.max(marginX, size.width - marginX)),
+      _origin.dy.clamp(224.0, math.max(224.0, size.height - 72)),
     );
     _selected.value = null;
     final theme = Theme.of(context);
@@ -4269,11 +4411,12 @@ class _RadialStatusHoldState extends State<RadialStatusHold> {
               ),
               for (var i = 0; i < _options.length; i++)
                 _optionChip(theme, i, selected == i),
+              _labelChip(theme, selected),
               Positioned(
-                left: _center.dx - 42,
-                top: _center.dy - 42,
-                width: 84,
-                height: 84,
+                left: _center.dx - 30,
+                top: _center.dy - 30,
+                width: 60,
+                height: 60,
                 child: Container(
                   decoration: BoxDecoration(
                     color: theme.colorScheme.surfaceContainerHigh,
@@ -4281,20 +4424,10 @@ class _RadialStatusHoldState extends State<RadialStatusHold> {
                     border: Border.all(color: theme.colorScheme.outlineVariant),
                   ),
                   alignment: Alignment.center,
-                  padding: const EdgeInsets.all(8),
-                  child: Text(
-                    // Nome mora na pílula expandida, ao lado
-                    // do dedo; centro só diz onde cancela.
-                    selected != null
-                        ? ''
-                        : _current != null
-                        ? trackingStatusLabel(_current)
-                        : 'Arraste e solte',
-                    textAlign: TextAlign.center,
-                    maxLines: 2,
-                    style: theme.textTheme.labelMedium?.copyWith(
-                      fontWeight: FontWeight.w700,
-                    ),
+                  child: Icon(
+                    Icons.close,
+                    size: 20,
+                    color: theme.colorScheme.onSurfaceVariant,
                   ),
                 ),
               ),
@@ -4306,55 +4439,99 @@ class _RadialStatusHoldState extends State<RadialStatusHold> {
     Overlay.of(context).insert(_entry!);
   }
 
+  /// Ângulo da opção no arco superior: opções da esquerda
+  /// pra direita entre -160° e -20°, nenhuma na metade de
+  /// baixo, onde mora o corpo do dedo e a mão.
+  double _optionAngle(int i) {
+    if (_options.length == 1) return -math.pi / 2;
+    final t = i / (_options.length - 1);
+    return math.pi * (-0.89 + 0.78 * t);
+  }
+
+  /// Nome da opção apontada em pílula separada, acima do
+  /// arco e deslocada pro lado oposto da mão: polegar
+  /// esquerdo cobre o sudoeste do ponto de pressão, então o
+  /// nome mora no nordeste; polegar direito, o contrário.
+  Widget _labelChip(ThemeData theme, int? selected) {
+    const width = 216.0;
+    const height = 48.0;
+    final label = selected != null
+        ? _options[selected].$2
+        : _current != null
+        ? trackingStatusLabel(_current)
+        : 'Arraste e solte';
+    final icon = selected != null ? _options[selected].$3 : Icons.swipe_up_alt;
+    final centerX = (_center.dx + (_leftHand ? 76 : -76)).clamp(
+      width / 2 + 8,
+      math.max(width / 2 + 8, _screenSize.width - width / 2 - 8),
+    );
+    final top = math.max(12.0, _center.dy - 196);
+    return Positioned(
+      left: centerX - width / 2,
+      top: top,
+      width: width,
+      height: height,
+      child: Container(
+        key: const ValueKey('radial-status-label'),
+        decoration: BoxDecoration(
+          color: selected != null
+              ? theme.colorScheme.primary
+              : theme.colorScheme.surfaceContainerHigh,
+          borderRadius: BorderRadius.circular(height / 2),
+          border: Border.all(
+            color: selected != null
+                ? theme.colorScheme.primary
+                : theme.colorScheme.outlineVariant,
+          ),
+        ),
+        alignment: Alignment.center,
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              icon,
+              size: 20,
+              color: selected != null
+                  ? theme.colorScheme.onPrimary
+                  : theme.colorScheme.onSurface,
+            ),
+            const SizedBox(width: 8),
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.labelLarge?.copyWith(
+                  fontWeight: FontWeight.w700,
+                  color: selected != null
+                      ? theme.colorScheme.onPrimary
+                      : theme.colorScheme.onSurface,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _optionChip(ThemeData theme, int i, bool selected) {
-    final angle = -math.pi / 2 + i * 2 * math.pi / _options.length;
-    const radius = 98.0;
-    const ball = 56.0;
-    const pillWidth = 196.0;
+    final angle = _optionAngle(i);
+    const radius = 112.0;
+    final ball = selected ? 60.0 : 52.0;
     final pos = _center + Offset(math.cos(angle), math.sin(angle)) * radius;
-    final (_, label, icon) = _options[i];
+    final (_, _, icon) = _options[i];
     final isCurrent = _options[i].$1 == 'status:$_current';
-    // Pílula expande pro lado livre (longe do centro; no
-    // topo/base, pro lado com mais tela): a ponta seca de
-    // uma bolinha fica onde o dedo aponta e nome+ícone
-    // moram na outra ponta, visíveis ao lado do dedo.
-    final expandRight = (pos.dx - _center.dx).abs() < 24
-        ? pos.dx < _screenSize.width / 2
-        : pos.dx > _center.dx;
-    final width = selected ? pillWidth : ball;
-    var left = selected
-        ? (expandRight ? pos.dx - ball / 2 : pos.dx - pillWidth + ball / 2)
-        : pos.dx - ball / 2;
-    left = left.clamp(8.0, math.max(8.0, _screenSize.width - width - 8));
     final fg = selected
         ? theme.colorScheme.onPrimary
         : theme.colorScheme.onSurface;
-    final content = Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(icon, size: 22, color: fg),
-        if (selected) ...[
-          const SizedBox(width: 8),
-          Flexible(
-            child: Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.labelLarge?.copyWith(
-                fontWeight: FontWeight.w700,
-                color: fg,
-              ),
-            ),
-          ),
-        ],
-      ],
-    );
     return AnimatedPositioned(
       duration: const Duration(milliseconds: 130),
       curve: Curves.easeOut,
-      left: left,
+      left: pos.dx - ball / 2,
       top: pos.dy - ball / 2,
-      width: width,
+      width: ball,
       height: ball,
       child: Container(
         key: ValueKey('radial-status-${_options[i].$1}'),
@@ -4364,7 +4541,7 @@ class _RadialStatusHoldState extends State<RadialStatusHold> {
               : isCurrent
               ? theme.colorScheme.primaryContainer
               : theme.colorScheme.surfaceContainerHigh,
-          borderRadius: BorderRadius.circular(ball / 2),
+          shape: BoxShape.circle,
           border: Border.all(
             color: selected
                 ? theme.colorScheme.primary
@@ -4372,26 +4549,19 @@ class _RadialStatusHoldState extends State<RadialStatusHold> {
             width: selected ? 2 : 1,
           ),
         ),
-        // Conteúdo encosta na ponta longe do dedo; a ponta
-        // sob o dedo fica seca, sem ícone nem nome embaixo.
-        padding: selected
-            ? EdgeInsets.only(
-                left: expandRight ? ball : 16,
-                right: expandRight ? 16 : ball,
-              )
-            : EdgeInsets.zero,
-        alignment: selected
-            ? (expandRight ? Alignment.centerRight : Alignment.centerLeft)
-            : Alignment.center,
-        child: content,
+        alignment: Alignment.center,
+        child: Icon(icon, size: selected ? 24 : 22, color: fg),
       ),
     );
   }
 
   void _move(LongPressMoveUpdateDetails details) {
     if (_entry == null) return;
-    final delta = details.globalPosition - _center;
-    if (delta.distance < 32) {
+    // Direção sai do ponto real de pressão, não do centro
+    // visual grampeado na tela. Voltar ao centro ou descer
+    // rumo à mão desmarca: soltar aí cancela.
+    final delta = details.globalPosition - _origin;
+    if (delta.distance < 36 || delta.dy > 18) {
       _selected.value = null;
       return;
     }
@@ -4399,15 +4569,14 @@ class _RadialStatusHoldState extends State<RadialStatusHold> {
     var best = 0;
     var bestDiff = double.infinity;
     for (var i = 0; i < _options.length; i++) {
-      final optionAngle = -math.pi / 2 + i * 2 * math.pi / _options.length;
-      var diff = (angle - optionAngle).abs() % (2 * math.pi);
+      var diff = (angle - _optionAngle(i)).abs() % (2 * math.pi);
       if (diff > math.pi) diff = 2 * math.pi - diff;
       if (diff < bestDiff) {
         bestDiff = diff;
         best = i;
       }
     }
-    _selected.value = best;
+    _selected.value = bestDiff > 0.6 ? null : best;
   }
 
   Future<void> _end(LongPressEndDetails details) async {
@@ -4770,27 +4939,19 @@ class _FocusBorderInkWellState extends State<FocusBorderInkWell> {
         onTap: widget.onTap,
         onLongPress: widget.onLongPress,
         onSecondaryTapDown: widget.onSecondaryTapDown,
-        // Preenchimento + borda interna pintados na forma
-        // exata (sem anel externo, sem encolher conteúdo) e
-        // escala sutil só visual pra seguir o pulo do foco.
-        child: AnimatedScale(
-          scale: _focused && appSettings.isTvLayout ? 1.02 : 1,
-          duration: Duration.zero,
-          child: CustomPaint(
-            foregroundPainter: _focused && appSettings.showFocusRing
-                ? TvFocusOverlayPainter(
-                    color: scheme.onSurface,
-                    radius: appSettings.geoRadius(widget.radius),
-                  )
-                : null,
-            child: AnimatedContainer(
-              duration: appSettings.isTvLayout
-                  ? Duration.zero
-                  : const Duration(milliseconds: 150),
-              padding: widget.padding,
-              decoration: BoxDecoration(borderRadius: radius),
-              child: widget.child,
-            ),
+        // Pintura única do mural, no retângulo/raio exatos e
+        // sem escala: escalar o filho fazia a borda nascer
+        // maior que o layout (Leandro, 27/12/2026).
+        child: PoteExactFocus(
+          lit: _focused && appSettings.showFocusRing,
+          radius: appSettings.geoRadius(widget.radius),
+          child: AnimatedContainer(
+            duration: appSettings.isTvLayout
+                ? Duration.zero
+                : const Duration(milliseconds: 150),
+            padding: widget.padding,
+            decoration: BoxDecoration(borderRadius: radius),
+            child: widget.child,
           ),
         ),
       ),
@@ -4955,7 +5116,6 @@ class _TvFocusFrameState extends State<TvFocusFrame> {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
     // Anel só na janela pós-tecla (showFocusRing), em todo
     // aparelho; oculto por padrão e após o timeout. Antes a
     // condição era layout != celular + navigationMode, e o
@@ -4963,146 +5123,19 @@ class _TvFocusFrameState extends State<TvFocusFrame> {
     // no toque/mouse (print Leandro, 27/12/2026).
     final lit = (widget.litOverride ?? _focused) && appSettings.showFocusRing;
     final radius = widget.exactRadius ?? appSettings.geoRadius(widget.radius);
-    // Escala sutil só visual (transform, sem layout): ajuda o
-    // olho a seguir o pulo sem anel externo nem empurrar tela.
-    return AnimatedScale(
-      scale: lit && widget.scaleOnFocus && appSettings.isTvLayout ? 1.015 : 1,
-      duration: Duration.zero,
-      child: AnimatedContainer(
-        // Na TV sem animação: foco responde na hora e não gasta
-        // quadros repintando na TCL de 1 GB.
-        duration: appSettings.isTvLayout || !appSettings.effectiveAnimations
-            ? Duration.zero
-            : const Duration(milliseconds: 120),
-        decoration: const BoxDecoration(),
-        // Sobreposição clareada pintada por cima, exatamente no
-        // retângulo/raio do filho (sem anel): alfa moderado pra
-        // texto/ícone seguir legível. SEM ClipRRect: recortar o
-        // filho no raio da moldura cortava a borda de qualquer
-        // controle cujo raio diferisse dela (chip pílula em
-        // moldura 20, círculo em moldura suave).
-        child: CustomPaint(
-          foregroundPainter: lit
-              ? TvFocusOverlayPainter(color: scheme.onSurface, radius: radius)
-              : null,
-          // Material próprio: ListTile/InkWell dentro da
-          // moldura pintam fundo/ink nele, sem assert nem
-          // splash escondido.
-          child: Material(type: MaterialType.transparency, child: widget.child),
-        ),
-      ),
-    );
+    // Uma pintura só, a do mural: mesmo retângulo/raio do
+    // filho, sem escala e sem objeto medido por cima. O
+    // parâmetro scaleOnFocus fica só por compatibilidade de
+    // chamada; escalar era justamente o desalinhamento.
+    return PoteExactFocus(lit: lit, radius: radius, child: widget.child);
   }
 }
 
-/// Chip de filtro com moldura EXATA no chip desenhado.
-/// Antes a moldura envolvia uma caixa de 48 em volta de um
-/// chip visual de ~36: o anel virava um oval maior que o
-/// botão, desalinhado do layout (print Leandro no celular,
-/// 27/12/2026). A caixa de alvo continua existindo (48 TV /
-/// 40 fora), mas quem pinta é só o retângulo do chip.
-class PoteChoiceChip extends StatelessWidget {
-  const PoteChoiceChip({
-    super.key,
-    required this.label,
-    required this.selected,
-    required this.onSelected,
-    this.focusNode,
-    this.icon,
-    this.fontSize = 13,
-  });
-  final String label;
-  final bool selected;
-  final ValueChanged<bool> onSelected;
-  final FocusNode? focusNode;
-  final IconData? icon;
-  final double fontSize;
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      height: appSettings.isTvLayout
-          ? PoteSpace.controlHeight
-          : PoteSpace.visualControlHeight,
-      child: Align(
-        widthFactor: 1,
-        alignment: Alignment.center,
-        child: TvFocusFrame(
-          exactRadius: appSettings.geometry.radii.chip,
-          child: ChoiceChip(
-            focusNode: focusNode,
-            avatar: icon == null ? null : Icon(icon, size: 16),
-            label: Text(
-              label,
-              style: TextStyle(fontSize: fontSize),
-              maxLines: 1,
-              softWrap: false,
-            ),
-            selected: selected,
-            visualDensity: VisualDensity.compact,
-            labelPadding: const EdgeInsets.symmetric(horizontal: PoteSpace.xxs),
-            padding: const EdgeInsets.symmetric(horizontal: PoteSpace.xs),
-            showCheckmark: false,
-            onSelected: onSelected,
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// Sobreposição de foco: preenche exatamente o retângulo do
-/// controle com véu neutro (alfa focusTv), no
-/// raio dele (nunca passa de metade do menor lado, então
-/// chip pílula, botão e capa ganham o mesmo encaixe).
-/// Substitui o anel em todo o app (Leandro, 21/12/2026):
-/// de longe na TV o botão inteiro aceso se enxerga melhor
-/// que um contorno, e o alfa moderado mantém o texto legível.
-class TvFocusOverlayPainter extends CustomPainter {
-  const TvFocusOverlayPainter({
-    required this.color,
-    required this.radius,
-    this.fillAlpha = PoteAlpha.focusTv,
-  });
-  final Color color;
-  final double radius;
-  final double fillAlpha;
-
-  /// Raio efetivo pra um tamanho: limitado ao encaixe.
-  double effectiveRadius(Size size) {
-    final maxR = (size.shortestSide / 2).clamp(0.0, double.infinity);
-    return radius.clamp(0.0, maxR);
-  }
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final rrect = RRect.fromRectAndRadius(
-      Offset.zero & size,
-      Radius.circular(effectiveRadius(size)),
-    );
-    canvas.drawRRect(
-      rrect,
-      Paint()..color = color.withValues(alpha: fillAlpha),
-    );
-    // Borda POR DENTRO da forma (Leandro, 24/12/2026):
-    // anel por fora quebra a interface e só o véu sumia de
-    // longe em botão verde/card claro — a navegação parecia
-    // invisível, principalmente pulando em Configurações.
-    // Preenchimento leve + 2px internos na forma exata, sem
-    // crescer o controle nem deslocar vizinho.
-    canvas.drawRRect(
-      rrect.deflate(1),
-      Paint()
-        ..color = color
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2,
-    );
-  }
-
-  @override
-  bool shouldRepaint(TvFocusOverlayPainter old) =>
-      old.color != color || old.radius != radius || old.fillAlpha != fillAlpha;
-}
+/// Nome histórico do pintor único do mural
+/// (`PoteFocusPainter` em settings/design_system.dart).
+/// Alias só pra chamadas/testes antigos; pintura nova nasce
+/// na peça canônica, nunca numa cópia local.
+typedef TvFocusOverlayPainter = PoteFocusPainter;
 
 /// Sobreposição global de foco da TV: clareia exatamente o
 /// retângulo do foco primário pra QUALQUER controle que não
@@ -5293,6 +5326,9 @@ class _TvGlobalFocusRingState extends State<TvGlobalFocusRing> {
           // Botões do tema clareiam pelo overlayColor; cards,
           // episódio TV e slider têm overlay exato próprio.
           if (e.widget is TvFocusFrame ||
+              e.widget is PoteExactFocus ||
+              e.widget is PoteChoiceChip ||
+              e.widget is PoteSelectableCard ||
               e.widget is FocusBorderInkWell ||
               // Botões expansíveis têm pintor próprio que
               // acompanha a animação de largura; o global
@@ -5331,6 +5367,9 @@ class _TvGlobalFocusRingState extends State<TvGlobalFocusRing> {
           void visitDesc(Element e) {
             if (framed) return;
             if (e.widget is TvFocusFrame ||
+                e.widget is PoteExactFocus ||
+                e.widget is PoteChoiceChip ||
+                e.widget is PoteSelectableCard ||
                 e.widget is FocusBorderInkWell ||
                 e.widget is _TvPillSurface) {
               // Hero em carrossel: o foco é o trilho inteiro,
@@ -7269,7 +7308,12 @@ class _HomePageState extends State<HomePage> {
     var history = const <MediaItem>[];
     var library = const <MediaItem>[];
     try {
-      history = await api.history(force: force);
+      history = await api.history(
+        force: force,
+        // Episódio novo destaca no Continuar; economia de rede
+        // não baixa calendário novo e usa a data já guardada.
+        includeRecentReleases: !economyCutsExtras,
+      );
     } catch (_) {
       history = const [];
     }
@@ -8227,7 +8271,8 @@ class _HomeMessage extends StatelessWidget {
 /// Banner da Home rolável com timer (Leandro, 19/12/2026):
 /// alterna os destaques Em alta e, sem conexão, os convites
 /// Simkl/TMDB no mesmo molde. Arrastar troca na mão; modo
-/// econômico não gira sozinho.
+/// econômico não gira sozinho fora da TV — na TV gira
+/// devagar, pros laterais não virarem outdoor fixo.
 ///
 /// Carrossel infinito com laterais (Leandro, 27/12/2026):
 /// no largo, o card central nasce no formato da arte
@@ -8400,8 +8445,13 @@ class _HomeBannerCarouselState extends State<HomeBannerCarousel> {
 
   void _restart() {
     _timer?.cancel();
-    if (_count < 2 || appSettings.performanceMode) return;
-    _timer = Timer.periodic(const Duration(seconds: 6), (_) {
+    final interval = homeBannerAutoRotateInterval(
+      count: _count,
+      performanceMode: appSettings.performanceMode,
+      tv: appSettings.isTvLayout,
+    );
+    if (interval == null) return;
+    _timer = Timer.periodic(interval, (_) {
       // Não gira debaixo do foco/hover/toque nem fora da Home.
       if (!mounted ||
           _controller == null ||
@@ -8648,6 +8698,7 @@ class _HomeBannerCarouselState extends State<HomeBannerCarousel> {
                   height: height,
                   wide: wide,
                   count: _count,
+                  tv: tv,
                 );
                 _ensureController(fraction);
                 final sideMode = fraction < 0.999;
@@ -8754,9 +8805,10 @@ class _HomeBannerCarouselState extends State<HomeBannerCarousel> {
 /// (teto pra não empurrar as fileiras pra fora da tela)
 /// e o foco do recorte ancora no topo, onde moram os
 /// rostos; a base é justamente a parte que o degradê do
-/// bloco de texto dissolve. Largo demais, o hero encaixa
-/// a arte inteira na altura com laterais borradas (ver
-/// HomeBanner) em vez de cortar.
+/// bloco de texto dissolve. Largo demais fora da TV, o
+/// hero encaixa a arte inteira na altura com laterais
+/// borradas (ver HomeBanner) em vez de cortar; na TV
+/// quem ocupa os lados são os cards vizinhos.
 double homeBannerHeight(
   BuildContext context, {
   required bool wide,
@@ -8796,13 +8848,18 @@ Alignment homeBannerAlignment(double aspect) => Alignment(
 /// único em tela cheia, sem lateral espremido — régua
 /// do exemplo que o Leandro trouxe em 27/12/2026:
 /// largo com laterais, estreito único. Card único idem.
+/// Na TV os laterais são o desenho aprovado em qualquer
+/// largura lógica (escala/densidade pode encolher a
+/// janela): com dois ou mais destaques, vizinho sempre
+/// aparece e nunca sobra card único borrado.
 double homeBannerViewportFraction({
   required double availableWidth,
   required double height,
   required bool wide,
   required int count,
+  bool tv = false,
 }) {
-  if (!wide || count < 2 || availableWidth < 720) return 1;
+  if (!wide || count < 2 || (!tv && availableWidth < 720)) return 1;
   final exactSlot = height * 16 / 9 + 16;
   return (exactSlot / availableWidth).clamp(0.44, 0.86);
 }
@@ -9008,13 +9065,14 @@ class HomeBanner extends StatelessWidget {
     // (contain, centrada) e as laterais dentro do card
     // são a própria arte repetida e borrada. Borrão sem
     // shader: decode minúsculo de 48px esticado (mesmo
-    // truque da capa adulta) — na TCL fraca custa uma
-    // decodificação pequena e uma camada, nunca um
-    // BackdropFilter em tela cheia. No largo comum o
-    // card já nasce 16:9 e quem ocupa os lados são os
-    // vizinhos do carrossel; estreito/celular segue
-    // cover ancorado no topo, sem camada extra.
-    final blurredSides = wide && aspect > 2.4;
+    // truque da capa adulta), nunca um BackdropFilter em
+    // tela cheia. Na TV esse outdoor foi descartado pelo
+    // Leandro (27/12/2026, foto da TCL): os lados são os
+    // cards vizinhos do carrossel, e se sobrar um card
+    // só ele cobre ancorado no topo, sem borrão. No
+    // largo comum o card já nasce 16:9; estreito/celular
+    // segue cover ancorado no topo, sem camada extra.
+    final blurredSides = wide && !tv && aspect > 2.4;
     final fit = blurredSides ? BoxFit.contain : BoxFit.cover;
     final artAlignment = blurredSides ? Alignment.center : alignment;
     Widget blurredBackground() => imageProvider != null
@@ -10402,6 +10460,8 @@ class _TitleListFiltersPanelState extends State<_TitleListFiltersPanel> {
     VoidCallback onTap, {
     IconData? icon,
   }) => PoteChoiceChip(
+    tv: appSettings.isTvLayout,
+    showFocusListenable: focusRingKeyboardNotifier,
     label: label,
     selected: selected,
     icon: icon,
@@ -13493,6 +13553,8 @@ class _DiscoverPageState extends State<DiscoverPage> {
     // chip (PoteChoiceChip), senão o controle anda invisível
     // nos filtros — e sem oval maior que o botão.
     return PoteChoiceChip(
+      tv: appSettings.isTvLayout,
+      showFocusListenable: focusRingKeyboardNotifier,
       label: label,
       selected: selected,
       focusNode: focusNode,
@@ -15641,53 +15703,56 @@ class _HistoryPageState extends State<HistoryPage> {
     VoidCallback? onDelete,
     String deleteTooltip = 'Apagar do histórico',
   }) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: PoteSpace.sm),
-      child: PotePanel(
-        padding: const EdgeInsets.all(PoteSpace.sm),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                _poster(item),
-                const SizedBox(width: PoteSpace.md),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        displayTitleOf(item),
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.titleMedium,
-                      ),
-                      const SizedBox(height: PoteSpace.xxs),
-                      Text(
-                        subtitle,
-                        style: Theme.of(context).textTheme.bodyMedium,
-                      ),
-                    ],
-                  ),
+    // Sem respiro embaixo DENTRO do card: ele mora fora da
+    // moldura (ver _activityShell), senão a borda de foco
+    // sobrava abaixo do painel (foto TCL 27/12/2026).
+    return PotePanel(
+      padding: const EdgeInsets.all(PoteSpace.sm),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _poster(item),
+              const SizedBox(width: PoteSpace.md),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      displayTitleOf(item),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                    const SizedBox(height: PoteSpace.xxs),
+                    Text(
+                      subtitle,
+                      style: Theme.of(context).textTheme.bodyMedium,
+                    ),
+                  ],
                 ),
-                if (onDelete != null)
-                  IconButton(
+              ),
+              if (onDelete != null)
+                // Lixeira fora da travessia (Leandro,
+                // 27/12/2026): na TV a navegação para só no
+                // card; excluir é segurar/opções. Toque e
+                // mouse continuam clicando nela.
+                ExcludeFocus(
+                  child: IconButton(
                     icon: const Icon(Icons.delete_outline),
                     tooltip: deleteTooltip,
                     onPressed: onDelete,
                   ),
-              ],
-            ),
-            // Detalhe (episódios do grupo) ocupa a largura
-            // inteira do card, abaixo do título — a linha
-            // única expande e os episódios descem um a um.
-            if (detail != null) ...[
-              const SizedBox(height: PoteSpace.xs),
-              detail,
+                ),
             ],
-          ],
-        ),
+          ),
+          // Detalhe (episódios do grupo) ocupa a largura
+          // inteira do card, abaixo do título — a linha
+          // única expande e os episódios descem um a um.
+          if (detail != null) ...[const SizedBox(height: PoteSpace.xs), detail],
+        ],
       ),
     );
   }
@@ -15695,6 +15760,111 @@ class _HistoryPageState extends State<HistoryPage> {
   void _open(MediaItem item) =>
       Navigator.of(context)
           .push(fadeSlideRoute(builder: (_) => DetailPage(item: item)));
+
+  /// Uma parada só por card na TV (Leandro, 27/12/2026):
+  /// a navegação passa de atividade em atividade, sem parar
+  /// na lixeira nem no "Ver os episódios" (os dois ficam
+  /// fora da travessia, clicáveis no toque/mouse). OK no
+  /// card agrupado expande/recolhe; segurar ou tecla de
+  /// opções abre Abrir/Excluir. A moldura pinta no retângulo
+  /// e raio EXATOS do painel (radii.panel, o mesmo do
+  /// PotePanel), sem escala e sem o respiro de baixo dentro
+  /// dela — era a borda sobrando abaixo do card na TCL.
+  Widget _activityShell({
+    required Key key,
+    required VoidCallback onTap,
+    void Function(BuildContext cardContext)? onOptions,
+    required Widget child,
+  }) {
+    final radius = BorderRadius.circular(appSettings.geometry.radii.panel);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: PoteSpace.sm),
+      child: Builder(
+        builder: (cardContext) => Focus(
+          canRequestFocus: false,
+          onKeyEvent: (node, event) {
+            if (onOptions != null &&
+                event is KeyDownEvent &&
+                isOptionsKey(event.logicalKey)) {
+              onOptions(cardContext);
+              return KeyEventResult.handled;
+            }
+            return KeyEventResult.ignored;
+          },
+          child: TvFocusFrame(
+            exactRadius: appSettings.geometry.radii.panel,
+            scaleOnFocus: false,
+            child: Material(
+              type: MaterialType.transparency,
+              borderRadius: radius,
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                key: key,
+                borderRadius: radius,
+                focusColor: Colors.transparent,
+                onTap: onTap,
+                onLongPress: onOptions == null
+                    ? null
+                    : () => onOptions(cardContext),
+                onSecondaryTapDown: onOptions == null
+                    ? null
+                    : (_) => onOptions(cardContext),
+                child: child,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _deleteEntries(List<WatchHistoryEntry> entries) {
+    final many = entries.length > 1;
+    _confirm(
+      'Apagar do histórico?',
+      many
+          ? 'Remove os ${entries.length} registros locais '
+                'desta mídia. Não desmarca o assistido.'
+          : 'Remove este registro local. Não desmarca o assistido.',
+      () async {
+        for (final e in entries) {
+          await api.removeHistoryEntry(e);
+        }
+        _reload();
+      },
+    );
+  }
+
+  /// Segurar/opções no card: abrir a mídia (o OK do grupo
+  /// expande, não abre) ou excluir do histórico.
+  Future<void> _historyOptions(
+    BuildContext cardContext,
+    MediaItem item,
+    List<WatchHistoryEntry> entries,
+  ) async {
+    final choice = await showAnchoredOptions<String>(
+      context,
+      anchor: anchorRectOf(cardContext),
+      options: const [
+        AnchoredOption(
+          value: 'open',
+          label: 'Abrir mídia',
+          icon: Icons.open_in_new,
+        ),
+        AnchoredOption(
+          value: 'delete',
+          label: 'Excluir do histórico',
+          icon: Icons.delete_outline,
+        ),
+      ],
+    );
+    if (!mounted || choice == null) return;
+    if (choice == 'open') {
+      _open(item);
+    } else {
+      _deleteEntries(entries);
+    }
+  }
 
   Widget _historyList(List<WatchHistoryEntry> entries) {
     if (entries.isEmpty) {
@@ -15711,21 +15881,14 @@ class _HistoryPageState extends State<HistoryPage> {
         itemCount: entries.length,
         itemBuilder: (context, i) {
           final e = entries[i];
-          return InkWell(
+          return _activityShell(
             key: ValueKey('history-${e.item.title}-${e.episodeKey}'),
-            borderRadius: BorderRadius.circular(appSettings.geoRadius(16)),
             onTap: () => _open(e.item),
+            onOptions: (ctx) => _historyOptions(ctx, e.item, [e]),
             child: _card(
               item: e.item,
               subtitle: '${e.episodeLabel} · ${_when(e.at)}',
-              onDelete: () => _confirm(
-                'Apagar do histórico?',
-                'Remove este registro local. Não desmarca o assistido.',
-                () async {
-                  await api.removeHistoryEntry(e);
-                  _reload();
-                },
-              ),
+              onDelete: () => _deleteEntries([e]),
             ),
           );
         },
@@ -15743,10 +15906,17 @@ class _HistoryPageState extends State<HistoryPage> {
         final subtitle = many
             ? '${g.entries.length} registros · último ${_when(g.latest)}'
             : '${g.entries.first.episodeLabel} · ${_when(g.latest)}';
-        return InkWell(
+        return _activityShell(
           key: ValueKey('history-group-$key'),
-          borderRadius: BorderRadius.circular(appSettings.geoRadius(16)),
-          onTap: () => _open(g.item),
+          // OK/clique no grupo expande e recolhe (Leandro,
+          // 27/12/2026); abrir a mídia mora em segurar/
+          // opções. Grupo de um registro só abre direto.
+          onTap: many
+              ? () => setState(
+                  () => expanded ? _expanded.remove(key) : _expanded.add(key),
+                )
+              : () => _open(g.item),
+          onOptions: (ctx) => _historyOptions(ctx, g.item, g.entries),
           child: _card(
             item: g.item,
             subtitle: subtitle,
@@ -15759,29 +15929,34 @@ class _HistoryPageState extends State<HistoryPage> {
                       // em cima, episódios descendo abaixo,
                       // cada um com sua data e um separador
                       // entre eles (desenho do Leandro).
-                      TextButton.icon(
-                        style: TextButton.styleFrom(
-                          alignment: Alignment.centerLeft,
-                          minimumSize: Size.fromHeight(
-                            appSettings.isTvLayout ? 48 : 40,
+                      // Fora da travessia: quem expande é o
+                      // OK no card; a linha segue clicável
+                      // no toque/mouse e diz o estado.
+                      ExcludeFocus(
+                        child: TextButton.icon(
+                          style: TextButton.styleFrom(
+                            alignment: Alignment.centerLeft,
+                            minimumSize: Size.fromHeight(
+                              appSettings.isTvLayout ? 48 : 40,
+                            ),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: PoteSpace.xs,
+                            ),
                           ),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: PoteSpace.xs,
+                          icon: Icon(
+                            expanded ? Icons.expand_less : Icons.expand_more,
+                            size: 18,
                           ),
-                        ),
-                        icon: Icon(
-                          expanded ? Icons.expand_less : Icons.expand_more,
-                          size: 18,
-                        ),
-                        label: Text(
-                          expanded
-                              ? 'Esconder episódios'
-                              : 'Ver os ${g.entries.length} episódios',
-                        ),
-                        onPressed: () => setState(
-                          () => expanded
-                              ? _expanded.remove(key)
-                              : _expanded.add(key),
+                          label: Text(
+                            expanded
+                                ? 'Esconder episódios'
+                                : 'Ver os ${g.entries.length} episódios',
+                          ),
+                          onPressed: () => setState(
+                            () => expanded
+                                ? _expanded.remove(key)
+                                : _expanded.add(key),
+                          ),
                         ),
                       ),
                       if (expanded)
@@ -15829,19 +16004,7 @@ class _HistoryPageState extends State<HistoryPage> {
                         ],
                     ],
                   ),
-            onDelete: () => _confirm(
-              'Apagar do histórico?',
-              many
-                  ? 'Remove os ${g.entries.length} registros locais '
-                        'desta mídia. Não desmarca o assistido.'
-                  : 'Remove este registro local. Não desmarca o assistido.',
-              () async {
-                for (final e in g.entries) {
-                  await api.removeHistoryEntry(e);
-                }
-                _reload();
-              },
-            ),
+            onDelete: () => _deleteEntries(g.entries),
           ),
         );
       },
@@ -15863,11 +16026,10 @@ class _HistoryPageState extends State<HistoryPage> {
       itemBuilder: (context, i) {
         final item = recent[i];
         final label = item.episodeLabel;
-        return InkWell(
+        return _activityShell(
           key: ValueKey(
             'recent-${item.endpointType}-${item.simklId}-${item.airDate}',
           ),
-          borderRadius: BorderRadius.circular(appSettings.geoRadius(16)),
           onTap: () => _open(item),
           child: _card(
             item: item,
@@ -15886,8 +16048,22 @@ class _HistoryPageState extends State<HistoryPage> {
       width: MediaQuery.sizeOf(context).width,
       tv: appSettings.isTvLayout,
     );
+    // Inset dinâmico da ilha flutuante (NavShell): título e
+    // botões são cabeçalho fixo e não podem nascer sob a
+    // dock/perfil (print PC 27/12/2026: "Atividade" atrás
+    // do perfil e chips sob a dock). Mesmo molde do
+    // ContentPageHeader. Fora do Shell, a AppBar já cuida
+    // do topo: nada soma.
+    final inset = widget.embedded
+        ? MediaQuery.paddingOf(context)
+        : EdgeInsets.zero;
     final body = Padding(
-      padding: EdgeInsets.fromLTRB(margin, PoteSpace.md, margin, 0),
+      padding: EdgeInsets.fromLTRB(
+        margin + inset.left,
+        PoteSpace.md + inset.top,
+        margin + inset.right,
+        0,
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -15922,12 +16098,16 @@ class _HistoryPageState extends State<HistoryPage> {
             runSpacing: PoteSpace.xs,
             children: [
               PoteChoiceChip(
+                tv: appSettings.isTvLayout,
+                showFocusListenable: focusRingKeyboardNotifier,
                 label: 'Histórico',
                 icon: Icons.history,
                 selected: _section == 0,
                 onSelected: (_) => setState(() => _section = 0),
               ),
               PoteChoiceChip(
+                tv: appSettings.isTvLayout,
+                showFocusListenable: focusRingKeyboardNotifier,
                 label: 'Lançamentos recentes',
                 icon: Icons.new_releases_outlined,
                 selected: _section == 1,
@@ -15935,6 +16115,8 @@ class _HistoryPageState extends State<HistoryPage> {
               ),
               if (_section == 0)
                 PoteChoiceChip(
+                  tv: appSettings.isTvLayout,
+                  showFocusListenable: focusRingKeyboardNotifier,
                   label: 'Agrupar por mídia',
                   icon: Icons.layers_outlined,
                   selected: _grouped,
@@ -16490,7 +16672,12 @@ class _CalendarPageState extends State<CalendarPage> {
                     _statusFilter == value ? selectedIcon : icon,
                     size: 18,
                   ),
-                  label: Text(label),
+                  label: Text(label, style: const TextStyle(fontSize: 14)),
+                  visualDensity: VisualDensity.compact,
+                  padding: PoteSpace.chip,
+                  labelPadding: const EdgeInsets.symmetric(
+                    horizontal: PoteSpace.xxs,
+                  ),
                   selected: _statusFilter == value,
                   showCheckmark: false,
                   onSelected: (_) => setState(() => _statusFilter = value),
@@ -16507,7 +16694,15 @@ class _CalendarPageState extends State<CalendarPage> {
                   _onlyMine ? Icons.bookmark : Icons.bookmark_border,
                   size: 18,
                 ),
-                label: const Text('Minha lista'),
+                label: const Text(
+                  'Minha lista',
+                  style: TextStyle(fontSize: 14),
+                ),
+                visualDensity: VisualDensity.compact,
+                padding: PoteSpace.chip,
+                labelPadding: const EdgeInsets.symmetric(
+                  horizontal: PoteSpace.xxs,
+                ),
                 selected: _onlyMine,
                 showCheckmark: false,
                 onSelected: (v) => setState(() => _onlyMine = v),
@@ -16944,7 +17139,16 @@ class _CalendarPageState extends State<CalendarPage> {
                   // Semana/Mês não pula a divisória nem o total.
                   label: SizedBox(
                     width: 60,
-                    child: Text(label, textAlign: TextAlign.center),
+                    child: Text(
+                      label,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(fontSize: 14),
+                    ),
+                  ),
+                  visualDensity: VisualDensity.compact,
+                  padding: PoteSpace.chip,
+                  labelPadding: const EdgeInsets.symmetric(
+                    horizontal: PoteSpace.xxs,
                   ),
                   selected: _month == value,
                   showCheckmark: false,
@@ -19714,52 +19918,35 @@ class _SettingsPageState extends State<SettingsPage> {
     // geometria atual e o foco do Quadrado nascia redondo
     // (e vice-versa), misturando as variações no mesmo card.
     final cardRadius = g.scale(12);
-    return Semantics(
-      button: true,
+    return PoteSelectableCard(
       selected: selected,
-      child: TvFocusFrame(
-        exactRadius: cardRadius,
-        child: InkWell(
-          onTap: () => appSettings.setGeometry(g),
-          focusColor: Colors.transparent,
-          borderRadius: BorderRadius.circular(cardRadius),
-          child: Container(
-            width: 132,
-            constraints: const BoxConstraints(minHeight: 96),
-            padding: const EdgeInsets.all(PoteSpace.sm),
+      semanticLabel: g.label,
+      showFocusListenable: focusRingKeyboardNotifier,
+      radius: cardRadius,
+      width: 132,
+      minHeight: 96,
+      onTap: () => appSettings.setGeometry(g),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Container(
+            width: 56,
+            height: 36,
             decoration: BoxDecoration(
-              color: selected
-                  ? scheme.primary.withValues(alpha: PoteAlpha.selected)
-                  : scheme.surfaceContainerHighest.withValues(alpha: 0.5),
-              border: Border.all(
-                color: selected ? scheme.primary : scheme.outlineVariant,
-                width: selected ? 2 : 1,
-              ),
-              borderRadius: BorderRadius.circular(cardRadius),
-            ),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Container(
-                  width: 56,
-                  height: 36,
-                  decoration: BoxDecoration(
-                    color: selected ? scheme.primary : scheme.onSurfaceVariant,
-                    borderRadius: BorderRadius.circular(symbolRadius),
-                  ),
-                ),
-                const SizedBox(height: PoteSpace.xs),
-                Text(
-                  g.label,
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                  ),
-                ),
-              ],
+              color: selected ? scheme.primary : scheme.onSurfaceVariant,
+              borderRadius: BorderRadius.circular(symbolRadius),
             ),
           ),
-        ),
+          const SizedBox(height: PoteSpace.xs),
+          Text(
+            g.label,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -19836,44 +20023,28 @@ class _SettingsPageState extends State<SettingsPage> {
         ],
       ),
     };
-    return Semantics(
-      button: true,
+    return PoteSelectableCard(
       selected: selected,
-      child: TvFocusFrame(
-        child: InkWell(
-          onTap: () => appSettings.setNavPlacement(n),
-          focusColor: Colors.transparent,
-          borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
-          child: Container(
-            width: 140,
-            constraints: const BoxConstraints(minHeight: 104),
-            padding: const EdgeInsets.all(PoteSpace.sm),
-            decoration: BoxDecoration(
-              color: selected
-                  ? scheme.primary.withValues(alpha: PoteAlpha.selected)
-                  : scheme.surfaceContainerHighest.withValues(alpha: 0.5),
-              border: Border.all(
-                color: selected ? scheme.primary : scheme.outlineVariant,
-                width: selected ? 2 : 1,
-              ),
-              borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
-            ),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                SizedBox(height: 48, child: Center(child: diagram)),
-                const SizedBox(height: PoteSpace.xs),
-                Text(
-                  n.label,
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                  ),
-                ),
-              ],
+      semanticLabel: n.label,
+      showFocusListenable: focusRingKeyboardNotifier,
+      radius: appSettings.geoRadius(12),
+      width: 140,
+      minHeight: 104,
+      onTap: () => appSettings.setNavPlacement(n),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          SizedBox(height: 48, child: Center(child: diagram)),
+          const SizedBox(height: PoteSpace.xs),
+          Text(
+            n.label,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
             ),
           ),
-        ),
+        ],
       ),
     );
   }
@@ -19932,7 +20103,16 @@ class _SettingsPageState extends State<SettingsPage> {
         // círculo dividido nas cores do tema + nome embaixo.
         // Sistema mostra a cor real detectada, não o verde.
         SizedBox(
-          height: 144,
+          // Altura mínima acompanha a escala: fonte/interface
+          // maiores fazem a fileira crescer, em vez de espremer
+          // nome/check sob a curva do card selecionado.
+          height:
+              144 +
+              ((MediaQuery.textScalerOf(context).scale(12) / 12 - 1).clamp(
+                    0.0,
+                    0.8,
+                  ) *
+                  72),
           child: ListView.separated(
             padding: const EdgeInsets.only(right: PoteSpace.lg),
             scrollDirection: Axis.horizontal,
@@ -19948,71 +20128,55 @@ class _SettingsPageState extends State<SettingsPage> {
                 brightness: Brightness.dark,
               );
               final selected = appSettings.paletteId == p.id;
-              return TvFocusFrame(
-                radius: 14,
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(
-                    appSettings.geoRadius(14),
-                  ),
-                  focusColor: Colors.transparent,
-                  onTap: () => appSettings.setPalette(p.id),
-                  child: Container(
-                    width: 104,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: PoteSpace.xs,
-                      vertical: 10,
+              return PoteSelectableCard(
+                selected: selected,
+                semanticLabel: p.name,
+                showFocusListenable: focusRingKeyboardNotifier,
+                radius: appSettings.geoRadius(14),
+                width: 104,
+                backgroundColor: Theme.of(context)
+                    .colorScheme
+                    .surfaceContainerLow,
+                selectedBackgroundColor: Theme.of(context)
+                    .colorScheme
+                    .surfaceContainerLow,
+                onTap: () => appSettings.setPalette(p.id),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    CustomPaint(
+                      size: const Size(48, 48),
+                      painter: _ThemeCirclePainter([
+                        scheme.primary,
+                        scheme.secondary,
+                        scheme.tertiary,
+                        p.darkBg ?? scheme.surfaceContainerHighest,
+                      ]),
                     ),
-                    decoration: BoxDecoration(
-                      color: Theme.of(context).colorScheme.surfaceContainerLow,
-                      borderRadius: BorderRadius.circular(
-                        appSettings.geoRadius(14),
+                    const SizedBox(height: PoteSpace.xs),
+                    Text(
+                      p.name,
+                      maxLines: 2,
+                      textAlign: TextAlign.center,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: selected
+                            ? FontWeight.w700
+                            : FontWeight.w500,
                       ),
-                      border: Border.all(
-                        color: selected
-                            ? Theme.of(context).colorScheme.primary
-                            : Theme.of(context).colorScheme.outlineVariant
-                                  .withValues(alpha: 0.5),
-                        width: selected ? 2.5 : 1,
-                      ),
                     ),
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        CustomPaint(
-                          size: const Size(48, 48),
-                          painter: _ThemeCirclePainter([
-                            scheme.primary,
-                            scheme.secondary,
-                            scheme.tertiary,
-                            p.darkBg ?? scheme.surfaceContainerHighest,
-                          ]),
-                        ),
-                        const SizedBox(height: PoteSpace.xs),
-                        Text(
-                          p.name,
-                          maxLines: 2,
-                          textAlign: TextAlign.center,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: selected
-                                ? FontWeight.w700
-                                : FontWeight.w500,
-                          ),
-                        ),
-                        SizedBox(
-                          height: 16,
-                          child: selected
-                              ? Icon(
-                                  Icons.check_circle,
-                                  size: 16,
-                                  color: Theme.of(context).colorScheme.primary,
-                                )
-                              : null,
-                        ),
-                      ],
+                    SizedBox(
+                      height: 16,
+                      child: selected
+                          ? Icon(
+                              Icons.check_circle,
+                              size: 16,
+                              color: Theme.of(context).colorScheme.primary,
+                            )
+                          : null,
                     ),
-                  ),
+                  ],
                 ),
               );
             },
@@ -20115,13 +20279,12 @@ class _SettingsPageState extends State<SettingsPage> {
             runSpacing: PoteSpace.xs,
             children: [
               for (final m in ContentViewMode.values)
-                TvFocusFrame(
-                  exactRadius: appSettings.geometry.radii.chip,
-                  child: ChoiceChip(
-                    label: Text(m.label),
-                    selected: appSettings.contentViewMode == m,
-                    onSelected: (_) => appSettings.setContentViewMode(m),
-                  ),
+                PoteChoiceChip(
+                  tv: appSettings.isTvLayout,
+                  showFocusListenable: focusRingKeyboardNotifier,
+                  label: m.label,
+                  selected: appSettings.contentViewMode == m,
+                  onSelected: (_) => appSettings.setContentViewMode(m),
                 ),
             ],
           ),
@@ -20161,14 +20324,13 @@ class _SettingsPageState extends State<SettingsPage> {
           runSpacing: PoteSpace.xs,
           children: [
             for (final st in NavStyle.values)
-              TvFocusFrame(
-                exactRadius: appSettings.geometry.radii.chip,
-                child: ChoiceChip(
-                  key: ValueKey('nav-style-${st.name}'),
-                  label: Text(st.label),
-                  selected: appSettings.navStyle == st,
-                  onSelected: (_) => appSettings.setNavStyle(st),
-                ),
+              PoteChoiceChip(
+                key: ValueKey('nav-style-${st.name}'),
+                tv: appSettings.isTvLayout,
+                showFocusListenable: focusRingKeyboardNotifier,
+                label: st.label,
+                selected: appSettings.navStyle == st,
+                onSelected: (_) => appSettings.setNavStyle(st),
               ),
           ],
         ),
@@ -20178,25 +20340,23 @@ class _SettingsPageState extends State<SettingsPage> {
           runSpacing: PoteSpace.xs,
           children: [
             for (final v in NavVisibility.values)
-              TvFocusFrame(
-                exactRadius: appSettings.geometry.radii.chip,
-                child: ChoiceChip(
-                  key: ValueKey('nav-visibility-${v.name}'),
-                  label: Text(v.label),
-                  selected: appSettings.navVisibility == v,
-                  onSelected: (_) => appSettings.setNavVisibility(v),
-                ),
+              PoteChoiceChip(
+                key: ValueKey('nav-visibility-${v.name}'),
+                tv: appSettings.isTvLayout,
+                showFocusListenable: focusRingKeyboardNotifier,
+                label: v.label,
+                selected: appSettings.navVisibility == v,
+                onSelected: (_) => appSettings.setNavVisibility(v),
               ),
             if (appSettings.navVisibility == NavVisibility.autoHide)
               for (final sec in [3, 4, 5])
-                TvFocusFrame(
-                  exactRadius: appSettings.geometry.radii.chip,
-                  child: ChoiceChip(
-                    key: ValueKey('nav-auto-hide-$sec'),
-                    label: Text('$sec s'),
-                    selected: appSettings.navAutoHideSeconds == sec,
-                    onSelected: (_) => appSettings.setNavAutoHideSeconds(sec),
-                  ),
+                PoteChoiceChip(
+                  key: ValueKey('nav-auto-hide-$sec'),
+                  tv: appSettings.isTvLayout,
+                  showFocusListenable: focusRingKeyboardNotifier,
+                  label: '$sec s',
+                  selected: appSettings.navAutoHideSeconds == sec,
+                  onSelected: (_) => appSettings.setNavAutoHideSeconds(sec),
                 ),
           ],
         ),
@@ -22339,7 +22499,7 @@ class _SettingsPageState extends State<SettingsPage> {
             'Alerta de episódio novo e enriquecimento atrás da grade',
             'Elenco, recomendados/similares e foto/sinopse extra de episódio no Detalhe',
             'Título localizado de fileira inteira (só o principal)',
-            'Capas menores e banner com um destaque, fileiras mais curtas',
+            'Capas menores e fileiras mais curtas; na TV o banner mantém três destaques girando devagar pros cards laterais',
             'Rolagem infinita vira botão Carregar mais',
             'Cache da Home reaproveitado por mais tempo',
             'Busca de fontes em lote pequeno',
@@ -22351,7 +22511,7 @@ class _SettingsPageState extends State<SettingsPage> {
           'Custo de desenhar; downloads seguem normais.',
           const [
             'Animações, blur de vidro, sombras e rolagem suave',
-            'Banner girando sozinho na Home',
+            'Banner girando sozinho na Home (na TV gira devagar, pros cards laterais)',
             'Listas só com o visível, sem reserva fora da tela',
             'Caches de imagem menores e capas decodificadas menores',
             'Casa do player mais leve e normalização de volume leve',
@@ -23354,7 +23514,7 @@ String cleanSynopsisText(String raw) {
 /// paleta ou claro com scrim leve), nunca de fundo fixo.
 
 /// Superfície das ações do Detalhe na TV (Leandro,
-/// 24/12/2026): sem foco é só a bolinha com o ícone (48×48,
+/// 24/12/2026): sem foco é só a bolinha com o ícone (36×36,
 /// igual à barra superior); focada, expande na mesma linha
 /// mostrando o nome e empurrando as vizinhas, sem quebra.
 /// Animação curta e leve; com animações desligadas (modo
@@ -23389,8 +23549,8 @@ class _TvPillSurface extends StatelessWidget {
     bool trailing = false,
   }) {
     final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
-    return (64 + label.length * 8.0 * scale + (trailing ? 24 : 0)).clamp(
-      112.0,
+    return (52 + label.length * 8.0 * scale + (trailing ? 24 : 0)).clamp(
+      100.0,
       224.0,
     );
   }
@@ -23407,8 +23567,8 @@ class _TvPillSurface extends StatelessWidget {
       curve: Curves.easeOutCubic,
       width: focused
           ? expandedWidth(context, label, trailing: trailingIcon != null)
-          : 48,
-      height: 48,
+          : PoteSpace.controlHeight,
+      height: PoteSpace.controlHeight,
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
         color: background,
@@ -23438,7 +23598,7 @@ class _TvPillSurface extends StatelessWidget {
                 ),
                 child: Row(
                   children: [
-                    const SizedBox(width: 15),
+                    const SizedBox(width: 9),
                     if (busy)
                       SizedBox(
                         width: 18,
@@ -23627,28 +23787,75 @@ class DetailPage extends StatefulWidget {
 /// Mescla recomendados/similares Simkl+TMDB sem duplicar:
 /// Simkl primeiro (comunidade dele), TMDB completa; o próprio
 /// título e repetições por id Simkl/TMDB/título+ano saem.
+/// Duplicado entre fontes (id Simkl de um lado, TMDB do outro,
+/// com a ponte nos ids) é UM card só — e absorve o título
+/// localizado da versão TMDB, senão o carrossel mostrava
+/// "Spice Up Our Love" e só ao abrir virava "Amor Apimentado"
+/// (Leandro, 28/12/2026).
 List<MediaItem> mergeRelatedTitles(
   List<MediaItem> simkl,
   List<MediaItem> tmdb,
   MediaItem self,
 ) {
-  String keyOf(MediaItem i) {
-    if (i.simklId != null) return 'simkl|${i.endpointType}|${i.simklId}';
-    if (i.tmdbId != null) return 'tmdb|${i.endpointType}|${i.tmdbId}';
-    return 'title|${i.endpointType}|${i.title.toLowerCase()}|${i.year}';
+  Set<String> keysOf(MediaItem i) => {
+    if (i.simklId != null) 'simkl|${i.endpointType}|${i.simklId}',
+    // TMDB não separa anime de série: os dois moram na rota
+    // tv (filme de anime, na movie) — normalizar pra ponte
+    // casar Simkl anime com TMDB tv.
+    if (i.tmdbId != null)
+      'tmdb|${i.endpointType == 'movies' ? 'movies' : 'tv'}|${i.tmdbId}',
+    if (i.simklId == null && i.tmdbId == null)
+      'title|${i.endpointType}|${i.title.toLowerCase()}|${i.year}',
+  };
+
+  MediaItem absorbLocalized(MediaItem kept, MediaItem dup) {
+    var out = kept;
+    final extraIds = {
+      for (final e in dup.ids.entries)
+        if (!out.ids.containsKey(e.key)) e.key: e.value,
+    };
+    if (extraIds.isNotEmpty) out = out.withIds(extraIds);
+    final dupTitle = dup.localizedTitle?.trim();
+    final tag = titleLanguageTagOf(out);
+    // Nome de verdade no idioma, não só o sinal de que existe
+    // tradução (sinal não se exibe).
+    final keptHas =
+        tag != null &&
+        (out.localizedTitle?.trim().isNotEmpty ?? false) &&
+        out.localizedTitleLanguage?.toLowerCase().split('-').first ==
+            tag.split('-').first;
+    if (!keptHas && dupTitle != null && dupTitle.isNotEmpty) {
+      out = out.withLocalizedTitle(
+        dupTitle,
+        dup.localizedTitleLanguage ?? tag ?? titleTmdbLanguage,
+      );
+    }
+    return out;
   }
 
-  final seen = <String>{keyOf(self)};
-  // O próprio título também pelo outro id (Simkl x TMDB).
-  if (self.tmdbId != null) {
-    seen.add('tmdb|${self.endpointType}|${self.tmdbId}');
-  }
-  if (self.simklId != null) {
-    seen.add('simkl|${self.endpointType}|${self.simklId}');
-  }
+  final selfKeys = keysOf(self);
   final out = <MediaItem>[];
+  final indexByKey = <String, int>{};
   for (final item in [...simkl, ...tmdb]) {
-    if (seen.add(keyOf(item))) out.add(item);
+    final keys = keysOf(item);
+    if (keys.any(selfKeys.contains)) continue;
+    int? dupIndex;
+    for (final k in keys) {
+      dupIndex = indexByKey[k];
+      if (dupIndex != null) break;
+    }
+    if (dupIndex != null) {
+      out[dupIndex] = absorbLocalized(out[dupIndex], item);
+      for (final k in keys) {
+        indexByKey[k] = dupIndex;
+      }
+      continue;
+    }
+    final index = out.length;
+    out.add(item);
+    for (final k in keys) {
+      indexByKey[k] = index;
+    }
   }
   return out;
 }
@@ -23729,6 +23936,39 @@ class _DetailPageState extends State<DetailPage> {
   bool _busyRating = false;
   List<MediaItem> _tmdbRecommendations = const [];
   List<MediaItem> _tmdbSimilar = const [];
+
+  /// Carrosséis de baixo já com título localizado (null =
+  /// ainda não localizou, vale a lista crua do item). O card
+  /// mostra o nome que o Detalhe dele vai mostrar, sem
+  /// esperar abrir (Leandro, 28/12/2026).
+  List<MediaItem>? _localizedRelations;
+  List<MediaItem>? _localizedRecommendations;
+  List<MediaItem>? _localizedSimilar;
+
+  Future<void> _localizeRelated() async {
+    // Economia de rede corta título localizado de fileira
+    // inteira (mesma regra da Home): carrossel fica com o
+    // nome do Simkl, sem chamada extra na TV fraca.
+    if (economyCutsExtras || !mounted) return;
+    final self = _item;
+    try {
+      final result = await localizeRelatedTitles(
+        relations: self.relations,
+        recommendations: mergeRelatedTitles(
+          self.recommendations,
+          _tmdbRecommendations,
+          self,
+        ),
+        similar: mergeRelatedTitles(self.similar, _tmdbSimilar, self),
+      );
+      if (!mounted || _item.simklId != self.simklId) return;
+      setState(() {
+        _localizedRelations = result.relations;
+        _localizedRecommendations = result.recommendations;
+        _localizedSimilar = result.similar;
+      });
+    } catch (_) {}
+  }
   Map<String, TmdbEpisodeInfo> _episodeEnrichment = const {};
 
   /// Nós de foco dos carrosséis de baixo (relacionados/
@@ -24333,6 +24573,7 @@ class _DetailPageState extends State<DetailPage> {
                 .toList();
             _tmdbSimilar = results[1].titles.map(mediaItemOfTmdbTitle).toList();
           });
+          unawaited(_localizeRelated());
         }
       } catch (_) {}
     }
@@ -24408,6 +24649,9 @@ class _DetailPageState extends State<DetailPage> {
         setState(() => _item = _item.mergedWith(enriched.first));
       }
     } catch (_) {}
+    // Fontes que absorveram depois (AniList/Trakt) podem ter
+    // trazido relacionado novo: localiza a lista final.
+    unawaited(_localizeRelated());
     if (!mounted) return;
     {
       try {
@@ -24720,6 +24964,7 @@ class _DetailPageState extends State<DetailPage> {
           if (full != null) _absorbSource('simkl', full);
           _detailFailed = full == null;
         });
+        if (full != null) unawaited(_localizeRelated());
       }
     } catch (_) {
       if (mounted) setState(() => _detailFailed = true);
@@ -26226,14 +26471,14 @@ class _DetailPageState extends State<DetailPage> {
                 // Ao lado da ilha do perfil, centro na mesma
                 // linha dela (Leandro, 27/12/2026): ilha de
                 // 44 no canto (inset + 44 + respiro 8), alvo
-                // de 40 centrado nos 44 (topo 6 + 2). O bloco
+                // de 36 centrado na linha da ilha (topo 10). O bloco
                 // esquerdo (capa, botões, pill) desceu junto
                 // pra não disputar a linha do canto. Sem ilha
                 // no topo, voltar discreto no canto de sempre.
                 left: navTopIsland
                     ? (width >= 1200 ? 24 : PoteSpace.md) + 52
                     : (width >= 1200 ? 24 : PoteSpace.md) + 2,
-                top: navTopIsland ? 8 : 12,
+                top: navTopIsland ? 10 : 12,
                 child: _detailBackButton(context),
               ),
               // Compartilhar sozinho no lado direito, na
@@ -26245,7 +26490,7 @@ class _DetailPageState extends State<DetailPage> {
                 right: navTopIsland
                     ? (width >= 1200 ? 24 : PoteSpace.md) + 52
                     : (width >= 1200 ? 24 : PoteSpace.md),
-                top: navTopIsland ? 8 : 12,
+                top: navTopIsland ? 10 : 12,
                 child: _detailHeaderButton(
                   context,
                   icon: Icons.share_outlined,
@@ -26298,7 +26543,7 @@ class _DetailPageState extends State<DetailPage> {
   /// de sombra suave atrás do glifo (cor do scrim do
   /// tema) e a camada de estado circular só aparece no
   /// hover/foco — discreto parado, óbvio ao interagir.
-  /// Alvo de 40 (visualControlHeight), tooltip e
+  /// Alvo na proporção da dock, tooltip e
   /// semântica de botão preservados.
   Widget _detailBackButton(BuildContext context) {
     final tokens = context.tokens;
@@ -26308,7 +26553,7 @@ class _DetailPageState extends State<DetailPage> {
       onPressed: () => Navigator.of(context).maybePop(),
       icon: Icon(
         Icons.arrow_back,
-        size: 22,
+        size: 18,
         color: tokens.onScrim,
         shadows: [
           Shadow(
@@ -26333,8 +26578,12 @@ class _DetailPageState extends State<DetailPage> {
         side: const WidgetStatePropertyAll(BorderSide.none),
         shape: const WidgetStatePropertyAll(CircleBorder()),
         minimumSize: const WidgetStatePropertyAll(
-          Size(PoteSpace.visualControlHeight, PoteSpace.visualControlHeight),
+          Size(PoteSpace.controlHeight, PoteSpace.controlHeight),
         ),
+        fixedSize: const WidgetStatePropertyAll(
+          Size(PoteSpace.controlHeight, PoteSpace.controlHeight),
+        ),
+        padding: const WidgetStatePropertyAll(EdgeInsets.all(9)),
         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
       ),
     );
@@ -26354,7 +26603,7 @@ class _DetailPageState extends State<DetailPage> {
       child: IconButton(
         tooltip: tooltip,
         onPressed: onPressed,
-        icon: Icon(icon, size: 20, color: context.tokens.onScrim),
+        icon: Icon(icon, size: 18, color: context.tokens.onScrim),
         style: IconButton.styleFrom(
           backgroundColor: Colors.transparent,
           foregroundColor: context.tokens.onScrim,
@@ -26735,9 +26984,11 @@ class _DetailPageState extends State<DetailPage> {
     child: IconButton.filledTonal(
       tooltip: tooltip,
       onPressed: onPressed,
-      icon: Icon(icon, size: 20),
+      icon: Icon(icon, size: 18),
       style: IconButton.styleFrom(
-        minimumSize: const Size(40, 40),
+        minimumSize: const Size(36, 36),
+        fixedSize: const Size(36, 36),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
         ),
@@ -28780,7 +29031,10 @@ class _DetailPageState extends State<DetailPage> {
         onPressed: enabled ? onPressed : null,
         icon: Icon(icon),
         style: IconButton.styleFrom(
-          minimumSize: const Size(48, 48),
+          minimumSize: const Size(
+            PoteSpace.controlHeight,
+            PoteSpace.controlHeight,
+          ),
           foregroundColor: theme.colorScheme.onSurface,
           focusColor: theme.colorScheme.onSurface.withValues(
             alpha: PoteAlpha.focusTv,
@@ -28799,7 +29053,7 @@ class _DetailPageState extends State<DetailPage> {
       label: 'Episódios assistidos: $watched de $total',
       child: Container(
         key: const ValueKey('detail-tv-stepper-pill'),
-        height: 48,
+        height: PoteSpace.controlHeight,
         decoration: BoxDecoration(
           color: theme.colorScheme.surfaceContainerHigh,
           borderRadius: BorderRadius.circular(appSettings.geoRadius(24)),
@@ -29797,7 +30051,9 @@ class _DetailPageState extends State<DetailPage> {
     // infantil nem no ocultar-adulto; era o furo: este
     // carrossel não passava pelo profileVisibleItems).
     final visibleRelations = profileVisibleItems(
-      item.relations.where(isWatchableMedia).toList(),
+      (_localizedRelations ?? item.relations)
+          .where(isWatchableMedia)
+          .toList(),
     );
     if (wants('related') && !infoOnly && visibleRelations.isNotEmpty) {
       out.add(_sectionTitle(context, 'Relacionados'));
@@ -29807,7 +30063,9 @@ class _DetailPageState extends State<DetailPage> {
     }
     final mergedRecs = profileVisibleItems(
       mergeRelatedTitles(
-        item.recommendations.where(isWatchableMedia).toList(),
+        (_localizedRecommendations ?? item.recommendations)
+            .where(isWatchableMedia)
+            .toList(),
         _tmdbRecommendations.where(isWatchableMedia).toList(),
         item,
       ),
@@ -29818,7 +30076,7 @@ class _DetailPageState extends State<DetailPage> {
     }
     final mergedSimilar = profileVisibleItems(
       mergeRelatedTitles(
-        item.similar.where(isWatchableMedia).toList(),
+        (_localizedSimilar ?? item.similar).where(isWatchableMedia).toList(),
         _tmdbSimilar.where(isWatchableMedia).toList(),
         item,
       ),
@@ -30516,8 +30774,12 @@ class _DetailPageState extends State<DetailPage> {
                     isFirst: i == 0,
                     isLast: i == groups.length - 1,
                     child: ChoiceChip(
-                      label: Text(name, style: const TextStyle(fontSize: 12)),
+                      label: Text(name, style: const TextStyle(fontSize: 14)),
                       visualDensity: VisualDensity.compact,
+                      padding: PoteSpace.chip,
+                      labelPadding: const EdgeInsets.symmetric(
+                        horizontal: PoteSpace.xxs,
+                      ),
                       selected: name == selected,
                       onSelected: (_) => setState(() => _season = name),
                     ),

@@ -362,7 +362,7 @@ void main() {
     expect(find.byType(BackdropFilter), findsNWidgets(2));
   });
 
-  testWidgets('alvos de 48 na TV e rótulo acessível nos componentes', (
+  testWidgets('alvos da dock na TV e rótulo acessível nos componentes', (
     tester,
   ) async {
     // Fora da TV o desenho compactou pra 40/36 (Leandro,
@@ -405,18 +405,18 @@ void main() {
       ),
     );
     await tester.pump();
-    expect(tester.getSize(find.byType(ChoiceChip).first).height, 48);
+    expect(tester.getSize(find.byType(ChoiceChip).first).height, 36);
     expect(
       tester.getSize(find.widgetWithText(OutlinedButton, 'Filtros')).height,
-      48,
+      36,
     );
     expect(
       tester.getSize(find.widgetWithText(FilledButton, 'Assistir')).height,
-      48,
+      36,
     );
     expect(
       tester.getSize(find.byType(SegmentedButton<String>)).height,
-      greaterThanOrEqualTo(48),
+      greaterThanOrEqualTo(36),
     );
     await expectLater(tester, meetsGuideline(labeledTapTargetGuideline));
     handle.dispose();

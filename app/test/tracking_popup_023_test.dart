@@ -150,10 +150,12 @@ void main() {
       expect(sevenDotBefore.height, 24);
       // Tocar numa bolinha expande ela e encolhe a anterior,
       // sem mudar o alvo de toque.
-      await tester.tap(
+      await tester.ensureVisible(
         find.byKey(const ValueKey('tracking-rating-7')),
-        warnIfMissed: false,
       );
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.tap(find.byKey(const ValueKey('tracking-rating-7')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pump(const Duration(milliseconds: 300));
@@ -234,25 +236,28 @@ void main() {
     ]) {
       expect(find.text(label), findsNothing, reason: label);
     }
-    // Quero assistir é a opção do topo do radial: apontar
-    // expande a bolinha em pílula, nome+ícone ao lado do
-    // dedo e a ponta sob o dedo seca.
+    // Quero assistir é a primeira opção do arco superior
+    // (esquerda): nome em pílula separada acima do arco,
+    // longe da ponta e do corpo do dedo; bolinha não vira
+    // pílula embaixo dele.
     final finger = tester.getCenter(
       find.byKey(const ValueKey('detail-action-list')),
     );
-    await gesture.moveBy(const Offset(0, -98));
+    await gesture.moveBy(const Offset(-94, -34));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
     expect(find.text('Quero assistir'), findsOneWidget);
-    final pill = tester.getRect(
+    final ball = tester.getRect(
       find.byKey(const ValueKey('radial-status-status:plantowatch')),
     );
-    expect(pill.width, greaterThan(pill.height * 2.5));
-    final labelCenter = tester.getCenter(find.text('Quero assistir'));
+    expect(ball.width, lessThan(ball.height * 1.2));
+    final labelRect = tester.getRect(
+      find.byKey(const ValueKey('radial-status-label')),
+    );
     expect(
-      (labelCenter.dx - finger.dx).abs(),
-      greaterThan(40),
-      reason: 'nome fora debaixo do dedo',
+      labelRect.bottom,
+      lessThan(finger.dy - 100),
+      reason: 'nome acima do arco, fora do corpo do dedo',
     );
     await gesture.up();
     await tester.pump();
@@ -326,18 +331,92 @@ void main() {
     await tester.pump();
     expect(find.byKey(const ValueKey('radial-status-menu')), findsNothing);
     expect(find.textContaining('Marcado como'), findsNothing);
-    // Segurar de novo e arrastar pro topo aplica Quero assistir.
+    // Segurar de novo e arrastar pro arco aplica Quero assistir.
     final gesture2 = await tester.startGesture(
       tester.getCenter(find.byType(PosterCard)),
     );
     await tester.pump(const Duration(milliseconds: 650));
-    await gesture2.moveBy(const Offset(0, -98));
+    await gesture2.moveBy(const Offset(-94, -34));
     await tester.pump();
     await gesture2.up();
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.textContaining('Marcado como Quero assistir'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  // Nome longe da mão (Leandro, 27/12/2026): pressão na
+  // esquerda é polegar esquerdo e o nome desloca pra
+  // direita acima do arco; na direita, o contrário. Nenhuma
+  // bolinha mora na metade de baixo, onde fica a mão.
+  testWidgets('radial: nome no lado oposto da mão', (tester) async {
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    for (final leftSide in [true, false]) {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: appSettings.theme(Brightness.dark),
+          home: Scaffold(
+            body: Stack(
+              children: [
+                Positioned(
+                  left: leftSide ? 20 : null,
+                  right: leftSide ? null : 20,
+                  top: 420,
+                  child: RadialStatusHold(
+                    item: _item,
+                    useLibraryStatus: false,
+                    onChosen: (_) async {},
+                    child: const SizedBox(
+                      width: 90,
+                      height: 90,
+                      child: ColoredBox(color: Colors.blue),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      final finger = tester.getCenter(find.byType(RadialStatusHold));
+      final gesture = await tester.startGesture(finger);
+      await tester.pump(const Duration(milliseconds: 650));
+      expect(find.byKey(const ValueKey('radial-status-menu')), findsOneWidget);
+      // Arrastar pra cima aponta a opção do meio do arco.
+      await gesture.moveBy(const Offset(0, -100));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      final label = tester.getRect(
+        find.byKey(const ValueKey('radial-status-label')),
+      );
+      expect(label.bottom, lessThan(finger.dy - 100));
+      if (leftSide) {
+        expect(label.center.dx, greaterThan(finger.dx + 40));
+      } else {
+        expect(label.center.dx, lessThan(finger.dx - 40));
+      }
+      // Bolinhas só no arco superior: nenhuma abaixo do centro.
+      for (final key in [
+        'radial-status-status:plantowatch',
+        'radial-status-status:watching',
+        'radial-status-status:completed',
+        'radial-status-status:hold',
+        'radial-status-status:dropped',
+      ]) {
+        final ball = tester.getRect(find.byKey(ValueKey(key)));
+        expect(ball.center.dy, lessThan(finger.dy), reason: key);
+      }
+      // Descer rumo à mão desmarca; soltar cancela.
+      await gesture.moveBy(const Offset(0, 140));
+      await tester.pump();
+      await gesture.up();
+      await tester.pump();
+      expect(find.byKey(const ValueKey('radial-status-menu')), findsNothing);
+    }
     expect(tester.takeException(), isNull);
   });
 
@@ -461,14 +540,8 @@ void main() {
       trackingStatusIcon('watching', selected: true),
       Icons.play_circle_fill,
     );
-    expect(
-      trackingStatusIcon('completed', selected: true),
-      Icons.check_circle,
-    );
-    expect(
-      trackingStatusIcon('dropped', selected: true),
-      Icons.cancel,
-    );
+    expect(trackingStatusIcon('completed', selected: true), Icons.check_circle);
+    expect(trackingStatusIcon('dropped', selected: true), Icons.cancel);
   });
 
   testWidgets('PC: botão só-ícone mostra o status, sem marcador', (

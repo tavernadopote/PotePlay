@@ -273,6 +273,19 @@ void main() {
       ),
       lessThan(1),
     );
+    // TV mantém os cards laterais mesmo se a largura
+    // lógica encolher abaixo de 720 (densidade/escala):
+    // vizinho aparece, nunca card único com borrão.
+    expect(
+      homeBannerViewportFraction(
+        availableWidth: 640,
+        height: 300,
+        wide: true,
+        count: 3,
+        tv: true,
+      ),
+      lessThan(1),
+    );
     expect(homeBannerSideScale(0), 1);
     expect(homeBannerSideScale(1), closeTo(0.9, 0.001));
     expect(homeBannerSideDarkAlpha(0), 0);

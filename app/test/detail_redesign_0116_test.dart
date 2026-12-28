@@ -105,12 +105,12 @@ void main() {
         expect(poster.width, 232);
         // Voltar discreto (27/12/2026): só ícone ao lado
         // do perfil, centro na linha da ilha (28), sem
-        // pílula de vidro, alvo de 40. Bloco esquerdo
+        // pílula de vidro, alvo de 36 (régua da dock). Bloco esquerdo
         // desceu junto (pôster em 136). Sem AppBar no
         // PC, o clique chega.
         final back = tester.getRect(find.byKey(const ValueKey('detail-back')));
-        expect(back.size, const Size(40, 40));
-        expect(back.center.dx, closeTo(96, 1));
+        expect(back.size, const Size(36, 36));
+        expect(back.center.dx, closeTo(94, 1));
         expect(back.center.dy, closeTo(28, 1));
         expect(poster.top, closeTo(136, 1));
         expect(back.bottom, lessThanOrEqualTo(poster.top));

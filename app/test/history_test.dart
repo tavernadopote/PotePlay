@@ -1,8 +1,10 @@
 // Histórico de assistidos (Leandro, 23/12/2026).
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:poteplay/main.dart';
 import 'package:poteplay/settings.dart';
+import 'package:poteplay/settings/design_system.dart';
 import 'package:poteplay/simkl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -173,5 +175,138 @@ void main() {
     await tester.tap(find.text('Esconder episódios'));
     await tester.pump();
     expect(find.text('Temporada 1 · Episódio 3'), findsNothing);
+  });
+
+  testWidgets('embutida, título e chips descem pelo inset da dock '
+      'flutuante (27/12/2026)', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(padding: const EdgeInsets.only(top: 52)),
+          child: child!,
+        ),
+        home: const HistoryPage(
+          embedded: true,
+          initialEntries: [],
+          initialRecent: [],
+        ),
+      ),
+    );
+    await tester.pump();
+
+    // Título fora da faixa da dock/perfil (52) e chips
+    // abaixo dele, nenhum sob a ilha.
+    expect(tester.getTopLeft(find.text('Atividade')).dy, greaterThan(52));
+    expect(
+      tester.getTopLeft(find.text('Histórico')).dy,
+      greaterThan(tester.getBottomLeft(find.text('Atividade')).dy),
+    );
+  });
+
+  testWidgets('TV: uma parada por card, OK expande, segurar exclui, '
+      'moldura exata no painel (27/12/2026)', (tester) async {
+    appSettings.layout = LayoutMode.tv;
+    addTearDown(() => appSettings.layout = LayoutMode.auto);
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    const serie = MediaItem(title: 'Série A', endpointType: 'tv', simklId: 1);
+    const filme = MediaItem(
+      title: 'Filme B',
+      endpointType: 'movies',
+      simklId: 2,
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: HistoryPage(
+          initialEntries: [
+            WatchHistoryEntry(
+              item: serie,
+              episodeKey: '1:2',
+              at: DateTime(2026, 12, 27, 20),
+            ),
+            WatchHistoryEntry(
+              item: serie,
+              episodeKey: '1:1',
+              at: DateTime(2026, 12, 27, 19),
+            ),
+            WatchHistoryEntry(
+              item: filme,
+              episodeKey: 'filme',
+              at: DateTime(2026, 12, 27, 18),
+            ),
+          ],
+          initialRecent: const [],
+        ),
+      ),
+    );
+    await tester.pump();
+
+    Key? focusedCardKey() {
+      final ctx = FocusManager.instance.primaryFocus?.context;
+      if (ctx == null) return null;
+      Key? found;
+      ctx.visitAncestorElements((e) {
+        if (e.widget is InkWell && e.widget.key is ValueKey<String>) {
+          found = e.widget.key;
+          return false;
+        }
+        return true;
+      });
+      return found;
+    }
+
+    // Tab até o primeiro card: lixeira e "Ver os episódios"
+    // não são paradas no caminho.
+    for (var i = 0; i < 12 && focusedCardKey() == null; i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pump();
+    }
+    expect(focusedCardKey(), const ValueKey('history-group-tv|1'));
+
+    // Moldura no retângulo/raio exatos do painel, sem escala
+    // e sem o respiro de baixo dentro dela.
+    final frame = find.ancestor(
+      of: find.byKey(const ValueKey('history-group-tv|1')),
+      matching: find.byType(TvFocusFrame),
+    );
+    final panel = find.descendant(
+      of: find.byKey(const ValueKey('history-group-tv|1')),
+      matching: find.byType(PotePanel),
+    );
+    expect(tester.getRect(frame), tester.getRect(panel));
+    final frameWidget = tester.widget<TvFocusFrame>(frame);
+    expect(frameWidget.exactRadius, appSettings.geometry.radii.panel);
+    expect(frameWidget.scaleOnFocus, isFalse);
+
+    // Descer vai direto pro próximo card.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pump();
+    expect(focusedCardKey(), const ValueKey('history-group-movies|2'));
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.pump();
+    expect(focusedCardKey(), const ValueKey('history-group-tv|1'));
+
+    // OK expande; OK de novo recolhe.
+    expect(find.text('Temporada 1 · Episódio 2'), findsNothing);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(find.text('Temporada 1 · Episódio 2'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(find.text('Temporada 1 · Episódio 2'), findsNothing);
+
+    // Segurar abre Abrir/Excluir; excluir pede confirmação.
+    await tester.longPress(find.byKey(const ValueKey('history-group-tv|1')));
+    await tester.pumpAndSettle();
+    expect(find.text('Abrir mídia'), findsOneWidget);
+    expect(find.text('Excluir do histórico'), findsOneWidget);
+    await tester.tap(find.text('Excluir do histórico'));
+    await tester.pumpAndSettle();
+    expect(find.text('Apagar do histórico?'), findsOneWidget);
+    await tester.tap(find.text('Cancelar'));
+    await tester.pumpAndSettle();
+    expect(find.text('Apagar do histórico?'), findsNothing);
   });
 }

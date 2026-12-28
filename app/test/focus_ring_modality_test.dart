@@ -16,7 +16,7 @@ int _focusPaints(WidgetTester tester) => find
     .byType(CustomPaint)
     .evaluate()
     .map((e) => e.widget as CustomPaint)
-    .where((w) => w.foregroundPainter is TvFocusOverlayPainter)
+    .where((w) => w.foregroundPainter is PoteFocusPainter)
     .length;
 
 void main() {
@@ -44,6 +44,8 @@ void main() {
           child: Scaffold(
             body: Center(
               child: PoteChoiceChip(
+                tv: appSettings.isTvLayout,
+                showFocusListenable: focusRingKeyboardNotifier,
                 label: 'Filmes',
                 selected: true,
                 focusNode: node,
@@ -75,7 +77,7 @@ void main() {
     await tester.pump();
     expect(_focusPaints(tester), 1, reason: 'teclado enxerga onde está');
     // Moldura = chip desenhado, nunca oval maior que o botão.
-    final frameRect = tester.getRect(find.byType(TvFocusFrame));
+    final frameRect = tester.getRect(find.byType(PoteExactFocus));
     final chipRect = tester.getRect(find.byType(ChoiceChip));
     expect(frameRect, chipRect);
     expect(

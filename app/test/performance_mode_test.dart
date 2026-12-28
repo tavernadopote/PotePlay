@@ -209,6 +209,12 @@ void main() {
     expect(economyCutsExtras, isTrue);
     expect(economyHomeRowLimit, 12);
     expect(economyBannerLimit, 1);
+    // Na TV a economia mantém centro + dois vizinhos:
+    // um destaque só esticava o card e trazia de volta
+    // as laterais borradas descartadas (27/12/2026).
+    appSettings.layout = LayoutMode.tv;
+    expect(economyBannerLimit, 3);
+    appSettings.layout = LayoutMode.auto;
     expect(appSettings.performanceMode, isFalse);
     expect(appSettings.economyModeLabel, 'Rede');
     // Hardware sozinho corta desenho, não dado extra.
@@ -226,5 +232,33 @@ void main() {
     expect(appSettings.economyModeLabel, 'Normal');
     expect(economyHomeRowLimit, 20);
     expect(economyBannerLimit, 5);
+  });
+
+  test('hero da TV gira devagar na otimização, sem fixar outdoor', () {
+    // Normal: 6s em qualquer aparelho com 2+ destaques.
+    expect(
+      homeBannerAutoRotateInterval(count: 3, performanceMode: false, tv: true),
+      const Duration(seconds: 6),
+    );
+    // Otimização fora da TV: sem giro automático.
+    expect(
+      homeBannerAutoRotateInterval(
+        count: 3,
+        performanceMode: true,
+        tv: false,
+      ),
+      isNull,
+    );
+    // Na TV o carrossel com laterais é o desenho aprovado:
+    // economia Total gira devagar em vez de parar num só.
+    expect(
+      homeBannerAutoRotateInterval(count: 3, performanceMode: true, tv: true),
+      const Duration(seconds: 10),
+    );
+    // Um destaque só nunca gira.
+    expect(
+      homeBannerAutoRotateInterval(count: 1, performanceMode: false, tv: true),
+      isNull,
+    );
   });
 }

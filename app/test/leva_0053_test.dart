@@ -122,6 +122,44 @@ void main() {
       // ficam; duplicata exata e o próprio título saem.
       expect(merged.map((i) => i.title), ['A', 'A TMDB', 'B']);
     });
+
+    test('duplicado Simkl×TMDB vira um card com título localizado', () {
+      // Caso Leandro 28/12/2026: carrossel mostrava o nome em
+      // inglês do Simkl e só ao abrir localizava. Com a ponte
+      // de id, o duplicado TMDB entrega o nome localizado.
+      final self = _item('Eu', simklId: 1, tmdbId: '10');
+      final merged = mergeRelatedTitles(
+        [
+          MediaItem(
+            title: 'Spice Up Our Love',
+            endpointType: 'tv',
+            year: 2024,
+            simklId: 2,
+            ids: const {'tmdb': '20'},
+            usersPercent: '24%',
+          ),
+        ],
+        [
+          MediaItem(
+            title: 'Amor Apimentado',
+            endpointType: 'tv',
+            year: 2024,
+            ids: const {'tmdb': '20'},
+            localizedTitle: 'Amor Apimentado',
+            localizedTitleLanguage: 'pt-BR',
+          ),
+        ],
+        self,
+      );
+      expect(merged, hasLength(1));
+      expect(merged.single.simklId, 2);
+      expect(merged.single.usersPercent, '24%');
+      expect(merged.single.localizedTitle, 'Amor Apimentado');
+      final oldLang = appSettings.titleLangMoviesSeries;
+      appSettings.titleLangMoviesSeries = 'pt';
+      addTearDown(() => appSettings.titleLangMoviesSeries = oldLang);
+      expect(displayTitleOf(merged.single), 'Amor Apimentado');
+    });
   });
 
   group('carrosséis TMDB na Home', () {

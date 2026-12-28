@@ -307,6 +307,18 @@ void main() {
     expect(ringRect.top, closeTo(centerRect.top, 0.01));
     expect(ringRect.width, closeTo(centerRect.width, 0.01));
     expect(ringRect.height, closeTo(centerRect.height, 0.01));
+    // Laterais da TV são os cards vizinhos menores e
+    // escuros, nunca a arte repetida e borrada dentro de
+    // um card único (foto da TCL, 27/12/2026).
+    expect(
+      find.byKey(const ValueKey('home-banner-blurred-sides')),
+      findsNothing,
+    );
+    expect(
+      find.byKey(const ValueKey('home-banner-dark-overlay')),
+      findsAtLeastNWidgets(2),
+    );
+    expect(centerRect.width / centerRect.height, closeTo(16 / 9, 0.02));
     // Direita troca o banner; carrossel infinito não tem
     // limite pra sair pelo lado (sair é ↑ navegação).
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
@@ -345,6 +357,61 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.byType(DetailPage), findsOneWidget);
+  });
+
+  testWidgets('hero TV em otimização Total gira sozinho devagar', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    appSettings.economicMode = true;
+    addTearDown(() => appSettings.economicMode = false);
+    const items = [
+      MediaItem(
+        title: 'Banner Um',
+        endpointType: 'anime',
+        externalFanartUrl: 'https://example.com/um.jpg',
+      ),
+      MediaItem(
+        title: 'Banner Dois',
+        endpointType: 'anime',
+        externalFanartUrl: 'https://example.com/dois.jpg',
+      ),
+      MediaItem(
+        title: 'Banner Três',
+        endpointType: 'anime',
+        externalFanartUrl: 'https://example.com/tres.jpg',
+      ),
+    ];
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: appSettings.theme(Brightness.dark),
+        home: const Scaffold(body: HomeBannerCarousel(items: items)),
+      ),
+    );
+    await tester.pump();
+    final controller = tester
+        .widget<PageView>(find.byType(PageView))
+        .controller!;
+    final start = controller.page!.round();
+    // Antes dos 10s da otimização, parado no primeiro.
+    await tester.pump(const Duration(seconds: 9));
+    expect(controller.page!.round(), start);
+    // Aos 10s gira pro próximo, com laterais — não fixa
+    // um outdoor só como na TCL em Total (27/12/2026).
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pump();
+    expect(controller.page!.round(), start + 1);
+    expect(
+      find.byKey(const ValueKey('home-banner-blurred-sides')),
+      findsNothing,
+    );
+    expect(
+      find.byKey(const ValueKey('home-banner-dark-overlay')),
+      findsAtLeastNWidgets(2),
+    );
   });
 
   testWidgets('calendário TV: OK no dia abre popup, voltar fecha', (

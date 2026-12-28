@@ -13,6 +13,7 @@ import 'package:poteplay/main.dart'
         TmdbFeatures,
         displayTitleOf,
         enrichLocalizedTitles,
+        localizeRelatedTitles,
         mediaItemOfTmdbTitle,
         overviewLangNotifier,
         tmdbFeaturesNotifier,
@@ -428,6 +429,81 @@ void main() {
     } finally {
       tmdbKeyNotifier.value = oldKey;
       overviewLangNotifier.value = oldLang;
+      tmdbFeaturesNotifier.value = oldFeatures;
+      appSettings.titleLangMoviesSeries = oldTitleLang;
+    }
+  });
+
+  test('carrossel do Detalhe localiza antes de abrir', () async {
+    // Recomendado do Simkl em inglês (com ponte TMDB) e
+    // similar só com IMDb: os dois ganham o nome localizado
+    // no carrossel, sem abrir o Detalhe de cada um
+    // (Leandro, 28/12/2026).
+    TmdbApi.clearLocalizedTitleCacheForTest();
+    TmdbApi.clearFindByImdbCacheForTest();
+    final paths = <String>[];
+    final api = TmdbApi(
+      'chave',
+      client: MockClient((req) async {
+        paths.add(req.url.path);
+        return switch (req.url.path) {
+          '/3/tv/20' => _json({'id': 20, 'name': 'Amor Apimentado'}),
+          '/3/find/tt1234567' => _json({
+            'tv_results': [
+              {'id': 21},
+            ],
+          }),
+          '/3/tv/21' => _json({'id': 21, 'name': 'Similar Localizado'}),
+          _ => _json({}, 404),
+        };
+      }),
+    );
+    final oldKey = tmdbKeyNotifier.value;
+    final oldFeatures = tmdbFeaturesNotifier.value;
+    final oldTitleLang = appSettings.titleLangMoviesSeries;
+    tmdbKeyNotifier.value = 'chave';
+    tmdbFeaturesNotifier.value = const TmdbFeatures();
+    appSettings.titleLangMoviesSeries = 'pt';
+    try {
+      final result = await localizeRelatedTitles(
+        relations: const [],
+        recommendations: [
+          MediaItem(
+            title: 'Spice Up Our Love',
+            endpointType: 'tv',
+            year: 2024,
+            simklId: 2,
+            ids: const {'tmdb': '20'},
+            usersPercent: '24%',
+          ),
+        ],
+        similar: [
+          MediaItem(
+            title: 'Similar in English',
+            endpointType: 'tv',
+            year: 2024,
+            simklId: 3,
+            ids: const {'imdb': 'tt1234567'},
+          ),
+          // Sem ponte nenhuma: fica o nome do Simkl, sem
+          // parear por busca parecida.
+          MediaItem(
+            title: 'No Bridge',
+            endpointType: 'tv',
+            year: 2024,
+            simklId: 4,
+          ),
+        ],
+        apiOverride: api,
+      );
+      expect(displayTitleOf(result.recommendations.single), 'Amor Apimentado');
+      expect(result.recommendations.single.usersPercent, '24%');
+      expect(displayTitleOf(result.similar.first), 'Similar Localizado');
+      expect(result.similar.first.tmdbId, '21');
+      expect(displayTitleOf(result.similar.last), 'No Bridge');
+      expect(paths, containsAll(['/3/tv/20', '/3/find/tt1234567', '/3/tv/21']));
+    } finally {
+      tmdbKeyNotifier.value = oldKey;
       tmdbFeaturesNotifier.value = oldFeatures;
       appSettings.titleLangMoviesSeries = oldTitleLang;
     }

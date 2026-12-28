@@ -3406,13 +3406,10 @@ class AppSettings extends ChangeNotifier {
               : BorderSide(color: idle),
         );
     final tokens = PoteThemeTokens.fromScheme(scheme, page: bg, dark: dark);
-    // Proporção por aparelho (Leandro, 25/12/2026): 48
-    // desenhado em tudo era alvo de TV aplicado ao mouse e
-    // ao dedo. Fora da TV botão desenha e ocupa 40, chip
-    // ~36 — tap target padded desenhava 40 mas ocupava 48
-    // no layout, vão invisível entre controles. Na TV
-    // desenho, alvo e foco seguem 48. A escala da
-    // interface multiplica tudo por cima (densidade).
+    // Proporção da dock em toda a interface (Leandro,
+    // 27/12/2026): TV/PC desenham botão/chip em 36, ícone
+    // 18 e texto 14; celular mantém 40 de alvo de dedo.
+    // Tap target padded reservava 48 invisíveis no layout.
     final es = PoteType.clampUiScale(elementScale);
     final controlH =
         (isTvLayout ? PoteSpace.controlHeight : PoteSpace.visualControlHeight) *
@@ -3436,9 +3433,7 @@ class AppSettings extends ChangeNotifier {
       colorScheme: scheme,
       scaffoldBackgroundColor: bg,
       visualDensity: VisualDensity.compact,
-      materialTapTargetSize: isTvLayout
-          ? MaterialTapTargetSize.padded
-          : MaterialTapTargetSize.shrinkWrap,
+      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
       // Destaque forte (Leandro, 18/12/2026): o realce era
       // sutil demais — quem tem problema de visão ou navega
       // na TV de longe precisa ver onde o foco/mouse está.
@@ -3461,6 +3456,12 @@ class AppSettings extends ChangeNotifier {
       filledButtonTheme: FilledButtonThemeData(
         style:
             FilledButton.styleFrom(
+              iconSize: 18 * es,
+              textStyle: TextStyle(
+                fontFamily: 'Roboto',
+                fontSize: 14 * es,
+                fontWeight: FontWeight.w600,
+              ),
               backgroundColor: tokens.accent,
               foregroundColor: tokens.onAccent,
               padding: buttonPadding,
@@ -3476,6 +3477,12 @@ class AppSettings extends ChangeNotifier {
       ),
       elevatedButtonTheme: ElevatedButtonThemeData(
         style: ElevatedButton.styleFrom(
+          iconSize: 18 * es,
+          textStyle: TextStyle(
+            fontFamily: 'Roboto',
+            fontSize: 14 * es,
+            fontWeight: FontWeight.w600,
+          ),
           padding: buttonPadding,
           minimumSize: Size(0, controlH),
           visualDensity: VisualDensity.standard,
@@ -3487,6 +3494,12 @@ class AppSettings extends ChangeNotifier {
       outlinedButtonTheme: OutlinedButtonThemeData(
         style:
             OutlinedButton.styleFrom(
+              iconSize: 18 * es,
+              textStyle: TextStyle(
+                fontFamily: 'Roboto',
+                fontSize: 14 * es,
+                fontWeight: FontWeight.w600,
+              ),
               foregroundColor: tokens.accent,
               backgroundColor: tokens.glass,
               side: BorderSide(color: tokens.glassBorder),
@@ -3503,6 +3516,12 @@ class AppSettings extends ChangeNotifier {
       ),
       textButtonTheme: TextButtonThemeData(
         style: TextButton.styleFrom(
+          iconSize: 18 * es,
+          textStyle: TextStyle(
+            fontFamily: 'Roboto',
+            fontSize: 14 * es,
+            fontWeight: FontWeight.w600,
+          ),
           foregroundColor: tokens.accent,
           padding: buttonPadding,
           minimumSize: Size(0, controlH),
@@ -3517,13 +3536,12 @@ class AppSettings extends ChangeNotifier {
             IconButton.styleFrom(
               minimumSize: Size(controlH, controlH),
               fixedSize: Size(controlH, controlH),
-              padding: EdgeInsets.all((isTvLayout ? 10 : 8) * es),
+              padding: EdgeInsets.all(9 * es),
               // IconButton padded infla o layout pra 48 mesmo
               // com fixedSize 40; fora da TV o alvo é os
               // próprios 40 desenhados.
-              tapTargetSize: isTvLayout
-                  ? MaterialTapTargetSize.padded
-                  : MaterialTapTargetSize.shrinkWrap,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              iconSize: 18 * es,
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(geometry.radii.button),
               ),
@@ -3549,7 +3567,6 @@ class AppSettings extends ChangeNotifier {
         // TV pra não somar o segundo véu).
       ),
       chipTheme: ChipThemeData(
-        // TV 48; fora dela ~36 desenhado, alvo padded.
         padding: chipPadding,
         labelPadding: EdgeInsets.symmetric(horizontal: PoteSpace.xxs * es),
         // Sem checkmark: ele aparecia/sumia e deslocava o
@@ -3711,6 +3728,12 @@ class AppSettings extends ChangeNotifier {
       segmentedButtonTheme: SegmentedButtonThemeData(
         style:
             SegmentedButton.styleFrom(
+              iconSize: 18 * es,
+              textStyle: TextStyle(
+                fontFamily: 'Roboto',
+                fontSize: 14 * es,
+                fontWeight: FontWeight.w600,
+              ),
               minimumSize: Size(0, controlH),
               padding: buttonPadding,
               visualDensity: VisualDensity.standard,

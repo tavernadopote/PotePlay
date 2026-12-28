@@ -291,19 +291,30 @@ class TmdbApi {
   /// página unificada. Só aceita a rota do tipo certo
   /// (filme não vira série de mesmo IMDb por engano: o
   /// /find separa movie_results de tv_results).
+  /// Ponte IMDb→TMDB cacheada em memória: carrossel de
+  /// recomendados resolve vários itens de uma vez e revisitar
+  /// o Detalhe não repete a chamada por título.
+  static final _findByImdbCache = <String, String?>{};
+
+  static void clearFindByImdbCacheForTest() => _findByImdbCache.clear();
+
   Future<String?> findTmdbIdByImdb(
     String endpointType,
     String imdbId, {
     String? animeType,
   }) async {
     if (!imdbId.startsWith('tt')) return null;
+    final kind = kindOf(endpointType, animeType: animeType);
+    final key = '$kind|$imdbId';
+    if (_findByImdbCache.containsKey(key)) return _findByImdbCache[key];
     final data = await _getJson(
       'find/$imdbId',
       params: {'external_source': 'imdb_id'},
     );
-    return data == null
-        ? null
-        : parseFindByImdb(data, kindOf(endpointType, animeType: animeType));
+    final found = data == null ? null : parseFindByImdb(data, kind);
+    // Falha de rede (data null) não vira negativo permanente.
+    if (data != null) _findByImdbCache[key] = found;
+    return found;
   }
 
   static String? parseFindByImdb(Map<String, dynamic> j, String kind) {

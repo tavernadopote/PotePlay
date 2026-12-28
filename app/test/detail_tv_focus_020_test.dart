@@ -145,12 +145,12 @@ void main() {
         .opacity;
 
     // Foco inicial no Continuar: expandido com nome; as
-    // outras são bolinhas de 48 só com ícone.
-    expect(pill('play').width, greaterThanOrEqualTo(112));
+    // outras são bolinhas de 36 só com ícone.
+    expect(pill('play').width, greaterThanOrEqualTo(100));
     expect(labelOpacity('Continuar'), 1);
     for (final name in ['sources', 'trailer', 'list']) {
-      expect(pill(name).width, 48, reason: name);
-      expect(pill(name).height, 48, reason: name);
+      expect(pill(name).width, 36, reason: name);
+      expect(pill(name).height, 36, reason: name);
       expect(pill(name).top, pill('play').top, reason: name);
     }
     expect(labelOpacity('Fontes'), 0);
@@ -160,14 +160,17 @@ void main() {
       find.bySemanticsLabel('Ver fontes de Série de Teste'),
       findsOneWidget,
     );
-    expect(find.bySemanticsLabel(RegExp('Adicionar à minha lista')), findsOneWidget);
+    expect(
+      find.bySemanticsLabel(RegExp('Adicionar à minha lista')),
+      findsOneWidget,
+    );
 
     // → Fontes expande e empurra; Continuar volta a bolinha.
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
     await tester.pumpAndSettle();
-    expect(pill('sources').width, greaterThanOrEqualTo(112));
+    expect(pill('sources').width, greaterThanOrEqualTo(100));
     expect(labelOpacity('Fontes'), 1);
-    expect(pill('play').width, 48);
+    expect(pill('play').width, 36);
     expect(labelOpacity('Continuar'), 0);
     expect(pill('trailer').left, greaterThan(pill('sources').right));
     expect(pill('trailer').top, pill('sources').top);
@@ -176,13 +179,13 @@ void main() {
     // quebra de linha em nenhuma parada.
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
     await tester.pumpAndSettle();
-    expect(pill('trailer').width, greaterThanOrEqualTo(112));
+    expect(pill('trailer').width, greaterThanOrEqualTo(100));
     expect(labelOpacity('Trailer'), 1);
-    expect(pill('sources').width, 48);
+    expect(pill('sources').width, 36);
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
     await tester.pumpAndSettle();
-    expect(pill('list').width, greaterThanOrEqualTo(112));
-    expect(pill('trailer').width, 48);
+    expect(pill('list').width, greaterThanOrEqualTo(100));
+    expect(pill('trailer').width, 36);
     for (final name in ['play', 'sources', 'trailer']) {
       expect(pill(name).top, pill('list').top, reason: name);
     }
@@ -190,8 +193,8 @@ void main() {
     // ← volta expandindo o Trailer de novo.
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
     await tester.pumpAndSettle();
-    expect(pill('trailer').width, greaterThanOrEqualTo(112));
-    expect(pill('list').width, 48);
+    expect(pill('trailer').width, greaterThanOrEqualTo(100));
+    expect(pill('list').width, 36);
   });
 
   test('voltar do controle em camadas no player', () {
@@ -214,9 +217,10 @@ void main() {
   });
 
   test('foco TV tem preenchimento + borda interna grossa', () {
-    final main = File('lib/main.dart').readAsStringSync();
-    expect(main.contains('rrect.deflate(1)'), isTrue);
-    expect(main.contains('..strokeWidth = 2'), isTrue);
+    // Pintura mora no mural (design_system.dart), não mais no main.
+    final mural = File('lib/settings/design_system.dart').readAsStringSync();
+    expect(mural.contains('rrect.deflate(1)'), isTrue);
+    expect(mural.contains('..strokeWidth = 2'), isTrue);
     final settings = File('lib/settings.dart').readAsStringSync();
     expect(settings.contains('PoteAlpha.focusTv'), isTrue);
   });

@@ -565,13 +565,36 @@ https://x/filme.m3u8
               ],
             });
           }
-          return _json({'calendar': [], 'metadata': {}});
+          final now = DateTime.now();
+          final today = DateTime(now.year, now.month, now.day, 0, 1);
+          return _json({
+            'calendar': [
+              {
+                'simkl_id': 42,
+                'date': today.toIso8601String(),
+                'episode': {'season': 1, 'episode': 7},
+              },
+            ],
+            'metadata': {
+              '42': {
+                'title': 'Anime',
+                'ids': {'simkl': 42},
+              },
+            },
+          });
         }),
       );
       await api.library('watching', 'anime');
       expect(activities, 1);
       await api.personalCalendar(force: true);
       expect(activities, 1); // force foi só do CDN
+      // A data do episódio que já saiu fica guardada pra
+      // ordem do Continuar assistindo sem baixar de novo.
+      final prefs = await SharedPreferences.getInstance();
+      final saved = jsonDecode(
+        prefs.getString('continue_release_dates') ?? '{}',
+      ) as Map;
+      expect(saved.keys, contains('anime|42'));
     });
   });
 }

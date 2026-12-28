@@ -205,3 +205,43 @@ auto-oculta.
 Foco TV: preenchimento leve (alfa 0,14) + borda interna
 sólida de 2px, uma pintura só. Rastreio não é card fixo do
 Detalhe: popup central pelo botão de status.
+
+## Mural de componentes (27/12/2026)
+
+Pedido do Leandro a partir da lógica de componentes do
+Figma: uma página/mural com todos os elementos, e cada tela
+usa a peça do mural em vez de criar/copiar um objeto por
+cima tentando imitar o padrão. No código o mural mora em
+`app/lib/settings/design_system.dart`:
+
+- Tokens: `PoteSpace`, `PoteDock`, `PoteRadius`,
+  `PoteAlpha`, `PoteType`, `PoteControlMetrics` e a
+  geometria ativa (`PoteGeometry`).
+- Peças canônicas: `PoteButton`, `PoteChoiceChip`,
+  `PoteSelectableCard`, `PotePanel`, `PoteStateView`,
+  `PageHeader`, `SearchFilterBar`, `ChipRow` e
+  `SectionHeader`.
+- `PoteDesignMural` reúne amostras vivas das peças pra
+  teste/golden; não é tela do produto.
+- Foco: `PoteFocusPainter` + `PoteExactFocus` pintam véu e
+  borda interna exatamente no retângulo/raio do componente,
+  sem escala, sem anel externo e sem retângulo medido de
+  outro elemento. `TvFocusFrame` só descobre qual controle
+  está focado e delega a pintura ao mural; o overlay global
+  não pinta por cima de peça do mural.
+- Card selecionável: fundo, borda de repouso/seleção,
+  InkWell e foco leem um raio só. Altura é mínima, nunca
+  fixa, e o respiro vertical acompanha a curva — escala de
+  fonte/interface faz o card crescer em vez de espremer o
+  texto sob a borda (caso Preto AMOLED em Aparência).
+- Regra pra tela nova ou tela tocada: botão/chip/card/foco
+  vêm do mural. Controle cru do Material só quando o tema
+  já é a peça canônica dele (switch, slider, segmented) ou
+  com motivo registrado; duplicar componente local com
+  outro nome é regressão de padronização.
+
+Primeira migração completa: Aparência (paleta/AMOLED,
+geometria, modelo de navegação, modelo de card, estilo e
+visibilidade da barra) e o chip de filtro que já existia.
+As demais telas migram quando forem tocadas, sem reescrever
+o app inteiro de uma vez e quebrar foco/layout validado.

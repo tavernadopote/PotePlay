@@ -134,3 +134,11 @@ antes de cada push com `[publicar ...]`.
   Adicionar ganhou o atalho radial e o teste cravava o
   texto exato. Prevenção: tooltip que ganha sufixo =
   finder por prefixo, nunca texto inteiro cravado.
+- Pré-voo local 0.2.12: mural moveu a pintura de foco pro
+  design_system.dart e a régua da dock encolheu botões pra
+  36 — testes velhos cravavam TvFocusFrame/pintor antigo,
+  fonte no main.dart, alvo 40 e centro antigo, e o
+  last_aired convertido pra hora local era comparado com
+  DateTime UTC. Prevenção: peça que muda de arquivo/tamanho
+  = grep nos testes pelo tipo, caminho e pixel antigos;
+  data com toLocal compara instante (isAtSameMomentAs).

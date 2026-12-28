@@ -443,6 +443,24 @@ class LocalBase {
     return key == null ? null : _entries[key]?.$2.certification;
   }
 
+  /// Versão já conhecida deste título na base residente (por
+  /// id Simkl, TMDB ou MAL), sem carregar a base do disco:
+  /// carrossel de recomendados reaproveita título localizado
+  /// e ponte de id que o aparelho já viu, sem rede. Base fora
+  /// da RAM (casa do player) = null, quem chama segue sem.
+  MediaItem? knownItemFor(MediaItem item) {
+    if (!_loaded) return null;
+    String? key;
+    if (item.simklId != null) key = _bySimkl[_simklIndexKey(item)];
+    if (key == null && item.tmdbId != null) {
+      key = _byTmdb[_tmdbIndexKey(item)];
+    }
+    if (key == null && item.endpointType == 'anime' && item.malId != null) {
+      key = _byMal[item.malId];
+    }
+    return key == null ? null : _entries[key]?.$2;
+  }
+
   /// simklId conhecido pelo MAL (pareamento do card AniList
   /// sem gastar cota do Simkl). Síncrono e barato; base não
   /// carregada = null, o pareamento refaz depois.

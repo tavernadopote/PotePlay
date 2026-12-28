@@ -34,11 +34,12 @@ void main() {
 
   test('preenchimento TV leve + borda 2px, sem anel externo', () {
     expect(PoteAlpha.focusTv, 0.14);
-    final main = File('lib/main.dart').readAsStringSync();
+    // Pintura mora no mural (design_system.dart), não mais no main.
+    final mural = File('lib/settings/design_system.dart').readAsStringSync();
     // Borda pintada por dentro (deflate), nunca inflando.
-    expect(main, contains('rrect.deflate(1)'));
-    expect(main, contains('..strokeWidth = 2'));
-    expect(main, isNot(contains('rrect.inflate')));
+    expect(mural, contains('rrect.deflate(1)'));
+    expect(mural, contains('..strokeWidth = 2'));
+    expect(mural, isNot(contains('rrect.inflate')));
   });
 
   test('tema: todo botão tem borda interna de 2px na TV', () {
@@ -345,7 +346,7 @@ void main() {
   test('card de Geometria: foco no raio da opção, não no atual', () {
     final main = File('lib/main.dart').readAsStringSync();
     expect(main, contains('final cardRadius = g.scale(12);'));
-    expect(main, contains('exactRadius: cardRadius'));
+    expect(main, contains('radius: cardRadius'));
     // Escala da opção é a configurada dela em qualquer preset.
     expect(GeometryPreset.quadrado.scale(12), 0);
     expect(GeometryPreset.suave.scale(12), closeTo(7.2, 0.001));

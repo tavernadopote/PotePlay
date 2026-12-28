@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:material_ui/material_ui.dart';
 
 /// Design system do PotePlay — onda 1 da remaquiagem
@@ -132,30 +133,23 @@ abstract final class PoteSpace {
   static const EdgeInsets panel = EdgeInsets.all(md);
   static const EdgeInsets panelLarge = EdgeInsets.all(lg);
 
-  /// Padding visual de botão/chip no PC e no celular.
-  /// Altura desenhada e ocupada compactas (40/36): alvo
-  /// padded desenhava menor mas reservava 48 no layout.
-  /// Na TV desenho/alvo/foco seguem 48
-  /// (Leandro, 25/12/2026).
+  /// Proporção única de botão/chip (Leandro, 27/12/2026):
+  /// a dock é a régua — 36 de altura, ícone 18, texto 14 e
+  /// respiro horizontal de 12. Calendário/Detalhe herdavam
+  /// 48 + padding maior e ficavam desproporcionais na TV.
   static const EdgeInsets button = EdgeInsets.symmetric(
     horizontal: sm,
-    vertical: xs,
+    vertical: 6,
   );
   static const EdgeInsets chip = EdgeInsets.symmetric(
     horizontal: sm,
-    vertical: xs,
+    vertical: 10,
   );
-  static const EdgeInsets tvButton = EdgeInsets.symmetric(
-    horizontal: md,
-    vertical: sm,
-  );
-  static const EdgeInsets tvChip = EdgeInsets.symmetric(
-    horizontal: sm,
-    vertical: md,
-  );
+  static const EdgeInsets tvButton = button;
+  static const EdgeInsets tvChip = chip;
 
-  /// Alvo de toque/foco e altura visual na TV.
-  static const double controlHeight = 48;
+  /// Altura visual/foco na TV: a mesma da dock.
+  static const double controlHeight = 36;
 
   /// Altura visual e de alvo fora da TV (40 ainda é alvo
   /// confortável de dedo/mouse, sem proporção de TV).
@@ -775,14 +769,376 @@ class SectionHeader extends StatelessWidget {
   );
 }
 
+
+/// Mural do design system (Leandro, 27/12/2026): equivalente
+/// à página de componentes do Figma. Tela nova NÃO monta
+/// botão/chip/card/foco do zero nem copia um objeto por cima
+/// tentando imitar o padrão; ela usa uma peça daqui. Mudou
+/// token, raio, altura ou pintura de foco aqui, muda em
+/// todas as telas que usam a peça.
+///
+/// Peças canônicas: [PoteButton], [PoteChoiceChip],
+/// [PoteSelectableCard], [PotePanel], [PoteStateView],
+/// [PageHeader], [SearchFilterBar], [ChipRow] e
+/// [SectionHeader]. [PoteDesignMural] reúne amostras vivas
+/// pra teste/golden; não é tela do produto.
+abstract final class PoteControlMetrics {
+  static const double icon = 18;
+  static const double label = 14;
+
+  /// Respiro que protege texto da curva do card. Raio grande
+  /// (Bem redondo/AMOLED selecionado) não pode passar por
+  /// cima do rótulo: quanto maior a curva, maior o respiro
+  /// vertical, com teto pra não inflar o card.
+  static double cardVerticalPadding(double radius) =>
+      math.max(PoteSpace.sm, math.min(20, radius * 0.62));
+}
+
+/// Pintura única de foco: véu + borda POR DENTRO, exatamente
+/// no retângulo e no raio declarados pelo componente. Sem
+/// anel externo, sem escala e sem retângulo medido de outro
+/// elemento — era esse objeto por cima, com raio/tamanho
+/// próprios, que desalinhava e cruzava o texto.
+class PoteFocusPainter extends CustomPainter {
+  const PoteFocusPainter({
+    required this.color,
+    required this.radius,
+    this.fillAlpha = PoteAlpha.focusTv,
+  });
+
+  final Color color;
+  final double radius;
+  final double fillAlpha;
+
+  double effectiveRadius(Size size) =>
+      radius.clamp(0.0, size.shortestSide / 2);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rrect = RRect.fromRectAndRadius(
+      Offset.zero & size,
+      Radius.circular(effectiveRadius(size)),
+    );
+    canvas.drawRRect(
+      rrect,
+      Paint()..color = color.withValues(alpha: fillAlpha),
+    );
+    canvas.drawRRect(
+      rrect.deflate(1),
+      Paint()
+        ..color = color
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2,
+    );
+  }
+
+  @override
+  bool shouldRepaint(PoteFocusPainter old) =>
+      old.color != color || old.radius != radius || old.fillAlpha != fillAlpha;
+}
+
+/// Moldura exata do mural: pinta sobre o próprio filho, no
+/// mesmo tamanho/raio dele. Não escala o filho (escalar fazia
+/// a borda nascer maior que o layout e invadir vizinho/texto).
+class PoteExactFocus extends StatelessWidget {
+  const PoteExactFocus({
+    super.key,
+    required this.lit,
+    required this.radius,
+    required this.child,
+  });
+
+  final bool lit;
+  final double radius;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => CustomPaint(
+    foregroundPainter: lit
+        ? PoteFocusPainter(
+            color: Theme.of(context).colorScheme.onSurface,
+            radius: radius,
+          )
+        : null,
+    child: Material(type: MaterialType.transparency, child: child),
+  );
+}
+
+/// Observa o foco do descendente sem virar parada própria.
+/// É a ligação única entre controle real e pintura exata:
+/// quem chama informa só se a modalidade atual mostra foco.
+class _PoteFocusObserver extends StatefulWidget {
+  const _PoteFocusObserver({
+    required this.showFocus,
+    this.showFocusListenable,
+    required this.builder,
+  });
+  final bool showFocus;
+  final ValueListenable<bool>? showFocusListenable;
+  final Widget Function(BuildContext context, bool lit) builder;
+
+  @override
+  State<_PoteFocusObserver> createState() => _PoteFocusObserverState();
+}
+
+class _PoteFocusObserverState extends State<_PoteFocusObserver> {
+  bool _focused = false;
+
+  void _onModality() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    widget.showFocusListenable?.addListener(_onModality);
+  }
+
+  @override
+  void didUpdateWidget(_PoteFocusObserver oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.showFocusListenable != widget.showFocusListenable) {
+      oldWidget.showFocusListenable?.removeListener(_onModality);
+      widget.showFocusListenable?.addListener(_onModality);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.showFocusListenable?.removeListener(_onModality);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Focus(
+    canRequestFocus: false,
+    skipTraversal: true,
+    onFocusChange: (focused) {
+      if (mounted && focused != _focused) {
+        setState(() => _focused = focused);
+      }
+    },
+    child: widget.builder(
+      context,
+      _focused && (widget.showFocusListenable?.value ?? widget.showFocus),
+    ),
+  );
+}
+
+/// Chip único do mural. A caixa de alvo pode ser maior pra
+/// dedo/controle, mas a pintura de foco mora só no retângulo
+/// desenhado do chip — nunca num oval em volta dele.
+class PoteChoiceChip extends StatelessWidget {
+  const PoteChoiceChip({
+    super.key,
+    required this.label,
+    required this.selected,
+    required this.onSelected,
+    this.focusNode,
+    this.icon,
+    this.fontSize = 13,
+    this.tv = false,
+    this.showFocus = true,
+    this.showFocusListenable,
+  });
+
+  final String label;
+  final bool selected;
+  final ValueChanged<bool> onSelected;
+  final FocusNode? focusNode;
+  final IconData? icon;
+  final double fontSize;
+  final bool tv;
+  final bool showFocus;
+  final ValueListenable<bool>? showFocusListenable;
+
+  @override
+  Widget build(BuildContext context) {
+    final radius = context.geometry.radii.chip;
+    return SizedBox(
+      height: tv ? PoteSpace.controlHeight : PoteSpace.visualControlHeight,
+      child: Align(
+        widthFactor: 1,
+        alignment: Alignment.center,
+        child: _PoteFocusObserver(
+          showFocus: showFocus,
+          showFocusListenable: showFocusListenable,
+          builder: (context, lit) => PoteExactFocus(
+            lit: lit,
+            radius: radius,
+            child: ChoiceChip(
+              focusNode: focusNode,
+              avatar: icon == null
+                  ? null
+                  : Icon(icon, size: PoteControlMetrics.icon),
+              label: Text(
+                label,
+                style: TextStyle(fontSize: fontSize),
+                maxLines: 1,
+                softWrap: false,
+              ),
+              selected: selected,
+              visualDensity: VisualDensity.compact,
+              labelPadding: const EdgeInsets.symmetric(
+                horizontal: PoteSpace.xxs,
+              ),
+              padding: PoteSpace.chip,
+              showCheckmark: false,
+              onSelected: onSelected,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Card selecionável único (paleta, geometria, navegação e
+/// opções equivalentes). Fundo, borda de repouso/seleção,
+/// InkWell e foco leem UM raio só; altura é mínima, nunca
+/// fixa, então escala de fonte/interface faz o card crescer
+/// em vez de espremer texto sob a curva.
+class PoteSelectableCard extends StatelessWidget {
+  const PoteSelectableCard({
+    super.key,
+    required this.selected,
+    required this.onTap,
+    required this.child,
+    this.width,
+    this.minHeight,
+    this.radius,
+    this.backgroundColor,
+    this.selectedBackgroundColor,
+    this.showFocus = true,
+    this.showFocusListenable,
+    this.semanticLabel,
+  });
+
+  final bool selected;
+  final VoidCallback onTap;
+  final Widget child;
+  final double? width;
+  final double? minHeight;
+
+  /// Raio final do card. Sem passar, usa o card da geometria
+  /// ativa; opção que desenha a própria geometria passa o
+  /// raio dela pra não misturar variações.
+  final double? radius;
+  final Color? backgroundColor;
+  final Color? selectedBackgroundColor;
+  final bool showFocus;
+  final ValueListenable<bool>? showFocusListenable;
+  final String? semanticLabel;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final r = radius ?? context.geometry.radii.card;
+    final borderRadius = BorderRadius.circular(r);
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: semanticLabel,
+      child: _PoteFocusObserver(
+        showFocus: showFocus,
+        showFocusListenable: showFocusListenable,
+        builder: (context, lit) => PoteExactFocus(
+          lit: lit,
+          radius: r,
+          child: Material(
+            type: MaterialType.transparency,
+            borderRadius: borderRadius,
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: onTap,
+              focusColor: Colors.transparent,
+              borderRadius: borderRadius,
+              child: Container(
+                width: width,
+                constraints: BoxConstraints(minHeight: minHeight ?? 0),
+                padding: EdgeInsets.symmetric(
+                  horizontal: PoteSpace.sm,
+                  vertical: PoteControlMetrics.cardVerticalPadding(r),
+                ),
+                decoration: BoxDecoration(
+                  color: selected
+                      ? selectedBackgroundColor ??
+                            scheme.primary.withValues(alpha: PoteAlpha.selected)
+                      : backgroundColor ??
+                            scheme.surfaceContainerHighest.withValues(
+                              alpha: 0.5,
+                            ),
+                  border: Border.all(
+                    color: selected ? scheme.primary : scheme.outlineVariant,
+                    width: selected ? 2 : 1,
+                  ),
+                  borderRadius: borderRadius,
+                ),
+                child: child,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Amostras vivas do mural pra teste/golden. Não entra na
+/// navegação do app; existe pra provar, num lugar só, que
+/// botão, chip, card e painel seguem os mesmos tokens em
+/// qualquer escala/tema.
+class PoteDesignMural extends StatelessWidget {
+  const PoteDesignMural({super.key, this.tv = false});
+  final bool tv;
+
+  @override
+  Widget build(BuildContext context) => Wrap(
+    spacing: PoteSpace.sm,
+    runSpacing: PoteSpace.sm,
+    crossAxisAlignment: WrapCrossAlignment.center,
+    children: [
+      PoteButton(label: 'Assistir', icon: Icons.play_arrow, onPressed: () {}),
+      PoteButton(
+        label: 'Fontes',
+        icon: Icons.list,
+        primary: false,
+        onPressed: () {},
+      ),
+      PoteChoiceChip(
+        label: 'Assistindo',
+        icon: Icons.play_circle_outline,
+        selected: true,
+        tv: tv,
+        onSelected: (_) {},
+      ),
+      PoteSelectableCard(
+        selected: true,
+        width: 132,
+        minHeight: 96,
+        semanticLabel: 'Preto AMOLED',
+        onTap: () {},
+        child: const Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(Icons.dark_mode_outlined, size: 28),
+            SizedBox(height: PoteSpace.xs),
+            Text('Preto AMOLED', textAlign: TextAlign.center),
+          ],
+        ),
+      ),
+      const PotePanel(child: Text('Painel')),
+    ],
+  );
+}
+
 enum PoteButtonVariant { primary, tonal, secondary, text }
 
 /// Botão padrão do app: uma ação principal por bloco,
 /// secundário em vidro fingido de verdade (superfície +
 /// borda, sem blur), tonal e texto pros demais degraus.
-/// Raio, padding, altura visual (40 fora da TV, 48 nela)
-/// e foco vêm do tema/geometria — forçar 48 aqui anulava
-/// a proporção compacta do PC/celular.
+/// Raio, padding, altura visual (36 na TV, 40 fora dela)
+/// e foco vêm do tema/geometria — a dock é a régua.
 class PoteButton extends StatelessWidget {
   const PoteButton({
     super.key,
@@ -810,7 +1166,7 @@ class PoteButton extends StatelessWidget {
         (primary ? PoteButtonVariant.primary : PoteButtonVariant.secondary);
     final text = Text(label, maxLines: 1, overflow: TextOverflow.ellipsis);
     // Sem estilo próprio: altura/padding/alvo vêm do tema
-    // por aparelho (40 fora da TV, 48 nela).
+    // por aparelho (36 na TV, 40 fora dela).
     const style = ButtonStyle();
     switch (v) {
       case PoteButtonVariant.primary:
@@ -827,7 +1183,7 @@ class PoteButton extends StatelessWidget {
                 focusNode: focusNode,
                 autofocus: autofocus,
                 style: style,
-                icon: Icon(icon, size: 18),
+                icon: Icon(icon, size: PoteControlMetrics.icon),
                 label: text,
               );
       case PoteButtonVariant.tonal:
@@ -844,7 +1200,7 @@ class PoteButton extends StatelessWidget {
                 focusNode: focusNode,
                 autofocus: autofocus,
                 style: style,
-                icon: Icon(icon, size: 18),
+                icon: Icon(icon, size: PoteControlMetrics.icon),
                 label: text,
               );
       case PoteButtonVariant.text:
@@ -861,7 +1217,7 @@ class PoteButton extends StatelessWidget {
                 focusNode: focusNode,
                 autofocus: autofocus,
                 style: style,
-                icon: Icon(icon, size: 18),
+                icon: Icon(icon, size: PoteControlMetrics.icon),
                 label: text,
               );
       case PoteButtonVariant.secondary:
@@ -888,7 +1244,7 @@ class PoteButton extends StatelessWidget {
                       Theme.of(context).colorScheme.onSurface,
                     ),
                   ),
-                  icon: Icon(icon, size: 18),
+                  icon: Icon(icon, size: PoteControlMetrics.icon),
                   label: text,
                 ),
         );

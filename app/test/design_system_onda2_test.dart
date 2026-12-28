@@ -107,9 +107,7 @@ void main() {
     }
   });
 
-  testWidgets('botão/chip compacto fora da TV, 48 nela, linha única', (
-    tester,
-  ) async {
+  testWidgets('botão/chip na proporção da dock, linha única', (tester) async {
     Widget scene() => MaterialApp(
       theme: appSettings.theme(Brightness.dark),
       home: Scaffold(
@@ -150,17 +148,17 @@ void main() {
     expect(label.maxLines, 1);
     expect(label.overflow, TextOverflow.ellipsis);
     expect(PoteSpace.button.horizontal, 24);
-    expect(PoteSpace.chip.vertical, 16);
-    // TV: desenho e pintura do foco seguem 48.
+    expect(PoteSpace.chip.vertical, 20);
+    // TV: desenho e pintura do foco seguem a dock (36).
     appSettings.layout = LayoutMode.tv;
     await tester.pumpWidget(scene());
     await tester.pumpAndSettle();
-    expect(tester.getSize(find.byType(FilledButton).first).height, 48);
-    expect(tester.getSize(find.byType(OutlinedButton)).height, 48);
-    expect(tester.getSize(find.byType(IconButton)).height, 48);
-    expect(tester.getSize(find.byType(ChoiceChip)).height, 48);
-    expect(PoteSpace.tvButton.horizontal, 32);
-    expect(PoteSpace.tvChip.vertical, 32);
+    expect(tester.getSize(find.byType(FilledButton).first).height, 36);
+    expect(tester.getSize(find.byType(OutlinedButton)).height, 36);
+    expect(tester.getSize(find.byType(IconButton)).height, 36);
+    expect(tester.getSize(find.byType(ChoiceChip)).height, 36);
+    expect(PoteSpace.tvButton.horizontal, 24);
+    expect(PoteSpace.tvChip.vertical, 20);
   });
 
   test('foco preenchido TV: overlay onSurface + fio exato', () {
