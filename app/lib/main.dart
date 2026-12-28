@@ -730,43 +730,29 @@ Future<List<MediaItem>> enrichLocalizedTitles(
   return out;
 }
 
-/// Localiza os títulos dos carrosséis do Detalhe
-/// (Relacionados/Recomendados/Similares) ANTES de abrir cada
-/// um: o card mostra o mesmo nome que o Detalhe dele vai
-/// mostrar (Leandro, 28/12/2026 — "Spice Up Our Love" no
-/// carrossel, "Amor Apimentado" ao abrir). Ordem barata
-/// primeiro: versão já conhecida na base local, ponte
-/// IMDb→TMDB quando falta o id, e só então a consulta leve
-/// de título localizado (cacheada, em lotes). Sem ponte
-/// nenhuma, o nome do Simkl fica — parear por busca parecida
-/// erraria a obra. Economia de rede nem chama: quem chama
-/// decide, aqui só o trabalho.
-Future<
-  ({
-    List<MediaItem> relations,
-    List<MediaItem> recommendations,
-    List<MediaItem> similar,
-  })
->
-localizeRelatedTitles({
-  required List<MediaItem> relations,
-  required List<MediaItem> recommendations,
-  required List<MediaItem> similar,
+/// Localiza os títulos de uma lista ANTES de abrir cada
+/// item: a tela mostra o mesmo nome que o Detalhe vai
+/// mostrar, no idioma configurado (Leandro, 28/12/2026 —
+/// "Spice Up Our Love" no carrossel e "Amor Apimentado" ao
+/// abrir; depois o mesmo na Atividade e no Meu calendário).
+/// Ordem barata primeiro: versão já conhecida na base local
+/// (vale mesmo sem chave TMDB), ponte IMDb→TMDB quando falta
+/// o id, e só então a consulta leve de título localizado
+/// (cacheada, em lotes). Sem ponte nenhuma, o nome do Simkl
+/// fica — parear por busca parecida erraria a obra. Economia
+/// de rede nem chama: quem chama decide, aqui só o trabalho.
+Future<List<MediaItem>> localizeMediaTitles(
+  List<MediaItem> items, {
   TmdbApi? apiOverride,
+
+  /// Economia de rede: só a base local (sem chamada nova).
+  bool allowNetwork = true,
 }) async {
-  final all = [...relations, ...recommendations, ...similar];
-  if (all.isEmpty ||
-      !tmdbAvailable ||
-      !tmdbFeaturesNotifier.value.localizedTitles) {
-    return (
-      relations: relations,
-      recommendations: recommendations,
-      similar: similar,
-    );
+  if (items.isEmpty || !tmdbFeaturesNotifier.value.localizedTitles) {
+    return items;
   }
-  final api = apiOverride ?? TmdbApi(tmdbKeyNotifier.value.trim());
   var out = [
-    for (final item in all)
+    for (final item in items)
       () {
         final known = localBase.knownItemFor(item);
         if (known == null) return item;
@@ -788,6 +774,10 @@ localizeRelatedTitles({
         return filled;
       }(),
   ];
+  // Sem rede (economia) ou sem TMDB disponível, a base local
+  // acima já fez o que dava; ponte e consulta precisam da chave.
+  if (!allowNetwork || (!tmdbAvailable && apiOverride == null)) return out;
+  final api = apiOverride ?? TmdbApi(tmdbKeyNotifier.value.trim());
   // Ponte IMDb→TMDB pros que vieram do Simkl sem id TMDB:
   // sem ela, a consulta de título localizado nem tem onde
   // perguntar. Lote pequeno, resultado cacheado no TmdbApi.
@@ -820,14 +810,88 @@ localizeRelatedTitles({
     ]);
   }
   out = await enrichLocalizedTitles(out, apiOverride: api);
-  // O que localizou entra na base: próxima visita/carrossel
-  // reaproveita sem rede (privacidade manda dentro dela).
+  // O que localizou entra na base: próxima visita reaproveita
+  // sem rede (privacidade manda dentro dela).
   unawaited(
     localBase.remember([
       for (final item in out)
         if (item.localizedTitle?.trim().isNotEmpty ?? false) item,
     ]),
   );
+  return out;
+}
+
+/// Localiza uma lista com repetições (histórico com vários
+/// episódios da mesma série, calendário com a série em dois
+/// dias) consultando cada mídia uma vez só e devolvendo o
+/// título localizado pra cada ocorrência, sem trocar os
+/// dados próprios dela (data de exibição, episódio).
+Future<List<MediaItem>> localizeMediaTitlesDeduped(
+  List<MediaItem> items, {
+  bool allowNetwork = true,
+  TmdbApi? apiOverride,
+}) async {
+  final representatives = <String, MediaItem>{};
+  for (final item in items) {
+    representatives.putIfAbsent(SimklApi.libraryKeyOf(item), () => item);
+  }
+  final localized = await localizeMediaTitles(
+    representatives.values.toList(),
+    allowNetwork: allowNetwork,
+    apiOverride: apiOverride,
+  );
+  // Pareia pela posição: o representante pode ganhar id TMDB
+  // na ponte e a chave dele mudar no meio do caminho.
+  final keys = representatives.keys.toList();
+  final byKey = {
+    for (var i = 0; i < localized.length && i < keys.length; i++)
+      keys[i]: localized[i],
+  };
+  return [
+    for (final item in items)
+      () {
+        final found = byKey[SimklApi.libraryKeyOf(item)];
+        if (found == null) return item;
+        var out = item;
+        if (out.tmdbId == null && found.tmdbId != null) {
+          out = out.withIds({'tmdb': found.tmdbId!});
+        }
+        final title = found.localizedTitle?.trim();
+        if (title != null &&
+            title.isNotEmpty &&
+            (out.localizedTitle?.trim().isEmpty ?? true)) {
+          out = out.withLocalizedTitle(
+            title,
+            found.localizedTitleLanguage ??
+                titleLanguageTagOf(out) ??
+                titleTmdbLanguage,
+          );
+        }
+        return out;
+      }(),
+  ];
+}
+
+/// Os três carrosséis do Detalhe localizam numa chamada só
+/// (dedupe de rede pelo cache) e voltam separados.
+Future<
+  ({
+    List<MediaItem> relations,
+    List<MediaItem> recommendations,
+    List<MediaItem> similar,
+  })
+>
+localizeRelatedTitles({
+  required List<MediaItem> relations,
+  required List<MediaItem> recommendations,
+  required List<MediaItem> similar,
+  TmdbApi? apiOverride,
+}) async {
+  final out = await localizeMediaTitles([
+    ...relations,
+    ...recommendations,
+    ...similar,
+  ], apiOverride: apiOverride);
   var at = 0;
   List<MediaItem> take(int count) {
     final slice = out.sublist(at, at + count);
@@ -3723,7 +3787,7 @@ class TvTopNavBar extends StatelessWidget {
           height: PoteDock.fixedHeight,
           child: Padding(
             padding: EdgeInsets.symmetric(
-              horizontal: width >= 1200 ? 24 : (width < 640 ? 8 : PoteSpace.md),
+              horizontal: PoteDock.edgeMargin(width),
               vertical: PoteDock.padding,
             ),
             child: Row(
@@ -3747,9 +3811,9 @@ class TvTopNavBar extends StatelessWidget {
     final bottom = appSettings.navPlacement == NavPlacement.bottom;
     return Padding(
       padding: EdgeInsets.fromLTRB(
-        width >= 1200 ? 24 : (width < 640 ? 8 : PoteSpace.md),
+        PoteDock.edgeMargin(width),
         bottom ? 2 : 6,
-        width >= 1200 ? 24 : (width < 640 ? 8 : PoteSpace.md),
+        PoteDock.edgeMargin(width),
         bottom ? 6 : 2,
       ),
       child: Row(
@@ -4388,12 +4452,25 @@ class _RadialStatusHoldState extends State<RadialStatusHold> {
     _screenSize = size;
     _origin = details.globalPosition;
     _leftHand = _origin.dx < size.width / 2;
-    // Arco só pra cima: centro pode encostar embaixo, mas
-    // precisa de teto pro arco + pílula do nome acima dele.
-    const marginX = 148.0;
+    // Arco pro lado oposto da mão (Leandro, 28/12/2026):
+    // pressão na esquerda é polegar esquerdo, então as
+    // opções abrem pra direita; na direita, pra esquerda —
+    // nunca só pra cima, onde o arco disputava a tela sem
+    // fugir do corpo do dedo. Centro grampeado pra caber
+    // arco lateral (112 + bolinha) e pílula do nome acima.
+    const sideReach = 178.0;
+    const edge = 72.0;
     _center = Offset(
-      _origin.dx.clamp(marginX, math.max(marginX, size.width - marginX)),
-      _origin.dy.clamp(224.0, math.max(224.0, size.height - 72)),
+      _leftHand
+          ? _origin.dx.clamp(
+              edge,
+              math.max(edge, size.width - sideReach),
+            )
+          : _origin.dx.clamp(
+              math.min(sideReach, size.width - edge),
+              math.max(sideReach, size.width - edge),
+            ),
+      _origin.dy.clamp(212.0, math.max(212.0, size.height - 124)),
     );
     _selected.value = null;
     final theme = Theme.of(context);
@@ -4439,13 +4516,20 @@ class _RadialStatusHoldState extends State<RadialStatusHold> {
     Overlay.of(context).insert(_entry!);
   }
 
-  /// Ângulo da opção no arco superior: opções da esquerda
-  /// pra direita entre -160° e -20°, nenhuma na metade de
-  /// baixo, onde mora o corpo do dedo e a mão.
+  /// Ângulo da opção no arco lateral: de cima pra baixo
+  /// abrindo pro lado oposto da mão. Polegar esquerdo:
+  /// -95° (topo) até +45° (baixo-direita, longe do corpo
+  /// do dedo que desce pro sudoeste); polegar direito é o
+  /// espelho, -85° até -225°. Nenhuma opção mora no
+  /// quadrante da mão.
   double _optionAngle(int i) {
-    if (_options.length == 1) return -math.pi / 2;
+    if (_options.length == 1) {
+      return _leftHand ? -math.pi / 4 : -3 * math.pi / 4;
+    }
     final t = i / (_options.length - 1);
-    return math.pi * (-0.89 + 0.78 * t);
+    return _leftHand
+        ? math.pi * (-0.53 + 0.78 * t)
+        : math.pi * (-0.47 - 0.78 * t);
   }
 
   /// Nome da opção apontada em pílula separada, acima do
@@ -4461,7 +4545,7 @@ class _RadialStatusHoldState extends State<RadialStatusHold> {
         ? trackingStatusLabel(_current)
         : 'Arraste e solte';
     final icon = selected != null ? _options[selected].$3 : Icons.swipe_up_alt;
-    final centerX = (_center.dx + (_leftHand ? 76 : -76)).clamp(
+    final centerX = (_center.dx + (_leftHand ? 88 : -88)).clamp(
       width / 2 + 8,
       math.max(width / 2 + 8, _screenSize.width - width / 2 - 8),
     );
@@ -4558,10 +4642,12 @@ class _RadialStatusHoldState extends State<RadialStatusHold> {
   void _move(LongPressMoveUpdateDetails details) {
     if (_entry == null) return;
     // Direção sai do ponto real de pressão, não do centro
-    // visual grampeado na tela. Voltar ao centro ou descer
-    // rumo à mão desmarca: soltar aí cancela.
+    // visual grampeado na tela. Voltar ao centro ou arrastar
+    // rumo à mão (quadrante oposto ao arco) desmarca pela
+    // distância angular: soltar aí cancela. Descer pro lado
+    // do arco é opção válida (a última do leque).
     final delta = details.globalPosition - _origin;
-    if (delta.distance < 36 || delta.dy > 18) {
+    if (delta.distance < 36) {
       _selected.value = null;
       return;
     }
@@ -5982,7 +6068,11 @@ Widget adultCoverFallback(BuildContext context, Widget child) {
   // minúsculo (PoteBlur.adultDecodeWidth) e esticar borra
   // de graça, em opacidade cheia — as cores da capa
   // continuam lá, só ilegíveis. Zero shader por capa
-  // (grade cheia de capas adultas multiplicava).
+  // (grade cheia de capas adultas multiplicava). Quem
+  // chama também amostra bicúbico
+  // (PoteBlur.tinyFilterQuality): com a amostragem simples
+  // cada pixel do decode minúsculo virava um quadradinho
+  // visível sobre o borrão (Leandro, 28/12/2026).
   final tokens = context.tokens;
   return Stack(
     fit: StackFit.expand,
@@ -6310,6 +6400,14 @@ class _PosterCardState extends State<PosterCard> {
                                                   height: double.infinity,
                                                   cacheWidth:
                                                       PoteBlur.adultDecodeWidth,
+                                                  // Bicúbica: sem ela
+                                                  // cada pixel dos
+                                                  // 24px vira um
+                                                  // quadradinho
+                                                  // (quadriculado
+                                                  // sobre o borrão).
+                                                  filterQuality: PoteBlur
+                                                      .tinyFilterQuality,
                                                   expand: true,
                                                 ),
                                         )
@@ -9080,12 +9178,16 @@ class HomeBanner extends StatelessWidget {
             key: const ValueKey('home-banner-blurred-sides'),
             image: ResizeImage(imageProvider!, width: PoteBlur.tinyDecodeWidth),
             fit: BoxFit.cover,
+            // Bicúbica: decode minúsculo esticado sem
+            // quadriculado (mesma regra da capa adulta).
+            filterQuality: PoteBlur.tinyFilterQuality,
           )
         : Image.network(
             item.fanartUrl!,
             key: const ValueKey('home-banner-blurred-sides'),
             fit: BoxFit.cover,
             cacheWidth: PoteBlur.tinyDecodeWidth,
+            filterQuality: PoteBlur.tinyFilterQuality,
             errorBuilder: (_, _, _) => ColoredBox(
               color: Theme.of(context).colorScheme.surfaceContainerHighest,
             ),
@@ -9105,15 +9207,20 @@ class HomeBanner extends StatelessWidget {
                 context,
                 imageProvider != null
                     ? Image(
-                        image: imageProvider!,
+                        image: ResizeImage(
+                          imageProvider!,
+                          width: PoteBlur.tinyDecodeWidth,
+                        ),
                         fit: fit,
                         alignment: artAlignment,
+                        filterQuality: PoteBlur.tinyFilterQuality,
                       )
                     : Image.network(
                         item.fanartUrl!,
                         fit: fit,
                         alignment: artAlignment,
                         cacheWidth: PoteBlur.tinyDecodeWidth,
+                        filterQuality: PoteBlur.tinyFilterQuality,
                         errorBuilder: (_, _, _) => ColoredBox(
                           color: Theme.of(context)
                               .colorScheme
@@ -15576,6 +15683,10 @@ class _HistoryPageState extends State<HistoryPage> {
   Future<(List<WatchHistoryEntry>, List<MediaItem>)>? _future;
   bool _activated = false;
 
+  /// Geração da carga: localização atrás da tela só vale pra
+  /// carga que a disparou (recarregar no meio descarta a velha).
+  int _loadGeneration = 0;
+
   /// 0 = Histórico, 1 = Lançamentos recentes.
   int _section = 0;
 
@@ -15621,6 +15732,7 @@ class _HistoryPageState extends State<HistoryPage> {
   }
 
   Future<(List<WatchHistoryEntry>, List<MediaItem>)> _load() async {
+    final generation = ++_loadGeneration;
     final entries = await api.historyEntries();
     List<MediaItem> recent = const [];
     try {
@@ -15629,10 +15741,43 @@ class _HistoryPageState extends State<HistoryPage> {
       // Lançamentos fora não derrubam o histórico.
     }
     // Infantil/adulto oculto: as duas seções respeitam o perfil.
-    return (
+    final data = (
       entries.where((e) => profileStore.active.allowsItem(e.item)).toList(),
       profileVisibleItems(recent),
     );
+    // Título no idioma configurado também aqui (Leandro,
+    // 28/12/2026: "Destined With You" na Atividade, "Nosso
+    // Destino" ao abrir). Atrás da tela já aberta, sem segurar
+    // a abertura; economia de rede só usa a base local.
+    unawaited(_localizeLoaded(data, generation));
+    return data;
+  }
+
+  Future<void> _localizeLoaded(
+    (List<WatchHistoryEntry>, List<MediaItem>) data,
+    int generation,
+  ) async {
+    try {
+      final items = await localizeMediaTitlesDeduped(
+        [
+          for (final e in data.$1) e.item,
+          ...data.$2,
+        ],
+        allowNetwork: !economyCutsExtras,
+      );
+      if (!mounted || generation != _loadGeneration) return;
+      var at = 0;
+      final entries = [
+        for (final e in data.$1)
+          WatchHistoryEntry(
+            item: items[at++],
+            episodeKey: e.episodeKey,
+            at: e.at,
+          ),
+      ];
+      final recent = items.sublist(at);
+      setState(() => _future = Future.value((entries, recent)));
+    } catch (_) {}
   }
 
   String _when(DateTime at) {
@@ -16166,12 +16311,20 @@ class LocalPoster extends StatefulWidget {
     this.cacheWidth = 90,
     this.expand = false,
     this.fit = BoxFit.cover,
+    this.filterQuality = FilterQuality.low,
     this.onAspect,
   });
   final String? url;
   final double width;
   final double height;
   final int cacheWidth;
+
+  /// Amostragem da imagem desenhada. Padrão simples (capa
+  /// normal decodifica perto do tamanho exibido); capa
+  /// adulta borrada pede bicúbica
+  /// (`PoteBlur.tinyFilterQuality`) pra o decode minúsculo
+  /// esticado não virar quadriculado.
+  final FilterQuality filterQuality;
 
   /// Preenche o pai (card da grade) em vez de tamanho fixo.
   final bool expand;
@@ -16408,6 +16561,7 @@ class _LocalPosterState extends State<LocalPoster> {
               _bytes!,
               fit: widget.fit,
               cacheWidth: widget.cacheWidth,
+              filterQuality: widget.filterQuality,
               errorBuilder: (_, _, _) => placeholder,
             )
           : placeholder,
@@ -16499,13 +16653,54 @@ class _CalendarPageState extends State<CalendarPage> {
 
   bool get _animeWeek => widget.isAnimeWeek;
 
-  Future<List<MediaItem>> _loadWeek({bool force = false}) => _animeWeek
-      ? api.calendarCurrentWeek(force: force)
-      : api.personalCalendar(force: force);
+  /// Gerações das cargas: localização atrás da tela só vale
+  /// pra carga que a disparou.
+  int _weekGeneration = 0;
+  int _monthGeneration = 0;
 
-  Future<List<MediaItem>> _loadMonth({bool force = false}) => _animeWeek
-      ? api.calendarMonth(force: force)
-      : api.personalCalendar(month: true, force: force);
+  Future<List<MediaItem>> _loadWeek({bool force = false}) {
+    final generation = ++_weekGeneration;
+    final future = _animeWeek
+        ? api.calendarCurrentWeek(force: force)
+        : api.personalCalendar(force: force);
+    unawaited(_localizeLoaded(future, month: false, generation: generation));
+    return future;
+  }
+
+  Future<List<MediaItem>> _loadMonth({bool force = false}) {
+    final generation = ++_monthGeneration;
+    final future = _animeWeek
+        ? api.calendarMonth(force: force)
+        : api.personalCalendar(month: true, force: force);
+    unawaited(_localizeLoaded(future, month: true, generation: generation));
+    return future;
+  }
+
+  /// Título no idioma configurado também no calendário
+  /// (Leandro, 28/12/2026: "Nine to Six" na grade, "Nove às
+  /// Seis" ao abrir). Atrás da tela já aberta; economia de
+  /// rede só usa a base local, sem chamada nova.
+  Future<void> _localizeLoaded(
+    Future<List<MediaItem>> source, {
+    required bool month,
+    required int generation,
+  }) async {
+    try {
+      final items = await source;
+      final localized = await localizeMediaTitlesDeduped(
+        items,
+        allowNetwork: !economyCutsExtras,
+      );
+      if (!mounted) return;
+      if (month) {
+        if (generation != _monthGeneration) return;
+        setState(() => _monthFuture = Future.value(localized));
+      } else {
+        if (generation != _weekGeneration) return;
+        setState(() => _weekFuture = Future.value(localized));
+      }
+    } catch (_) {}
+  }
 
   @override
   void initState() {
@@ -17962,6 +18157,16 @@ class _SettingsPageState extends State<SettingsPage> {
     ];
   }
 
+  /// Margem lateral das Configurações = linha das ilhas da
+  /// dock (perfil/Configurações). Estreito mantém a margem
+  /// de página do celular, onde a dock é ilha central.
+  double _dockMargin() {
+    final width = MediaQuery.sizeOf(context).width;
+    return width >= 700
+        ? PoteDock.edgeMargin(width)
+        : PoteSpace.pageMargin(width: width, tv: appSettings.isTvLayout);
+  }
+
   Widget _searchField({bool inTitleBar = false}) {
     final scheme = Theme.of(context).colorScheme;
     // Busca é a ação principal das Configurações: campo
@@ -18034,7 +18239,7 @@ class _SettingsPageState extends State<SettingsPage> {
     return Padding(
       padding: inTitleBar
           ? EdgeInsets.zero
-          : const EdgeInsets.fromLTRB(PoteSpace.md, 10, PoteSpace.md, 6),
+          : EdgeInsets.fromLTRB(_dockMargin(), 10, _dockMargin(), 6),
       child: narrow
           ? Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -18067,15 +18272,9 @@ class _SettingsPageState extends State<SettingsPage> {
     final theme = Theme.of(context);
     return Padding(
       padding: EdgeInsets.fromLTRB(
-        PoteSpace.pageMargin(
-          width: MediaQuery.sizeOf(context).width,
-          tv: appSettings.isTvLayout,
-        ),
+        _dockMargin(),
         PoteSpace.md,
-        PoteSpace.pageMargin(
-          width: MediaQuery.sizeOf(context).width,
-          tv: appSettings.isTvLayout,
-        ),
+        _dockMargin(),
         PoteSpace.xxs,
       ),
       child: Row(
@@ -18390,15 +18589,9 @@ class _SettingsPageState extends State<SettingsPage> {
                       SliverToBoxAdapter(child: _groupHeader(entry.key)),
                       SliverPadding(
                         padding: EdgeInsets.fromLTRB(
-                          PoteSpace.pageMargin(
-                            width: width,
-                            tv: appSettings.isTvLayout,
-                          ),
+                          _dockMargin(),
                           PoteSpace.xs,
-                          PoteSpace.pageMargin(
-                            width: width,
-                            tv: appSettings.isTvLayout,
-                          ),
+                          _dockMargin(),
                           PoteSpace.xxs,
                         ),
                         sliver: SliverGrid(
@@ -18780,6 +18973,9 @@ class _SettingsPageState extends State<SettingsPage> {
             (appSettings.isTvLayout || MediaQuery.sizeOf(context).width >= 720);
         return Scaffold(
           appBar: AppBar(
+            // Busca/título na linha das ilhas da dock, sem o
+            // espaçamento padrão de 16 vazando do alinhamento.
+            titleSpacing: _dockMargin(),
             title: searchInTitle
                 ? Row(
                     children: [
@@ -26231,10 +26427,11 @@ class _DetailPageState extends State<DetailPage> {
     final tvLayout = appSettings.effectiveLayout == LayoutMode.tv;
     final pcLayout = wide && !tvLayout;
     // Ilha no topo: perfil/Configurações ocupam os cantos
-    // sobre o Detalhe. No PC o voltar mora ao lado do
-    // perfil, na mesma linha (Leandro, 27/12/2026; sem
-    // AppBar no corpo, o clique chega) e o bloco
-    // esquerdo desce junto.
+    // sobre o Detalhe. No PC o voltar mora embaixo do
+    // perfil e o compartilhar embaixo de Configurações
+    // (Leandro, 28/12/2026: ao lado não era o desenho;
+    // sem AppBar no corpo, o clique chega) e o bloco
+    // esquerdo (capa + botões) desce colado embaixo.
     final navTopIsland =
         wide &&
         appSettings.navPlacement == NavPlacement.top &&
@@ -26260,8 +26457,8 @@ class _DetailPageState extends State<DetailPage> {
               tvLayout
                   ? 56
                   : pcLayout
-                  // Voltar ao lado do perfil na linha do
-                  // canto: bloco esquerdo desce junto.
+                  // Voltar embaixo do perfil: capa/título
+                  // descem colados embaixo dele.
                   ? (navTopIsland ? 118 : 60)
                   : 64,
               wide ? 24 : 16,
@@ -26303,17 +26500,13 @@ class _DetailPageState extends State<DetailPage> {
       onToggleEpisode: _toggleEpisode,
       onLongPressEpisode: (ep, point) => _episodeMenu(ep, anchorPoint: point),
       fractions: _episodeFractions,
-      // Ilha no topo: cabeçalho desce pra não ficar sob a
-      // ilha de Configurações no canto. Compartilhar mora
-      // ao lado dela (linha do canto, Leandro 27/12/2026)
-      // e a bandeira da direita saiu: duplicava o status
-      // que já vive abaixo do Assistir, na coluna esquerda.
-      headerTopInset:
-          pcThreeColumns &&
-              appSettings.navPlacement == NavPlacement.top &&
-              appSettings.navStyle == NavStyle.island
-          ? 54
-          : PoteSpace.md,
+      // Ilha no topo: compartilhar mora embaixo da ilha
+      // de Configurações (Leandro, 28/12/2026) e o
+      // cabeçalho dos episódios desce colado embaixo
+      // dele, na mesma linha do título/capa (120). A
+      // bandeira da direita saiu: duplicava o status que
+      // já vive abaixo do Assistir, na coluna esquerda.
+      headerTopInset: navTopIsland ? 120 : PoteSpace.md,
       headerActions: const [],
     );
     final content = pcThreeColumns
@@ -26352,7 +26545,7 @@ class _DetailPageState extends State<DetailPage> {
                 surfaceTintColor: Colors.transparent,
                 elevation: 0,
                 scrolledUnderElevation: 0,
-                // PC: voltar discreto ao lado do perfil, no corpo
+                // PC: voltar discreto embaixo do perfil, no corpo
                 // (sem pílula sobre o pôster). Celular/TV mantêm
                 // o botão de vidro na AppBar: dedo/controle
                 // precisam do alvo pintado.
@@ -26468,29 +26661,33 @@ class _DetailPageState extends State<DetailPage> {
               content,
             if (pcLayout) ...[
               Positioned(
-                // Ao lado da ilha do perfil, centro na mesma
-                // linha dela (Leandro, 27/12/2026): ilha de
-                // 44 no canto (inset + 44 + respiro 8), alvo
-                // de 36 centrado na linha da ilha (topo 10). O bloco
-                // esquerdo (capa, botões, pill) desceu junto
-                // pra não disputar a linha do canto. Sem ilha
-                // no topo, voltar discreto no canto de sempre.
+                // Embaixo da ilha do perfil, centro alinhado
+                // com o dela (Leandro, 28/12/2026: ao lado
+                // não era o desenho, e a capa já tinha
+                // descido sem os botões colarem embaixo).
+                // Ilha de 44 no canto (topo 6, base 50):
+                // voltar de 36 nasce 8 abaixo dela (topo 58)
+                // e a capa/botões descem colados embaixo
+                // dele. Sem ilha no topo, voltar discreto
+                // no canto de sempre.
                 left: navTopIsland
-                    ? (width >= 1200 ? 24 : PoteSpace.md) + 52
+                    ? (width >= 1200 ? 24 : PoteSpace.md) + 4
                     : (width >= 1200 ? 24 : PoteSpace.md) + 2,
-                top: navTopIsland ? 10 : 12,
+                top: navTopIsland ? 58 : 12,
                 child: _detailBackButton(context),
               ),
-              // Compartilhar sozinho no lado direito, na
-              // mesma linha e ao lado da ilha de
-              // Configurações (Leandro, 27/12/2026). A
-              // bandeira que ficava aqui saiu: o status já
-              // mora abaixo do Assistir, na coluna esquerda.
+              // Compartilhar sozinho embaixo da ilha de
+              // Configurações, centro alinhado com o dela
+              // (mesma linha do voltar). A bandeira que
+              // ficava aqui saiu: o status já mora abaixo
+              // do Assistir, na coluna esquerda. O respiro
+              // esquerdo do botão faz a borda direita dele
+              // ficar 4 dentro do canto pra centrar na ilha.
               Positioned(
                 right: navTopIsland
-                    ? (width >= 1200 ? 24 : PoteSpace.md) + 52
+                    ? (width >= 1200 ? 24 : PoteSpace.md) + 4
                     : (width >= 1200 ? 24 : PoteSpace.md),
-                top: navTopIsland ? 10 : 12,
+                top: navTopIsland ? 58 : 12,
                 child: _detailHeaderButton(
                   context,
                   icon: Icons.share_outlined,
@@ -26537,7 +26734,7 @@ class _DetailPageState extends State<DetailPage> {
   }
 
   /// Voltar do Detalhe no PC (Leandro, 26/12/2026): só o
-  /// ícone, sem pílula nem borda, ao lado do perfil.
+  /// ícone, sem pílula nem borda, embaixo do perfil.
   /// Opinião de design aplicada: ícone puro sobre arte
   /// qualquer perde contraste, então a legibilidade vem
   /// de sombra suave atrás do glifo (cor do scrim do
@@ -27275,19 +27472,18 @@ class _DetailPageState extends State<DetailPage> {
     // Reserva sob o pôster: Continuar (48) + fileira de
     // ícones (48) + pill do próximo episódio.
     const actionsReserve = 176.0;
-    // Ilha no topo: voltar alinhado ao perfil na linha
-    // do canto e o bloco esquerdo inteiro (pôster,
-    // botões e pill do próximo) descendo junto, um
-    // respiro abaixo do topo do título (136 × 120;
-    // Leandro, 27/12/2026). O tamanho do pôster é
-    // calculado pelo topo descido menos o respiro
-    // antigo (118): em janela baixa ele encolhe um
-    // pouco em vez de estourar a coluna fixa.
+    // Ilha no topo: voltar embaixo do perfil (base 94) e
+    // o bloco esquerdo inteiro (pôster, botões e pill do
+    // próximo) colado embaixo dele, com o topo da capa
+    // na mesma linha do título (120; Leandro,
+    // 28/12/2026). O tamanho do pôster é calculado pelo
+    // topo descido: em janela baixa ele encolhe um pouco
+    // em vez de estourar a coluna fixa.
     final topIsland =
         appSettings.navPlacement == NavPlacement.top &&
         appSettings.navStyle == NavStyle.island;
-    final leftTop = topIsland ? 136.0 : 60.0;
-    final posterSizingTop = topIsland ? 118.0 : leftTop;
+    final leftTop = topIsland ? 120.0 : 60.0;
+    final posterSizingTop = leftTop;
     final posterW =
         ((height - posterSizingTop - PoteSpace.md - actionsReserve) / 1.5)
             .clamp(150.0, 232.0);
@@ -33247,7 +33443,12 @@ class SourcesPanel extends StatefulWidget {
 
 /// Ordenação rápida dentro da janela de Fontes (não mexe no
 /// Assistir automático, que segue a hierarquia configurada).
-enum _SourceSort { hierarchy, quality, size, signal }
+enum _SourceSort { hierarchy, quality, size, signal, seeders }
+
+/// Tipo de fonte no filtro rápido da janela de Fontes
+/// (Leandro, 28/12/2026): separar torrent de HTTP sem
+/// precisar desligar o torrent nas Configurações.
+enum _SourceTypeFilter { all, torrent, http }
 
 class _SourcesPanelState extends State<SourcesPanel> {
   late _SourcesCacheEntry _entry;
@@ -33260,6 +33461,11 @@ class _SourcesPanelState extends State<SourcesPanel> {
   final Set<String> _langFilter = {};
   final Set<SourceQuality> _qualityFilter = {};
   _SourceSort _sort = _SourceSort.hierarchy;
+  _SourceTypeFilter _typeFilter = _SourceTypeFilter.all;
+
+  /// Seeders mínimos do torrent (0 = qualquer). Só vale pra
+  /// fonte P2P; HTTP não depende de seeder.
+  int _minSeeders = 0;
   bool _filtersOpen = false;
   LastSourceChoice? _lastUsed;
   String? _visibleCacheKey;
@@ -33440,6 +33646,8 @@ class _SourcesPanelState extends State<SourcesPanel> {
       _filter,
       _showHidden,
       _sort.name,
+      _typeFilter.name,
+      _minSeeders,
       (_langFilter.toList()..sort()).join(','),
       (_qualityFilter.map((q) => q.name).toList()..sort()).join(','),
       appSettings.sourceHierarchy.map((c) => c.name).join(','),
@@ -33478,6 +33686,18 @@ class _SourcesPanelState extends State<SourcesPanel> {
             if (_qualityFilter.contains(s.quality)) s,
         ];
       }
+      if (_typeFilter != _SourceTypeFilter.all) {
+        visible = [
+          for (final s in visible)
+            if (s.isP2p == (_typeFilter == _SourceTypeFilter.torrent)) s,
+        ];
+      }
+      if (_minSeeders > 0) {
+        visible = [
+          for (final s in visible)
+            if (sourcePassesMinSeeders(s, _minSeeders)) s,
+        ];
+      }
       visible = switch (_sort) {
         _SourceSort.hierarchy => visible,
         _SourceSort.quality => [
@@ -33493,6 +33713,9 @@ class _SourcesPanelState extends State<SourcesPanel> {
             if (a.isP2p != b.isP2p) return a.isP2p ? 1 : -1;
             return (b.seeders ?? -1).compareTo(a.seeders ?? -1);
           }),
+        // Quantidade de seeders mandando (torrent na frente),
+        // diferente do Melhor sinal, que põe HTTP primeiro.
+        _SourceSort.seeders => [...visible]..sort(compareSourcesBySeeders),
       };
       _visibleCache = visible;
       final keys = <String>[];
@@ -33519,6 +33742,16 @@ class _SourcesPanelState extends State<SourcesPanel> {
     final qualityOptions = <SourceQuality>{
       for (final s in sources) s.quality,
     }.toList()..sort((a, b) => b.rank.compareTo(a.rank));
+    // Filtro de torrent só aparece quando faz sentido na
+    // lista atual (nada de controle decorativo): tipo exige
+    // os dois tipos presentes; seeders exige algum torrent.
+    final hasTorrent = sources.any((s) => s.isP2p);
+    final hasHttp = sources.any((s) => !s.isP2p);
+    final activeQuickFilters =
+        _langFilter.length +
+        _qualityFilter.length +
+        (_typeFilter == _SourceTypeFilter.all ? 0 : 1) +
+        (_minSeeders > 0 ? 1 : 0);
     // Rolagem inteira: título, chips e filtros rolam junto
     // com as fontes (Leandro, 20/12/2026).
     return SafeArea(
@@ -33670,7 +33903,7 @@ class _SourcesPanelState extends State<SourcesPanel> {
                 ),
                 label: Text(
                   'Filtros'
-                  '${_langFilter.length + _qualityFilter.length > 0 ? ' (${_langFilter.length + _qualityFilter.length})' : ''}',
+                  '${activeQuickFilters > 0 ? ' ($activeQuickFilters)' : ''}',
                   style: const TextStyle(fontSize: 12),
                 ),
               ),
@@ -33687,23 +33920,28 @@ class _SourcesPanelState extends State<SourcesPanel> {
                         tooltip: 'Ordenar fontes',
                         initialValue: _sort,
                         onSelected: (v) => setState(() => _sort = v),
-                        itemBuilder: (_) => const [
-                          PopupMenuItem(
+                        itemBuilder: (_) => [
+                          const PopupMenuItem(
                             value: _SourceSort.hierarchy,
                             child: Text('Minha hierarquia'),
                           ),
-                          PopupMenuItem(
+                          const PopupMenuItem(
                             value: _SourceSort.quality,
                             child: Text('Qualidade'),
                           ),
-                          PopupMenuItem(
+                          const PopupMenuItem(
                             value: _SourceSort.size,
                             child: Text('Menor tamanho'),
                           ),
-                          PopupMenuItem(
+                          const PopupMenuItem(
                             value: _SourceSort.signal,
                             child: Text('Melhor sinal'),
                           ),
+                          if (hasTorrent)
+                            const PopupMenuItem(
+                              value: _SourceSort.seeders,
+                              child: Text('Mais seeders'),
+                            ),
                         ],
                         child: Chip(
                           avatar: const Icon(Icons.sort, size: 14),
@@ -33712,11 +33950,89 @@ class _SourcesPanelState extends State<SourcesPanel> {
                             _SourceSort.quality => 'Qualidade',
                             _SourceSort.size => 'Menor tamanho',
                             _SourceSort.signal => 'Melhor sinal',
+                            _SourceSort.seeders => 'Mais seeders',
                           }, style: const TextStyle(fontSize: 12)),
                           visualDensity: VisualDensity.compact,
                         ),
                       ),
                     ),
+                    if (hasTorrent && hasHttp)
+                      Padding(
+                        padding: const EdgeInsets.only(left: 6),
+                        child: _framedChip(
+                          PopupMenuButton<_SourceTypeFilter>(
+                            tooltip: 'Tipo de fonte',
+                            initialValue: _typeFilter,
+                            onSelected: (v) =>
+                                setState(() => _typeFilter = v),
+                            itemBuilder: (_) => const [
+                              PopupMenuItem(
+                                value: _SourceTypeFilter.all,
+                                child: Text('Todas'),
+                              ),
+                              PopupMenuItem(
+                                value: _SourceTypeFilter.torrent,
+                                child: Text('Só torrent'),
+                              ),
+                              PopupMenuItem(
+                                value: _SourceTypeFilter.http,
+                                child: Text('Só HTTP'),
+                              ),
+                            ],
+                            child: Chip(
+                              avatar: const Icon(Icons.hub_outlined, size: 14),
+                              label: Text(switch (_typeFilter) {
+                                _SourceTypeFilter.all => 'Tipo: todas',
+                                _SourceTypeFilter.torrent => 'Só torrent',
+                                _SourceTypeFilter.http => 'Só HTTP',
+                              }, style: const TextStyle(fontSize: 12)),
+                              visualDensity: VisualDensity.compact,
+                            ),
+                          ),
+                        ),
+                      ),
+                    if (hasTorrent)
+                      Padding(
+                        padding: const EdgeInsets.only(left: 6),
+                        child: _framedChip(
+                          PopupMenuButton<int>(
+                            tooltip:
+                                'Seeders mínimos do torrent '
+                                '(HTTP não depende de seeder)',
+                            initialValue: _minSeeders,
+                            onSelected: (v) =>
+                                setState(() => _minSeeders = v),
+                            itemBuilder: (_) => const [
+                              PopupMenuItem(
+                                value: 0,
+                                child: Text('Seeders: qualquer'),
+                              ),
+                              PopupMenuItem(
+                                value: 1,
+                                child: Text('Com seeders (1+)'),
+                              ),
+                              PopupMenuItem(value: 5, child: Text('5+')),
+                              PopupMenuItem(value: 10, child: Text('10+')),
+                              PopupMenuItem(value: 25, child: Text('25+')),
+                              PopupMenuItem(value: 50, child: Text('50+')),
+                              PopupMenuItem(value: 100, child: Text('100+')),
+                            ],
+                            child: Chip(
+                              avatar: const Icon(
+                                Icons.people_outline,
+                                size: 14,
+                              ),
+                              label: Text(
+                                _minSeeders == 0
+                                    ? 'Seeders: qualquer'
+                                    : 'Seeders $_minSeeders+',
+                                style: const TextStyle(fontSize: 12),
+                              ),
+                              visualDensity: VisualDensity.compact,
+                            ),
+                          ),
+                        ),
+                      ),
                     for (final code in langOptions)
                       Padding(
                         padding: const EdgeInsets.only(left: 6),
@@ -33792,7 +34108,7 @@ class _SourcesPanelState extends State<SourcesPanel> {
             if (visible.isEmpty &&
                 !searching &&
                 sources.isNotEmpty &&
-                (_langFilter.isNotEmpty || _qualityFilter.isNotEmpty))
+                activeQuickFilters > 0)
               const PoteStateView.empty(
                 message:
                     'Nenhuma fonte passa nesses filtros — '
@@ -33884,8 +34200,19 @@ class _SourcesPanelState extends State<SourcesPanel> {
         totalRamMb: AppSettings.deviceTotalMemoryMb,
         blocked: blocked,
         extraReason: reasons.isEmpty ? null : '$reasons.',
+        // Primeira vez do motor local: recusar pode virar
+        // desligar de vez ali mesmo (28/12/2026), sem caçar
+        // Configurações → Torrent/P2P.
+        onDisableTorrent: localPrivacy
+            ? () => appSettings.setTorrentMode(TorrentMode.off)
+            : null,
       );
       if (ok && localPrivacy) appSettings.acknowledgeTorrentLocal();
+      // Desligou no popup: reconstrói pra fonte P2P sumir
+      // da lista na hora, sem fechar e reabrir o painel.
+      if (mounted && appSettings.torrentMode == TorrentMode.off) {
+        setState(() {});
+      }
       return ok;
     }
     final ok = await showDialog<bool>(
@@ -33905,7 +34232,11 @@ class _SourcesPanelState extends State<SourcesPanel> {
                     'fontes. O caminho seguro aqui é 720p AVC.'
               : localPrivacy && !high && !caution
               ? '$reasons. O motor só roda enquanto esta fonte '
-                    'toca e é encerrado ao fechar o player.'
+                    'toca e é encerrado ao fechar o player. '
+                    'Voltar cancela só desta vez; se não quiser '
+                    'torrent, Desligar torrent tira as fontes P2P '
+                    'da lista neste perfil (religa em '
+                    'Configurações → Torrent/P2P).'
               : '$reasons. Nesta TV isso já engasgou e pode '
                     'reiniciar o aparelho. O caminho seguro é '
                     '720p AVC; tocar mesmo assim é escolha sua.',
@@ -33916,6 +34247,17 @@ class _SourcesPanelState extends State<SourcesPanel> {
             onPressed: () => Navigator.of(dialogContext).pop(false),
             child: const Text('Voltar'),
           ),
+          // Recusar o aviso da primeira vez pode desligar o
+          // torrent de vez (28/12/2026); Voltar sozinho não
+          // desliga — "agora não" não é "nunca".
+          if (localPrivacy)
+            TextButton(
+              onPressed: () {
+                appSettings.setTorrentMode(TorrentMode.off);
+                Navigator.of(dialogContext).pop(false);
+              },
+              child: const Text('Desligar torrent'),
+            ),
           if (!blocked)
             TextButton(
               onPressed: () => Navigator.of(dialogContext).pop(true),
@@ -33930,6 +34272,11 @@ class _SourcesPanelState extends State<SourcesPanel> {
     );
     if (ok == true && localPrivacy) {
       appSettings.acknowledgeTorrentLocal();
+    }
+    // Desligou no aviso: reconstrói pra fonte P2P sumir da
+    // lista na hora, sem fechar e reabrir o painel.
+    if (mounted && appSettings.torrentMode == TorrentMode.off) {
+      setState(() {});
     }
     return ok ?? false;
   }

@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_version.dart';
 import 'cast.dart';
+import 'cast_ui.dart' show CastRemoteControls;
 import 'device.dart';
 import 'error_report.dart';
 import 'extensions.dart';
@@ -185,6 +186,18 @@ Duration? fallbackResumePosition({
 /// (playWhenReady — bufferizando, playing é falso no
 /// Media3 e a vigia nunca disparava), carregando e sem
 /// avançar há [stallFor]. Pausa do usuário não é queda.
+/// Pergunta continuar/começar do início só existe na
+/// abertura de verdade. Troca de fonte/motor, retry e
+/// reconexão são continuação da mesma sessão: continuar do
+/// ponto onde estava é óbvio e nunca vira pergunta, mesmo
+/// se a posição explícita se perder no caminho (Leandro,
+/// 28/12/2026: fonte tocando bem, travou, trocou e a
+/// pergunta apareceu no meio do episódio).
+bool resumePromptAllowed({
+  required bool continuation,
+  required Duration? explicitResume,
+}) => !continuation && explicitResume == null;
+
 bool vodStalled({
   required bool opened,
   required bool playWhenReady,
@@ -950,6 +963,162 @@ enum PlayerAspectMode {
 
   static PlayerAspectMode fromName(String? name) => PlayerAspectMode.values
       .firstWhere((m) => m.name == name, orElse: () => PlayerAspectMode.fit);
+}
+
+/// Retângulo do vídeo dentro do ícone de cada formato, numa
+/// caixa quadrada de [size]. As proporções fixas desenham a
+/// razão exata (16:9, 4:3 e 21:9 não viram o mesmo retângulo
+/// genérico); Caber deixa faixas em volta e Preencher/Esticar
+/// ocupam a moldura inteira.
+Rect playerAspectIconRect(PlayerAspectMode mode, double size) {
+  final scale = size / 20;
+  Rect scaled(double left, double top, double width, double height) =>
+      Rect.fromLTWH(left * scale, top * scale, width * scale, height * scale);
+  return switch (mode) {
+    PlayerAspectMode.fit => scaled(5, 6.5, 10, 7),
+    PlayerAspectMode.fill || PlayerAspectMode.stretch => scaled(1.5, 4, 17, 12),
+    _ => () {
+      final ratio = mode.aspectRatio!;
+      final width = ratio >= 17 / 12 ? 17.0 : 12 * ratio;
+      final height = width / ratio;
+      return scaled((20 - width) / 2, (20 - height) / 2, width, height);
+    }(),
+  };
+}
+
+/// Ícone próprio de cada formato de tela (Leandro, 28/12/2026):
+/// o botão do player mostra o modo atual e cada opção do painel
+/// tem o seu desenho. Material não tem glifo pra 4:3 nem 21:9,
+/// então o desenho é nosso, na proporção de verdade: Caber é o
+/// vídeo menor dentro da moldura (faixas), Preencher enche a
+/// moldura com marcas de corte nos cantos, Esticar enche com
+/// seta de puxar pros lados e as razões são o retângulo exato
+/// com play dentro.
+class PlayerAspectModeIcon extends StatelessWidget {
+  const PlayerAspectModeIcon({
+    super.key,
+    required this.mode,
+    this.size = 20,
+    this.color,
+  });
+
+  final PlayerAspectMode mode;
+  final double size;
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) {
+    final effectiveColor = color ?? IconTheme.of(context).color ?? Colors.white;
+    return ExcludeSemantics(
+      child: CustomPaint(
+        size: Size.square(size),
+        painter: _PlayerAspectModeIconPainter(mode, effectiveColor),
+      ),
+    );
+  }
+}
+
+class _PlayerAspectModeIconPainter extends CustomPainter {
+  const _PlayerAspectModeIconPainter(this.mode, this.color);
+
+  final PlayerAspectMode mode;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final scale = size.width / 20;
+    final frame = Rect.fromLTWH(1.5 * scale, 4 * scale, 17 * scale, 12 * scale);
+    final video = playerAspectIconRect(mode, size.width);
+    final stroke = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.6 * scale;
+    final fill = Paint()..color = color;
+    final radius = Radius.circular(1.8 * scale);
+
+    void playTriangle(Rect rect, Paint paint) {
+      final center = rect.center;
+      final halfHeight = 2.2 * scale;
+      final path = Path()
+        ..moveTo(center.dx - 1.4 * scale, center.dy - halfHeight)
+        ..lineTo(center.dx + 2 * scale, center.dy)
+        ..lineTo(center.dx - 1.4 * scale, center.dy + halfHeight)
+        ..close();
+      canvas.drawPath(path, paint);
+    }
+
+    switch (mode) {
+      case PlayerAspectMode.fit:
+        canvas.drawRRect(RRect.fromRectAndRadius(frame, radius), stroke);
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(video, Radius.circular(1.2 * scale)),
+          fill,
+        );
+      case PlayerAspectMode.fill:
+        canvas.saveLayer(Offset.zero & size, Paint());
+        canvas.drawRRect(RRect.fromRectAndRadius(frame, radius), fill);
+        final clear = Paint()
+          ..blendMode = BlendMode.clear
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.5 * scale
+          ..strokeCap = StrokeCap.round;
+        // Marcas de corte: o vídeo passa da moldura e as bordas
+        // são cortadas.
+        for (final corner in [
+          frame.topLeft,
+          frame.topRight,
+          frame.bottomLeft,
+          frame.bottomRight,
+        ]) {
+          final dx = corner.dx < size.width / 2 ? 1 : -1;
+          final dy = corner.dy < size.height / 2 ? 1 : -1;
+          canvas.drawLine(
+            corner + Offset(2.2 * scale * dx, 2.2 * scale * dy),
+            corner + Offset(4.4 * scale * dx, 4.4 * scale * dy),
+            clear,
+          );
+        }
+        playTriangle(frame, Paint()..blendMode = BlendMode.clear);
+        canvas.restore();
+      case PlayerAspectMode.stretch:
+        canvas.saveLayer(Offset.zero & size, Paint());
+        canvas.drawRRect(RRect.fromRectAndRadius(frame, radius), fill);
+        final clear = Paint()
+          ..blendMode = BlendMode.clear
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.6 * scale
+          ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round;
+        final centerY = frame.center.dy;
+        final left = frame.left + 3.4 * scale;
+        final right = frame.right - 3.4 * scale;
+        canvas.drawLine(Offset(left, centerY), Offset(right, centerY), clear);
+        canvas.drawPath(
+          Path()
+            ..moveTo(left + 2.2 * scale, centerY - 2.2 * scale)
+            ..lineTo(left, centerY)
+            ..lineTo(left + 2.2 * scale, centerY + 2.2 * scale),
+          clear,
+        );
+        canvas.drawPath(
+          Path()
+            ..moveTo(right - 2.2 * scale, centerY - 2.2 * scale)
+            ..lineTo(right, centerY)
+            ..lineTo(right - 2.2 * scale, centerY + 2.2 * scale),
+          clear,
+        );
+        canvas.restore();
+      case PlayerAspectMode.ratio169:
+      case PlayerAspectMode.ratio43:
+      case PlayerAspectMode.ratio219:
+        canvas.drawRRect(RRect.fromRectAndRadius(video, radius), stroke);
+        playTriangle(video, fill);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_PlayerAspectModeIconPainter oldDelegate) =>
+      mode != oldDelegate.mode || color != oldDelegate.color;
 }
 
 /// Zoom do formato de tela: 1 = sem zoom, teto 2x.
@@ -2039,6 +2208,15 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   /// abertura): o "Tentar de novo" retoma daqui, não do zero.
   Duration? _errorResumeAt;
 
+  /// Âncora de continuação da sessão: última posição real
+  /// conhecida deste episódio. Sobrevive a troca de fonte,
+  /// erro e motor parado zerando a posição — sem ela, uma
+  /// fonte nova que engasga antes de provar reprodução
+  /// perdia o ponto e a abertura seguinte tratava a sessão
+  /// como nova. Seek pra trás atualiza a âncora (quem manda
+  /// é onde a pessoa está, não o maior ponto já visto).
+  Duration _continuationAt = Duration.zero;
+
   /// Legendas externas da fonte já adicionadas nesta abertura
   /// (a seleção preferida de legenda espera por elas).
   bool _externalSubsAdded = false;
@@ -2118,7 +2296,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   Duration? get _resumePosition => fallbackResumePosition(
     position: _position,
     lastPosition: _lastPosition,
-    errorResumeAt: _errorResumeAt,
+    errorResumeAt: _errorResumeAt ?? _continuationAt,
   );
 
   /// Fonte caiu (erro, travamento ou fim prematuro): desce a
@@ -2155,7 +2333,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         explicit: resumeAt,
         position: _position,
         lastPosition: _lastPosition,
-        errorResumeAt: _errorResumeAt,
+        errorResumeAt: _errorResumeAt ?? _continuationAt,
       );
       if (await _tryNextSource(resumeAt: at, generation: gen)) {
         return true;
@@ -2238,7 +2416,13 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
           _buffering = true;
           _attemptNotice =
               'Tentando outra fonte… ${next.addonName} · ${next.quality.label}';
-          _controlsVisible = true;
+          // Troca automática é continuação, não evento pra
+          // acordar o HUD inteiro: fica só a pílula de aviso.
+          // (Antes da primeira prova, HUD visível ajuda a
+          // pessoa a saber que está carregando.)
+          if (!_playbackProven && _continuationAt == Duration.zero) {
+            _controlsVisible = true;
+          }
         });
       }
       await _switchSource(next, resumeAt: resumeAt, manual: false);
@@ -2255,7 +2439,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   int? _textureHeight;
   bool _fullscreen = false;
   double _volumeBeforeMute = 100;
-  (IconData, String)? _feedback;
+  (Widget, String)? _feedback;
   Timer? _feedbackTimer;
 
   /// Tipo/botão do último pointer down na área do player:
@@ -3269,7 +3453,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       }),
     );
     _applyAspectToMedia3();
-    _showFeedback(Icons.aspect_ratio, 'Formato: ${mode.label}');
+    _showFeedbackWidget(
+      PlayerAspectModeIcon(mode: mode, size: 40, color: Colors.white),
+      'Formato: ${mode.label}',
+    );
     _poke();
   }
 
@@ -3373,7 +3560,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       explicit: resumeAt,
       position: _position,
       lastPosition: _lastPosition,
-      errorResumeAt: _errorResumeAt,
+      errorResumeAt: _errorResumeAt ?? _continuationAt,
     );
     _fallbackTrackPreference = PlayerTrackPreference(
       audioLanguage: _selected.audio.language,
@@ -3397,7 +3584,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       _attemptNotice = 'Media3 não abriu esta fonte — tentando libmpv…';
       _controlsVisible = true;
     });
-    await _open(resumeAt: widget.item.isLive ? null : at);
+    await _open(resumeAt: widget.item.isLive ? null : at, continuation: true);
     return true;
   }
 
@@ -3506,8 +3693,18 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
           _scheduleHide();
         }
         _scheduleTvFocusRecovery();
+        if (_opened &&
+            _error == null &&
+            state.position < _lastPosition - const Duration(seconds: 2)) {
+          // Voltou no vídeo: âncora e vigia partem daqui.
+          _lastPosition = state.position;
+          _continuationAt = state.position;
+          _errorResumeAt = null;
+          _lastAdvance = DateTime.now();
+        }
         if (state.position > _lastPosition) {
           _lastPosition = state.position;
+          _continuationAt = state.position;
           _lastAdvance = DateTime.now();
           if (_opened) _liveRetries = 0;
         }
@@ -3516,6 +3713,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                 state.position >
                     _proofBasePosition + const Duration(seconds: 1))) {
           _playbackProven = true;
+          _errorResumeAt = null;
           _watchdog?.cancel();
           _blackVideoAccumulated = Duration.zero;
           _blackVideoLastTick = null;
@@ -3709,18 +3907,22 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         if (_opened &&
             _error == null &&
             v < _lastPosition - const Duration(seconds: 2)) {
-          // Voltou no vídeo: vigia de travamento parte daqui.
+          // Voltou no vídeo: âncora e vigia partem daqui.
           _lastPosition = v;
+          _continuationAt = v;
+          _errorResumeAt = null;
           _lastAdvance = DateTime.now();
         }
         if (v > _lastPosition) {
           _lastPosition = v;
+          _continuationAt = v;
           _lastAdvance = DateTime.now();
           if (_opened) _liveRetries = 0;
         }
         if (!_playbackProven &&
             v > _proofBasePosition + const Duration(seconds: 1)) {
           _playbackProven = true;
+          _errorResumeAt = null;
           _watchdog?.cancel();
         }
         // setState no máximo 4x/s: posição chega em rajada e
@@ -3767,6 +3969,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         _videoHeight = params.h;
         if ((params.w ?? 0) > 0 && (params.h ?? 0) > 0) {
           _playbackProven = true;
+          _errorResumeAt = null;
           _watchdog?.cancel();
         }
         _capTextureSize(params);
@@ -3807,7 +4010,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
             _buffering = true;
             _controlsVisible = true;
           });
-          unawaited(_open(resumeAt: at));
+          unawaited(_open(resumeAt: at, continuation: true));
           return;
         }
         unawaited(() async {
@@ -4034,7 +4237,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     return '$msg\n${sanitizePlayerLog(raw)}';
   }
 
-  Future<void> _open({Duration? resumeAt}) async {
+  Future<void> _open({Duration? resumeAt, bool continuation = false}) async {
     // Nova geração: qualquer _open anterior ainda esperando um
     // await vira obsoleto e não mexe mais no estado.
     final gen = ++_openGeneration;
@@ -4106,11 +4309,15 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       }
       return;
     }
-    if (resumeAt != null) _errorResumeAt = resumeAt;
-    // Live (e qualquer reabertura): vigia de travamento parte
-    // do zero — posição/avanço da sessão anterior faziam o
-    // stall disparar na hora ou nunca.
-    _lastPosition = Duration.zero;
+    if (resumeAt != null) {
+      _errorResumeAt = resumeAt;
+      _continuationAt = resumeAt;
+    }
+    // Vigia de travamento parte do relógio zerado, mas a
+    // posição conhecida NÃO zera: ela é a âncora que a
+    // próxima troca usa se esta fonte engasgar antes de
+    // provar reprodução.
+    _lastPosition = resumeAt ?? _continuationAt;
     _lastAdvance = DateTime.now();
     _playbackProven = false;
     _proofBasePosition = resumeAt ?? Duration.zero;
@@ -4239,11 +4446,22 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       if (stale()) return;
       await _addExternalSubtitles(gen);
       if (stale()) return;
+      // Continuação usa a âncora da sessão, nunca o progresso
+      // salvo: ele pode ser de uma sessão anterior (a pessoa
+      // escolheu começar do início, a fonte caiu em zero e o
+      // salvo antigo ressuscitava o ponto velho em silêncio).
       var resume =
           resumeAt ??
-          (widget.item.isLive || widget.ephemeral || !appSettings.resumePlayback
-              ? null
-              : await PlaybackProgress.load(widget.item, widget.episode));
+          (continuation
+              ? (_continuationAt > Duration.zero ? _continuationAt : null)
+              : (widget.item.isLive ||
+                        widget.ephemeral ||
+                        !appSettings.resumePlayback
+                    ? null
+                    : await PlaybackProgress.load(
+                        widget.item,
+                        widget.episode,
+                      )));
       if (stale()) return;
       // Sem posição local: porcentagem do Simkl (outro aparelho)
       // × duração deste arquivo. Local exata sempre vence. A
@@ -4251,6 +4469,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       // (era parte do bug: total zero = sem retomada) — espera
       // ela aparecer por alguns segundos.
       if (resume == null &&
+          !continuation &&
           widget.simklResumePercent != null &&
           !widget.item.isLive &&
           !widget.ephemeral &&
@@ -4271,7 +4490,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       // abertura de verdade (resumeAt = retry/troca de fonte,
       // já decidido), com progresso real. Vídeo pausado atrás
       // da pergunta; foco inicial no Continuar.
-      if (resumeAt == null &&
+      if (resumePromptAllowed(
+            continuation: continuation,
+            explicitResume: resumeAt,
+          ) &&
           resume != null &&
           isResumablePosition(resume, _engineDuration) &&
           appSettings.resumePlayback &&
@@ -4315,6 +4537,11 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
             if (!keep) resume = null;
         }
       }
+      // Decisão tomada (ou continuação): a âncora passa a
+      // ser este ponto — inclusive zero se a pessoa escolheu
+      // começar do início na abertura.
+      _continuationAt = resume ?? Duration.zero;
+      _lastPosition = _continuationAt;
       if (resume != null) {
         // Seek antes do play E verificação depois: fonte de
         // rede descartava o seek silenciosamente e o episódio
@@ -4341,7 +4568,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         setState(() {
           _opened = true;
           _error = null;
-          _errorResumeAt = null;
+          // _errorResumeAt NÃO limpa aqui: comando play aceito
+          // não prova reprodução. Se esta fonte engasgar em
+          // zero, a âncora ainda guarda o ponto da sessão;
+          // quem limpa é a prova (frame/avanço).
           _attemptNotice = null;
         });
       }
@@ -4616,7 +4846,9 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
             }
           } catch (_) {}
         }
-        if (mounted && gen == _openGeneration) await _open();
+        if (mounted && gen == _openGeneration) {
+          await _open(continuation: true);
+        }
       }),
     );
   }
@@ -5198,7 +5430,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
 
   EpisodeItem? get _previousEpisode => _previousEpisodeCache;
 
-  void _showFeedback(IconData icon, String label) {
+  void _showFeedback(IconData icon, String label) =>
+      _showFeedbackWidget(Icon(icon, color: Colors.white, size: 40), label);
+
+  void _showFeedbackWidget(Widget icon, String label) {
     _feedbackTimer?.cancel();
     setState(() => _feedback = (icon, label));
     _feedbackTimer = Timer(const Duration(milliseconds: 650), () {
@@ -6390,6 +6625,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                           children: [
                             _topBar(accent),
                             const Spacer(),
+                            if (_torrentResolution != null) _torrentHudPill(),
                             if (_panel != _PlayerPanel.none &&
                                 !_fullScreenPanels)
                               _panelBox(accent),
@@ -6487,11 +6723,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                           child: Column(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Icon(
-                                _feedback!.$1,
-                                color: Colors.white,
-                                size: 40,
-                              ),
+                              _feedback!.$1,
                               const SizedBox(height: 4),
                               Text(
                                 _feedback!.$2,
@@ -6899,7 +7131,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                     focusNode: _nextErrorNode(),
                     autofocus: true,
                     // Retoma de onde o erro interrompeu, não do zero.
-                    onPressed: () => _open(resumeAt: _errorResumeAt),
+                    onPressed: () =>
+                        _open(resumeAt: _errorResumeAt, continuation: true),
                     icon: const Icon(Icons.refresh, size: 16),
                     label: const Text('Tentar de novo'),
                   ),
@@ -7091,7 +7324,9 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     if (!ok) {
       _showFeedback(
         Icons.cast,
-        _castState.error ?? 'Não consegui transmitir pra ${chosen.name}',
+        _castState.error ??
+            CastService.instance.lastConnectError ??
+            'Não consegui transmitir pra ${chosen.name}',
       );
       await _enginePlay();
     } else {
@@ -7107,9 +7342,14 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     final subs = _castItem().acceptedSubtitles;
     await showDialog<void>(
       context: context,
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (context, setDialogState) {
-          final state = _castState;
+      builder: (dialogContext) => StreamBuilder<CastPlaybackState>(
+        // Estado ao vivo: antes o diálogo lia uma foto do estado
+        // ao abrir e posição/play/volume só mudavam se o player
+        // atrás reconstruísse.
+        stream: CastService.instance.states,
+        initialData: _castState,
+        builder: (context, snapshot) {
+          final state = snapshot.data ?? _castState;
           return AlertDialog(
             title: Text(
               'Transmitindo pra ${state.deviceName ?? 'TV'}',
@@ -7121,115 +7361,29 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
               child: SingleChildScrollView(
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     Text(
                       _title,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 13),
+                      style: Theme.of(context).textTheme.titleSmall,
                     ),
-                    const SizedBox(height: 8),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        if (state.queueLength > 1)
-                          IconButton(
-                            icon: const Icon(Icons.skip_previous),
-                            tooltip: 'Anterior na fila',
-                            onPressed: () =>
-                                unawaited(CastService.instance.queuePrevious()),
-                          ),
-                        IconButton(
-                          icon: const Icon(Icons.replay_10),
-                          tooltip: 'Voltar 10s',
-                          onPressed: () => unawaited(
-                            CastService.instance.seek(
-                              (state.positionMs - 10000).clamp(
-                                0,
-                                state.durationMs,
-                              ),
-                            ),
-                          ),
-                        ),
-                        IconButton(
-                          icon: Icon(
-                            state.playing ? Icons.pause : Icons.play_arrow,
-                            size: 32,
-                          ),
-                          tooltip: state.playing ? 'Pausar' : 'Tocar',
-                          onPressed: () => unawaited(
-                            state.playing
-                                ? CastService.instance.pause()
-                                : CastService.instance.play(),
-                          ),
-                        ),
-                        IconButton(
-                          icon: const Icon(Icons.forward_10),
-                          tooltip: 'Avançar 10s',
-                          onPressed: () => unawaited(
-                            CastService.instance.seek(
-                              (state.positionMs + 10000).clamp(
-                                0,
-                                state.durationMs,
-                              ),
-                            ),
-                          ),
-                        ),
-                        if (state.queueLength > 1)
-                          IconButton(
-                            icon: const Icon(Icons.skip_next),
-                            tooltip: 'Próximo na fila',
-                            onPressed: () =>
-                                unawaited(CastService.instance.queueNext()),
-                          ),
-                      ],
+                    const SizedBox(height: PoteSpace.sm),
+                    // Mesmo controle remoto da tela de transmitir
+                    // direto: linha do tempo, transporte alinhado,
+                    // volume e legenda num molde só.
+                    CastRemoteControls(
+                      state: state,
+                      subtitles: subs,
+                      onQueuePrevious: state.queueLength > 1
+                          ? () =>
+                                unawaited(CastService.instance.queuePrevious())
+                          : null,
+                      onQueueNext: state.queueLength > 1
+                          ? () => unawaited(CastService.instance.queueNext())
+                          : null,
                     ),
-                    Row(
-                      children: [
-                        IconButton(
-                          icon: Icon(
-                            state.muted || state.volume == 0
-                                ? Icons.volume_off
-                                : Icons.volume_up,
-                          ),
-                          tooltip: 'Mudo',
-                          onPressed: () => unawaited(
-                            CastService.instance.setMuted(!state.muted),
-                          ),
-                        ),
-                        Expanded(
-                          child: Slider(
-                            value: state.volume.clamp(0.0, 1.0),
-                            onChanged: (v) =>
-                                unawaited(CastService.instance.setVolume(v)),
-                          ),
-                        ),
-                      ],
-                    ),
-                    if (subs.isNotEmpty)
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: Wrap(
-                          spacing: 8,
-                          children: [
-                            ChoiceChip(
-                              label: const Text('Sem legenda'),
-                              selected: state.activeSubtitleIndex < 0,
-                              onSelected: (_) => unawaited(
-                                CastService.instance.setSubtitle(-1),
-                              ),
-                            ),
-                            for (var i = 0; i < subs.length; i++)
-                              ChoiceChip(
-                                label: Text(subs[i].label ?? subs[i].lang),
-                                selected: state.activeSubtitleIndex == i,
-                                onSelected: (_) => unawaited(
-                                  CastService.instance.setSubtitle(i),
-                                ),
-                              ),
-                          ],
-                        ),
-                      ),
                   ],
                 ),
               ),
@@ -7242,13 +7396,88 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                 },
                 child: const Text('Encerrar transmissão'),
               ),
-              TextButton(
+              FilledButton.tonal(
                 onPressed: () => Navigator.of(dialogContext).pop(),
                 child: const Text('Fechar'),
               ),
             ],
           );
         },
+      ),
+    );
+  }
+
+  /// Seeds/peers/velocidade do torrent no HUD (Leandro,
+  /// 28/12/2026): pílula compacta acima da barra de baixo,
+  /// só com o HUD visível, fora da travessia do controle e
+  /// sem roubar toque. Motor local mostra os números vivos
+  /// de 1 em 1 segundo; debrid/servidor não têm esses
+  /// números aqui (devolvem HTTP pronto), então a pílula
+  /// mostra o modo e os seeders que a fonte declarou, sem
+  /// inventar velocidade.
+  Widget _torrentHudPill() {
+    final resolution = _torrentResolution!;
+    Widget pill(String text) => Align(
+      alignment: Alignment.centerLeft,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+        child: IgnorePointer(
+          child: ExcludeFocus(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: Colors.black87,
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 6,
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(
+                      Icons.hub_outlined,
+                      color: Colors.white70,
+                      size: 14,
+                    ),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        text,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    final liveStats = resolution.liveStats;
+    if (liveStats == null) {
+      final seeders = resolution.source.seeders;
+      return pill(
+        seeders == null
+            ? 'Torrent via ${resolution.label}'
+            : 'Torrent via ${resolution.label} · '
+                  '$seeders ${seeders == 1 ? 'seeder' : 'seeders'} na fonte',
+      );
+    }
+    return ValueListenableBuilder<TorrentLiveStats?>(
+      valueListenable: liveStats,
+      builder: (context, stats, _) => pill(
+        stats == null
+            ? resolution.label
+            : '${resolution.label} · ${stats.label}',
       ),
     );
   }
@@ -7616,11 +7845,21 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                   () => _togglePanel(_PlayerPanel.quality),
                   active: _panel == _PlayerPanel.quality,
                 ),
+                // O ícone é o formato atual, não um genérico:
+                // dá pra saber o modo sem abrir o painel, e a
+                // legenda nomeia os dois (botão e modo).
                 _smallButton(
-                  Icons.aspect_ratio,
-                  'Formato de tela',
+                  null,
+                  'Formato de tela: ${_aspectMode.label}',
                   () => _togglePanel(_PlayerPanel.aspect),
                   active: _panel == _PlayerPanel.aspect,
+                  iconWidget: PlayerAspectModeIcon(
+                    mode: _aspectMode,
+                    size: 20,
+                    color: _panel == _PlayerPanel.aspect
+                        ? appSettings.playerAccent
+                        : Colors.white,
+                  ),
                 ),
                 if (!widget.item.isLive) _speedButton(accent),
                 // Tela estreita: sem slider de volume (o ícone
@@ -7741,11 +7980,12 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   }
 
   Widget _smallButton(
-    IconData icon,
+    IconData? icon,
     String tooltip,
     VoidCallback onPressed, {
     bool active = false,
     FocusNode? focusNode,
+    Widget? iconWidget,
   }) {
     final primary = appSettings.playerAccent;
     final node = focusNode ?? _nextBottomNode(tooltip);
@@ -7753,7 +7993,9 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       node,
       IconButton(
         focusNode: node,
-        icon: Icon(icon, color: active ? primary : Colors.white, size: 20),
+        icon:
+            iconWidget ??
+            Icon(icon, color: active ? primary : Colors.white, size: 20),
         // Foco = sobreposição clareada do tamanho/formato exato
         // do botão (sem anel): na TV de longe é o que se enxerga
         // na barra de baixo, e o ícone segue legível por cima.
@@ -8664,6 +8906,13 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
             children: [
               for (final mode in PlayerAspectMode.values)
                 ChoiceChip(
+                  avatar: PlayerAspectModeIcon(
+                    mode: mode,
+                    size: 18,
+                    color: _aspectMode == mode
+                        ? Colors.black87
+                        : Colors.white70,
+                  ),
                   label: Text(mode.label),
                   selected: _aspectMode == mode,
                   onSelected: (_) => _setAspectMode(mode),
@@ -8759,8 +9008,9 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         explicit: resumeAt,
         position: _position,
         lastPosition: _lastPosition,
-        errorResumeAt: _errorResumeAt,
+        errorResumeAt: _errorResumeAt ?? _continuationAt,
       );
+      if (at != null) _continuationAt = at;
       if (saveProgress && !widget.item.isLive) await _save();
       if (!mounted) return;
       if (!chosen.isP2p) {
@@ -8794,22 +9044,31 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         _proofBasePosition = at ?? Duration.zero;
         _blackVideoAccumulated = Duration.zero;
         _blackVideoLastTick = null;
-        // Duração/posição/buffer da fonte velha não vazam pra
-        // nova (barra e "restante" errados até o motor responder);
-        // a posição de retomada já está guardada em [at].
-        _duration = Duration.zero;
-        _position = Duration.zero;
+        // Continuação: a timeline NÃO volta a zero na troca —
+        // posição/duração ficam onde estavam até a fonte nova
+        // responder (troca de resolução do YouTube não zera a
+        // barra; aqui a fonte é outra, mas o ponto é o mesmo).
+        // Sem ponto a retomar (abertura/canal), zera como antes.
+        if (at == null || widget.item.isLive) {
+          _duration = Duration.zero;
+          _position = Duration.zero;
+          _lastPosition = Duration.zero;
+        } else {
+          _position = at;
+          _lastPosition = at;
+        }
         _buffer = Duration.zero;
-        _lastPosition = Duration.zero;
         _lastAdvance = DateTime.now();
         _opened = false;
         _error = null;
-        _errorResumeAt = null;
+        _errorResumeAt = at;
         _buffering = true;
-        _controlsVisible = true;
+        // Manual acorda o HUD (a pessoa acabou de escolher);
+        // automática não força controles sobre o filme.
+        if (manual) _controlsVisible = true;
       });
-      await _open(resumeAt: widget.item.isLive ? null : at);
-      _poke();
+      await _open(resumeAt: widget.item.isLive ? null : at, continuation: true);
+      if (manual) _poke();
     } finally {
       _switchingSource = false;
     }

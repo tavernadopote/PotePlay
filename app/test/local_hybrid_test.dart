@@ -13,6 +13,7 @@ import 'package:poteplay/main.dart'
         TmdbFeatures,
         displayTitleOf,
         enrichLocalizedTitles,
+        localizeMediaTitlesDeduped,
         localizeRelatedTitles,
         mediaItemOfTmdbTitle,
         overviewLangNotifier,
@@ -502,6 +503,87 @@ void main() {
       expect(result.similar.first.tmdbId, '21');
       expect(displayTitleOf(result.similar.last), 'No Bridge');
       expect(paths, containsAll(['/3/tv/20', '/3/find/tt1234567', '/3/tv/21']));
+    } finally {
+      tmdbKeyNotifier.value = oldKey;
+      tmdbFeaturesNotifier.value = oldFeatures;
+      appSettings.titleLangMoviesSeries = oldTitleLang;
+    }
+  });
+
+  test('atividade e calendário localizam sem repetir consulta', () async {
+    // Mesma série repetida (histórico agrupado, dois dias do
+    // calendário): uma consulta só, nome localizado em todas
+    // as ocorrências e data/episódio de cada uma intactos
+    // (Leandro, 28/12/2026).
+    TmdbApi.clearLocalizedTitleCacheForTest();
+    TmdbApi.clearFindByImdbCacheForTest();
+    var calls = 0;
+    final api = TmdbApi(
+      'chave',
+      client: MockClient((req) async {
+        calls++;
+        return switch (req.url.path) {
+          '/3/find/tt7654321' => _json({
+            'tv_results': [
+              {'id': 30},
+            ],
+          }),
+          '/3/tv/30' => _json({'id': 30, 'name': 'Nosso Destino'}),
+          '/3/tv/31' => _json({'id': 31, 'name': 'Nove às Seis'}),
+          _ => _json({}, 404),
+        };
+      }),
+    );
+    final oldKey = tmdbKeyNotifier.value;
+    final oldFeatures = tmdbFeaturesNotifier.value;
+    final oldTitleLang = appSettings.titleLangMoviesSeries;
+    tmdbKeyNotifier.value = 'chave';
+    tmdbFeaturesNotifier.value = const TmdbFeatures();
+    appSettings.titleLangMoviesSeries = 'pt';
+    try {
+      MediaItem destined(DateTime at, String label) => MediaItem(
+        title: 'Destined With You',
+        endpointType: 'tv',
+        year: 2023,
+        simklId: 10,
+        ids: const {'imdb': 'tt7654321'},
+        airDate: at,
+        episodeLabel: label,
+      );
+      final result = await localizeMediaTitlesDeduped(
+        [
+          destined(DateTime(2026, 12, 28, 5, 55), 'T1:E3'),
+          destined(DateTime(2026, 12, 27, 22, 10), 'T1:E2'),
+          MediaItem(
+            title: 'Nine to Six',
+            endpointType: 'tv',
+            year: 2026,
+            simklId: 11,
+            ids: const {'tmdb': '31'},
+            airDate: DateTime(2026, 12, 30, 9),
+            episodeLabel: 'T1 · E11',
+          ),
+          MediaItem(
+            title: 'Nine to Six',
+            endpointType: 'tv',
+            year: 2026,
+            simklId: 11,
+            ids: const {'tmdb': '31'},
+            airDate: DateTime(2026, 12, 31, 9),
+            episodeLabel: 'T1 · E12',
+          ),
+        ],
+        apiOverride: api,
+      );
+      expect(displayTitleOf(result[0]), 'Nosso Destino');
+      expect(displayTitleOf(result[1]), 'Nosso Destino');
+      expect(result[0].episodeLabel, 'T1:E3');
+      expect(result[1].airDate, DateTime(2026, 12, 27, 22, 10));
+      expect(displayTitleOf(result[2]), 'Nove às Seis');
+      expect(displayTitleOf(result[3]), 'Nove às Seis');
+      expect(result[3].episodeLabel, 'T1 · E12');
+      // Ponte + dois títulos: repetição não vira consulta nova.
+      expect(calls, 3);
     } finally {
       tmdbKeyNotifier.value = oldKey;
       tmdbFeaturesNotifier.value = oldFeatures;

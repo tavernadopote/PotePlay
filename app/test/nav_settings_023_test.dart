@@ -412,7 +412,7 @@ void main() {
   // Leandro, 25/12/2026: ilha no topo ficava em cima de
   // voltar/compartilhar do Detalhe (bandeira da direita
   // saiu em 27/12, duplicava o status sob o Assistir).
-  // Voltar ao lado do perfil e compartilhar ao lado de
+  // Voltar embaixo do perfil e compartilhar embaixo de
   // Configurações, sem sobrepor as ilhas, em toda posição.
   for (final placement in NavPlacement.values) {
     testWidgets('Detalhe ${placement.name}: ilhas sem cobrir '

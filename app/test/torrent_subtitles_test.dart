@@ -603,6 +603,57 @@ void main() {
     expect(result, isTrue);
   });
 
+  testWidgets('popup torrent: Desligar torrent só com aviso pendente', (
+    tester,
+  ) async {
+    // Sem o callback (aviso já visto ou modo sem motor local)
+    // o botão nem aparece: recusar uma vez não desliga nada.
+    bool? result;
+    var disabled = false;
+    Future<void> open({required bool offerDisable}) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => FilledButton(
+              onPressed: () async {
+                result = await showTorrentWeakDevicePopup(
+                  context,
+                  mode: TorrentMode.local,
+                  freeRamMb: 122,
+                  totalRamMb: 917,
+                  onDisableTorrent: offerDisable
+                      ? () => disabled = true
+                      : null,
+                );
+              },
+              child: const Text('abrir'),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('abrir'));
+      await tester.pumpAndSettle();
+    }
+
+    await open(offerDisable: false);
+    expect(find.text('Desligar torrent'), findsNothing);
+    await tester.tap(find.text('Cancelar'));
+    await tester.pumpAndSettle();
+    expect(result, isFalse);
+    expect(disabled, isFalse);
+
+    await open(offerDisable: true);
+    expect(find.text('Desligar torrent'), findsOneWidget);
+    expect(
+      find.textContaining('religar em Configurações'),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('Desligar torrent'));
+    await tester.pumpAndSettle();
+    expect(disabled, isTrue);
+    expect(result, isFalse); // desliga e não toca a fonte
+  });
+
   testWidgets('pasta Torrent/P2P na TV bloqueia motor local', (tester) async {
     AppSettings.deviceIsTv = true;
     tester.view.physicalSize = const Size(1920, 1080);
@@ -616,6 +667,68 @@ void main() {
     expect(find.text('Debrid (HTTP leve)'), findsWidgets);
     expect(find.text('Servidor na rede'), findsWidgets);
     expect(tester.takeException(), isNull);
+  });
+
+  test('HUD torrent: seeds, peers, velocidade e arquivo formatados', () {
+    expect(formatTorrentSpeed(0), '0 KB/s');
+    expect(formatTorrentSpeed(512), '512 KB/s');
+    expect(formatTorrentSpeed(1536), '1,5 MB/s');
+    expect(formatTorrentSpeed(2048), '2 MB/s');
+    const stats = TorrentLiveStats(
+      seeds: 1,
+      peers: 34,
+      downloadKiBps: 2458,
+      uploadKiBps: 180,
+      fileProgress: 0.37,
+    );
+    expect(
+      stats.label,
+      '1 seed · 34 peers · ↓ 2,4 MB/s · ↑ 180 KB/s · 37% do arquivo',
+    );
+  });
+
+  test('P2P preso: relógio, janela de stall e diagnóstico', () {
+    expect(formatTorrentElapsed(const Duration(seconds: 23)), '0:23');
+    expect(formatTorrentElapsed(const Duration(minutes: 4, seconds: 5)), '4:05');
+    // Padrão 5 min: 60 s sem avanço desiste e desce de fonte.
+    expect(
+      torrentStallWindow(const Duration(minutes: 5)),
+      const Duration(seconds: 60),
+    );
+    // Prazo curto não vira desistência instantânea; prazo
+    // longo não segura spinner morto por minutos.
+    expect(
+      torrentStallWindow(const Duration(minutes: 1)),
+      const Duration(seconds: 30),
+    );
+    expect(
+      torrentStallWindow(const Duration(minutes: 30)),
+      const Duration(seconds: 90),
+    );
+    // Fonte que declarou 0 seeders: janela curta.
+    expect(
+      torrentStallWindow(const Duration(minutes: 5), declaredSeeders: 0),
+      const Duration(seconds: 30),
+    );
+    expect(
+      torrentMetadataLabel(
+        elapsed: const Duration(seconds: 23),
+        declaredSeeders: 0,
+        trackers: 0,
+      ),
+      'Procurando peers e metadados… · 0:23 · '
+      'fonte declarou 0 seeders · sem trackers (só DHT)',
+    );
+    expect(
+      torrentMetadataLabel(
+        elapsed: const Duration(minutes: 1, seconds: 2),
+        percent: 40,
+        declaredSeeders: 12,
+        trackers: 3,
+      ),
+      'Metadados do torrent… 40% · 1:02 · '
+      'fonte declarou 12 seeders · 3 trackers',
+    );
   });
 
   test('Ilimitado arquivo: forte libera, fraco segura, avançado libera', () {

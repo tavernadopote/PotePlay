@@ -34,6 +34,11 @@ void main() {
       expect(PoteBlur.maxPerScreen, 2);
       expect(PoteBlur.adultDecodeWidth, lessThan(48));
       expect(PoteBlur.tinyDecodeWidth, lessThan(96));
+      // Decode minúsculo esticado amostra bicúbico: com a
+      // amostragem simples cada pixel virava um
+      // quadradinho sobre o borrão da capa adulta
+      // (Leandro, 28/12/2026, grade no PC).
+      expect(PoteBlur.tinyFilterQuality, FilterQuality.high);
     });
   });
 

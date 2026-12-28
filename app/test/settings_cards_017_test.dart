@@ -107,4 +107,33 @@ void main() {
     expect(appSettings.economicMode, isTrue);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('busca, grupo e grade na linha das ilhas da dock', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1920, 1080);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(const MaterialApp(home: SettingsPage()));
+    await tester.pumpAndSettle();
+    // Ilha do perfil nasce a 24 da borda nesta largura; busca,
+    // título do grupo e grade começam/terminam na mesma linha.
+    final search = tester.getRect(find.byType(TextField).first);
+    final group = tester.getRect(find.text('CONTA E PERFIS'));
+    // SliverGrid não é RenderBox: a margem mora no SliverPadding.
+    final gridPadding = tester
+        .widget<SliverPadding>(
+          find.ancestor(
+            of: find.byType(SliverGrid).first,
+            matching: find.byType(SliverPadding),
+          ),
+        )
+        .padding
+        .resolve(TextDirection.ltr);
+    expect(search.left, 24);
+    expect(group.left, 24);
+    expect(gridPadding.left, 24);
+    expect(gridPadding.right, 24);
+    expect(tester.takeException(), isNull);
+  });
 }

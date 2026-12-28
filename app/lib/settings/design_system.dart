@@ -196,6 +196,14 @@ abstract final class PoteDock {
   /// fixo nascer fora dela (sem espaço dedicado atrás).
   static const double horizontalInset = 52;
   static const double sideInset = 56;
+
+  /// Margem lateral onde as ilhas de canto nascem (perfil à
+  /// esquerda, Configurações à direita). É a linha de
+  /// alinhamento da página: busca, título de grupo e grade
+  /// das Configurações começam e terminam nela, em vez de
+  /// cada um com sua margem (Leandro, 28/12/2026).
+  static double edgeMargin(double width) =>
+      width >= 1200 ? 24 : (width < 640 ? 8 : PoteSpace.md);
 }
 
 /// Raios semânticos. Quem manda continua sendo a Geometria
@@ -316,6 +324,16 @@ abstract final class PoteBlur {
   /// esticar 48px borra de graça, sem shader e sem RAM.
   static const int tinyDecodeWidth = 48;
   static const int adultDecodeWidth = 24;
+
+  /// Amostragem ao esticar o decode minúsculo: bicúbica
+  /// (Leandro, 28/12/2026, grade de capas adultas no PC —
+  /// com a amostragem simples cada pixel dos 24px virava
+  /// um quadradinho visível, um filtro quadriculado por
+  /// cima do borrão). Bicúbica dissolve a transição entre
+  /// pixels vizinhos e o borrão fica liso, sem shader por
+  /// capa: é só o filtro de amostragem da própria imagem,
+  /// custo de GPU desprezível até na grade cheia da TV.
+  static const FilterQuality tinyFilterQuality = FilterQuality.high;
 }
 
 /// Escala tipográfica completa, toda multiplicada pelo

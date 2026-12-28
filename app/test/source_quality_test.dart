@@ -213,6 +213,47 @@ void main() {
       ]);
     });
 
+    test('seeders mínimos: só torrent é cortado, HTTP fica', () {
+      final sem = _src('P2P 0', p2p: true, seeders: 0);
+      final poucos = _src('P2P 4', p2p: true, seeders: 4);
+      final muitos = _src('P2P 40', p2p: true, seeders: 40);
+      final semDeclaracao = _src('P2P ?', p2p: true);
+      final http = _src('HTTP');
+      // Qualquer: ninguém sai.
+      for (final s in [sem, poucos, muitos, semDeclaracao, http]) {
+        expect(sourcePassesMinSeeders(s, 0), isTrue);
+      }
+      // Com seeders (1+): 0 e sem declaração saem, HTTP fica.
+      expect(sourcePassesMinSeeders(sem, 1), isFalse);
+      expect(sourcePassesMinSeeders(semDeclaracao, 1), isFalse);
+      expect(sourcePassesMinSeeders(poucos, 1), isTrue);
+      expect(sourcePassesMinSeeders(http, 1), isTrue);
+      // Mínimo maior corta quem está abaixo, HTTP continua.
+      expect(sourcePassesMinSeeders(poucos, 10), isFalse);
+      expect(sourcePassesMinSeeders(muitos, 10), isTrue);
+      expect(sourcePassesMinSeeders(http, 100), isTrue);
+    });
+
+    test('mais seeders: quantidade manda, HTTP por último', () {
+      final mixed = [
+        _src('HTTP 1080p', size: '700 MB'),
+        _src('P2P 2 seeders', p2p: true, seeders: 2, size: '40 MB'),
+        _src('P2P sem declaração', p2p: true, size: '40 MB'),
+        _src('P2P 500 grande', p2p: true, seeders: 500, size: '2 GB'),
+        _src('P2P 500 pequeno', p2p: true, seeders: 500, size: '900 MB'),
+        _src('P2P 0 seeders', p2p: true, seeders: 0, size: '40 MB'),
+      ]..sort(compareSourcesBySeeders);
+      expect(mixed.map((s) => s.displayTitle), [
+        // Empate em 500: arquivo menor primeiro.
+        'P2P 500 pequeno',
+        'P2P 500 grande',
+        'P2P 2 seeders',
+        'P2P 0 seeders',
+        'P2P sem declaração',
+        'HTTP 1080p',
+      ]);
+    });
+
     test('empate mantém a ordem de chegada (hierarquia)', () {
       final same = [_src('Primeira 1080p'), _src('Segunda 1080p')];
       final r = filterAndSortSources(

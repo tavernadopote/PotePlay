@@ -1089,6 +1089,34 @@ class StreamSource {
   }
 }
 
+/// Filtro rápido de seeders mínimos da janela de Fontes
+/// (Leandro, 28/12/2026): vale só pro torrent — fonte HTTP
+/// não depende de seeder e continua na lista. Torrent sem
+/// seeders declarados não prova o mínimo e sai; quem quer
+/// só torrent combina com o filtro de tipo.
+bool sourcePassesMinSeeders(StreamSource s, int minSeeders) {
+  if (minSeeders <= 0 || !s.isP2p) return true;
+  return (s.seeders ?? -1) >= minSeeders;
+}
+
+/// Ordenação "Mais seeders" da janela de Fontes: diferente
+/// do "Melhor sinal" (HTTP primeiro), aqui quem pediu quer
+/// a quantidade de seeders mandando — torrent com mais
+/// seeders primeiro, torrent sem declaração depois e HTTP
+/// (sem seeders) por último. Empate: arquivo menor primeiro
+/// (começa antes), depois qualidade maior.
+int compareSourcesBySeeders(StreamSource a, StreamSource b) {
+  int group(StreamSource s) =>
+      !s.isP2p ? 2 : (s.seeders == null ? 1 : 0);
+  final byGroup = group(a).compareTo(group(b));
+  if (byGroup != 0) return byGroup;
+  final bySeeders = (b.seeders ?? -1).compareTo(a.seeders ?? -1);
+  if (bySeeders != 0) return bySeeders;
+  final bySize = (a.sizeBytes ?? 1 << 62).compareTo(b.sizeBytes ?? 1 << 62);
+  if (bySize != 0) return bySize;
+  return b.quality.rank.compareTo(a.quality.rank);
+}
+
 /// Comparador ÚNICO da hierarquia (Leandro, 25/12/2026):
 /// agrupamento estrito, critério por critério, na ordem que
 /// a pessoa configurou. O primeiro critério separa os grupos

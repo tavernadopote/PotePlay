@@ -2,11 +2,11 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
-import 'dart:typed_data';
 
 import 'package:b_encode_decode/b_encode_decode.dart';
 import 'package:crypto/crypto.dart';
 import 'package:dtorrent_task_v2/dtorrent_task_v2.dart';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 import 'disk_cache.dart';
@@ -41,6 +41,105 @@ class TorrentException implements Exception {
   String toString() => message;
 }
 
+/// Foto viva do motor torrent local durante a reprodução.
+/// Velocidades do pacote vêm em KiB/s. [fileProgress] é do
+/// arquivo escolhido (0..1), não do torrent inteiro — num
+/// torrent com vários episódios, a porcentagem do conjunto
+/// enganaria quem está assistindo a um arquivo só.
+class TorrentLiveStats {
+  const TorrentLiveStats({
+    required this.seeds,
+    required this.peers,
+    required this.downloadKiBps,
+    required this.uploadKiBps,
+    required this.fileProgress,
+  });
+
+  /// Peers conectados que já têm o arquivo inteiro.
+  final int seeds;
+
+  /// Todos os peers conectados agora (seeds incluídos).
+  final int peers;
+  final double downloadKiBps;
+  final double uploadKiBps;
+  final double fileProgress;
+
+  String get label =>
+      '$seeds ${seeds == 1 ? 'seed' : 'seeds'} · '
+      '$peers ${peers == 1 ? 'peer' : 'peers'} · '
+      '↓ ${formatTorrentSpeed(downloadKiBps)} · '
+      '↑ ${formatTorrentSpeed(uploadKiBps)} · '
+      '${(fileProgress.clamp(0, 1) * 100).round()}% do arquivo';
+}
+
+/// KiB/s do motor virando texto legível no HUD.
+String formatTorrentSpeed(double kiBps) {
+  if (!kiBps.isFinite || kiBps < 1) return '0 KB/s';
+  if (kiBps < 1024) return '${kiBps.round()} KB/s';
+  final mib = kiBps / 1024;
+  if (mib < 1024) {
+    return '${mib.toStringAsFixed(1).replaceAll('.', ',').replaceAll(',0', '')} MB/s';
+  }
+  final gib = mib / 1024;
+  return '${gib.toStringAsFixed(1).replaceAll('.', ',').replaceAll(',0', '')} GB/s';
+}
+
+/// Relógio da espera P2P na tela (m:ss): sem ele, "Procurando
+/// peers e metadados…" parado parece travado pra sempre e a
+/// pessoa não sabe se já passou 10 s ou 4 min.
+String formatTorrentElapsed(Duration elapsed) {
+  final total = elapsed.inSeconds < 0 ? 0 : elapsed.inSeconds;
+  return '${total ~/ 60}:${(total % 60).toString().padLeft(2, '0')}';
+}
+
+/// Quanto tempo sem NENHUM avanço (metadados parados, nenhuma
+/// peça nova do começo, velocidade zero) antes de desistir e
+/// descer pra próxima fonte — em vez de esperar o prazo cheio
+/// da pasta Torrent/P2P olhando um spinner morto. Um quinto do
+/// prazo, entre 30 s e 90 s: metadado/peça que vai andar anda
+/// nos primeiros segundos; fonte que declarou 0 seeders ganha
+/// a janela curta, porque provavelmente não vai sair do lugar
+/// (declaração pode estar velha, por isso não corta na hora).
+Duration torrentStallWindow(Duration deadline, {int? declaredSeeders}) {
+  if (declaredSeeders == 0) return const Duration(seconds: 30);
+  final fifth = deadline ~/ 5;
+  if (fifth < const Duration(seconds: 30)) {
+    return const Duration(seconds: 30);
+  }
+  if (fifth > const Duration(seconds: 90)) {
+    return const Duration(seconds: 90);
+  }
+  return fifth;
+}
+
+/// Rótulo da espera dos metadados com diagnóstico: relógio,
+/// progresso quando existe, seeders que a fonte declarou e
+/// trackers que vieram com ela. Sem inventar peers conectados
+/// — o baixador de metadados não expõe esse número.
+String torrentMetadataLabel({
+  required Duration elapsed,
+  int? percent,
+  int? declaredSeeders,
+  required int trackers,
+}) {
+  final parts = <String>[
+    if (percent != null && percent > 0)
+      'Metadados do torrent… $percent%'
+    else
+      'Procurando peers e metadados…',
+    formatTorrentElapsed(elapsed),
+    if (declaredSeeders != null)
+      declaredSeeders == 0
+          ? 'fonte declarou 0 seeders'
+          : 'fonte declarou $declaredSeeders '
+                '${declaredSeeders == 1 ? 'seeder' : 'seeders'}',
+    trackers == 0
+        ? 'sem trackers (só DHT)'
+        : '$trackers ${trackers == 1 ? 'tracker' : 'trackers'}',
+  ];
+  return parts.join(' · ');
+}
+
 /// Resultado de resolver uma fonte P2P num HTTP tocável.
 /// [dispose] encerra a sessão local (motor/servidor
 /// loopback/pasta temporária); debrid/servidor não têm o
@@ -50,6 +149,7 @@ class TorrentResolution {
     required this.source,
     required this.label,
     this.dispose,
+    this.liveStats,
   });
 
   /// Mesma fonte, agora com URL HTTP. Identidade P2P
@@ -57,6 +157,12 @@ class TorrentResolution {
   final StreamSource source;
   final String label;
   final Future<void> Function()? dispose;
+
+  /// Seeds/peers/velocidade ao vivo — só o motor local tem
+  /// esses números. Debrid/servidor devolvem HTTP pronto:
+  /// inventar velocidade ali seria mentira, então fica null
+  /// e o HUD mostra só o modo + seeders que a fonte declarou.
+  final ValueListenable<TorrentLiveStats?>? liveStats;
 }
 
 /// Arquivo dentro do torrent, já normalizado dos formatos
@@ -1136,7 +1242,16 @@ class TorrentResolver {
     MetadataDownloader? downloader;
     TorrentTask? task;
     HttpServer? server;
+    Timer? statsTimer;
+    final liveStats = ValueNotifier<TorrentLiveStats?>(null);
+    var cleanedUp = false;
     Future<void> cleanup() async {
+      if (cleanedUp) return;
+      cleanedUp = true;
+      statsTimer?.cancel();
+      // liveStats não é descartado aqui: o HUD pode ainda
+      // estar ouvindo neste frame ao trocar de fonte. Sem
+      // timer ele nunca mais muda e é coletado com a sessão.
       try {
         await server?.close(force: true);
       } catch (_) {}
@@ -1153,11 +1268,35 @@ class TorrentResolver {
       } catch (_) {}
     }
 
+    // Prazo ÚNICO pra preparação inteira (metadados + ligar o
+    // motor + começo do vídeo): antes cada etapa tinha o prazo
+    // cheio da pasta, e uma fonte morta segurava a tela por até
+    // 3× o configurado (15 min no padrão) sem dizer nada.
+    final startedAt = DateTime.now();
+    Duration remaining() {
+      final left = _deadline - DateTime.now().difference(startedAt);
+      return left.isNegative ? Duration.zero : left;
+    }
+
     try {
-      onProgress?.call('Procurando peers e metadados…');
+      onProgress?.call(
+        torrentMetadataLabel(
+          elapsed: Duration.zero,
+          declaredSeeders: source.seeders,
+          trackers: trackers.length,
+        ),
+      );
       MetadataDownloader.setCacheDirectory('${sessionDir.path}/metadata');
       downloader = MetadataDownloader(hash, trackers: trackers);
-      final metadata = await _downloadMetadata(downloader, hash, onProgress);
+      final metadata = await _downloadMetadata(
+        downloader,
+        hash,
+        onProgress,
+        source: source,
+        trackers: trackers.length,
+        startedAt: startedAt,
+        remaining: remaining,
+      );
       final model = _modelFromMetadata(metadata, hash, trackers);
       _validateLocalModel(model, source);
       final chosen = chooseTorrentFile([
@@ -1195,7 +1334,14 @@ class TorrentResolver {
         ),
       );
       onProgress?.call('Conectando aos peers…');
-      await task.start().timeout(_deadline);
+      await task.start().timeout(
+        remaining(),
+        onTimeout: () => throw TorrentException(
+          'O motor local não ligou em '
+          '${formatTorrentElapsed(DateTime.now().difference(startedAt))}. '
+          'Tenta outra fonte.',
+        ),
+      );
       // Só o arquivo escolhido baixa; o resto é pulado.
       task.setFilePriorities({
         for (var i = 0; i < model.files.length; i++)
@@ -1207,6 +1353,20 @@ class TorrentResolver {
         throw const TorrentException('O motor local não abriu o arquivo.');
       }
       final downloadFile = fileManager.files[chosen.index];
+      // Estatísticas vivas pro HUD: foto de 1 em 1 segundo,
+      // só enquanto esta sessão local existe. O timer morre
+      // no cleanup (trocar de fonte/fechar o player).
+      TorrentLiveStats snapshot() => TorrentLiveStats(
+        seeds: task!.seederNumber,
+        peers: task.connectedPeersNumber,
+        downloadKiBps: task.currentDownloadSpeed,
+        uploadKiBps: task.uploadSpeed,
+        fileProgress: downloadFile.downloadProgress / 100,
+      );
+      liveStats.value = snapshot();
+      statsTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (!cleanedUp) liveStats.value = snapshot();
+      });
       final token = _randomToken();
       server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       final activeTask = task;
@@ -1237,6 +1397,9 @@ class TorrentResolver {
         chosen.size,
         bufferBytes,
         onProgress,
+        source: source,
+        startedAt: startedAt,
+        remaining: remaining,
       );
       final url =
           'http://127.0.0.1:${server.port}/$token/'
@@ -1245,6 +1408,7 @@ class TorrentResolver {
         source: _httpSource(source, url),
         label: 'Torrent neste aparelho',
         dispose: cleanup,
+        liveStats: liveStats,
       );
     } catch (_) {
       await cleanup();
@@ -1257,14 +1421,41 @@ class TorrentResolver {
   Future<List<int>> _downloadMetadata(
     MetadataDownloader downloader,
     String hash,
-    TorrentProgress? onProgress,
-  ) async {
+    TorrentProgress? onProgress, {
+    required StreamSource source,
+    required int trackers,
+    required DateTime startedAt,
+    required Duration Function() remaining,
+  }) async {
     final completer = Completer<List<int>>();
+    var percent = 0;
+    var lastAdvance = DateTime.now();
+    final stall = torrentStallWindow(
+      _deadline,
+      declaredSeeders: source.seeders,
+    );
+    String label() => torrentMetadataLabel(
+      elapsed: DateTime.now().difference(startedAt),
+      percent: percent,
+      declaredSeeders: source.seeders,
+      trackers: trackers,
+    );
+    String diagnosis(String what) =>
+        '$what em ${formatTorrentElapsed(DateTime.now().difference(startedAt))} '
+        '(${percent > 0 ? 'metadados em $percent%' : 'nenhum metadado chegou'}'
+        '${source.seeders != null ? ', fonte declarou ${source.seeders} seeders' : ''}'
+        ', ${trackers == 0 ? 'sem trackers, só DHT' : '$trackers trackers'}). '
+        'Provavelmente sem peers vivos — tenta outra fonte'
+        '${source.seeders == 0 ? ' ou filtra Seeders 1+ nas Fontes' : ''}.';
     final listener = downloader.createListener();
     listener
       ..on<MetaDataDownloadProgress>((event) {
-        final percent = event.progress.round().clamp(0, 100);
-        onProgress?.call('Metadados do torrent… $percent%');
+        final next = event.progress.round().clamp(0, 100);
+        if (next > percent) {
+          percent = next;
+          lastAdvance = DateTime.now();
+        }
+        onProgress?.call(label());
       })
       ..on<MetaDataDownloadComplete>((event) {
         if (!completer.isCompleted) completer.complete(event.data);
@@ -1272,20 +1463,31 @@ class TorrentResolver {
       ..on<MetaDataDownloadFailed>((event) {
         if (!completer.isCompleted) {
           completer.completeError(
-            const TorrentException(
-              'Não consegui os metadados deste torrent (sem peers?).',
-            ),
+            TorrentException(diagnosis('Não consegui os metadados')),
           );
         }
       });
+    // Relógio de 1 em 1 segundo na tela + vigia de travamento:
+    // progresso parado pela janela de stall desiste cedo e o
+    // player desce pra próxima fonte, em vez de esperar o
+    // prazo cheio olhando "Procurando peers…" congelado.
+    final ticker = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (completer.isCompleted) return;
+      onProgress?.call(label());
+      if (DateTime.now().difference(lastAdvance) > stall) {
+        completer.completeError(
+          TorrentException(
+            diagnosis('Metadados parados, sem avanço'),
+          ),
+        );
+      }
+    });
     try {
       unawaited(downloader.startDownload());
       final data = await completer.future.timeout(
-        _deadline,
-        onTimeout: () => throw const TorrentException(
-          'Metadados demoraram demais — torrent sem peers ou sem '
-          'trackers. Tenta outra fonte.',
-        ),
+        remaining(),
+        onTimeout: () =>
+            throw TorrentException(diagnosis('Metadados demoraram demais')),
       );
       if (data.length > 16 * 1024 * 1024) {
         throw const TorrentException('Metadados do torrent grandes demais.');
@@ -1297,6 +1499,7 @@ class TorrentResolver {
       }
       return data;
     } finally {
+      ticker.cancel();
       listener.dispose();
       try {
         await downloader.stop();
@@ -1375,33 +1578,66 @@ class TorrentResolver {
     int fileOffset,
     int fileLength,
     int bufferBytes,
-    TorrentProgress? onProgress,
-  ) async {
-    final started = DateTime.now();
+    TorrentProgress? onProgress, {
+    required StreamSource source,
+    required DateTime startedAt,
+    required Duration Function() remaining,
+  }) async {
     final headEnd = min(fileLength, max(1024 * 1024, bufferBytes ~/ 4));
-    bool rangeReady(int start, int end) {
-      final firstPiece = (fileOffset + start) ~/ model.pieceLength;
-      final lastPiece = (fileOffset + max(start, end - 1)) ~/ model.pieceLength;
+    final firstPiece = fileOffset ~/ model.pieceLength;
+    final lastPiece =
+        (fileOffset + max(0, headEnd - 1)) ~/ model.pieceLength;
+    int readyPieces() {
+      var ready = 0;
       for (var piece = firstPiece; piece <= lastPiece; piece++) {
-        if (!(task.fileManager?.localHave(piece) ?? false)) return false;
+        if (task.fileManager?.localHave(piece) ?? false) ready++;
       }
-      return true;
+      return ready;
     }
 
-    while (!rangeReady(0, headEnd)) {
-      if (DateTime.now().difference(started) > _deadline) {
-        throw const TorrentException(
-          'Peers demoraram demais pra entregar o começo do vídeo. '
-          'Tenta outra fonte ou aumenta a espera na pasta Torrent/P2P.',
-        );
-      }
+    final totalPieces = lastPiece - firstPiece + 1;
+    var ready = readyPieces();
+    var lastAdvance = DateTime.now();
+    final stall = torrentStallWindow(
+      _deadline,
+      declaredSeeders: source.seeders,
+    );
+    while (ready < totalPieces) {
+      final seeds = task.seederNumber;
       final peers = task.connectedPeersNumber;
       final speed = task.currentDownloadSpeed;
+      final elapsed = DateTime.now().difference(startedAt);
+      String diagnosis(String what) =>
+          '$what em ${formatTorrentElapsed(elapsed)} '
+          '($seeds ${seeds == 1 ? 'seed conectado' : 'seeds conectados'}, '
+          '$peers ${peers == 1 ? 'peer' : 'peers'}, '
+          'começo $ready de $totalPieces peças'
+          '${source.seeders != null ? ', fonte declarou ${source.seeders} seeders' : ''}). '
+          'Tenta outra fonte ou aumenta a espera na pasta Torrent/P2P.';
+      if (remaining() <= Duration.zero) {
+        throw TorrentException(
+          diagnosis('Peers demoraram demais pra entregar o começo'),
+        );
+      }
+      if (DateTime.now().difference(lastAdvance) > stall) {
+        throw TorrentException(
+          diagnosis('Começo do vídeo parado, sem peça nova'),
+        );
+      }
       onProgress?.call(
-        'Baixando o começo… $peers peer(s)'
-        '${speed > 0 ? ' · ${(speed / 1024).round()} KB/s' : ''}',
+        'Baixando o começo… ${formatTorrentElapsed(elapsed)}'
+        ' · $seeds ${seeds == 1 ? 'seed' : 'seeds'}'
+        ' · $peers ${peers == 1 ? 'peer' : 'peers'}'
+        '${speed >= 1 ? ' · ↓ ${formatTorrentSpeed(speed)}' : ''}',
       );
       await Future<void>.delayed(const Duration(milliseconds: 500));
+      final next = readyPieces();
+      // Peça nova OU velocidade viva zeram a vigia: download
+      // lento mas andando não é fonte morta.
+      if (next > ready || task.currentDownloadSpeed >= 1) {
+        lastAdvance = DateTime.now();
+      }
+      ready = next;
     }
   }
 

@@ -9,6 +9,13 @@ import 'settings.dart';
 /// P2P acontece e nasce com foco em **Cancelar** — no
 /// controle, OK distraído não inicia torrent; seta alcança
 /// **Continuar**. Voltar do controle cancela (diálogo modal).
+///
+/// Quando o aviso de privacidade do motor local ainda está
+/// pendente, quem chama passa [onDisableTorrent] e o popup
+/// ganha **Desligar torrent** (28/12/2026): recusar uma vez
+/// (Cancelar) não desliga nada — "agora não" não é "nunca" —
+/// mas quem não quer torrent desliga ali mesmo, sem caçar
+/// a configuração, e as fontes P2P somem da lista.
 Future<bool> showTorrentWeakDevicePopup(
   BuildContext context, {
   required TorrentMode mode,
@@ -16,6 +23,7 @@ Future<bool> showTorrentWeakDevicePopup(
   required int totalRamMb,
   bool blocked = false,
   String? extraReason,
+  VoidCallback? onDisableTorrent,
 }) async {
   final ram = freeRamMb > 0
       ? totalRamMb > 0
@@ -57,6 +65,10 @@ Future<bool> showTorrentWeakDevicePopup(
           if (!blocked)
             'Continuar é escolha sua; cancelar volta pras fontes '
                 'sem iniciar nada.',
+          if (onDisableTorrent != null)
+            'Se não quiser torrent, Desligar torrent tira as '
+                'fontes P2P da lista neste perfil — dá pra religar '
+                'em Configurações → Torrent/P2P.',
         ].join('\n\n'),
       ),
       actions: [
@@ -65,6 +77,14 @@ Future<bool> showTorrentWeakDevicePopup(
           onPressed: () => Navigator.of(dialogContext).pop(false),
           child: const Text('Cancelar'),
         ),
+        if (onDisableTorrent != null)
+          TextButton(
+            onPressed: () {
+              onDisableTorrent();
+              Navigator.of(dialogContext).pop(false);
+            },
+            child: const Text('Desligar torrent'),
+          ),
         if (!blocked)
           FilledButton(
             onPressed: () => Navigator.of(dialogContext).pop(true),

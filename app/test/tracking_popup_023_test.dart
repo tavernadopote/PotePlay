@@ -236,14 +236,14 @@ void main() {
     ]) {
       expect(find.text(label), findsNothing, reason: label);
     }
-    // Quero assistir é a primeira opção do arco superior
-    // (esquerda): nome em pílula separada acima do arco,
+    // Quero assistir é a primeira opção do arco lateral
+    // (topo do leque): nome em pílula separada acima do arco,
     // longe da ponta e do corpo do dedo; bolinha não vira
     // pílula embaixo dele.
     final finger = tester.getCenter(
       find.byKey(const ValueKey('detail-action-list')),
     );
-    await gesture.moveBy(const Offset(-94, -34));
+    await gesture.moveBy(const Offset(0, -110));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
     expect(find.text('Quero assistir'), findsOneWidget);
@@ -336,7 +336,7 @@ void main() {
       tester.getCenter(find.byType(PosterCard)),
     );
     await tester.pump(const Duration(milliseconds: 650));
-    await gesture2.moveBy(const Offset(-94, -34));
+    await gesture2.moveBy(const Offset(0, -110));
     await tester.pump();
     await gesture2.up();
     await tester.pump();
@@ -346,11 +346,11 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  // Nome longe da mão (Leandro, 27/12/2026): pressão na
-  // esquerda é polegar esquerdo e o nome desloca pra
-  // direita acima do arco; na direita, o contrário. Nenhuma
-  // bolinha mora na metade de baixo, onde fica a mão.
-  testWidgets('radial: nome no lado oposto da mão', (tester) async {
+  // Arco pro lado oposto da mão (Leandro, 27 e 28/12/2026):
+  // pressão na esquerda é polegar esquerdo — o leque abre
+  // pra direita e o nome desloca pra direita acima dele; na
+  // direita, o espelho. Nada de arco só pra cima.
+  testWidgets('radial: arco e nome no lado oposto da mão', (tester) async {
     tester.view.physicalSize = const Size(400, 800);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -399,19 +399,34 @@ void main() {
       } else {
         expect(label.center.dx, lessThan(finger.dx - 40));
       }
-      // Bolinhas só no arco superior: nenhuma abaixo do centro.
-      for (final key in [
-        'radial-status-status:plantowatch',
-        'radial-status-status:watching',
-        'radial-status-status:completed',
-        'radial-status-status:hold',
-        'radial-status-status:dropped',
-      ]) {
-        final ball = tester.getRect(find.byKey(ValueKey(key)));
-        expect(ball.center.dy, lessThan(finger.dy), reason: key);
+      // Leque lateral: centro das bolinhas bem pro lado
+      // oposto da mão e nenhuma no quadrante dela (embaixo
+      // do lado da pressão).
+      final centers = [
+        for (final key in [
+          'radial-status-status:plantowatch',
+          'radial-status-status:watching',
+          'radial-status-status:completed',
+          'radial-status-status:hold',
+          'radial-status-status:dropped',
+        ])
+          tester.getRect(find.byKey(ValueKey(key))).center,
+      ];
+      final meanX =
+          centers.map((c) => c.dx).reduce((a, b) => a + b) / centers.length;
+      if (leftSide) {
+        expect(meanX, greaterThan(finger.dx + 50));
+        for (final c in centers) {
+          expect(c.dx, greaterThan(finger.dx - 20));
+        }
+      } else {
+        expect(meanX, lessThan(finger.dx - 50));
+        for (final c in centers) {
+          expect(c.dx, lessThan(finger.dx + 20));
+        }
       }
-      // Descer rumo à mão desmarca; soltar cancela.
-      await gesture.moveBy(const Offset(0, 140));
+      // Arrastar rumo à mão desmarca; soltar cancela.
+      await gesture.moveBy(Offset(leftSide ? -80 : 80, 180));
       await tester.pump();
       await gesture.up();
       await tester.pump();

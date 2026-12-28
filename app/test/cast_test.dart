@@ -59,6 +59,21 @@ void main() {
     expect(map['contentType'], 'video/mp4');
   });
 
+  test('resultado de conectar carrega o erro junto', () {
+    final failed = castConnectResult({
+      'ok': false,
+      'error': 'A TV recusou carregar esta fonte (erro 905).',
+    });
+    expect(failed.ok, isFalse);
+    expect(failed.error, contains('905'));
+    expect(castConnectResult({'ok': true, 'error': null}).ok, isTrue);
+    expect(castConnectResult({'ok': false, 'error': '  '}).error, isNull);
+    // Formato antigo (bool puro) continua aceito.
+    expect(castConnectResult(true).ok, isTrue);
+    expect(castConnectResult(false).error, isNull);
+    expect(castConnectResult(null).ok, isFalse);
+  });
+
   test('estado e aparelho do nativo', () {
     final state = CastPlaybackState.fromMap({
       'available': true,

@@ -1,4 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:poteplay/cast.dart';
+import 'package:poteplay/settings/design_system.dart';
 import 'package:poteplay/cast_ui.dart';
 import 'package:poteplay/extensions.dart';
 
@@ -113,6 +116,119 @@ void main() {
         ),
         'Aparelho não encontrado na rede.',
       );
+    });
+    Widget remote(CastRemoteControls controls) => MaterialApp(
+      theme: ThemeData(
+        brightness: Brightness.dark,
+        extensions: const [PoteGeometry(GeometryPreset.redondo)],
+      ),
+      home: Scaffold(
+        body: Padding(padding: const EdgeInsets.all(16), child: controls),
+      ),
+    );
+
+    testWidgets('controle remoto alinhado sem vazar pro volume', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(400, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        remote(
+          const CastRemoteControls(
+            state: CastPlaybackState(
+              connected: true,
+              deviceName: 'Android TV',
+              playerState: 'buffering',
+              volume: 0.4,
+            ),
+          ),
+        ),
+      );
+
+      final replay = tester.getRect(
+        find.byKey(const ValueKey('cast-replay-10')),
+      );
+      final play = tester.getRect(
+        find.byKey(const ValueKey('cast-play-pause')),
+      );
+      final forward = tester.getRect(
+        find.byKey(const ValueKey('cast-forward-10')),
+      );
+      final volume = tester.getRect(
+        find.byKey(const ValueKey('cast-volume-slider')),
+      );
+      expect(replay.size, const Size.square(56));
+      expect(play.size, const Size.square(72));
+      expect(forward.size, const Size.square(56));
+      expect(replay.center.dy, play.center.dy);
+      expect(forward.center.dy, play.center.dy);
+      expect(volume.top, greaterThanOrEqualTo(play.bottom));
+      // Sem duração da TV: linha do tempo presente, desligada e
+      // nomeada; carregando mostra spinner, não um play falso.
+      final seek = tester.widget<Slider>(
+        find.byKey(const ValueKey('cast-seek-slider')),
+      );
+      expect(seek.onChanged, isNull);
+      expect(find.text('A TV ainda não informou a duração.'), findsOneWidget);
+      expect(find.text('--:--'), findsOneWidget);
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      expect(find.text('40%'), findsOneWidget);
+    });
+
+    testWidgets('transporte chama seek e play/pausa', (tester) async {
+      final seeks = <int>[];
+      var toggles = 0;
+      await tester.pumpWidget(
+        remote(
+          CastRemoteControls(
+            state: const CastPlaybackState(
+              connected: true,
+              playerState: 'playing',
+              positionMs: 60000,
+              durationMs: 120000,
+              volume: 0.75,
+            ),
+            onSeek: seeks.add,
+            onPlayPause: () => toggles++,
+          ),
+        ),
+      );
+      expect(find.text('1:00'), findsOneWidget);
+      expect(find.text('-1:00'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('cast-replay-10')));
+      await tester.tap(find.byKey(const ValueKey('cast-forward-10')));
+      await tester.tap(find.byKey(const ValueKey('cast-play-pause')));
+      expect(seeks, [50000, 70000]);
+      expect(toggles, 1);
+    });
+    testWidgets('página de transmitir monta na altura do celular', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(400, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData(
+            brightness: Brightness.dark,
+            extensions: const [PoteGeometry(GeometryPreset.redondo)],
+          ),
+          home: const CastDirectPage(
+            item: CastMediaItem(
+              url: 'https://cdn.exemplo.com/ep1.mp4',
+              title: 'Nosso Destino — T1:E3',
+              subtitle: 'FenixFlix · 1080p',
+            ),
+            warnings: [],
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(find.text('Transmitir pra TV'), findsOneWidget);
+      expect(find.text('Nosso Destino — T1:E3'), findsOneWidget);
+      expect(tester.takeException(), isNull);
     });
   });
 }

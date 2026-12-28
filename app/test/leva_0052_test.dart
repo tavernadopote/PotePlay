@@ -43,6 +43,58 @@ void main() {
       );
     });
 
+    test('ícone de cada formato desenha a proporção do modo', () {
+      final fit = playerAspectIconRect(PlayerAspectMode.fit, 20);
+      final fill = playerAspectIconRect(PlayerAspectMode.fill, 20);
+      final stretch = playerAspectIconRect(PlayerAspectMode.stretch, 20);
+      // Caber: vídeo menor que a moldura, com faixa em volta.
+      expect(fit.width, lessThan(fill.width));
+      expect(fit.height, lessThan(fill.height));
+      // Preencher e Esticar ocupam a moldura inteira; o que
+      // muda é o desenho (corte × seta), não o retângulo.
+      expect(stretch, fill);
+      // Razões fixas: retângulo na razão exata, cada um com
+      // altura própria pra não confundir 16:9, 4:3 e 21:9.
+      final r169 = playerAspectIconRect(PlayerAspectMode.ratio169, 20);
+      final r43 = playerAspectIconRect(PlayerAspectMode.ratio43, 20);
+      final r219 = playerAspectIconRect(PlayerAspectMode.ratio219, 20);
+      expect(r169.width / r169.height, closeTo(16 / 9, 0.001));
+      expect(r43.width / r43.height, closeTo(4 / 3, 0.001));
+      expect(r219.width / r219.height, closeTo(21 / 9, 0.001));
+      expect(r43.height, greaterThan(r169.height));
+      expect(r169.height, greaterThan(r219.height));
+      // Escala junto com o tamanho pedido (botão 20, aviso 40).
+      expect(playerAspectIconRect(PlayerAspectMode.ratio169, 40).width,
+          r169.width * 2);
+    });
+
+    testWidgets('cada modo tem ícone próprio renderizável', (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Row(
+              children: [
+                for (final mode in PlayerAspectMode.values)
+                  PlayerAspectModeIcon(mode: mode, size: 20),
+              ],
+            ),
+          ),
+        ),
+      );
+      expect(
+        find.byType(PlayerAspectModeIcon),
+        findsNWidgets(PlayerAspectMode.values.length),
+      );
+      for (final mode in PlayerAspectMode.values) {
+        expect(
+          find.byWidgetPredicate(
+            (w) => w is PlayerAspectModeIcon && w.mode == mode,
+          ),
+          findsOneWidget,
+        );
+      }
+    });
+
     test('chave por mídia carrega perfil e título', () {
       const item = MediaItem(title: 'X', simklId: 7, endpointType: 'anime');
       expect(playerAspectKeyFor(item), contains('player_aspect_anime_7'));

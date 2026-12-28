@@ -103,22 +103,31 @@ void main() {
         // direita.
         expect(poster.left, closeTo(24, 1));
         expect(poster.width, 232);
-        // Voltar discreto (27/12/2026): só ícone ao lado
-        // do perfil, centro na linha da ilha (28), sem
-        // pílula de vidro, alvo de 36 (régua da dock). Bloco esquerdo
-        // desceu junto (pôster em 136). Sem AppBar no
+        // Voltar discreto (28/12/2026): só ícone embaixo
+        // do perfil, centro alinhado com o da ilha e 8
+        // abaixo da base dela, sem pílula de vidro, alvo
+        // de 36 (régua da dock). Bloco esquerdo desceu
+        // colado embaixo (pôster em 120). Sem AppBar no
         // PC, o clique chega.
         final back = tester.getRect(find.byKey(const ValueKey('detail-back')));
+        final profileIsland = tester.getRect(
+          find.byKey(const ValueKey('profile-nav-island')),
+        );
         expect(back.size, const Size(36, 36));
-        expect(back.center.dx, closeTo(94, 1));
-        expect(back.center.dy, closeTo(28, 1));
-        expect(poster.top, closeTo(136, 1));
+        expect(back.center.dx, closeTo(profileIsland.center.dx, 1));
+        expect(back.top, closeTo(profileIsland.bottom + 8, 1));
+        expect(poster.top, closeTo(120, 1));
         expect(back.bottom, lessThanOrEqualTo(poster.top));
-        // Compartilhar sozinho ao lado de Configurações,
-        // mesma linha do voltar/perfil, sem bandeira.
+        // Compartilhar sozinho embaixo de Configurações,
+        // centro alinhado com o da ilha, mesma linha do
+        // voltar, sem bandeira.
         final share = tester.getRect(find.byTooltip('Compartilhar'));
+        final settingsIsland = tester.getRect(
+          find.byKey(const ValueKey('settings-nav-island')),
+        );
+        expect(share.center.dx, closeTo(settingsIsland.center.dx, 1));
+        expect(share.top, closeTo(settingsIsland.bottom + 8, 1));
         expect(share.center.dy, closeTo(back.center.dy, 1));
-        expect(share.right, closeTo(w - 76, 1));
         await tester.tap(find.byKey(const ValueKey('detail-back')));
         await tester.pump();
         expect(
@@ -133,11 +142,11 @@ void main() {
           find.byKey(const ValueKey('detail-pc-action-play')),
         );
         expect(title.left, greaterThan(poster.right));
-        // Bloco esquerdo desce inteiro (27/12/2026):
-        // pôster um respiro abaixo do topo do título,
-        // botões e pill do próximo descem junto com os
-        // mesmos respiros, sem encolher o pôster.
-        expect(poster.top, closeTo(title.top + 16, 1));
+        // Bloco esquerdo desce inteiro e colado
+        // (28/12/2026): topo da capa na mesma linha do
+        // título, botões e pill do próximo descem junto
+        // com os mesmos respiros, sem encolher o pôster.
+        expect(poster.top, closeTo(title.top, 1));
         expect(actions.left, closeTo(poster.left, 2));
         expect(actions.top, closeTo(poster.bottom + 16, 1));
         expect(actions.bottom, lessThan(h));

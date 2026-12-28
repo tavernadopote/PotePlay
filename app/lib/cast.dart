@@ -248,6 +248,21 @@ class CastPlaybackState {
   }
 }
 
+/// Resultado do conectar+carregar vindo do nativo: mapa
+/// {ok, error} (erro viaja junto, sem depender do evento de
+/// estado chegar antes da tela ler o motivo). Bool puro é o
+/// formato antigo, aceito por segurança.
+({bool ok, String? error}) castConnectResult(Object? raw) {
+  if (raw is Map) {
+    final error = raw['error']?.toString().trim();
+    return (
+      ok: raw['ok'] == true,
+      error: error == null || error.isEmpty ? null : error,
+    );
+  }
+  return (ok: raw == true, error: null);
+}
+
 /// Ponte com o sender nativo Android (CastBridge.kt). Fora do
 /// Android tudo é no-op/indisponível — PC não tem SDK sender
 /// oficial (só navegador Chromium), então sem botão lá.
@@ -260,6 +275,11 @@ class CastService {
   static const _events = EventChannel('poteplay/cast/events');
 
   Stream<CastPlaybackState>? _states;
+
+  /// Motivo da última falha de conectar/carregar, do próprio
+  /// resultado nativo (a tela mostra isto quando o estado ao
+  /// vivo ainda não trouxe o erro).
+  String? lastConnectError;
 
   bool get supportedPlatform => Platform.isAndroid;
 
@@ -299,7 +319,9 @@ class CastService {
   Future<void> stopDiscovery() => _call('stopDiscovery');
 
   /// Conecta no aparelho e já carrega a fila na posição atual.
-  /// False = sessão não abriu (Play Services, rede, recusa).
+  /// False = sessão não abriu OU o receiver recusou o load
+  /// (antes o load recusado voltava "ok" e a TV ficava parada
+  /// em 0:00 sem erro); o motivo fica em [lastConnectError].
   Future<bool> connectAndLoad({
     required String deviceId,
     required List<CastMediaItem> queue,
@@ -307,15 +329,19 @@ class CastService {
     int positionMs = 0,
   }) async {
     if (!supportedPlatform || queue.isEmpty) return false;
+    lastConnectError = null;
     try {
-      return await _channel.invokeMethod<bool>('connectAndLoad', {
-            'deviceId': deviceId,
-            'queue': [for (final item in queue) item.toMap()],
-            'startIndex': startIndex,
-            'positionMs': positionMs,
-          }) ??
-          false;
-    } on PlatformException {
+      final raw = await _channel.invokeMethod<Object?>('connectAndLoad', {
+        'deviceId': deviceId,
+        'queue': [for (final item in queue) item.toMap()],
+        'startIndex': startIndex,
+        'positionMs': positionMs,
+      });
+      final result = castConnectResult(raw);
+      lastConnectError = result.error;
+      return result.ok;
+    } on PlatformException catch (e) {
+      lastConnectError = e.message;
       return false;
     } on MissingPluginException {
       return false;

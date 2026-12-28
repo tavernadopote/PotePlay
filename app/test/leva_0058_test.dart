@@ -4,6 +4,8 @@
 // primeira abertura sem usuário fantasma, novo usuário
 // polido (círculos, idades numa linha, Simkl em destaque,
 // editar reusa a tela, rostinhos masculino/feminino).
+import 'dart:io';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -80,6 +82,54 @@ void main() {
         ),
         isFalse,
       );
+    });
+
+    test('pergunta continuar só na abertura, nunca na troca', () {
+      // Abertura de verdade sem posição explícita: pode perguntar.
+      expect(
+        resumePromptAllowed(continuation: false, explicitResume: null),
+        isTrue,
+      );
+      // Troca de fonte/motor/retry é continuação: continuar é
+      // óbvio, mesmo se a posição explícita se perder.
+      expect(
+        resumePromptAllowed(continuation: true, explicitResume: null),
+        isFalse,
+      );
+      expect(
+        resumePromptAllowed(
+          continuation: true,
+          explicitResume: const Duration(minutes: 14),
+        ),
+        isFalse,
+      );
+      expect(
+        resumePromptAllowed(
+          continuation: false,
+          explicitResume: const Duration(minutes: 14),
+        ),
+        isFalse,
+      );
+    });
+
+    test('troca automática não perde âncora nem acorda o HUD', () {
+      final src = File('lib/player.dart').readAsStringSync();
+      // Toda reabertura da sessão é continuação.
+      expect(src, contains('continuation: true'));
+      expect(
+        src,
+        contains('resumePromptAllowed('),
+      );
+      // Âncora não limpa no comando play: só a prova limpa.
+      expect(
+        src,
+        contains('comando play aceito'),
+      );
+      // Timeline não zera na continuação.
+      expect(src, contains('_position = at;'));
+      // Automática não força controles; manual sim.
+      expect(src, contains('if (manual) _controlsVisible = true;'));
+      expect(src, contains('if (manual) _poke();'));
     });
 
     test('fim prematuro é queda, fim de verdade não', () {
