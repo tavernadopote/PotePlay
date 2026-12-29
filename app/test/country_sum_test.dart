@@ -44,8 +44,10 @@ void main() {
       'chave',
       client: MockClient((req) async {
         seen = req.url;
-        return http.Response(
-          jsonEncode({'results': [], 'total_pages': 1, 'total_results': 0}),
+        return http.Response.bytes(
+          utf8.encode(
+            jsonEncode({'results': [], 'total_pages': 1, 'total_results': 0}),
+          ),
           200,
         );
       }),
@@ -66,31 +68,31 @@ void main() {
             (jsonDecode(req.body) as Map)['variables'] as Map<String, dynamic>;
         seenCountries.add(variables['country']);
         final kr = variables['country'] == 'KR';
-        return http.Response(
-          jsonEncode({
-            'data': {
-              'Page': {
-                'pageInfo': {'total': 1, 'hasNextPage': false},
-                'media': [
-                  {
-                    'id': kr ? 1 : 2,
-                    'title': {'romaji': kr ? 'Coreano' : 'Japonês'},
-                    'format': 'TV',
-                    'countryOfOrigin': kr ? 'KR' : 'JP',
-                    'isAdult': false,
-                  },
-                ],
+        return http.Response.bytes(
+          utf8.encode(
+            jsonEncode({
+              'data': {
+                'Page': {
+                  'pageInfo': {'total': 1, 'hasNextPage': false},
+                  'media': [
+                    {
+                      'id': kr ? 1 : 2,
+                      'title': {'romaji': kr ? 'Coreano' : 'Japonês'},
+                      'format': 'TV',
+                      'countryOfOrigin': kr ? 'KR' : 'JP',
+                      'isAdult': false,
+                    },
+                  ],
+                },
               },
-            },
-          }),
+            }),
+          ),
           200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
         );
       }),
     );
-    final r = await api.browsePage(
-      country: 'kr',
-      extraCountries: const ['jp'],
-    );
+    final r = await api.browsePage(country: 'kr', extraCountries: const ['jp']);
     expect(seenCountries, ['KR', 'JP']);
     expect(r.items.map((i) => i.title), ['Coreano', 'Japonês']);
     expect(r.total, 2);

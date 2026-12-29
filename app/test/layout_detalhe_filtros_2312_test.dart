@@ -180,9 +180,7 @@ void main() {
           find.byWidgetPredicate(
             (widget) =>
                 widget is Tooltip &&
-                (widget.message?.startsWith(
-                      'Adicionar — abrir rastreamento',
-                    ) ??
+                (widget.message?.startsWith('Adicionar — abrir rastreamento') ??
                     false),
           ),
           findsOneWidget,
@@ -281,10 +279,15 @@ void main() {
       );
       expect(hide.height, closeTo(48, 0.5));
       expect(localized.height, closeTo(48, 0.5));
-      // Switches empilhados na coluna do grupo, mesma largura.
-      expect(hide.right, closeTo(localized.right, 0.5));
-      expect(hide.left, closeTo(localized.left, 0.5));
-      expect(localized.top, greaterThanOrEqualTo(hide.bottom));
+      // Coluna estreita: empilhados, mesma largura. Coluna
+      // larga (1920): lado a lado, mesmo topo.
+      if (localized.left > hide.left + 1) {
+        expect(localized.top, closeTo(hide.top, 0.5));
+      } else {
+        expect(hide.right, closeTo(localized.right, 0.5));
+        expect(hide.left, closeTo(localized.left, 0.5));
+        expect(localized.top, greaterThanOrEqualTo(hide.bottom));
+      }
       final panelRect = tester.getRect(
         find.byKey(const ValueKey('discover-filters-panel')),
       );

@@ -12131,7 +12131,10 @@ class _DiscoverPageState extends State<DiscoverPage> {
   Future<List<AniListTagRef>>? _anilistTagsFuture;
 
   void _ensureAnilistTags() {
-    _anilistTagsFuture ??= AniListApi().tagCollection();
+    // ignore(): o erro continua chegando no FutureBuilder
+    // (texto nomeado no painel), mas não vira erro async
+    // solto se o painel fechar antes da resposta.
+    _anilistTagsFuture ??= AniListApi().tagCollection()..ignore();
   }
 
   DiscoverFilters get _panelFilters => _draft ?? _f;
