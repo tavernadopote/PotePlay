@@ -363,13 +363,16 @@ void main() {
           ),
         ),
       );
+      // Tipo mora na barra de comando e aplica na hora;
+      // o painel não duplica Tipo (UI kit 3 camadas).
+      await tester.tap(find.text('Filmes').first);
+      await tester.pump();
+      expect(got?.kind, TitleKindFilter.movies);
       await tester.tap(find.byKey(const ValueKey('content-page-filters')));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Filmes').last);
-      await tester.pump();
       await tester.tap(find.text('Aplicar filtros'));
       await tester.pumpAndSettle();
-      expect(got?.kind, TitleKindFilter.movies);
+      expect(got, isNotNull);
     });
   });
 

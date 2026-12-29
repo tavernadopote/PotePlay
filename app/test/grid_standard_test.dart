@@ -13,6 +13,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:poteplay/main.dart';
 import 'package:poteplay/settings/design_system.dart';
 import 'package:poteplay/simkl.dart';
+import 'package:poteplay/tmdb.dart';
 
 void main() {
   const items = [
@@ -58,10 +59,7 @@ void main() {
         query: 'romance',
       );
       expect(f.toggleGenre('Romance').genres, ['Romance']);
-      expect(
-        f.toggleGenre('Romance').toggleGenre('Romance').genres,
-        isEmpty,
-      );
+      expect(f.toggleGenre('Romance').toggleGenre('Romance').genres, isEmpty);
       final cleared = f.toggleGenre('Romance').cleared();
       expect(cleared.sort, TitleSortFilter.updated);
       expect(cleared.genres, isEmpty);
@@ -70,9 +68,7 @@ void main() {
     });
   });
 
-  testWidgets('largo: comando sem rápidos fixos + contagem', (
-    tester,
-  ) async {
+  testWidgets('largo: comando sem rápidos fixos + contagem', (tester) async {
     tester.view.physicalSize = const Size(1280, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -112,9 +108,7 @@ void main() {
     expect(find.text('3 de 3 títulos'), findsOneWidget);
     // Ação da página no espaço livre da camada 3,
     // imediatamente antes da contagem (estrela do print).
-    final star = tester.getRect(
-      find.byKey(const ValueKey('page-action-star')),
-    );
+    final star = tester.getRect(find.byKey(const ValueKey('page-action-star')));
     final counter = tester.getRect(find.text('3 de 3 títulos'));
     expect(star.right, lessThan(counter.left));
     expect((star.center.dy - counter.center.dy).abs(), lessThan(20));
@@ -238,7 +232,9 @@ void main() {
     expect(identity.right, lessThan(search.left));
     expect(identity.center.dy, greaterThan(search.center.dy));
     expect(identity.center.dy, lessThan(counter.center.dy));
-    expect(search.width, greaterThan(380));
+    // 1280 com identidade + tipos inline: busca continua
+    // larga o bastante pra digitar sem espremer os chips.
+    expect(search.width, greaterThan(240));
     expect(find.text('90 de 45002 títulos'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
@@ -331,10 +327,7 @@ void main() {
           body: TitleListFiltersBar(
             mode: PoteCatalogMode.provider,
             searchHint: 'Buscar no Prime Video...',
-            filters: const TitleListFilters(
-              genres: ['Romance'],
-              minRating: 7,
-            ),
+            filters: const TitleListFilters(genres: ['Romance'], minRating: 7),
             onChanged: (f) => got = f,
             genreOptions: titleGenreOptions(items),
             counterText: '2 de 3 títulos',

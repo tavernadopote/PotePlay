@@ -6,6 +6,7 @@ import 'package:flutter/services.dart'
 import 'package:material_ui/material_ui.dart';
 
 import '../age_rating.dart';
+import '../text_context_menu.dart';
 
 /// Design system do PotePlay — onda 1 da remaquiagem
 /// (23/12/2026, auditorias de layout/vidro/RAM).
@@ -783,10 +784,14 @@ class PoteCatalogActiveFilter {
   final IconData? icon;
 }
 
-typedef PoteCatalogSlotBuilder =
-    Widget Function(BuildContext context, PoteCatalogTopMetrics metrics);
-typedef PoteCatalogSlotsBuilder =
-    List<Widget> Function(BuildContext context, PoteCatalogTopMetrics metrics);
+typedef PoteCatalogSlotBuilder = Widget Function(
+  BuildContext context,
+  PoteCatalogTopMetrics metrics,
+);
+typedef PoteCatalogSlotsBuilder = List<Widget> Function(
+  BuildContext context,
+  PoteCatalogTopMetrics metrics,
+);
 
 /// PEÇA ÚNICA do topo de toda página de catálogo (UI kit do
 /// mural, Leandro 29/12/2026): Descobrir, Minha Lista,
@@ -861,8 +866,7 @@ class PoteCatalogTopBar extends StatelessWidget {
 
   /// Badge depende de rápido visível ou não: quem chama
   /// calcula com as medidas reais da peça.
-  final int Function(PoteCatalogTopMetrics metrics)?
-  hiddenFilterCountBuilder;
+  final int Function(PoteCatalogTopMetrics metrics)? hiddenFilterCountBuilder;
   final bool filtersOpen;
   final Key? filtersKey;
   final FocusNode? filtersFocusNode;
@@ -994,7 +998,8 @@ class PoteCatalogTopBar extends StatelessWidget {
           final quickControls =
               quickControlsBuilder?.call(context, metrics) ?? const <Widget>[];
           final showQuick = metrics.quickVisible && quickControls.isNotEmpty;
-          final summary = (summaryTextBuilder?.call(metrics) ?? summaryText)?.trim();
+          final summary = (summaryTextBuilder?.call(metrics) ?? summaryText)
+              ?.trim();
           final hasSummary = summary != null && summary.isNotEmpty;
           final counter = counterText?.trim();
           final hasCounter = counter != null && counter.isNotEmpty;
@@ -1048,11 +1053,11 @@ class PoteCatalogTopBar extends StatelessWidget {
                   offset: const Offset(-6, 6),
                   isLabelVisible:
                       (hiddenFilterCountBuilder?.call(metrics) ??
-                              hiddenFilterCount) >
-                          0,
+                          hiddenFilterCount) >
+                      0,
                   label: Text(
-                      '${hiddenFilterCountBuilder?.call(metrics) ?? hiddenFilterCount}',
-                    ),
+                    '${hiddenFilterCountBuilder?.call(metrics) ?? hiddenFilterCount}',
+                  ),
                   child: Tooltip(
                     message: 'Mais filtros',
                     child: filtersOpen
@@ -1074,10 +1079,7 @@ class PoteCatalogTopBar extends StatelessWidget {
                             focusNode: filtersFocusNode,
                             onPressed: onFilters,
                             style: _filtersStyle(metrics),
-                            icon: const Icon(
-                              Icons.tune,
-                              size: PoteDock.icon,
-                            ),
+                            icon: const Icon(Icons.tune, size: PoteDock.icon),
                             label: metrics.narrow
                                 ? const SizedBox.shrink()
                                 : const Text('Mais filtros'),
@@ -1086,11 +1088,12 @@ class PoteCatalogTopBar extends StatelessWidget {
                 );
 
           final controls = Column(
+            mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Row(
                 children: [
-                  if (leading != null) leading!,
+                  ?leading,
                   Expanded(child: searchFieldBuilder(context, metrics)),
                   if (metrics.inlineTypes && typeOptions.isNotEmpty) ...[
                     const SizedBox(width: PoteSpace.xs),
@@ -1111,11 +1114,7 @@ class PoteCatalogTopBar extends StatelessWidget {
               ),
               if (!metrics.inlineTypes && typeOptions.isNotEmpty) ...[
                 const SizedBox(height: PoteSpace.xs),
-                ChipRow(
-                  tv: tv,
-                  padding: EdgeInsets.zero,
-                  children: chips,
-                ),
+                ChipRow(tv: tv, padding: EdgeInsets.zero, children: chips),
               ],
               if (showQuick) ...[
                 const SizedBox(height: PoteSpace.xs),
@@ -1159,9 +1158,9 @@ class PoteCatalogTopBar extends StatelessWidget {
                               'Filtros ativos:',
                               style: Theme.of(context).textTheme.bodySmall
                                   ?.copyWith(
-                                    color: Theme.of(
-                                      context,
-                                    ).colorScheme.onSurfaceVariant,
+                                    color: Theme.of(context)
+                                        .colorScheme
+                                        .onSurfaceVariant,
                                   ),
                             ),
                             for (final f in activeFilters) ...[
@@ -1362,7 +1361,6 @@ class SectionHeader extends StatelessWidget {
   );
 }
 
-
 /// Mural do design system (Leandro, 27/12/2026): equivalente
 /// à página de componentes do Figma. Tela nova NÃO monta
 /// botão/chip/card/foco do zero nem copia um objeto por cima
@@ -1403,8 +1401,7 @@ class PoteFocusPainter extends CustomPainter {
   final double radius;
   final double fillAlpha;
 
-  double effectiveRadius(Size size) =>
-      radius.clamp(0.0, size.shortestSide / 2);
+  double effectiveRadius(Size size) => radius.clamp(0.0, size.shortestSide / 2);
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -1570,22 +1567,22 @@ class PoteChoiceChip extends StatelessWidget {
             child: SizedBox(
               height: height,
               child: ChoiceChip(
-              focusNode: focusNode,
-              avatar: icon == null
-                  ? null
-                  : Icon(icon, size: PoteControlMetrics.icon),
-              label: Text(
-                label,
-                style: TextStyle(fontSize: fontSize),
-                maxLines: 1,
-                softWrap: false,
-              ),
-              selected: selected,
-              visualDensity: VisualDensity.compact,
-              labelPadding: const EdgeInsets.symmetric(
-                horizontal: PoteSpace.xxs,
-              ),
-              padding: PoteSpace.chip,
+                focusNode: focusNode,
+                avatar: icon == null
+                    ? null
+                    : Icon(icon, size: PoteControlMetrics.icon),
+                label: Text(
+                  label,
+                  style: TextStyle(fontSize: fontSize),
+                  maxLines: 1,
+                  softWrap: false,
+                ),
+                selected: selected,
+                visualDensity: VisualDensity.compact,
+                labelPadding: const EdgeInsets.symmetric(
+                  horizontal: PoteSpace.xxs,
+                ),
+                padding: PoteSpace.chip,
                 showCheckmark: false,
                 onSelected: onSelected,
               ),
@@ -1692,15 +1689,14 @@ class PoteSelectableCard extends StatelessWidget {
 /// pode injetar o campo da casa (TvTextField no Descobrir,
 /// com o comportamento de foco/edição da TV); sem injetar,
 /// nasce um TextField comum com a mesma decoração.
-typedef PoteUnrollSearchFieldBuilder =
-    Widget Function(
-      BuildContext context,
-      TextEditingController controller,
-      FocusNode focusNode,
-      ValueChanged<String> onChanged,
-      String hint,
-      bool autofocus,
-    );
+typedef PoteUnrollSearchFieldBuilder = Widget Function(
+  BuildContext context,
+  TextEditingController controller,
+  FocusNode focusNode,
+  ValueChanged<String> onChanged,
+  String hint,
+  bool autofocus,
+);
 
 /// Dropdown que desenrola do próprio botão (Leandro,
 /// 28/12/2026): fechado é uma pílula; aberto, a lista nasce
@@ -1756,8 +1752,7 @@ class PoteUnrollDropdown<T> extends StatefulWidget {
   final PoteUnrollSearchFieldBuilder? searchFieldBuilder;
 
   @override
-  State<PoteUnrollDropdown<T>> createState() =>
-      _PoteUnrollDropdownState<T>();
+  State<PoteUnrollDropdown<T>> createState() => _PoteUnrollDropdownState<T>();
 }
 
 class _PoteUnrollDropdownState<T> extends State<PoteUnrollDropdown<T>> {
@@ -1787,12 +1782,30 @@ class _PoteUnrollDropdownState<T> extends State<PoteUnrollDropdown<T>> {
 
   static String _fold(String s) {
     const accents = {
-      'á': 'a', 'à': 'a', 'â': 'a', 'ã': 'a', 'ä': 'a',
-      'é': 'e', 'è': 'e', 'ê': 'e', 'ë': 'e',
-      'í': 'i', 'ì': 'i', 'î': 'i', 'ï': 'i',
-      'ó': 'o', 'ò': 'o', 'ô': 'o', 'õ': 'o', 'ö': 'o',
-      'ú': 'u', 'ù': 'u', 'û': 'u', 'ü': 'u',
-      'ç': 'c', 'ñ': 'n',
+      'á': 'a',
+      'à': 'a',
+      'â': 'a',
+      'ã': 'a',
+      'ä': 'a',
+      'é': 'e',
+      'è': 'e',
+      'ê': 'e',
+      'ë': 'e',
+      'í': 'i',
+      'ì': 'i',
+      'î': 'i',
+      'ï': 'i',
+      'ó': 'o',
+      'ò': 'o',
+      'ô': 'o',
+      'õ': 'o',
+      'ö': 'o',
+      'ú': 'u',
+      'ù': 'u',
+      'û': 'u',
+      'ü': 'u',
+      'ç': 'c',
+      'ñ': 'n',
     };
     final b = StringBuffer();
     for (final ch in s.toLowerCase().split('')) {
@@ -1897,8 +1910,7 @@ class _PoteUnrollDropdownState<T> extends State<PoteUnrollDropdown<T>> {
       return KeyEventResult.ignored;
     }
     final key = event.logicalKey;
-    if (key == LogicalKeyboardKey.escape ||
-        key == LogicalKeyboardKey.goBack) {
+    if (key == LogicalKeyboardKey.escape || key == LogicalKeyboardKey.goBack) {
       _close(refocus: true);
       return KeyEventResult.handled;
     }
@@ -1943,6 +1955,7 @@ class _PoteUnrollDropdownState<T> extends State<PoteUnrollDropdown<T>> {
     }
     return TextField(
       key: const ValueKey('pote-unroll-search'),
+      contextMenuBuilder: poteTextContextMenu(),
       controller: _searchController,
       focusNode: _searchNode,
       autofocus: !widget.tv,
@@ -1958,9 +1971,7 @@ class _PoteUnrollDropdownState<T> extends State<PoteUnrollDropdown<T>> {
         enabledBorder: InputBorder.none,
         focusedBorder: InputBorder.none,
         isDense: true,
-        contentPadding: const EdgeInsets.symmetric(
-          horizontal: PoteSpace.sm,
-        ),
+        contentPadding: const EdgeInsets.symmetric(horizontal: PoteSpace.sm),
       ),
       style: const TextStyle(fontSize: 13),
     );
@@ -1972,8 +1983,8 @@ class _PoteUnrollDropdownState<T> extends State<PoteUnrollDropdown<T>> {
     final visible = _visible;
     // Altura desejada: topo (o botão virado procura) + até
     // 8 opções; o resto rola dentro da mesma forma.
-    final desired =
-        widget.height + math.min(visible.length, 8) * 44.0 + 1;
+    // +4: divisor (1) + bordas do container (2) + respiro.
+    final desired = widget.height + math.min(visible.length, 8) * 44.0 + 4;
     final below = _screen.height - _anchorRect.top - 12;
     final above = _anchorRect.bottom - 12;
     final upward = below < desired && above > below;
@@ -1981,10 +1992,7 @@ class _PoteUnrollDropdownState<T> extends State<PoteUnrollDropdown<T>> {
       desired,
       math.max(widget.height + 45, upward ? above : below),
     );
-    final offset = Offset(
-      0,
-      upward ? -(openHeight - widget.height) : 0,
-    );
+    final offset = Offset(0, upward ? -(openHeight - widget.height) : 0);
     return Stack(
       children: [
         Positioned.fill(
@@ -2005,139 +2013,158 @@ class _PoteUnrollDropdownState<T> extends State<PoteUnrollDropdown<T>> {
                 skipTraversal: true,
                 onKeyEvent: _onOverlayKey,
                 child: Material(
-                color: Colors.transparent,
-                child: TweenAnimationBuilder<double>(
-                  key: ValueKey('unroll-$_openCount'),
-                  tween: Tween(begin: widget.height, end: openHeight),
-                  duration: MediaQuery.disableAnimationsOf(context)
-                      ? Duration.zero
-                      : const Duration(milliseconds: 160),
-                  curve: Curves.easeOutCubic,
-                  builder: (context, height, child) => Container(
-                    key: const ValueKey('pote-unroll-dropdown-open'),
-                    height: height,
-                    decoration: BoxDecoration(
-                      color: scheme.surfaceContainerHigh,
-                      border: Border.all(
-                        color: scheme.onSurface.withValues(alpha: 0.24),
+                  color: Colors.transparent,
+                  child: TweenAnimationBuilder<double>(
+                    key: ValueKey('unroll-$_openCount'),
+                    tween: Tween(begin: widget.height, end: openHeight),
+                    duration: MediaQuery.disableAnimationsOf(context)
+                        ? Duration.zero
+                        : const Duration(milliseconds: 160),
+                    curve: Curves.easeOutCubic,
+                    builder: (context, height, child) => Container(
+                      key: const ValueKey('pote-unroll-dropdown-open'),
+                      height: height,
+                      decoration: BoxDecoration(
+                        color: scheme.surfaceContainerHigh,
+                        border: Border.all(
+                          color: scheme.onSurface.withValues(alpha: 0.24),
+                        ),
+                        borderRadius: radius,
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.18),
+                            blurRadius: 16,
+                            offset: const Offset(0, 6),
+                          ),
+                        ],
                       ),
-                      borderRadius: radius,
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.18),
-                          blurRadius: 16,
-                          offset: const Offset(0, 6),
+                      // Coluna sempre na altura final, recortada
+                      // pela animação: sem overflow nos
+                      // primeiros quadros do desenrolar.
+                      child: ClipRRect(
+                        borderRadius: radius,
+                        child: OverflowBox(
+                          alignment: Alignment.topCenter,
+                          minHeight: openHeight - 2,
+                          maxHeight: openHeight - 2,
+                          child: child,
+                        ),
+                      ),
+                    ),
+                    child: Column(
+                      children: [
+                        // O topo é o botão fechado virado barra
+                        // de procura (ou o rótulo, em lista curta).
+                        SizedBox(
+                          height: widget.height,
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: _searchable
+                                    ? _searchField(context)
+                                    : Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: PoteSpace.sm,
+                                        ),
+                                        child: Text(
+                                          _label,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(fontSize: 13),
+                                        ),
+                                      ),
+                              ),
+                              IconButton(
+                                style: IconButton.styleFrom(
+                                  minimumSize: const Size(36, 36),
+                                  padding: EdgeInsets.zero,
+                                  tapTargetSize:
+                                      MaterialTapTargetSize.shrinkWrap,
+                                ),
+                                icon: const Icon(
+                                  Icons.expand_less,
+                                  size: PoteDock.icon,
+                                ),
+                                tooltip: 'Fechar lista',
+                                onPressed: () => _close(refocus: true),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Divider(
+                          height: 1,
+                          color: scheme.onSurface.withValues(alpha: 0.12),
+                        ),
+                        Expanded(
+                          child: visible.isEmpty
+                              ? Center(
+                                  child: Text(
+                                    'Nenhum item com esse nome.',
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .bodySmall,
+                                  ),
+                                )
+                              : ListView.builder(
+                                  controller: _scrollController,
+                                  padding: EdgeInsets.zero,
+                                  itemExtent: 44,
+                                  itemCount: visible.length,
+                                  itemBuilder: (context, at) {
+                                    final index = visible[at];
+                                    final option = widget.options[index];
+                                    final selected = _selected.contains(
+                                      option.$1,
+                                    );
+                                    return InkWell(
+                                      focusNode: _nodeFor(index),
+                                      onTap: () => _pick(option.$1),
+                                      focusColor: scheme.primary.withValues(
+                                        alpha: 0.18,
+                                      ),
+                                      hoverColor: scheme.primary.withValues(
+                                        alpha: 0.08,
+                                      ),
+                                      child: Container(
+                                        color: selected
+                                            ? scheme.primary.withValues(
+                                                alpha: 0.14,
+                                              )
+                                            : null,
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: PoteSpace.sm,
+                                        ),
+                                        child: Row(
+                                          children: [
+                                            Expanded(
+                                              child: Text(
+                                                option.$2,
+                                                maxLines: 1,
+                                                softWrap: false,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: TextStyle(
+                                                  fontSize: 13,
+                                                  fontWeight: selected
+                                                      ? FontWeight.w600
+                                                      : null,
+                                                ),
+                                              ),
+                                            ),
+                                            if (selected)
+                                              Icon(
+                                                Icons.check,
+                                                size: PoteDock.icon,
+                                                color: scheme.primary,
+                                              ),
+                                          ],
+                                        ),
+                                      ),
+                                    );
+                                  },
+                                ),
                         ),
                       ],
                     ),
-                    child: ClipRRect(borderRadius: radius, child: child),
-                  ),
-                  child: Column(
-                    children: [
-                      // O topo é o botão fechado virado barra
-                      // de procura (ou o rótulo, em lista curta).
-                      SizedBox(
-                        height: widget.height,
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: _searchable
-                                  ? _searchField(context)
-                                  : Padding(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: PoteSpace.sm,
-                                      ),
-                                      child: Text(
-                                        _label,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(fontSize: 13),
-                                      ),
-                                    ),
-                            ),
-                            IconButton(
-                              icon: const Icon(
-                                Icons.expand_less,
-                                size: PoteDock.icon,
-                              ),
-                              tooltip: 'Fechar lista',
-                              onPressed: () => _close(refocus: true),
-                            ),
-                          ],
-                        ),
-                      ),
-                      Divider(
-                        height: 1,
-                        color: scheme.onSurface.withValues(alpha: 0.12),
-                      ),
-                      Expanded(
-                        child: visible.isEmpty
-                            ? Center(
-                                child: Text(
-                                  'Nenhum item com esse nome.',
-                                  style: Theme.of(context).textTheme.bodySmall,
-                                ),
-                              )
-                            : ListView.builder(
-                                controller: _scrollController,
-                                padding: EdgeInsets.zero,
-                                itemExtent: 44,
-                                itemCount: visible.length,
-                                itemBuilder: (context, at) {
-                                  final index = visible[at];
-                                  final option = widget.options[index];
-                                  final selected = _selected.contains(
-                                    option.$1,
-                                  );
-                                  return InkWell(
-                                    focusNode: _nodeFor(index),
-                                    onTap: () => _pick(option.$1),
-                                    focusColor: scheme.primary.withValues(
-                                      alpha: 0.18,
-                                    ),
-                                    hoverColor: scheme.primary.withValues(
-                                      alpha: 0.08,
-                                    ),
-                                    child: Container(
-                                      color: selected
-                                          ? scheme.primary.withValues(
-                                              alpha: 0.14,
-                                            )
-                                          : null,
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: PoteSpace.sm,
-                                      ),
-                                      child: Row(
-                                        children: [
-                                          Expanded(
-                                            child: Text(
-                                              option.$2,
-                                              maxLines: 1,
-                                              softWrap: false,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: TextStyle(
-                                                fontSize: 13,
-                                                fontWeight: selected
-                                                    ? FontWeight.w600
-                                                    : null,
-                                              ),
-                                            ),
-                                          ),
-                                          if (selected)
-                                            Icon(
-                                              Icons.check,
-                                              size: PoteDock.icon,
-                                              color: scheme.primary,
-                                            ),
-                                        ],
-                                      ),
-                                    ),
-                                  );
-                                },
-                              ),
-                      ),
-                    ],
-                  ),
                   ),
                 ),
               ),
@@ -2185,10 +2212,7 @@ class _PoteUnrollDropdownState<T> extends State<PoteUnrollDropdown<T>> {
                       maxLines: 1,
                       softWrap: false,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 13,
-                        color: scheme.onSurface,
-                      ),
+                      style: TextStyle(fontSize: 13, color: scheme.onSurface),
                     ),
                   ),
                   AnimatedRotation(
@@ -2196,10 +2220,7 @@ class _PoteUnrollDropdownState<T> extends State<PoteUnrollDropdown<T>> {
                     duration: MediaQuery.disableAnimationsOf(context)
                         ? Duration.zero
                         : const Duration(milliseconds: 160),
-                    child: const Icon(
-                      Icons.expand_more,
-                      size: PoteDock.icon,
-                    ),
+                    child: const Icon(Icons.expand_more, size: PoteDock.icon),
                   ),
                 ],
               ),
@@ -2304,10 +2325,7 @@ class PoteDesignMural extends StatelessWidget {
           onChanged: (_) {},
         ),
       ),
-      PoteAgeRatingSeal(
-        seal: ageRatingSeal(age: 14, country: 'BR')!,
-        size: 26,
-      ),
+      PoteAgeRatingSeal(seal: ageRatingSeal(age: 14, country: 'BR')!, size: 26),
       const PotePanel(child: Text('Painel')),
       // Topo de catálogo inteiro na amostra: mudar a peça
       // muda Descobrir e toda grade de mídia junto.
@@ -2316,6 +2334,7 @@ class PoteDesignMural extends StatelessWidget {
         child: PoteCatalogTopBar(
           tv: tv,
           searchFieldBuilder: (context, metrics) => TextField(
+            contextMenuBuilder: poteTextContextMenu(),
             decoration: PoteCatalogTopBar.searchDecoration(
               hintText: 'Filme, série ou anime...',
               metrics: metrics,

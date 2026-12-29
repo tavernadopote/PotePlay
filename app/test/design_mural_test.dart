@@ -14,9 +14,12 @@ Widget _app(Widget child, {double textScale = 1}) => MaterialApp(
     scaffoldBackgroundColor: Colors.black,
     extensions: const [PoteGeometry(GeometryPreset.redondo)],
   ),
-  home: MediaQuery(
-    data: MediaQueryData(textScaler: TextScaler.linear(textScale)),
-    child: Scaffold(body: Center(child: child)),
+  home: Builder(
+    builder: (context) => MediaQuery(
+      data: MediaQuery.of(context)
+          .copyWith(textScaler: TextScaler.linear(textScale)),
+      child: Scaffold(body: Center(child: child)),
+    ),
   ),
 );
 
@@ -135,6 +138,11 @@ void main() {
   testWidgets('dropdown desenrola do botão com procura no topo', (
     tester,
   ) async {
+    // Superfície alta: espaço embaixo, desenrola pra baixo
+    // a partir do botão (pra cima é só sem espaço).
+    tester.view.physicalSize = const Size(800, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
     String? picked;
     await tester.pumpWidget(
       _app(
@@ -196,9 +204,12 @@ void main() {
     expect(open, findsNothing);
   });
 
-  testWidgets('dropdown que soma mantém aberto e marca todos', (
-    tester,
-  ) async {
+  testWidgets('dropdown que soma mantém aberto e marca todos', (tester) async {
+    // Superfície alta: espaço embaixo, desenrola pra baixo
+    // a partir do botão (pra cima é só sem espaço).
+    tester.view.physicalSize = const Size(800, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
     final picked = <String>[];
     await tester.pumpWidget(
       _app(

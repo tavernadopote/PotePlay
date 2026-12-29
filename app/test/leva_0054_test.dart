@@ -129,6 +129,10 @@ void main() {
     });
 
     testWidgets('grade completa vem cheia e filtra favoritos', (tester) async {
+      // Largo: tipos inline, chip Favoritos visível sem rolar.
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
       appSettings.favoriteProviders = {8};
       await tester.pumpWidget(
         MaterialApp(

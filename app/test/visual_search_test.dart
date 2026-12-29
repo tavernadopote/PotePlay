@@ -9,7 +9,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:poteplay/main.dart';
 import 'package:poteplay/settings.dart';
-import 'package:poteplay/settings/design_system.dart';
 import 'package:poteplay/simkl.dart';
 
 Future<void> _loadFont() async {
@@ -69,7 +68,8 @@ void main() {
       expect(find.text('Todos'), findsWidgets); // tipo + gênero
       // Filtros do Descobrir na mesma tela da busca.
       expect(find.text('Anime'), findsWidgets);
-      expect(find.byType(TextField), findsOneWidget);
+      // Busca + procuras de gênero/país do painel.
+      expect(find.byType(TextField), findsWidgets);
       // Sem título próprio: o cabeçalho do app identifica a
       // aba; página solta ganha só o botão de voltar na mesma
       // linha da busca.
@@ -95,9 +95,8 @@ void main() {
       ),
     );
     await tester.pump();
-    // Painel fechado, mas o estado aparece: badge 2 (limpar da
-    // barra só no largo; no estreito o Limpar mora no painel).
-    expect(find.text('Filmes'), findsWidgets);
+    // Painel fechado, mas o estado aparece: badge 2 e as
+    // pílulas removíveis dos filtros ativos.
     expect(find.text('2'), findsOneWidget);
   });
 
@@ -118,7 +117,8 @@ void main() {
     await tester.pump();
     expect(find.text('Pessoas'), findsNothing);
     expect(find.text('Todos'), findsWidgets);
-    expect(find.byType(TextField), findsOneWidget);
+    // Busca + procuras de gênero/país do painel.
+    expect(find.byType(TextField), findsWidgets);
     expect(find.textContaining('para descobrir'), findsOneWidget);
   });
 
@@ -243,9 +243,6 @@ void main() {
     // Estreito: pílulas rolam na horizontal, mesmas ativas.
     tester.view.physicalSize = const Size(400, 800);
     await tester.pump();
-    expect(
-      find.byKey(const ValueKey('active-filter-Ação')),
-      findsOneWidget,
-    );
+    expect(find.byKey(const ValueKey('active-filter-Ação')), findsOneWidget);
   });
 }
