@@ -252,17 +252,9 @@ void main() {
       // e ano moram na barra rápida; no estreito, o resumo
       // pequeno nomeia os ocultos. Sem terceira fileira de
       // chips removíveis repetindo o resumo (26/12/2026).
-      if (w >= 1100) {
-        expect(find.text('Ação'), findsWidgets);
-        expect(find.text('2024'), findsWidgets);
-      } else {
-        expect(
-          find.byKey(const ValueKey('hidden-filter-summary')),
-          findsOneWidget,
-        );
-      }
-      expect(find.byKey(const ValueKey('active-filter-Ação')), findsNothing);
-      expect(find.byKey(const ValueKey('active-filter-2024')), findsNothing);
+      // Camada 3: pílulas removíveis em qualquer largura.
+      expect(find.byKey(const ValueKey('active-filter-Ação')), findsOneWidget);
+      expect(find.byKey(const ValueKey('active-filter-2024')), findsOneWidget);
 
       await tester.tap(find.byTooltip('Mais filtros'));
       await tester.pump();
@@ -270,12 +262,11 @@ void main() {
 
       // Grupos claros, sem traço solto.
       for (final label in [
-        'Tipo',
-        'Outras buscas',
-        'Fonte de pesquisa',
-        'Organizar',
+        'Ordenação e preferências',
+        'Refinar atributos',
+        'Fontes e escopo da busca',
+        'Escopo de busca',
         'Filtrar',
-        'Refinar',
       ]) {
         expect(find.text(label), findsOneWidget, reason: label);
       }

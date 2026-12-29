@@ -176,7 +176,7 @@ void main() {
     expect(find.text('Status'), findsOneWidget);
     expect(find.text('Todos'), findsWidgets);
     expect(find.text('Assistindo'), findsOneWidget);
-    expect(find.text('Anime'), findsOneWidget);
+    expect(find.text('Anime'), findsWidgets);
   });
 
   testWidgets('campo do token TMDB aceita colar, menu só Colar', (

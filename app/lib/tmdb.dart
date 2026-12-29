@@ -548,9 +548,11 @@ class TmdbApi {
   Future<TmdbTitleResult?> discoverFiltered(
     String kind, {
     String genre = 'all',
+    List<String> extraGenres = const [],
     int? year,
     bool yearIsDecade = false,
     String country = 'all',
+    List<String> extraCountries = const [],
     String network = 'all',
     String sort = 'popular-this-month',
     double? minRating,
@@ -577,10 +579,22 @@ class TmdbApi {
     if (nameTranslation != null && nameTranslation.isNotEmpty) {
       params['with_name_translation'] = nameTranslation;
     }
-    if (genre != 'all') {
-      final id = (kind == 'movie' ? _movieGenreIds : _tvGenreIds)[genre];
-      if (id == null) return null;
-      params['with_genres'] = '$id';
+    // Gêneros somados: vírgula no with_genres é E no TMDB
+    // (Romance + Comédia = os dois). Sem mapa pra algum,
+    // null e quem chama cai pro Simkl + corte local.
+    final wantedGenres = [
+      if (genre != 'all') genre,
+      for (final g in extraGenres)
+        if (g != 'all' && g != genre) g,
+    ];
+    if (wantedGenres.isNotEmpty) {
+      final ids = <int>[];
+      for (final g in wantedGenres) {
+        final id = (kind == 'movie' ? _movieGenreIds : _tvGenreIds)[g];
+        if (id == null) return null;
+        ids.add(id);
+      }
+      params['with_genres'] = ids.join(',');
     }
     if (year != null) {
       final from = yearIsDecade ? year : year;
@@ -589,8 +603,17 @@ class TmdbApi {
       params['$field.gte'] = '$from-01-01';
       params['$field.lte'] = '$to-12-31';
     }
-    if (country != 'all') {
-      params['with_origin_country'] = country.toUpperCase();
+    // Países somados: barra vertical no with_origin_country
+    // é OU no TMDB (Coreia OU Japão); vírgula seria E.
+    final wantedCountries = [
+      if (country != 'all') country,
+      for (final c in extraCountries)
+        if (c != 'all' && c != country) c,
+    ];
+    if (wantedCountries.isNotEmpty) {
+      params['with_origin_country'] = wantedCountries
+          .map((c) => c.toUpperCase())
+          .join('|');
     }
     if (network != 'all') {
       final id = _networkIds[network];
@@ -731,6 +754,94 @@ class TmdbApi {
         'page': '$page',
         'include_adult': 'false',
       },
+      language: language,
+    );
+    if (data == null) return const TmdbTitleResult();
+    return parseTitleResult(data, mediaType: kind);
+  }
+
+  /// Fileiras de descoberta da Home via TMDB (Leandro,
+  /// 28/12/2026): cada uma é uma consulta discover com
+  /// janela/ordenação próprias — em cartaz é janela de
+  /// data, mais bem avaliados exige voto mínimo
+  /// pra não liderar título obscuro com nota 10 de 3 votos,
+  /// em exibição usa a data do episódio (air_date) da
+  /// última semana e dorama é origem coreana + idioma
+  /// coreano, sem animação/notícia/reality/talk (o TMDB
+  /// não tem categoria "dorama": é filtro, dito na tela).
+  static const homeCatalogRows = {
+    'tmdb:now-playing',
+    'tmdb:top-movies',
+    'tmdb:top-tv',
+    'tmdb:tv-airing',
+    'tmdb:dorama-trending',
+    'tmdb:dorama-airing',
+  };
+
+  static String homeCatalogKind(String row) =>
+      row == 'tmdb:now-playing' || row == 'tmdb:top-movies'
+      ? 'movie'
+      : 'tv';
+
+  /// Parâmetros puros/testáveis de cada fileira.
+  static Map<String, String> homeCatalogParams(
+    String row, {
+    DateTime? now,
+  }) {
+    final today = now ?? DateTime.now();
+    String day(DateTime d) =>
+        '${d.year}-${d.month.toString().padLeft(2, '0')}-'
+        '${d.day.toString().padLeft(2, '0')}';
+    final params = <String, String>{
+      'page': '1',
+      'include_adult': 'false',
+      'sort_by': 'popularity.desc',
+    };
+    switch (row) {
+      case 'tmdb:now-playing':
+        params['primary_release_date.gte'] = day(
+          today.subtract(const Duration(days: 45)),
+        );
+        params['primary_release_date.lte'] = day(today);
+      case 'tmdb:top-movies':
+        params['sort_by'] = 'vote_average.desc';
+        params['vote_count.gte'] = '500';
+      case 'tmdb:top-tv':
+        params['sort_by'] = 'vote_average.desc';
+        params['vote_count.gte'] = '500';
+        params['without_genres'] = '16,10763,10764,10767';
+      case 'tmdb:tv-airing':
+        params['air_date.gte'] = day(
+          today.subtract(const Duration(days: 7)),
+        );
+        params['air_date.lte'] = day(today);
+        params['without_genres'] = '16,10763,10764,10767';
+      case 'tmdb:dorama-trending' || 'tmdb:dorama-airing':
+        params['with_origin_country'] = 'KR';
+        params['with_original_language'] = 'ko';
+        params['without_genres'] = '16,10763,10764,10767';
+        if (row == 'tmdb:dorama-airing') {
+          params['air_date.gte'] = day(
+            today.subtract(const Duration(days: 7)),
+          );
+          params['air_date.lte'] = day(today);
+        } else {
+          params['first_air_date.lte'] = day(today);
+        }
+      default:
+        throw ArgumentError.value(row, 'row', 'fileira TMDB desconhecida');
+    }
+    return params;
+  }
+
+  Future<TmdbTitleResult> homeCatalog(
+    String row, {
+    String language = 'pt-BR',
+  }) async {
+    final kind = homeCatalogKind(row);
+    final data = await _getJson(
+      'discover/$kind',
+      params: homeCatalogParams(row),
       language: language,
     );
     if (data == null) return const TmdbTitleResult();
@@ -1248,6 +1359,7 @@ class PersonCredit {
     this.role,
     this.rating,
     this.originalTitle,
+    this.genres = const [],
   });
   final int tmdbId;
   final String mediaType;
@@ -1255,6 +1367,10 @@ class PersonCredit {
 
   /// Título original: filtro "Localizado" da página do ator.
   final String? originalTitle;
+
+  /// Gêneros do genre_ids (mesmo mapa do TmdbTitle): a grade
+  /// do ator/emissora filtra por gênero igual ao Descobrir.
+  final List<String> genres;
   final int? year;
   final String? posterPath;
   final String? role; // personagem ou função
@@ -1281,6 +1397,11 @@ class PersonCredit {
           ? (j['vote_average'] as num).toDouble()
           : null,
       originalTitle: (j['original_title'] ?? j['original_name'])?.toString(),
+      genres: [
+        for (final g in (j['genre_ids'] as List?) ?? const [])
+          if (TmdbTitle._genreNames[g is num ? g.toInt() : -1] != null)
+            TmdbTitle._genreNames[g is num ? g.toInt() : -1]!,
+      ],
     );
   }
 }

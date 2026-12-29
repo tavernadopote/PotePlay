@@ -9,7 +9,7 @@
 /// (no máximo 3 correções com letra); depois sobe o patch (0.2.5).
 /// A letra vive aqui, no título e na tag; o `pubspec.yaml` fica na
 /// base numérica (0.2.4) e quem sobe é o versionCode.
-const String appVersion = '0.2.13';
+const String appVersion = '0.2.14';
 
 /// Título da janela: identifica a build assim que o app abre.
 const String appWindowTitle = 'PotePlay $appVersion';
@@ -17,9 +17,9 @@ const String appWindowTitle = 'PotePlay $appVersion';
 /// User-Agent enviado a extensões, canais e fontes.
 const String appUserAgent = 'PotePlay/$appVersion';
 
-/// versionCode Android da 0.2.13-instavel (pubspec `0.2.13+2130`).
+/// versionCode Android da 0.2.14-instavel (pubspec `0.2.14+2140`).
 /// Esquema crescente: ((major*100+minor)*100+patch)*10 + revisão
 /// (instável 0; revisão com letra a=1, b=2, c=3; estável fecha a base).
 /// Ex.: 0.2.4-instavel=+2040, 0.2.4c-instavel=+2043.
 /// Nunca reutilizar nem diminuir: Android recusa downgrade.
-const int appVersionCode = 2130;
+const int appVersionCode = 2140;

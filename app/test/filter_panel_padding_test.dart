@@ -11,7 +11,7 @@ void main() {
 
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
-  testWidgets('Descobrir: Tipo/Sem/Aplicar longe da curva', (tester) async {
+  testWidgets('Descobrir: coluna/Sem/Aplicar longe da curva', (tester) async {
     tester.view.physicalSize = const Size(900, 760);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -25,7 +25,7 @@ void main() {
     final panel = tester.getRect(
       find.byKey(const ValueKey('discover-filters-panel')),
     );
-    final tipo = tester.getRect(find.text('Tipo'));
+    final tipo = tester.getRect(find.text('Ordenação e preferências'));
     final sem = tester.getRect(find.textContaining('alterações'));
     final aplicar = tester.getRect(
       find.ancestor(
@@ -41,7 +41,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('PaginaDeConteudo: Tipo/Sem/Aplicar longe da curva', (
+  testWidgets('PaginaDeConteudo: Filtros/Sem/Aplicar longe da curva', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(520, 820);
@@ -62,10 +62,10 @@ void main() {
 
     final panel = tester.getRect(
       find
-          .ancestor(of: find.text('Tipo'), matching: find.byType(Material))
+          .ancestor(of: find.text('Filtros'), matching: find.byType(Material))
           .first,
     );
-    final tipo = tester.getRect(find.text('Tipo'));
+    final tipo = tester.getRect(find.text('Ordenação e preferências'));
     final sem = tester.getRect(find.text('Sem filtro ativo'));
     final aplicar = tester.getRect(
       find.ancestor(

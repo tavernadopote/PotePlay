@@ -290,7 +290,7 @@ void main() {
       // 0.0.58: filtros atrás do botão Filtros (pop-up).
       await tester.tap(find.byKey(const ValueKey('content-page-filters')));
       await tester.pumpAndSettle();
-      expect(find.text('Filmes'), findsOneWidget);
+      expect(find.text('Filmes'), findsWidgets);
       expect(find.text('Localizado'), findsOneWidget);
     });
   });

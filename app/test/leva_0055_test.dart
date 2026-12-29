@@ -163,7 +163,7 @@ void main() {
       expect(out.map((e) => e.title), ['Série Nova']);
     });
 
-    testWidgets('barra tem busca + filtros numa linha', (tester) async {
+    testWidgets('barra no padrão Descobrir: busca, tipos e Mais filtros', (tester) async {
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
@@ -176,11 +176,11 @@ void main() {
       );
       expect(find.byKey(const ValueKey('content-page-search')), findsOneWidget);
       // 0.0.58: um botão Filtros; os chips moram no pop-up.
-      expect(find.text('Filtros'), findsOneWidget);
-      expect(find.text('Tudo'), findsNothing);
+      expect(find.text('Mais filtros'), findsOneWidget);
+      expect(find.text('Todos'), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('content-page-filters')));
       await tester.pumpAndSettle();
-      expect(find.text('Tudo'), findsOneWidget);
+      expect(find.text('Todos'), findsWidgets);
       expect(find.text('Lançamento'), findsOneWidget);
       expect(find.text('Localizado'), findsOneWidget);
       expect(find.text('Aplicar filtros'), findsOneWidget);

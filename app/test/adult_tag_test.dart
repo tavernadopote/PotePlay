@@ -73,6 +73,55 @@ void main() {
     expect(tagged.looksAdult, isTrue);
   });
 
+  test('PG-13 não borra: elenco adulto é demografia, não conteúdo', () {
+    // Me and the Alien MuMu (relato Leandro, 28/12/2026): PG-13
+    // no Detalhe, capa borrada no Continuar pela tag AniList
+    // "Primarily Adult Cast" — elenco adulto, não conteúdo.
+    const mumu = MediaItem(
+      title: 'Me and the Alien MuMu',
+      endpointType: 'anime',
+      genres: ['Comedy', 'Mystery', 'Sci-Fi', 'Slice of Life'],
+      tags: ['Educational', 'College', 'Primarily Adult Cast', 'Seinen'],
+    );
+    expect(mumu.looksAdult, isFalse);
+    expect(
+      mumu.mergedWith(
+        const MediaItem(title: 'Me and the Alien MuMu', certification: 'PG-13'),
+      ).looksAdult,
+      isFalse,
+    );
+    expect(isAdultChipLabel('Primarily Adult Cast'), isFalse);
+    expect(
+      const DiscoverFilters(type: 'anime', tag: 'Primarily Adult Cast')
+          .isAdultTag,
+      isFalse,
+    );
+
+    // Classificação conhecida abaixo de 18 vence sinal fraco.
+    const ecchiPg13 = MediaItem(
+      title: 'Ecchi PG-13',
+      endpointType: 'anime',
+      genres: ['Ecchi', 'Comedy'],
+      certification: 'PG-13',
+    );
+    expect(ecchiPg13.looksAdult, isFalse);
+    // Sem classificação, ecchi continua sinal adulto.
+    const ecchiSemFaixa = MediaItem(
+      title: 'Ecchi sem faixa',
+      endpointType: 'anime',
+      genres: ['Ecchi'],
+    );
+    expect(ecchiSemFaixa.looksAdult, isTrue);
+    // Hentai é adulto mesmo com classificação errada.
+    const hentaiPg13 = MediaItem(
+      title: 'Hentai PG-13',
+      endpointType: 'anime',
+      genres: ['Hentai'],
+      certification: 'PG-13',
+    );
+    expect(hentaiPg13.looksAdult, isTrue);
+  });
+
   test('opt-in explícito vale pro adulto, nunca pro infantil', () {
     const adult = MediaItem(
       title: 'Adulto',

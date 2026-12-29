@@ -118,7 +118,7 @@ void main() {
     expect(find.byKey(const ValueKey('profile-emoji-🦊')), findsOneWidget);
   });
 
-  testWidgets('cabeçalho de conteúdo: uma linha em 900px', (tester) async {
+  testWidgets('cabeçalho de conteúdo: identidade e barra padrão embaixo', (tester) async {
     await tester.pumpWidget(
       MaterialApp(
         theme: appSettings.theme(Brightness.dark),
@@ -137,8 +137,15 @@ void main() {
     );
     await tester.pump();
     final title = tester.getRect(find.text('Minha Lista · Sua biblioteca'));
+    final search = tester.getRect(
+      find.byKey(const ValueKey('content-page-search')),
+    );
     final counter = tester.getRect(find.text('1098 títulos'));
-    expect((title.center.dy - counter.center.dy).abs(), lessThan(30));
+    // Padrão Descobrir (29/12/2026): identidade numa linha,
+    // busca larga embaixo dela e contagem no resumo.
+    expect(search.top, greaterThan(title.bottom));
+    expect(search.width, greaterThan(500));
+    expect(counter.top, greaterThan(search.bottom));
   });
 
   testWidgets('quem assistir TV: lados só usuários, ↓ alcança editar', (

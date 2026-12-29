@@ -39,9 +39,14 @@ void main() {
   testWidgets('mural reúne as peças canônicas', (tester) async {
     await tester.pumpWidget(_app(const PoteDesignMural(tv: true)));
     expect(find.byType(PoteButton), findsNWidgets(2));
-    expect(find.byType(PoteChoiceChip), findsOneWidget);
+    // Assistindo + os 4 tipos do topo de catálogo da amostra.
+    expect(find.byType(PoteChoiceChip), findsNWidgets(5));
+    expect(find.byType(PoteCatalogTopBar), findsOneWidget);
+    expect(find.byIcon(Icons.star_border), findsOneWidget);
+    expect(find.text('90 de 45002 títulos'), findsOneWidget);
     expect(find.byType(PoteSelectableCard), findsOneWidget);
     expect(find.byType(PotePanel), findsOneWidget);
+    expect(find.byType(PoteUnrollDropdown<String>), findsOneWidget);
     expect(find.text('Preto AMOLED'), findsOneWidget);
   });
 
@@ -125,5 +130,117 @@ void main() {
       PoteSpace.controlHeight,
     );
     expect(_painters(tester).single.radius, 999);
+  });
+
+  testWidgets('dropdown desenrola do botão com procura no topo', (
+    tester,
+  ) async {
+    String? picked;
+    await tester.pumpWidget(
+      _app(
+        SizedBox(
+          width: 220,
+          child: PoteUnrollDropdown<String>(
+            value: 'all',
+            radius: 20,
+            searchHint: 'Procurar gênero',
+            options: const [
+              ('all', 'Todos'),
+              ('action', 'Ação'),
+              ('adventure', 'Aventura'),
+              ('animation', 'Animação'),
+              ('comedy', 'Comédia'),
+              ('crime', 'Crime'),
+              ('drama', 'Drama'),
+              ('family', 'Família'),
+              ('fantasy', 'Fantasia'),
+              ('history', 'História'),
+              ('horror', 'Terror'),
+              ('romance', 'Romance'),
+            ],
+            onChanged: (v) => picked = v,
+          ),
+        ),
+      ),
+    );
+    final closed = tester.getRect(find.byType(PoteUnrollDropdown<String>));
+    await tester.tap(find.text('Todos'));
+    await tester.pumpAndSettle();
+
+    // Mesma largura, mesmo topo, mesmo raio do botão fechado:
+    // a lista é o botão desenrolado, não um retângulo solto.
+    final open = find.byKey(const ValueKey('pote-unroll-dropdown-open'));
+    final openRect = tester.getRect(open);
+    expect(openRect.left, closed.left);
+    expect(openRect.top, closed.top);
+    expect(openRect.width, closed.width);
+    expect(openRect.height, greaterThan(closed.height));
+    final decoration =
+        tester.widget<Container>(open).decoration! as BoxDecoration;
+    expect(decoration.borderRadius, BorderRadius.circular(20));
+    expect(decoration.border, isNotNull);
+
+    // O topo virou barra de procura e filtra sem acento.
+    expect(find.byKey(const ValueKey('pote-unroll-search')), findsOneWidget);
+    await tester.enterText(
+      find.byKey(const ValueKey('pote-unroll-search')),
+      'comedia',
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Comédia'), findsOneWidget);
+    expect(find.text('Ação'), findsNothing);
+
+    await tester.tap(find.text('Comédia'));
+    await tester.pumpAndSettle();
+    expect(picked, 'comedy');
+    expect(open, findsNothing);
+  });
+
+  testWidgets('dropdown que soma mantém aberto e marca todos', (
+    tester,
+  ) async {
+    final picked = <String>[];
+    await tester.pumpWidget(
+      _app(
+        SizedBox(
+          width: 220,
+          child: PoteUnrollDropdown<String>(
+            value: 'romance',
+            label: 'Romance + Comédia',
+            selectedValues: const {'romance', 'comedy'},
+            keepOpen: (v) => v != 'all',
+            options: const [
+              ('all', 'Todos'),
+              ('romance', 'Romance'),
+              ('comedy', 'Comédia'),
+              ('drama', 'Drama'),
+            ],
+            onChanged: picked.add,
+          ),
+        ),
+      ),
+    );
+    expect(find.text('Romance + Comédia'), findsOneWidget);
+    await tester.tap(find.text('Romance + Comédia'));
+    await tester.pumpAndSettle();
+    // Lista curta: sem campo de procura decorativo.
+    expect(find.byKey(const ValueKey('pote-unroll-search')), findsNothing);
+    expect(find.byIcon(Icons.check), findsNWidgets(2));
+
+    await tester.tap(find.text('Drama'));
+    await tester.pumpAndSettle();
+    expect(picked, ['drama']);
+    expect(
+      find.byKey(const ValueKey('pote-unroll-dropdown-open')),
+      findsOneWidget,
+    );
+
+    await tester.tap(find.text('Todos'));
+    await tester.pumpAndSettle();
+    expect(picked, ['drama', 'all']);
+    expect(
+      find.byKey(const ValueKey('pote-unroll-dropdown-open')),
+      findsNothing,
+    );
   });
 }

@@ -4,6 +4,7 @@ import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'age_rating.dart';
 import 'app_version.dart';
 import 'device.dart';
 import 'extensions.dart';
@@ -758,6 +759,7 @@ class AppSettings extends ChangeNotifier {
   bool showLibraryBadge = true;
   bool showSourceBadge = true;
   bool showReleaseBadge = true;
+  bool showAgeRatingBadge = true;
 
   /// Gestos/atalhos do player, cada um ligável (Leandro,
   /// 19/12/2026, modelo VLC mobile): brilho esquerda, volume
@@ -1156,6 +1158,14 @@ class AppSettings extends ChangeNotifier {
   /// títulos: 'device' ou locale 'pt-BR', 'en-US'...
   String localizationLocale = 'device';
 
+  /// País do selo de classificação etária (Leandro,
+  /// 29/12/2026): 'device' = automático pelo país do
+  /// aparelho, que nem o idioma; ou código de país com
+  /// sistema mapeado (BR, PT, US...) pra quem quer o selo
+  /// de outro país. Só muda a faixa etária — idioma e
+  /// título localizado seguem [localizationLocale].
+  String ageRatingCountryPref = 'device';
+
   /// Quando marca assistido: porcentagem e/ou minutos
   /// restantes (0 = só porcentagem). Padrão 90% como era.
   int watchedPercent = 90;
@@ -1196,10 +1206,18 @@ class AppSettings extends ChangeNotifier {
   static const relevanceWatchedPoints = 5;
   static const defaultHomeRows = [
     'simkl:history',
+    'simkl:recent-releases',
     'simkl:anime',
     'anilist:season',
+    'anilist:trending',
     'simkl:movies',
+    'tmdb:now-playing',
+    'tmdb:top-movies',
     'simkl:tv',
+    'tmdb:tv-airing',
+    'tmdb:dorama-airing',
+    'tmdb:dorama-trending',
+    'tmdb:top-tv',
     'simkl:calendar',
   ];
 
@@ -1378,6 +1396,7 @@ class AppSettings extends ChangeNotifier {
     showLibraryBadge = true;
     showSourceBadge = true;
     showReleaseBadge = true;
+    showAgeRatingBadge = true;
     gestureBrightness = true;
     gestureVolume = true;
     gestureSeek = true;
@@ -1423,6 +1442,7 @@ class AppSettings extends ChangeNotifier {
     titleLangMoviesSeries = 'device';
     titleLangAnime = 'device';
     localizationLocale = 'device';
+    ageRatingCountryPref = 'device';
     watchedPercent = 90;
     watchedRemainingMinutes = 0;
     resumeAskMode = ResumeAskMode.ask;
@@ -1506,6 +1526,8 @@ class AppSettings extends ChangeNotifier {
     showLibraryBadge = p.getBool('${keyPrefix}show_library_badge') ?? true;
     showSourceBadge = p.getBool('${keyPrefix}show_source_badge') ?? true;
     showReleaseBadge = p.getBool('${keyPrefix}show_release_badge') ?? true;
+    showAgeRatingBadge =
+        p.getBool('${keyPrefix}show_age_rating_badge') ?? true;
     gestureBrightness = p.getBool('${keyPrefix}gesture_brightness') ?? true;
     gestureVolume = p.getBool('${keyPrefix}gesture_volume') ?? true;
     gestureSeek = p.getBool('${keyPrefix}gesture_seek') ?? true;
@@ -1649,6 +1671,12 @@ class AppSettings extends ChangeNotifier {
         : 'device';
     localizationLocale =
         p.getString('${keyPrefix}localization_locale') ?? 'device';
+    ageRatingCountryPref =
+        isValidAgeRatingCountryPref(
+          p.getString('${keyPrefix}age_rating_country'),
+        )
+        ? p.getString('${keyPrefix}age_rating_country')!
+        : 'device';
     watchedPercent = (p.getInt('${keyPrefix}watched_percent') ?? 90).clamp(
       50,
       100,
@@ -1929,6 +1957,12 @@ class AppSettings extends ChangeNotifier {
   void setShowReleaseBadge(bool v) {
     showReleaseBadge = v;
     _save('show_release_badge', v);
+    notifyListeners();
+  }
+
+  void setShowAgeRatingBadge(bool v) {
+    showAgeRatingBadge = v;
+    _save('show_age_rating_badge', v);
     notifyListeners();
   }
 
@@ -2383,6 +2417,13 @@ class AppSettings extends ChangeNotifier {
     notifyListeners();
   }
 
+  void setAgeRatingCountryPref(String v) {
+    if (!isValidAgeRatingCountryPref(v)) return;
+    ageRatingCountryPref = v;
+    _save('age_rating_country', v);
+    notifyListeners();
+  }
+
   void setWatchedPercent(int v) {
     watchedPercent = v.clamp(50, 100);
     _save('watched_percent', watchedPercent);
@@ -2818,6 +2859,7 @@ class AppSettings extends ChangeNotifier {
     'show_library_badge',
     'show_source_badge',
     'show_release_badge',
+    'show_age_rating_badge',
     'gesture_brightness',
     'gesture_volume',
     'gesture_seek',
@@ -2853,6 +2895,7 @@ class AppSettings extends ChangeNotifier {
     'title_lang_ms',
     'title_lang_anime',
     'localization_locale',
+    'age_rating_country',
     'watched_percent',
     'watched_remaining_min',
     'resume_ask_mode',
@@ -2905,6 +2948,7 @@ class AppSettings extends ChangeNotifier {
     'show_library_badge': showLibraryBadge,
     'show_source_badge': showSourceBadge,
     'show_release_badge': showReleaseBadge,
+    'show_age_rating_badge': showAgeRatingBadge,
     'gesture_brightness': gestureBrightness,
     'gesture_volume': gestureVolume,
     'gesture_seek': gestureSeek,
@@ -2950,6 +2994,7 @@ class AppSettings extends ChangeNotifier {
     'title_lang_ms': titleLangMoviesSeries,
     'title_lang_anime': titleLangAnime,
     'localization_locale': localizationLocale,
+    'age_rating_country': ageRatingCountryPref,
     'watched_percent': watchedPercent,
     'watched_remaining_min': watchedRemainingMinutes,
     'resume_ask_mode': resumeAskMode.name,
@@ -3050,6 +3095,7 @@ class AppSettings extends ChangeNotifier {
     boolKey('show_library_badge');
     boolKey('show_source_badge');
     boolKey('show_release_badge');
+    boolKey('show_age_rating_badge');
     boolKey('gesture_brightness');
     boolKey('gesture_volume');
     boolKey('gesture_seek');
@@ -3131,6 +3177,10 @@ class AppSettings extends ChangeNotifier {
     if (loc is String &&
         (loc == 'device' || RegExp(r'^[a-z]{2}(-[A-Z]{2})?$').hasMatch(loc))) {
       out['localization_locale'] = loc;
+    }
+    final ageCountry = input['age_rating_country'];
+    if (ageCountry is String && isValidAgeRatingCountryPref(ageCountry)) {
+      out['age_rating_country'] = ageCountry;
     }
     final wp = input['watched_percent'];
     if (wp is num) out['watched_percent'] = wp.toInt().clamp(50, 100);

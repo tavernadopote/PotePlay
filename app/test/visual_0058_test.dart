@@ -143,7 +143,7 @@ void main() {
         ),
       );
       await tester.pump();
-      expect(find.text('Filtros'), findsOneWidget);
+      expect(find.text('Mais filtros'), findsOneWidget);
       await expectLater(
         find.byKey(ValueKey('shot-conteudo-0058-$label')),
         matchesGoldenFile('goldens/conteudo-0058-$label.png'),

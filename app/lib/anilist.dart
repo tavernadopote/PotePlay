@@ -62,6 +62,16 @@ String? appStatusOfAniList(String? status) => switch (status) {
   _ => null,
 };
 
+/// Tag/tema do AniList (coleção pública): nome + se é adulta.
+/// É o vocabulário inteiro que aparece no Detalhe (centenas:
+/// Monster Girl, Nudity, Slapstick...) — o Descobrir busca
+/// nele pra filtrar por qualquer uma, não só gênero.
+class AniListTagRef {
+  const AniListTagRef(this.name, {this.isAdult = false});
+  final String name;
+  final bool isAdult;
+}
+
 class AniListApi {
   AniListApi({http.Client? client, this.token})
     : _client = client ?? http.Client();
@@ -116,7 +126,13 @@ class AniListApi {
     required int page,
     required String sort,
   }) {
-    final label = _titleCase(tag.replaceAll('-', ' '));
+    // Nome exato da coleção (Monster Girl, CGI, Sci-Fi &
+    // Fantasy) vai como veio; só slug minúsculo (school,
+    // slice-of-life) é capitalizado pro vocabulário AniList.
+    final raw = tag.trim();
+    final label = raw == raw.toLowerCase()
+        ? _titleCase(raw.replaceAll('-', ' '))
+        : raw;
     final isGenre = _genres.contains(label.toLowerCase());
     return {
       'page': page,
@@ -215,6 +231,42 @@ query ($page: Int, $perPage: Int, $sort: [MediaSort], $genres: [String], $tags: 
   /// Página só de anime adulto (faixa 18): isAdult=true na
   /// fonte, sem login/chave. Teto da AniList: profundidade
   /// de 5000 entradas (page × perPage).
+  static List<AniListTagRef>? _tagCache;
+  static Future<List<AniListTagRef>>? _tagFuture;
+
+  /// Todas as tags do AniList (MediaTagCollection, público,
+  /// sem login), cacheadas na sessão: é vocabulário estável,
+  /// não vale repagar a chamada a cada abertura do painel.
+  /// Falha de rede propaga — quem chama mostra o erro e o
+  /// filtro de gêneros continua funcionando sem as tags.
+  Future<List<AniListTagRef>> tagCollection() {
+    final cached = _tagCache;
+    if (cached != null) return Future.value(cached);
+    return _tagFuture ??= _post(
+      'query { MediaTagCollection { name isAdult } }',
+      const {},
+    ).then((data) {
+      final tags = parseTagCollection(data);
+      _tagCache = tags;
+      return tags;
+    }).whenComplete(() => _tagFuture = null);
+  }
+
+  static List<AniListTagRef> parseTagCollection(
+    Map<String, dynamic> data,
+  ) {
+    final seen = <String>{};
+    final out = <AniListTagRef>[];
+    for (final raw in (data['MediaTagCollection'] as List?) ?? const []) {
+      if (raw is! Map) continue;
+      final name = raw['name']?.toString().trim() ?? '';
+      if (name.isEmpty || !seen.add(name.toLowerCase())) continue;
+      out.add(AniListTagRef(name, isAdult: raw['isAdult'] == true));
+    }
+    out.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    return out;
+  }
+
   Future<({List<MediaItem> items, bool hasMore, int? total})> adultPage({
     int page = 1,
     String sort = 'popular-this-month',
@@ -507,17 +559,86 @@ $_mediaFields
     int page = 1,
     String sort = 'popular-this-month',
     String? genre,
+    List<String> extraGenres = const [],
     String? format,
     int? year,
     bool yearIsDecade = false,
     double? minRating,
     String? country,
+    List<String> extraCountries = const [],
     bool adultOptIn = false,
   }) async {
+    // Países somados = OU, mas countryOfOrigin da AniList
+    // é um só por consulta: com vários que ela conhece,
+    // uma consulta por país e a união intercalada aqui.
+    // Com algum que ela não conhece, nenhuma vai na
+    // consulta e o corte OU é local na exibição (mandar só
+    // os conhecidos esconderia o país desconhecido).
+    const knownCountries = {'jp', 'kr', 'cn', 'tw'};
+    final wantedCountries = [
+      if (country != null && country != 'all') country.toLowerCase(),
+      for (final c in extraCountries)
+        if (c != 'all' && c.toLowerCase() != country?.toLowerCase())
+          c.toLowerCase(),
+    ];
+    if (wantedCountries.length > 1 &&
+        wantedCountries.every(knownCountries.contains)) {
+      final pages = <({List<MediaItem> items, bool hasMore, int? total})>[];
+      for (final c in wantedCountries) {
+        pages.add(
+          await browsePage(
+            page: page,
+            sort: sort,
+            genre: genre,
+            extraGenres: extraGenres,
+            format: format,
+            year: year,
+            yearIsDecade: yearIsDecade,
+            minRating: minRating,
+            country: c,
+            adultOptIn: adultOptIn,
+          ),
+        );
+      }
+      final merged = <MediaItem>[];
+      final seen = <String>{};
+      var i = 0;
+      var added = true;
+      while (added) {
+        added = false;
+        for (final r in pages) {
+          if (i >= r.items.length) continue;
+          added = true;
+          final item = r.items[i];
+          final key =
+              item.ids['anilist'] ?? '${item.title}|${item.year}';
+          if (seen.add(key)) merged.add(item);
+        }
+        i++;
+      }
+      return (
+        items: merged,
+        hasMore: pages.any((r) => r.hasMore),
+        total: pages.every((r) => r.total != null)
+            ? pages.fold<int>(0, (sum, r) => sum + r.total!)
+            : null,
+      );
+    }
+    final effectiveCountry = wantedCountries.length == 1
+        ? wantedCountries.single
+        : null;
     final label = genre == null || genre == 'all'
         ? null
         : _titleCase(genre.replaceAll('-', ' '));
     final isGenre = label != null && _genres.contains(label.toLowerCase());
+    // Gêneros somados que a AniList reconhece vão todos em
+    // genre_in (a obra precisa ter todos); o que é tema/tag
+    // não entra aqui e corta localmente na exibição.
+    final extraLabels = [
+      for (final g in extraGenres)
+        if (_genres.contains(g.replaceAll('-', ' ')))
+          _titleCase(g.replaceAll('-', ' ')),
+    ];
     final data = await _post(
       '''
 query (\$page: Int, \$perPage: Int, \$sort: [MediaSort], \$genres: [String], \$tags: [String], \$format: MediaFormat, \$year: Int, \$from: FuzzyDateInt, \$to: FuzzyDateInt, \$minScore: Int, \$country: CountryCode, \$isAdult: Boolean) {
@@ -533,7 +654,8 @@ $_mediaFields
         'page': page,
         'perPage': 50,
         'sort': _sortOf(sort),
-        if (isGenre) 'genres': [label],
+        if (isGenre || extraLabels.isNotEmpty)
+          'genres': [if (isGenre) label, ...extraLabels],
         if (label != null && !isGenre) 'tags': [label],
         if (format != null && format != 'all')
           'format': switch (format) {
@@ -560,9 +682,9 @@ $_mediaFields
         // (JP/KR/CN/TW são os que têm anime em volume);
         // código fora disso a AniList recusa, então só
         // manda o que ela conhece.
-        if (country != null &&
-            const {'jp', 'kr', 'cn', 'tw'}.contains(country.toLowerCase()))
-          'country': country.toUpperCase(),
+        if (effectiveCountry != null &&
+            knownCountries.contains(effectiveCountry))
+          'country': effectiveCountry.toUpperCase(),
         // Sem opt-in, adulto fica fora do catálogo comum;
         // gênero Hentai com opt-in pede adulto explicitamente.
         'isAdult': !adultOptIn
@@ -614,6 +736,27 @@ $_mediaFields
 }
 ''',
       {'page': page, 'perPage': 50, 'season': s, 'year': y},
+    );
+    return _pageOf(data);
+  }
+
+  /// Animes em alta agora (TRENDING_DESC), público sem
+  /// login; adulto fora. Diferente da temporada: pega
+  /// também antigo que voltou a bombar.
+  Future<({List<MediaItem> items, bool hasMore, int? total})>
+  trendingPage({int page = 1}) async {
+    final data = await _post(
+      '''
+query (\$page: Int, \$perPage: Int) {
+  Page(page: \$page, perPage: \$perPage) {
+    pageInfo { total hasNextPage }
+    media(type: ANIME, sort: [TRENDING_DESC], isAdult: false) {
+$_mediaFields
+    }
+  }
+}
+''',
+      {'page': page, 'perPage': 50},
     );
     return _pageOf(data);
   }

@@ -93,7 +93,12 @@ void main() {
     test('tudo removido: fixas continuam os dois primeiros', () {
       appSettings.homeRows = [];
       appSettings.homeAutoExtensionRows = false;
-      expect(effectiveHomeRows(), [...pinnedHomeRows, 'anilist:season']);
+      expect(effectiveHomeRows(), [
+        ...pinnedHomeRows,
+        'simkl:recent-releases',
+        'anilist:season',
+        'anilist:trending',
+      ]);
     });
 
     test('homeLibrary/history leem a biblioteca local sem login', () async {

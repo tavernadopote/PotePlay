@@ -158,11 +158,13 @@ class TraktApi {
   /// exato continua local, sobre a certificação do item.
   static Map<String, String> filterParams({
     String genre = 'all',
+    List<String> extraGenres = const [],
     int? year,
     bool yearIsDecade = false,
     double? minRating,
     int? ageRating,
     String country = 'all',
+    List<String> extraCountries = const [],
     String network = 'all',
     required bool isShow,
   }) {
@@ -193,13 +195,26 @@ class TraktApi {
       'video-game-play',
     };
     return {
-      if (genre != 'all' && !unsupported.contains(genre))
-        'genres': genreMap[genre] ?? genre,
+      // Gêneros somados separados por vírgula: o Trakt
+      // exige todos (E), igual ao TMDB.
+      if ([genre, ...extraGenres].any(
+        (g) => g != 'all' && !unsupported.contains(g),
+      ))
+        'genres': [
+          for (final g in [genre, ...extraGenres])
+            if (g != 'all' && !unsupported.contains(g)) genreMap[g] ?? g,
+        ].join(','),
       if (year != null)
         'years': yearIsDecade ? '$year-${year + 9}' : '$year',
       if (minRating != null)
         'ratings': '${(minRating * 10).round()}-100',
-      if (country != 'all') 'countries': country.toLowerCase(),
+      // Países somados separados por vírgula: o Trakt
+      // aceita qualquer um deles (OU).
+      if ([country, ...extraCountries].any((c) => c != 'all'))
+        'countries': [
+          for (final c in [country, ...extraCountries])
+            if (c != 'all') c.toLowerCase(),
+        ].join(','),
       if (isShow && network != 'all')
         'networks': switch (network) {
           'hbo' => 'HBO',
@@ -242,11 +257,13 @@ class TraktApi {
     int page = 1,
     String sort = 'popular-this-month',
     String genre = 'all',
+    List<String> extraGenres = const [],
     int? year,
     bool yearIsDecade = false,
     double? minRating,
     int? ageRating,
     String country = 'all',
+    List<String> extraCountries = const [],
     String network = 'all',
   }) async {
     final isShow = kind == 'tv';
@@ -263,11 +280,13 @@ class TraktApi {
       'extended': 'full',
       ...filterParams(
         genre: genre,
+        extraGenres: extraGenres,
         year: year,
         yearIsDecade: yearIsDecade,
         minRating: minRating,
         ageRating: ageRating,
         country: country,
+        extraCountries: extraCountries,
         network: network,
         isShow: isShow,
       ),
@@ -295,6 +314,7 @@ class TraktApi {
     double? minRating,
     int? ageRating,
     String country = 'all',
+    List<String> extraCountries = const [],
   }) async {
     final kinds = switch (type) {
       'movie' => 'movie',
@@ -314,6 +334,7 @@ class TraktApi {
         minRating: minRating,
         ageRating: ageRating,
         country: country,
+        extraCountries: extraCountries,
         isShow: type == 'tv',
       ),
     };

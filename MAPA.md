@@ -291,18 +291,37 @@ nomeado no código e aqui — modificação no modelo vale pra
 todos os usos, sem caçar tela por tela.
 
 - **PaginaDeConteudo** (`main.dart`, comentários `MODELO:`):
-  ator/atriz/diretor, streaming, emissora/rede, estúdio,
-  coleção, palavra-chave e Minha Lista (Status/Todos dentro
-  do pop-up, contagem real). Descobrir segue o mesmo molde
-  (busca + botão Filtros com badge + painel rascunho/
-  Aplicar numa linha) com filtros próprios dele. Molde único: identidade
-  (ícone/foto + nome + subtítulo), busca na página e um
-  botão **Filtros** (badge de ativos) abrindo pop-up igual
-  ao Descobrir — rascunho, Limpar/Aplicar, fechar descarta —
-  tudo numa linha só, sem botão quebrando pra segunda linha.
-  Peças: `TitleListFilters` (+`activeCount`),
-  `TitleListFiltersBar`, `_TitleListFiltersPanel`,
-  `ContentPageHeader`.
+  Minha Lista, ator/atriz/diretor, streaming, emissora/rede,
+  estúdio, coleção, palavra-chave, listas Simkl/AniList/
+  Trakt e grade de carrossel. Topo é o padrão do Descobrir
+  (Leandro, 29/12/2026 — era o padrão, fracionou, igualado
+  de novo): identidade (ícone/foto + nome + subtítulo) no
+  largo à esquerda, centrada nas duas linhas do topo
+  (mockup Prime do Leandro, 29/12/2026 — sem terceira
+  linha e sem AppBar duplicando o nome; voltar ao lado da
+  identidade nas páginas empurradas), no estreito acima da
+  busca; à direita, busca larga +
+  Todos/Filmes/Séries/Anime + **Mais filtros** (badge =
+  filtros ativos, rascunho/Limpar/Aplicar; gaveta alinhada
+  à grade, bottom sheet no celular) e camada 3 só com
+  pílulas removíveis + Limpar tudo quando há filtro —
+  sem linha fixa de dropdowns. Modo global/provider/person
+  (`PoteCatalogMode`): painel global 3 colunas semânticas,
+  provider/person 2 sem Fonte/Escopo.
+  Gênero soma com E, opções dos gêneros presentes na grade.
+  O visual do topo é a peça única do mural
+  `PoteCatalogTopBar` (UI kit, 29/12/2026; identidade/
+  voltar/busca/tipos/Mais filtros/rápidos/resumo/contagem
+  e slot `actions` no
+  espaço livre antes da contagem — favorito/atualizar),
+  usada também pelo Descobrir e pela grade de serviços:
+  mudar a peça muda todas juntas. Peças: `TitleListFilters`
+  (+`activeCount`/`toggleGenre`/`cleared`),
+  `titleGenreOptions`, `poteListDropdown` (compartilhado
+  com o Descobrir), `TitleListFiltersBar` (só estado/
+  painel/rápidos sobre a peça), `_TitleListFiltersPanel`,
+  `ContentPageHeader`. Grade de mídia nova entra neste
+  modelo, nunca layout próprio.
 - **FormularioDePerfil** (`main.dart`, comentário `MODELO:`):
   criar usuário e editar perfil são a MESMA tela flutuante
   (`ProfileEditPage`), sem linha de título; botão

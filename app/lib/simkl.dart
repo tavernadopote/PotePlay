@@ -205,6 +205,29 @@ String? betterBackdropUrl(String? a, String? b) {
   return backdropCandidateScore(b) > backdropCandidateScore(a) ? b : a;
 }
 
+/// Rótulo de gênero/tag que sinaliza conteúdo adulto.
+///
+/// "Adult Cast"/"Primarily Adult Cast"/"Adult Protagonist" do
+/// AniList são demografia (personagens adultos), não conteúdo
+/// adulto — pelo "adult" no nome, borravam capa de anime
+/// PG-13 (Me and the Alien MuMu, relato Leandro 28/12/2026).
+/// [broad] soma os temas adultos que só valem como opt-in de
+/// busca (tag escolhida na mão), não como sinal da obra.
+bool isAdultContentLabel(String label, {bool broad = false}) {
+  final x = label.trim().toLowerCase();
+  if (x.contains('adult cast') || x.contains('adult protagonist')) {
+    return false;
+  }
+  if (RegExp(r'hentai|ecchi|erotic|adult|18 restricted').hasMatch(x)) {
+    return true;
+  }
+  return broad &&
+      RegExp(
+        r'nudity|hypersexual|sexual|fetish|bondage|masturbation|'
+        r'prostitution|striptease|incest|rape',
+      ).hasMatch(x);
+}
+
 /// Um item de catálogo (filme, série ou anime) vindo do Simkl.
 class MediaItem {
   const MediaItem({
@@ -525,16 +548,30 @@ class MediaItem {
   /// classificação Rx/R18. Tag importa porque o Simkl entrega
   /// Hentai como gênero no detalhe, mas temas adultos também
   /// podem vir só em `tags`; sem olhar os dois, vazava.
-  bool get looksAdult =>
-      (certificationAge ?? 0) >= 18 ||
-      [...genres, ...tags].any((g) {
-        final x = g.toLowerCase();
-        return x.contains('hentai') ||
-            x.contains('ecchi') ||
-            x.contains('erotic') ||
-            x.contains('adult') ||
-            x.contains('18 restricted');
-      });
+  ///
+  /// Classificação conhecida abaixo de 18 (PG-13, TV-14...)
+  /// vence sinal fraco de gênero/tag: ecchi/erótico numa obra
+  /// PG-13 não é conteúdo adulto e não borra a capa (relato
+  /// Leandro, 28/12/2026 — Me and the Alien MuMu, PG-13, com a
+  /// capa borrada no Continuar). Hentai e "18 restricted"
+  /// continuam adultos mesmo com classificação errada. E tag
+  /// demográfica do AniList ("Primarily Adult Cast" = elenco
+  /// adulto, não conteúdo adulto) nunca conta: era ela, pelo
+  /// "adult" no nome, que borrava o MuMu mesmo sem
+  /// classificação no card.
+  bool get looksAdult {
+    final age = certificationAge;
+    if ((age ?? 0) >= 18) return true;
+    final labels = [...genres, ...tags];
+    if (labels.any((g) {
+      final x = g.toLowerCase();
+      return x.contains('hentai') || x.contains('18 restricted');
+    })) {
+      return true;
+    }
+    if (age != null) return false;
+    return labels.any(isAdultContentLabel);
+  }
 
   /// Outdoor do Simkl (fanart ~16:9) no tamanho pedido.
   String? simklFanartUrl({int width = 960, int quality = 75}) =>
@@ -1552,9 +1589,11 @@ class DiscoverFilters {
   const DiscoverFilters({
     this.type = 'anime', // movie | tv | anime
     this.genre = 'all',
+    this.extraGenres = const [],
     this.year, // null = qualquer; com yearIsDecade, início da década
     this.yearIsDecade = false,
-    this.country = 'all', // filme/série; anime não tem país na API
+    this.country = 'all', // país principal; 'all' = qualquer
+    this.extraCountries = const [],
     this.network = 'all', // série/anime: slug da emissora/plataforma
     this.animeType = 'all', // all|tv|movies|ovas|onas|specials|music
     this.tvType = 'all', // all|series|mini-series|specials
@@ -1567,9 +1606,24 @@ class DiscoverFilters {
   });
   final String type;
   final String genre;
+
+  /// Gêneros somados ao principal (Romance + Comédia):
+  /// a obra precisa ter TODOS (E, não OU). O principal
+  /// vai no caminho da API; os extras vão junto onde a
+  /// fonte aceita vários (TMDB/AniList/Trakt) e cortam
+  /// localmente onde não aceita (Simkl/extensão/busca).
+  final List<String> extraGenres;
   final int? year;
   final bool yearIsDecade;
   final String country;
+
+  /// Países somados ao principal (Coreia do Sul + Japão):
+  /// entra obra de QUALQUER um deles (OU, não E — obra não
+  /// nasce em dois países ao mesmo tempo como tem dois
+  /// gêneros). TMDB/Trakt aceitam vários na consulta;
+  /// AniList/Simkl só um por vez, então o app junta uma
+  /// consulta por país; busca/base local cortam por OU.
+  final List<String> extraCountries;
   final String network;
   final String animeType;
   final String tvType;
@@ -1607,10 +1661,58 @@ class DiscoverFilters {
 
   bool get hasTag => tag.trim().isNotEmpty;
 
+  /// Todos os gêneros exigidos, principal primeiro.
+  List<String> get allGenres => [
+    if (genre != 'all') genre,
+    for (final g in extraGenres)
+      if (g != 'all' && g != genre) g,
+  ];
+
+  /// Todos os países aceitos, principal primeiro.
+  List<String> get allCountries => [
+    if (country != 'all') country,
+    for (final c in extraCountries)
+      if (c != 'all' && c != country) c,
+  ];
+
+  /// Liga/desliga um país somando: escolher outro com um
+  /// já ativo ADICIONA (não troca); escolher um ativo tira
+  /// ele (o próximo vira principal); 'all' limpa tudo.
+  DiscoverFilters toggleCountry(String c) {
+    if (c == 'all') {
+      return copyWith(country: 'all', extraCountries: const []);
+    }
+    final current = allCountries;
+    final next = current.contains(c)
+        ? [for (final x in current) if (x != c) x]
+        : [...current, c];
+    return copyWith(
+      country: next.isEmpty ? 'all' : next.first,
+      extraCountries: next.length < 2 ? const [] : next.sublist(1),
+    );
+  }
+
+  /// Liga/desliga um gênero somando: escolher outro com um
+  /// já ativo ADICIONA (não troca); escolher um ativo tira
+  /// ele (o próximo vira principal); 'all' limpa tudo.
+  DiscoverFilters toggleGenre(String g) {
+    if (g == 'all') {
+      return copyWith(genre: 'all', extraGenres: const [], clearTag: true);
+    }
+    final current = allGenres;
+    final next = current.contains(g)
+        ? [for (final x in current) if (x != g) x]
+        : [...current, g];
+    return copyWith(
+      genre: next.isEmpty ? 'all' : next.first,
+      extraGenres: next.length < 2 ? const [] : next.sublist(1),
+      clearTag: true,
+    );
+  }
+
   /// Tag adulta explícita: clique nela é opt-in do perfil
   /// adulto pra ESTA página; perfil infantil nunca vê.
-  bool get isAdultTag =>
-      RegExp(r'hentai|ecchi|erotic|adult', caseSensitive: false).hasMatch(tag);
+  bool get isAdultTag => isAdultContentLabel(tag, broad: true);
 
   /// Opt-in adulto explícito desta página (tag adulta ou
   /// faixa 18 escolhida): só vale em perfil adulto.
@@ -1645,9 +1747,11 @@ class DiscoverFilters {
       other is DiscoverFilters &&
       other.type == type &&
       other.genre == genre &&
+      other.extraGenres.join(',') == extraGenres.join(',') &&
       other.year == year &&
       other.yearIsDecade == yearIsDecade &&
       other.country == country &&
+      other.extraCountries.join(',') == extraCountries.join(',') &&
       other.network == network &&
       other.animeType == animeType &&
       other.tvType == tvType &&
@@ -1662,9 +1766,11 @@ class DiscoverFilters {
   int get hashCode => Object.hash(
     type,
     genre,
+    Object.hashAll(extraGenres),
     year,
     yearIsDecade,
     country,
+    Object.hashAll(extraCountries),
     network,
     animeType,
     tvType,
@@ -1678,8 +1784,10 @@ class DiscoverFilters {
 
   bool get isDefault =>
       genre == 'all' &&
+      extraGenres.isEmpty &&
       year == null &&
       country == 'all' &&
+      extraCountries.isEmpty &&
       network == 'all' &&
       animeType == 'all' &&
       tvType == 'all' &&
@@ -1693,10 +1801,12 @@ class DiscoverFilters {
   DiscoverFilters copyWith({
     String? type,
     String? genre,
+    List<String>? extraGenres,
     int? year,
     bool? yearIsDecade,
     bool clearYear = false,
     String? country,
+    List<String>? extraCountries,
     String? network,
     String? animeType,
     String? tvType,
@@ -1712,9 +1822,11 @@ class DiscoverFilters {
   }) => DiscoverFilters(
     type: type ?? this.type,
     genre: genre ?? this.genre,
+    extraGenres: extraGenres ?? this.extraGenres,
     year: clearYear ? null : (year ?? this.year),
     yearIsDecade: clearYear ? false : (yearIsDecade ?? this.yearIsDecade),
     country: country ?? this.country,
+    extraCountries: extraCountries ?? this.extraCountries,
     network: network ?? this.network,
     animeType: animeType ?? this.animeType,
     tvType: tvType ?? this.tvType,

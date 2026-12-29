@@ -13,6 +13,7 @@ import 'package:media_kit/media_kit.dart';
 import 'package:dynamic_system_colors/dynamic_system_colors.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'age_rating.dart';
 import 'anilist.dart';
 import 'anilist_auth.dart';
 import 'anilist_phone_login.dart';
@@ -22,6 +23,7 @@ import 'auth.dart';
 import 'cast_ui.dart';
 import 'channels.dart';
 import 'config_transfer.dart';
+import 'countries.dart';
 import 'credits.dart';
 import 'device.dart';
 import 'disk_cache.dart';
@@ -44,6 +46,9 @@ import 'ram_brain.dart';
 // PlayLoadingPage mora no player.dart (aba Canais usa a mesma
 // tela); reexportada aqui pra quem já importava do main.
 export 'player.dart' show PlayLoadingPage;
+// countryMatchesCode mora em countries.dart (lista completa);
+// reexportado pra quem já importava do main.
+export 'countries.dart' show countryMatchesCode;
 import 'profiles.dart';
 import 'qr_text.dart';
 import 'secure_transfer.dart';
@@ -1021,19 +1026,66 @@ List<MediaItem> profileVisibleItems(
   ];
 }
 
-/// Rótulo de classificação pro Detalhe: código do MAL em
-/// anime vira faixa brasileira com o código ao lado
-/// (PG-13 → "14 anos (PG-13)", Rx → "18 anos (Rx)").
+/// País do selo de classificação: automático pelo país do
+/// aparelho, que nem o idioma (Leandro, 29/12/2026); a
+/// escolha manual em Localização muda só a faixa etária.
+/// Sem país informado pelo aparelho, BR — o app nasce pt-BR.
+String get ageRatingCountry => resolveAgeRatingCountry(
+  preference: appSettings.ageRatingCountryPref,
+  deviceCountry: deviceLocale.countryCode,
+);
+
+/// Selo de classificação do item já convertido pro país da
+/// pessoa (PG-13 → selo 14 laranja no BR). Completa com a
+/// classificação conhecida na base local, igual ao filtro
+/// de faixa: card de lista sem certification não fica sem
+/// selo se o Detalhe já foi visto. Null = idade desconhecida,
+/// nenhum selo inventado.
+AgeRatingSealData? ageRatingSealOf(MediaItem item) => ageRatingSeal(
+  age: withKnownCertification(item).certificationAge,
+  country: ageRatingCountry,
+  isSeries: item.endpointType != 'movies',
+);
+
+/// Selo desenhado (card e Detalhe), com o significado no
+/// Semantics/tooltip e o código original da fonte ao lado
+/// na descrição — conversão não esconde a origem.
+class AgeRatingBadge extends StatelessWidget {
+  const AgeRatingBadge({super.key, required this.item, this.size = 22});
+
+  final MediaItem item;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!appSettings.showAgeRatingBadge) return const SizedBox.shrink();
+    final seal = ageRatingSealOf(item);
+    if (seal == null) return const SizedBox.shrink();
+    final description = ageRatingSealDescription(
+      seal,
+      originalCode: withKnownCertification(item).certification,
+    );
+    return Semantics(
+      label: description,
+      child: Tooltip(
+        message: description,
+        child: PoteAgeRatingSeal(seal: seal, size: size),
+      ),
+    );
+  }
+}
+
+/// Rótulo de classificação pro Detalhe (linha de informações):
+/// faixa convertida pro país da pessoa com o código original
+/// ao lado (PG-13 → "14 anos (PG-13)", Rx → "18 anos (Rx)").
 String certificationLabel(MediaItem item) {
   final cert = item.certification!;
-  if (item.endpointType == 'anime') {
-    final mapped = malRatingToBr(cert);
-    if (mapped != null) {
-      final band = mapped.br == 'L' ? 'Livre' : '${mapped.br} anos';
-      return '$band ($cert)';
-    }
-  }
-  return cert;
+  final seal = ageRatingSealOf(item);
+  if (seal == null) return cert;
+  final band = seal.country == 'BR'
+      ? (seal.label == 'L' ? 'Livre' : '${seal.label} anos')
+      : seal.label;
+  return band == cert ? band : '$band ($cert)';
 }
 
 /// Completa a classificação com a já vista na base local:
@@ -1049,8 +1101,7 @@ MediaItem withKnownCertification(MediaItem item) {
 /// Rótulo adulto de chip do Detalhe/filtro (Hentai/Ecchi/
 /// erótico). Infantil não vê o chip; adulto vê e o clique é
 /// o opt-in da página da tag.
-bool isAdultChipLabel(String label) =>
-    RegExp(r'hentai|ecchi|erotic|adult', caseSensitive: false).hasMatch(label);
+bool isAdultChipLabel(String label) => isAdultContentLabel(label);
 
 /// Slug de gênero do Simkl a partir do rótulo do Detalhe.
 String discoverGenreSlug(String label) => label
@@ -1724,14 +1775,24 @@ void goToCalendar() {
   shellTabNotifier.value = 3;
 }
 
-/// Pedido de status ao abrir Minha Lista pelo carrossel:
-/// Continuar abre filtrado Assistindo, Minha Lista abre
-/// Todos (Leandro, 19/12/2026).
-final libraryStatusRequest = ValueNotifier<String?>(null);
+/// Pré-configuração da Minha Lista ao abrir pelo título de
+/// um carrossel (Leandro, 29/12/2026): a página abre
+/// devidamente igual ao carrossel que chamou — mesmo
+/// conjunto, mesma ordem, sem filtro/busca anterior
+/// vazando. Continuar = só quem tem o que continuar, por
+/// atividade mais recente; Minha Lista = Todos por
+/// adicionado/editado recente. Carrossel novo que jogue
+/// pra Minha Lista entra aqui com o preset dele, nunca
+/// só trocando o status.
+enum LibraryCarouselPreset { continueWatching, library }
+
+final libraryPresetRequest = ValueNotifier<LibraryCarouselPreset?>(null);
 
 /// Minha Lista é destino da navegação (índice 2).
-void goToLibrary({String status = 'all'}) {
-  libraryStatusRequest.value = status;
+void goToLibrary({
+  LibraryCarouselPreset preset = LibraryCarouselPreset.library,
+}) {
+  libraryPresetRequest.value = preset;
   shellTabNotifier.value = 2;
 }
 
@@ -5309,7 +5370,7 @@ class _TvGlobalFocusRingState extends State<TvGlobalFocusRing> {
         radius = appSettings.geoRadius(8);
         return false;
       }
-      if (w is DropdownButton || w is PopupMenuButton) {
+      if (w is PoteUnrollDropdown || w is PopupMenuButton) {
         radius = appSettings.geoRadius(20);
         return false;
       }
@@ -5432,8 +5493,8 @@ class _TvGlobalFocusRingState extends State<TvGlobalFocusRing> {
               e.widget is _TvEpisodeFocus ||
               e.widget is TvSafeSlider ||
               e.widget is PopupMenuButton) {
-            // DropdownButton NÃO é framed: ele não tem overlay
-            // próprio forte, só o sublinhado — sumia na TV.
+            // PoteUnrollDropdown mora dentro do TvFocusFrame
+            // do _dropdown: a moldura dele já pinta o foco.
             framed = true;
             return false;
           }
@@ -6502,6 +6563,24 @@ class _PosterCardState extends State<PosterCard> {
                                       },
                                     ),
                                   ),
+                                // Selo de classificação etária no
+                                // canto inferior direito (ClassInd
+                                // no BR): faixa bate o olho, sem
+                                // ler metadado. Título compacto
+                                // ganha respiro à direita pra não
+                                // passar por baixo dele.
+                                if (appSettings.showAgeRatingBadge &&
+                                    ageRatingSealOf(item) != null)
+                                  Positioned(
+                                    right: 6,
+                                    bottom: 8,
+                                    child: AgeRatingBadge(
+                                      item: item,
+                                      size: appSettings.compactCard
+                                          ? 20
+                                          : 22,
+                                    ),
+                                  ),
                                 // Card compacto (0.1.4/0.1.7): título
                                 // dentro da capa sobre degradê, em
                                 // qualquer tela (grade e carrossel da
@@ -6512,10 +6591,13 @@ class _PosterCardState extends State<PosterCard> {
                                     right: 0,
                                     bottom: 0,
                                     child: Container(
-                                      padding: const EdgeInsets.fromLTRB(
+                                      padding: EdgeInsets.fromLTRB(
                                         PoteSpace.xs,
                                         18,
-                                        8,
+                                        appSettings.showAgeRatingBadge &&
+                                                ageRatingSealOf(item) != null
+                                            ? 38
+                                            : 8,
                                         10,
                                       ),
                                       decoration: BoxDecoration(
@@ -7236,8 +7318,15 @@ class StreamingGridPage extends StatefulWidget {
 }
 
 class _StreamingGridPageState extends State<StreamingGridPage> {
+  final _controller = TextEditingController();
   String _query = '';
   String _kind = 'all'; // all|flatrate|free|ads|fav
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -7258,86 +7347,71 @@ class _StreamingGridPageState extends State<StreamingGridPage> {
             _ => p.kind == _kind,
           };
         }).toList();
-        Widget chip(String value, String label) => TvFocusFrame(
-          exactRadius: appSettings.geometry.radii.chip,
-          child: FilterChip(
-            label: Text(label, style: const TextStyle(fontSize: 12)),
-            selected: _kind == value,
-            visualDensity: VisualDensity.compact,
-            onSelected: (_) => setState(() => _kind = value),
-          ),
+        final margin = PoteSpace.pageMargin(
+          width: MediaQuery.sizeOf(context).width,
+          tv: appSettings.isTvLayout,
         );
         return Scaffold(
-          appBar: AppBar(title: const Text('Serviços de streaming')),
           body: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(
-                  PoteSpace.md,
+              // Mesmo topo de catálogo das grades de mídia:
+              // peça única do mural, sem Mais filtros/rápidos
+              // porque serviço não tem esses filtros.
+              PoteCatalogTopBar(
+                identity: Text(
+                  'Serviços de streaming',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+                onBack: Navigator.of(context).canPop()
+                    ? () => Navigator.of(context).pop()
+                    : null,
+                tv: appSettings.isTvLayout,
+                showFocusListenable: focusRingKeyboardNotifier,
+                padding: EdgeInsets.fromLTRB(
+                  margin + MediaQuery.paddingOf(context).left,
+                  PoteSpace.xs + MediaQuery.paddingOf(context).top,
+                  margin + MediaQuery.paddingOf(context).right,
                   PoteSpace.xs,
-                  PoteSpace.md,
-                  PoteSpace.xxs,
                 ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TvTextField(
-                            decoration: const InputDecoration(
-                              isDense: true,
-                              prefixIcon: Icon(Icons.search, size: 18),
-                              hintText: 'Buscar serviço',
-                              border: OutlineInputBorder(),
-                            ),
-                            onChanged: (v) => setState(() => _query = v),
-                          ),
-                        ),
-                        // Contadores só-texto à direita no largo;
-                        // no celular eles apertavam a busca.
-                        if (MediaQuery.sizeOf(context).width >= 700) ...[
-                          const SizedBox(width: PoteSpace.sm),
-                          Flexible(
-                            child: Text(
-                              '${visible.length} serviços · '
-                              '${appSettings.favoriteProviders.length} de '
-                              '${AppSettings.maxFavoriteProviders} favoritos',
-                              key: const ValueKey('streaming-counters'),
-                              textAlign: TextAlign.right,
-                              style: Theme.of(context).textTheme.bodySmall,
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                    const SizedBox(height: PoteSpace.xs),
-                    // Filtros numa linha rolável, sem tomar a
-                    // tela no celular.
-                    SizedBox(
-                      height: 36,
-                      child: ListView(
-                        scrollDirection: Axis.horizontal,
-                        children: [
-                          for (final c in [
-                            chip('all', 'Todos'),
-                            chip('flatrate', 'Streaming'),
-                            chip('free', 'Grátis'),
-                            chip('ads', 'Grátis com anúncios'),
-                            chip('fav', 'Favoritos'),
-                          ])
-                            Padding(
-                              padding: const EdgeInsets.only(
-                                right: PoteSpace.xs,
-                              ),
-                              child: c,
-                            ),
-                        ],
-                      ),
-                    ),
-                  ],
+                searchFieldBuilder: (context, metrics) => TvTextField(
+                  controller: _controller,
+                  decoration: PoteCatalogTopBar.searchDecoration(
+                    hintText: 'Buscar serviço',
+                    metrics: metrics,
+                    onClear: _query.isEmpty
+                        ? null
+                        : () {
+                            _controller.clear();
+                            setState(() => _query = '');
+                          },
+                  ),
+                  onChanged: (v) => setState(() => _query = v),
                 ),
+                typeOptions: [
+                  for (final t in const [
+                    ('all', 'Todos'),
+                    ('flatrate', 'Streaming'),
+                    ('free', 'Grátis'),
+                    ('ads', 'Grátis com anúncios'),
+                    ('fav', 'Favoritos'),
+                  ])
+                    PoteCatalogTypeOption(
+                      label: t.$2,
+                      selected: _kind == t.$1,
+                      onSelected: () => setState(() => _kind = t.$1),
+                    ),
+                ],
+                // Contadores só no largo; no celular apertavam
+                // a busca.
+                counterText: MediaQuery.sizeOf(context).width >= 700
+                    ? '${visible.length} serviços · '
+                          '${appSettings.favoriteProviders.length} de '
+                          '${AppSettings.maxFavoriteProviders} favoritos'
+                    : null,
+                counterKey: const ValueKey('streaming-counters'),
               ),
               Expanded(
                 child: visible.isEmpty
@@ -7345,7 +7419,7 @@ class _StreamingGridPageState extends State<StreamingGridPage> {
                         child: Text('Nenhum serviço com esse filtro.'),
                       )
                     : GridView.builder(
-                        padding: const EdgeInsets.all(PoteSpace.md),
+                        padding: EdgeInsets.fromLTRB(margin, PoteSpace.xs, margin, PoteSpace.md),
                         gridDelegate:
                             const SliverGridDelegateWithMaxCrossAxisExtent(
                               maxCrossAxisExtent: 132,
@@ -7642,7 +7716,9 @@ class _HomePageState extends State<HomePage> {
                           title: 'Continuar assistindo',
                           rowKey: 'simkl:history',
                           items: history,
-                          onTitleTap: () => goToLibrary(status: 'watching'),
+                          onTitleTap: () => goToLibrary(
+                            preset: LibraryCarouselPreset.continueWatching,
+                          ),
                         ),
                       if (library.isNotEmpty)
                         _Carousel(
@@ -7790,7 +7866,9 @@ class _HomePageState extends State<HomePage> {
                           title: 'Continuar assistindo',
                           rowKey: 'simkl:history',
                           items: history,
-                          onTitleTap: () => goToLibrary(status: 'watching'),
+                          onTitleTap: () => goToLibrary(
+                            preset: LibraryCarouselPreset.continueWatching,
+                          ),
                         ),
                         'simkl:library' when library.isNotEmpty => _Carousel(
                           title: 'Minha Lista',
@@ -7831,16 +7909,41 @@ class _HomePageState extends State<HomePage> {
                         'tmdb:streaming' => const _StreamingRow(
                           key: ValueKey('row|tmdb:streaming'),
                         ),
-                        'tmdb:popular-movies' => const _TmdbCatalogRow(
-                          key: ValueKey('row|tmdb:popular-movies'),
+                        'tmdb:popular-movies' => _ApiCatalogRow(
+                          key: const ValueKey('row|tmdb:popular-movies'),
                           rowKey: 'tmdb:popular-movies',
-                          kind: 'movie',
+                          excludeItems: history,
                         ),
-                        'tmdb:popular-tv' => const _TmdbCatalogRow(
-                          key: ValueKey('row|tmdb:popular-tv'),
+                        'tmdb:popular-tv' => _ApiCatalogRow(
+                          key: const ValueKey('row|tmdb:popular-tv'),
                           rowKey: 'tmdb:popular-tv',
-                          kind: 'tv',
+                          excludeItems: history,
                         ),
+                        // Descoberta nova (28/12/2026): em
+                        // economia de rede sai da Home (nem
+                        // carrega); Continuar e Lançamentos
+                        // recentes ficam, que são os da pessoa.
+                        'simkl:recent-releases' => const _ApiCatalogRow(
+                          key: ValueKey('row|simkl:recent-releases'),
+                          rowKey: 'simkl:recent-releases',
+                        ),
+                        'anilist:trending' when !economyCutsExtras =>
+                          _ApiCatalogRow(
+                            key: const ValueKey('row|anilist:trending'),
+                            rowKey: 'anilist:trending',
+                            excludeItems: history,
+                          ),
+                        'tmdb:now-playing' ||
+                        'tmdb:top-movies' ||
+                        'tmdb:top-tv' ||
+                        'tmdb:tv-airing' ||
+                        'tmdb:dorama-trending' ||
+                        'tmdb:dorama-airing' when !economyCutsExtras =>
+                          _ApiCatalogRow(
+                            key: ValueKey('row|$row'),
+                            rowKey: row,
+                            excludeItems: history,
+                          ),
                         _ when row.startsWith('ext:') => _ExtensionCatalogRow(
                           key: ValueKey('row|$row'),
                           rowKey: row.substring(4),
@@ -7938,6 +8041,12 @@ class _SeasonAnimeRowState extends State<_SeasonAnimeRow> {
 /// aparece (a ordem dos demais não muda).
 const pinnedHomeRows = ['simkl:history', 'simkl:library'];
 
+/// Fileiras que existiram numa leva acumulada e saíram antes
+/// de publicar (Leandro aprovou 8 das 10 em 28/12/2026):
+/// ordem salva que as contenha não as traz de volta mortas
+/// pra Home nem pro gerenciador.
+const removedHomeRows = {'tmdb:upcoming', 'tmdb:dorama-top'};
+
 /// Fileiras da Home via TMDB (só com chave): streamings entra
 /// sozinha; populares são opt-in no Adicionar catálogo e
 /// deduplicam por sinônimo com as Em alta do Simkl/extensões.
@@ -7945,7 +8054,71 @@ const tmdbRowLabels = {
   'tmdb:streaming': 'TMDB · Serviços de streaming',
   'tmdb:popular-movies': 'TMDB · Populares Filmes',
   'tmdb:popular-tv': 'TMDB · Populares Séries',
+  'tmdb:now-playing': 'TMDB · Em cartaz Filmes',
+  'tmdb:top-movies': 'TMDB · Filmes mais bem avaliados',
+  'tmdb:top-tv': 'TMDB · Séries mais bem avaliadas',
+  'tmdb:tv-airing': 'TMDB · Séries em exibição',
+  'tmdb:dorama-trending': 'TMDB · Doramas em alta',
+  'tmdb:dorama-airing': 'TMDB · Doramas em exibição',
 };
+
+/// Título exibido no carrossel das fileiras de API (sem o
+/// prefixo da fonte, que fica no gerenciador).
+const apiHomeRowTitles = {
+  'simkl:recent-releases': 'Lançamentos recentes',
+  'anilist:trending': 'Animes em alta',
+  'tmdb:now-playing': 'Em cartaz · Filmes',
+  'tmdb:top-movies': 'Filmes mais bem avaliados',
+  'tmdb:top-tv': 'Séries mais bem avaliadas',
+  'tmdb:tv-airing': 'Séries em exibição',
+  'tmdb:dorama-trending': 'Doramas em alta',
+  'tmdb:dorama-airing': 'Doramas em exibição',
+};
+
+/// Identidades de uma mídia pra não repetir na descoberta o
+/// que já está no Continuar assistindo: ponte de qualquer
+/// fonte (Simkl/TMDB/AniList/MAL) e título+ano de reserva.
+/// TMDB separa filme/série porque o id se repete entre eles.
+Set<String> homeItemIdentityKeys(MediaItem item) => {
+  if (item.simklId != null) 'simkl:${item.simklId}',
+  if (item.malId != null) 'mal:${item.malId}',
+  if (item.ids['anilist'] != null) 'anilist:${item.ids['anilist']}',
+  if (item.tmdbId != null)
+    'tmdb:${item.endpointType == 'movies' ? 'movie' : 'tv'}:${item.tmdbId}',
+  'titulo:${item.title.trim().toLowerCase()}|${item.year}',
+  if (item.enTitle != null && item.enTitle!.trim().isNotEmpty)
+    'titulo:${item.enTitle!.trim().toLowerCase()}|${item.year}',
+};
+
+/// Descoberta sem repetir o Continuar nem a si mesma.
+List<MediaItem> filterHomeDiscoveryItems(
+  List<MediaItem> items,
+  List<MediaItem> exclude,
+) {
+  final blocked = {for (final i in exclude) ...homeItemIdentityKeys(i)};
+  final seen = <String>{};
+  return [
+    for (final item in items)
+      if (homeItemIdentityKeys(item).intersection(blocked).isEmpty &&
+          seen.add(mediaItemDedupeKey(item)))
+        item,
+  ];
+}
+
+/// Lançamentos recentes na Home: um card por mídia (o
+/// episódio mais novo manda), não um por episódio.
+List<MediaItem> dedupeRecentReleaseItems(List<MediaItem> items) {
+  final seen = <String>{};
+  return [
+    for (final item in items)
+      if (seen.add(
+        item.simklId != null
+            ? '${item.endpointType}|${item.simklId}'
+            : mediaItemDedupeKey(item),
+      ))
+        item,
+  ];
+}
 
 const tmdbRowConcepts = {
   'tmdb:popular-movies': 'trending:movies',
@@ -7959,12 +8132,25 @@ const tmdbRowConcepts = {
 /// no desempate; aplica só ao sair/voltar (Home estática).
 List<String> homeRowAffinityTypes(String row) {
   switch (row) {
-    case 'simkl:anime' || 'simkl:calendar' || 'anilist:season':
+    case 'simkl:anime' ||
+        'simkl:calendar' ||
+        'anilist:season' ||
+        'anilist:trending':
       return const ['anime'];
-    case 'simkl:movies' || 'tmdb:popular-movies':
+    case 'simkl:movies' ||
+        'tmdb:popular-movies' ||
+        'tmdb:now-playing' ||
+        'tmdb:top-movies':
       return const ['movies'];
-    case 'simkl:tv' || 'tmdb:popular-tv':
+    case 'simkl:tv' ||
+        'tmdb:popular-tv' ||
+        'tmdb:top-tv' ||
+        'tmdb:tv-airing' ||
+        'tmdb:dorama-trending' ||
+        'tmdb:dorama-airing':
       return const ['tv'];
+    case 'simkl:recent-releases':
+      return const ['anime', 'movies', 'tv'];
     case 'tmdb:streaming':
       return const ['movies', 'tv'];
   }
@@ -8034,23 +8220,51 @@ List<String> effectiveHomeRows() {
   // tudo, na ordem de pinnedHomeRows.
   final rows = [
     for (final r in appSettings.homeRows)
-      if (!pinnedHomeRows.contains(r) &&
-          !appSettings.hiddenHomeRows.contains(r))
+      if (!removedHomeRows.contains(r) &&
+          !pinnedHomeRows.contains(r) &&
+          !appSettings.hiddenHomeRows.contains(r) &&
+          // Sem chave TMDB a fileira é opção morta: nem na
+          // Home nem no gerenciador (regra do app).
+          (tmdbAvailable || !r.startsWith('tmdb:')))
         r,
   ];
+  // Fileiras novas (28/12/2026) entram pra quem já tinha
+  // ordem salva, na âncora do assunto; ocultar no
+  // gerenciador/menu grava em hidden e não volta sozinha.
+  void insertAfter(String row, String? anchor) {
+    if (rows.contains(row) || appSettings.hiddenHomeRows.contains(row)) {
+      return;
+    }
+    final at = anchor == null ? -1 : rows.indexOf(anchor);
+    rows.insert(at < 0 ? (anchor == null ? 0 : rows.length) : at + 1, row);
+  }
+
+  insertAfter('simkl:recent-releases', null);
   // Animes da temporada (AniList público): entra pra quem já
   // tinha fileiras salvas; olho/gerenciador desliga (hidden).
   if (!rows.contains('anilist:season') &&
       !appSettings.hiddenHomeRows.contains('anilist:season')) {
-    final at = rows.indexOf('simkl:anime');
+    var at = rows.indexOf('simkl:anime');
+    if (at < 0) at = rows.indexOf('simkl:recent-releases');
     rows.insert(at < 0 ? 0 : at + 1, 'anilist:season');
   }
+  insertAfter('anilist:trending', 'anilist:season');
   // Carrossel de streamings: entra sozinho com chave TMDB,
-  // sai pelo olho/gerenciador como qualquer fileira.
+  // sai pelo olho/gerenciador como qualquer fileira. Depois
+  // dos Lançamentos recentes, que são da pessoa.
   if (tmdbAvailable &&
       !rows.contains('tmdb:streaming') &&
       !appSettings.hiddenHomeRows.contains('tmdb:streaming')) {
-    rows.insert(0, 'tmdb:streaming');
+    final at = rows.indexOf('simkl:recent-releases');
+    rows.insert(at < 0 ? 0 : at + 1, 'tmdb:streaming');
+  }
+  if (tmdbAvailable) {
+    insertAfter('tmdb:now-playing', 'simkl:movies');
+    insertAfter('tmdb:top-movies', 'tmdb:now-playing');
+    insertAfter('tmdb:tv-airing', 'simkl:tv');
+    insertAfter('tmdb:dorama-airing', 'tmdb:tv-airing');
+    insertAfter('tmdb:dorama-trending', 'tmdb:dorama-airing');
+    insertAfter('tmdb:top-tv', 'tmdb:dorama-trending');
   }
   if (appSettings.homeAutoExtensionRows) {
     final covered = <String>{
@@ -8196,7 +8410,10 @@ void moveHomeRowInEffective(String row, int delta) {
 }
 
 /// Grade completa de um carrossel (OK no cabeçalho lateral).
-class CarouselGridPage extends StatelessWidget {
+/// Grade completa de um carrossel da Home: mesmo topo do
+/// Descobrir (busca/tipos/Mais filtros/rápidos), nunca só
+/// AppBar + grade (Leandro, 29/12/2026).
+class CarouselGridPage extends StatefulWidget {
   const CarouselGridPage({
     super.key,
     required this.title,
@@ -8208,12 +8425,50 @@ class CarouselGridPage extends StatelessWidget {
   final bool hideLibraryBadge;
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: Text(title)),
-    body: items.isEmpty
-        ? const PoteStateView.empty(message: 'Nada por aqui ainda.')
-        : PosterGrid(items: items, hideLibraryBadge: hideLibraryBadge),
-  );
+  State<CarouselGridPage> createState() => _CarouselGridPageState();
+}
+
+class _CarouselGridPageState extends State<CarouselGridPage> {
+  TitleListFilters _filters = const TitleListFilters();
+
+  @override
+  Widget build(BuildContext context) {
+    final filtered = applyTitleListFilters(widget.items, _filters);
+    return Scaffold(
+      body: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          ContentPageHeader(
+            showBack: true,
+            identity: Text(
+              widget.title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.titleLarge,
+            ),
+            filters: _filters,
+            onChanged: (f) => setState(() => _filters = f),
+            genreOptions: titleGenreOptions(widget.items),
+            counterText:
+                '${filtered.length} de ${widget.items.length} títulos',
+          ),
+          Expanded(
+            child: widget.items.isEmpty
+                ? const PoteStateView.empty(message: 'Nada por aqui ainda.')
+                : filtered.isEmpty
+                ? const PoteStateView.empty(
+                    message: 'Nenhum título com esses filtros.',
+                    icon: Icons.inbox_outlined,
+                  )
+                : PosterGrid(
+                    items: filtered,
+                    hideLibraryBadge: widget.hideLibraryBadge,
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 /// Menu do carrossel (opções no cabeçalho): ocultar, mover,
@@ -9939,26 +10194,34 @@ class _TmdbRefPageState extends State<TmdbRefPage> {
 
   @override
   Widget build(BuildContext context) {
-    final items = _titles == null
+    final allItems = _titles == null
         ? null
-        : applyTitleListFilters([
+        : [
             for (final c in _titles!)
               MediaItem(
                 title: c.title,
                 year: c.year,
                 endpointType: c.mediaType == 'tv' ? 'tv' : 'movies',
                 rating: c.rating,
+                genres: c.genres,
                 externalPosterUrl: c.posterUrl,
                 ids: {'tmdb': '${c.tmdbId}'},
                 sources: const ['tmdb'],
               ),
-          ], _filters);
+          ];
+    final items = allItems == null
+        ? null
+        : applyTitleListFilters(allItems, _filters);
     return Scaffold(
-      appBar: AppBar(title: Text(widget.ref.name)),
       body: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           ContentPageHeader(
+            mode: widget.kind == 'networks'
+                ? PoteCatalogMode.provider
+                : PoteCatalogMode.global,
+            searchHint: 'Buscar em ${widget.ref.name}...',
+            showBack: true,
             identity: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -9971,27 +10234,36 @@ class _TmdbRefPageState extends State<TmdbRefPage> {
                   fallback: const Icon(Icons.tv_outlined, size: 40),
                 ),
                 const SizedBox(width: PoteSpace.md),
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      widget.ref.name,
-                      style: Theme.of(context).textTheme.titleLarge,
-                    ),
-                    Text(
-                      widget.kind == 'networks'
-                          ? 'Emissora / serviço'
-                          : 'Catálogo',
-                      style: Theme.of(context).textTheme.bodyMedium,
-                    ),
-                  ],
+                Flexible(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        widget.ref.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.titleLarge,
+                      ),
+                      Text(
+                        widget.kind == 'networks'
+                            ? 'Emissora / serviço'
+                            : 'Catálogo',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodyMedium,
+                      ),
+                    ],
+                  ),
                 ),
               ],
             ),
             filters: _filters,
             onChanged: (f) => setState(() => _filters = f),
-            counterText: items == null ? null : '${items.length} títulos',
+            genreOptions: titleGenreOptions(allItems ?? const []),
+            counterText: items == null
+                ? null
+                : '${items.length} de ${allItems!.length} títulos',
           ),
           Expanded(
             child: _error != null
@@ -10023,6 +10295,7 @@ class SimklListPage extends StatefulWidget {
 }
 
 class _SimklListPageState extends State<SimklListPage> {
+  TitleListFilters _filters = const TitleListFilters();
   SimklCustomList? _list;
   List<MediaItem> _items = const [];
   int _page = 1;
@@ -10075,7 +10348,6 @@ class _SimklListPageState extends State<SimklListPage> {
   Widget build(BuildContext context) {
     final list = _list;
     return Scaffold(
-      appBar: AppBar(title: Text(list?.name ?? widget.ref.name)),
       body: _error != null
           ? PoteStateView.error(message: _error!, onAction: _load)
           : list == null
@@ -10083,19 +10355,33 @@ class _SimklListPageState extends State<SimklListPage> {
           : Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(
-                    PoteSpace.md,
-                    PoteSpace.sm,
-                    PoteSpace.md,
-                    PoteSpace.xxs,
+                ContentPageHeader(
+                  showBack: true,
+                  identity: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        list.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.titleLarge,
+                      ),
+                      Text(
+                        'Lista do Simkl'
+                        '${list.description != null && list.description!.isNotEmpty ? ' · ${list.description}' : ''}',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodyMedium,
+                      ),
+                    ],
                   ),
-                  child: Text(
-                    'Lista do Simkl'
-                    '${list.itemCount != null ? ' · ${list.itemCount} títulos' : ''}'
-                    '${list.description != null && list.description!.isNotEmpty ? '\n${list.description}' : ''}',
-                    style: Theme.of(context).textTheme.bodyMedium,
-                  ),
+                  filters: _filters,
+                  onChanged: (f) => setState(() => _filters = f),
+                  genreOptions: titleGenreOptions(_items),
+                  counterText:
+                      '${applyTitleListFilters(_items, _filters).length} de '
+                      '${list.itemCount ?? _items.length} títulos',
                 ),
                 Expanded(
                   child: _items.isEmpty
@@ -10103,8 +10389,13 @@ class _SimklListPageState extends State<SimklListPage> {
                           message: 'Lista vazia.',
                           icon: Icons.inbox_outlined,
                         )
+                      : applyTitleListFilters(_items, _filters).isEmpty
+                      ? const PoteStateView.empty(
+                          message: 'Nenhum título com esses filtros.',
+                          icon: Icons.inbox_outlined,
+                        )
                       : PosterGrid(
-                          items: _items,
+                          items: applyTitleListFilters(_items, _filters),
                           onNearEnd: _hasMore ? _loadMore : null,
                           footer: _hasMore
                               ? Padding(
@@ -10138,6 +10429,7 @@ class AniListUserListsPage extends StatefulWidget {
 }
 
 class _AniListUserListsPageState extends State<AniListUserListsPage> {
+  TitleListFilters _filters = const TitleListFilters();
   List<AniListUserList>? _lists;
   int _selected = 0;
   String? _error;
@@ -10177,7 +10469,6 @@ class _AniListUserListsPageState extends State<AniListUserListsPage> {
           ];
     if (lists != null && _selected >= lists.length) _selected = 0;
     return Scaffold(
-      appBar: AppBar(title: Text(widget.user.name)),
       body: _error != null
           ? PoteStateView.error(message: _error!, onAction: _load)
           : lists == null
@@ -10190,17 +10481,32 @@ class _AniListUserListsPageState extends State<AniListUserListsPage> {
           : Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(
-                    PoteSpace.md,
-                    PoteSpace.sm,
-                    PoteSpace.md,
-                    PoteSpace.xxs,
+                ContentPageHeader(
+                  showBack: true,
+                  identity: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        widget.user.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.titleLarge,
+                      ),
+                      Text(
+                        'Listas públicas da AniList (não oficial)',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodyMedium,
+                      ),
+                    ],
                   ),
-                  child: Text(
-                    'Listas públicas da AniList (não oficial)',
-                    style: Theme.of(context).textTheme.bodyMedium,
-                  ),
+                  filters: _filters,
+                  onChanged: (f) => setState(() => _filters = f),
+                  genreOptions: titleGenreOptions(lists[_selected].items),
+                  counterText:
+                      '${applyTitleListFilters(lists[_selected].items, _filters).length} de '
+                      '${lists[_selected].items.length} títulos',
                 ),
                 SingleChildScrollView(
                   scrollDirection: Axis.horizontal,
@@ -10217,7 +10523,10 @@ class _AniListUserListsPageState extends State<AniListUserListsPage> {
                             '${lists[i].name} · ${lists[i].items.length}',
                           ),
                           selected: _selected == i,
-                          onSelected: (_) => setState(() => _selected = i),
+                          onSelected: (_) => setState(() {
+                            _selected = i;
+                            _filters = const TitleListFilters();
+                          }),
                         ),
                       ],
                     ],
@@ -10229,7 +10538,20 @@ class _AniListUserListsPageState extends State<AniListUserListsPage> {
                           message: 'Lista vazia.',
                           icon: Icons.inbox_outlined,
                         )
-                      : PosterGrid(items: lists[_selected].items),
+                      : applyTitleListFilters(
+                          lists[_selected].items,
+                          _filters,
+                        ).isEmpty
+                      ? const PoteStateView.empty(
+                          message: 'Nenhum título com esses filtros.',
+                          icon: Icons.inbox_outlined,
+                        )
+                      : PosterGrid(
+                          items: applyTitleListFilters(
+                            lists[_selected].items,
+                            _filters,
+                          ),
+                        ),
                 ),
               ],
             ),
@@ -10246,6 +10568,7 @@ class TraktListPage extends StatefulWidget {
 }
 
 class _TraktListPageState extends State<TraktListPage> {
+  TitleListFilters _filters = const TitleListFilters();
   List<MediaItem> _items = const [];
   int _page = 1;
   bool _hasMore = false;
@@ -10303,7 +10626,6 @@ class _TraktListPageState extends State<TraktListPage> {
   Widget build(BuildContext context) {
     final list = widget.list;
     return Scaffold(
-      appBar: AppBar(title: Text(list.name)),
       body: _error != null
           ? PoteStateView.error(message: _error!, onAction: _load)
           : _loading
@@ -10311,20 +10633,34 @@ class _TraktListPageState extends State<TraktListPage> {
           : Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(
-                    PoteSpace.md,
-                    PoteSpace.sm,
-                    PoteSpace.md,
-                    PoteSpace.xxs,
+                ContentPageHeader(
+                  showBack: true,
+                  identity: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        list.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.titleLarge,
+                      ),
+                      Text(
+                        'Lista pública do Trakt'
+                        '${list.userName != null ? ' · de ${list.userName}' : ''}'
+                        '${list.description != null ? ' · ${list.description}' : ''}',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodyMedium,
+                      ),
+                    ],
                   ),
-                  child: Text(
-                    'Lista pública do Trakt'
-                    '${list.userName != null ? ' · de ${list.userName}' : ''}'
-                    '${list.itemCount != null ? ' · ${list.itemCount} títulos' : ''}'
-                    '${list.description != null ? '\n${list.description}' : ''}',
-                    style: Theme.of(context).textTheme.bodyMedium,
-                  ),
+                  filters: _filters,
+                  onChanged: (f) => setState(() => _filters = f),
+                  genreOptions: titleGenreOptions(_items),
+                  counterText:
+                      '${applyTitleListFilters(_items, _filters).length} de '
+                      '${list.itemCount ?? _items.length} títulos',
                 ),
                 Expanded(
                   child: _items.isEmpty
@@ -10332,8 +10668,13 @@ class _TraktListPageState extends State<TraktListPage> {
                           message: 'Lista vazia.',
                           icon: Icons.inbox_outlined,
                         )
+                      : applyTitleListFilters(_items, _filters).isEmpty
+                      ? const PoteStateView.empty(
+                          message: 'Nenhum título com esses filtros.',
+                          icon: Icons.inbox_outlined,
+                        )
                       : PosterGrid(
-                          items: _items,
+                          items: applyTitleListFilters(_items, _filters),
                           onNearEnd: _hasMore ? _loadMore : null,
                           footer: _hasMore
                               ? Padding(
@@ -10361,7 +10702,11 @@ class _TraktListPageState extends State<TraktListPage> {
 /// localização, no espaço vazio do cabeçalho.
 enum TitleKindFilter { all, movies, series, anime }
 
-enum TitleSortFilter { popularity, release, rating, updated }
+/// [activity] é a ordem do Continuar assistindo (atividade
+/// mais recente primeiro, episódio novo conta): a fonte já
+/// entrega ordenada e o filtro preserva — reordenar por
+/// adicionado/editado desfaria o carrossel.
+enum TitleSortFilter { popularity, release, rating, updated, activity }
 
 class TitleListFilters {
   const TitleListFilters({
@@ -10374,6 +10719,8 @@ class TitleListFilters {
     this.minRating,
     this.status = 'all',
     this.showStatus = false,
+    this.genres = const [],
+    this.defaultSort = TitleSortFilter.popularity,
   });
   final TitleKindFilter kind;
   final TitleSortFilter sort;
@@ -10392,13 +10739,24 @@ class TitleListFilters {
   final String status;
   final bool showStatus;
 
+  /// Gêneros somados (E, igual ao Descobrir): Romance +
+  /// Comédia só entra obra com os dois. Opções nascem dos
+  /// gêneros presentes na grade da página — gênero que a
+  /// fonte não declarou não vira filtro decorativo.
+  final List<String> genres;
+
+  /// Ordenação de fábrica da página (Minha Lista: atualizado
+  /// recentemente; Continuar: atividade; resto: ordem da
+  /// fonte). Badge/Limpar comparam com ela, não com um
+  /// padrão global que a página nem usa.
+  final TitleSortFilter defaultSort;
+
   /// Quantos filtros fora do padrão (badge do botão Filtros;
   /// busca não conta, ela já está visível no campo).
   int get activeCount =>
       (kind != TitleKindFilter.all ? 1 : 0) +
-      (sort == TitleSortFilter.release || sort == TitleSortFilter.rating
-          ? 1
-          : 0) +
+      (sort != defaultSort ? 1 : 0) +
+      genres.length +
       (localizedOnly ? 1 : 0) +
       (minYear != null || maxYear != null ? 1 : 0) +
       (minRating != null ? 1 : 0) +
@@ -10417,6 +10775,8 @@ class TitleListFilters {
     bool clearMinRating = false,
     String? status,
     bool? showStatus,
+    List<String>? genres,
+    TitleSortFilter? defaultSort,
   }) => TitleListFilters(
     kind: kind ?? this.kind,
     sort: sort ?? this.sort,
@@ -10427,7 +10787,39 @@ class TitleListFilters {
     minRating: clearMinRating ? null : (minRating ?? this.minRating),
     status: status ?? this.status,
     showStatus: showStatus ?? this.showStatus,
+    genres: genres ?? this.genres,
+    defaultSort: defaultSort ?? this.defaultSort,
   );
+
+  /// Escolher outro gênero soma; escolher um somado tira ele.
+  TitleListFilters toggleGenre(String genre) => copyWith(
+    genres: genres.contains(genre)
+        ? [for (final g in genres) if (g != genre) g]
+        : [...genres, genre],
+  );
+
+  /// Limpar volta ao padrão da página, mantendo a busca
+  /// visível (ela não é filtro escondido).
+  TitleListFilters cleared() => TitleListFilters(
+    query: query,
+    showStatus: showStatus,
+    sort: defaultSort,
+    defaultSort: defaultSort,
+  );
+}
+
+/// Gêneros presentes nos itens da página, sem repetir e em
+/// ordem alfabética: é a lista do dropdown/painel de gênero
+/// das grades (opção que nenhum item tem não aparece).
+List<String> titleGenreOptions(List<MediaItem> items) {
+  final seen = <String>{};
+  for (final item in items) {
+    for (final g in item.genres) {
+      final name = g.trim();
+      if (name.isNotEmpty) seen.add(name);
+    }
+  }
+  return seen.toList()..sort();
 }
 
 /// Título localizado de verdade: nome exibido diferente do
@@ -10450,22 +10842,38 @@ List<MediaItem> applyTitleListFilters(
       TitleKindFilter.series => i.endpointType == 'tv',
       TitleKindFilter.anime => i.endpointType == 'anime',
     };
-    final statusOk = f.status == 'all' || i.status == f.status;
+    // Preset Continuar (activity): o conjunto já é quem tem
+    // o que continuar — Assistindo com episódio esperando
+    // ou progresso retomável (esse pode estar em Quero
+    // assistir); filtrar status aqui tiraria título que o
+    // carrossel mostra.
+    final statusOk =
+        f.sort == TitleSortFilter.activity ||
+        f.status == 'all' ||
+        i.status == f.status;
     final queryOk = q.isEmpty || librarySearchMatches(i, f.query);
     final yearOk =
         (f.minYear == null || (i.year ?? 0) >= f.minYear!) &&
         (f.maxYear == null || (i.year ?? 9999) <= f.maxYear!);
     final ratingOk = f.minRating == null || (i.rating ?? 0) >= f.minRating!;
+    // Gênero somado exige todos (E); item sem o gênero
+    // declarado fica fora, igual ao Descobrir.
+    final itemGenres = {for (final g in i.genres) g.trim().toLowerCase()};
+    final genreOk = f.genres.every(
+      (g) => itemGenres.contains(g.trim().toLowerCase()),
+    );
     return kindOk &&
         statusOk &&
         queryOk &&
         yearOk &&
         ratingOk &&
+        genreOk &&
         (!f.localizedOnly || hasLocalizedTitle(i));
   }).toList();
   switch (f.sort) {
     case TitleSortFilter.popularity:
-      break; // ordem da fonte já é popularidade/relevância
+    case TitleSortFilter.activity:
+      break; // ordem da fonte: popularidade ou atividade do Continuar
     case TitleSortFilter.release:
       out.sort((a, b) {
         final byYear = (b.year ?? 0).compareTo(a.year ?? 0);
@@ -10482,60 +10890,279 @@ List<MediaItem> applyTitleListFilters(
   return out;
 }
 
-/// MODELO: PaginaDeConteudo — ator, streaming, emissora,
-/// estúdio, coleção e palavra-chave são o MESMO modelo
-/// ([ContentPageHeader] + [TitleListFiltersBar] + grade).
-/// Mexer aqui vale pra todos os usos; página nova desse tipo
-/// entra neste modelo, nunca nasce layout próprio (Leandro,
-/// 19/12/2026).
-///
-/// Barra do modelo: busca + UM botão Filtros numa linha só.
-/// Os filtros moram em janela pop-up flutuante igual ao
-/// Descobrir — antes os botões quebravam pra segunda linha
-/// desalinhados (print do Leandro, 19/12/2026).
-class TitleListFiltersBar extends StatelessWidget {
+/// Dropdown de lista no padrão único (desenrola do próprio
+/// botão, procura no topo nas listas grandes): Descobrir e
+/// todas as grades de mídia usam esta mesma peça.
+Widget poteListDropdown<T>({
+  required T value,
+  required List<(T, String)> options,
+  required ValueChanged<T> onChanged,
+  double height = 48,
+  String? label,
+  Set<T>? selectedValues,
+  bool Function(T value)? keepOpen,
+  String searchHint = 'Procurar nesta lista',
+}) {
+  return TvFocusFrame(
+    radius: 20,
+    child: PoteUnrollDropdown<T>(
+      value: value,
+      options: options,
+      onChanged: onChanged,
+      label: label,
+      selectedValues: selectedValues,
+      keepOpen: keepOpen,
+      height: height,
+      radius: appSettings.geoRadius(20),
+      searchHint: searchHint,
+      tv: appSettings.isTvLayout,
+      searchFieldBuilder:
+          (context, controller, focusNode, onChanged, hint, autofocus) =>
+              TvTextField(
+                key: const ValueKey('pote-unroll-search'),
+                controller: controller,
+                focusNode: focusNode,
+                autofocus: autofocus,
+                contextMenuBuilder: poteTextContextMenu(),
+                textInputAction: TextInputAction.search,
+                onChanged: onChanged,
+                decoration: InputDecoration(
+                  hintText: hint,
+                  prefixIcon: const Icon(Icons.search, size: PoteDock.icon),
+                  border: InputBorder.none,
+                  enabledBorder: InputBorder.none,
+                  focusedBorder: InputBorder.none,
+                  isDense: true,
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: PoteSpace.sm,
+                  ),
+                ),
+                style: const TextStyle(fontSize: 13),
+              ),
+    ),
+  );
+}
+
+/// MODELO: PaginaDeConteudo — Minha Lista, ator, streaming,
+/// emissora, estúdio, coleção, palavra-chave, listas
+/// (Simkl/AniList/Trakt) e grade de carrossel são o MESMO
+/// modelo. O topo visual é a peça única do mural
+/// [PoteCatalogTopBar] (UI kit, Leandro 29/12/2026): esta
+/// classe só liga estado/painel/rápidos nela. Mexer no
+/// visual é mexer na peça, e vale pro Descobrir junto;
+/// grade nova entra neste modelo, nunca nasce layout próprio.
+class TitleListFiltersBar extends StatefulWidget {
   const TitleListFiltersBar({
     super.key,
     required this.filters,
     required this.onChanged,
+    this.mode = PoteCatalogMode.global,
+    this.identity,
+    this.onBack,
     this.searchHint = 'Buscar nesta página',
+    this.genreOptions = const [],
+    this.counterText,
+    this.actions = const [],
   });
   final TitleListFilters filters;
   final ValueChanged<TitleListFilters> onChanged;
+  final PoteCatalogMode mode;
+
+  /// Identidade da página, na peça única: à esquerda nas
+  /// duas linhas no largo, acima da busca no estreito.
+  final Widget? identity;
+  final VoidCallback? onBack;
   final String searchHint;
 
-  Future<void> _openFilters(BuildContext context) async {
-    final applied = await showCenteredFloating<TitleListFilters>(
-      context,
-      maxWidth: 520,
-      builder: (_) => _TitleListFiltersPanel(initial: filters),
+  /// Gêneros presentes na grade (titleGenreOptions): sem
+  /// gênero declarado, o dropdown nem aparece.
+  final List<String> genreOptions;
+
+  /// Contagem à direita da linha rápida ("90 de 45002
+  /// títulos" no Descobrir); no estreito vai na linha do
+  /// resumo.
+  final String? counterText;
+
+  /// Ações da página no espaço livre do topo (favorito do
+  /// serviço, atualizar a Minha Lista), antes da contagem.
+  final List<Widget> actions;
+
+  @override
+  State<TitleListFiltersBar> createState() => _TitleListFiltersBarState();
+}
+
+class _TitleListFiltersBarState extends State<TitleListFiltersBar> {
+  late final TextEditingController _controller = TextEditingController(
+    text: widget.filters.query,
+  );
+
+  @override
+  void didUpdateWidget(TitleListFiltersBar old) {
+    super.didUpdateWidget(old);
+    // Limpeza externa (preset do carrossel) reflete no campo;
+    // digitar já chega igual, sem brigar com o cursor.
+    if (widget.filters.query != _controller.text &&
+        widget.filters.query != old.filters.query) {
+      _controller.text = widget.filters.query;
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  Future<void> _openFilters() async {
+    // Celular: bottom sheet com as mesmas seções; largo/TV:
+    // gaveta centrada de 2 colunas (provider/person sem
+    // Fonte/Escopo — essa coluna só existe no global).
+    final panel = _TitleListFiltersPanel(
+      initial: widget.filters,
+      genreOptions: widget.genreOptions,
+      mode: widget.mode,
     );
-    if (applied != null) onChanged(applied);
+    final mobile =
+        MediaQuery.sizeOf(context).width < 600 &&
+        appSettings.effectiveLayout != LayoutMode.tv;
+    final applied = mobile
+        ? await showModalBottomSheet<TitleListFilters>(
+            context: context,
+            isScrollControlled: true,
+            showDragHandle: true,
+            builder: (_) => SafeArea(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight: MediaQuery.sizeOf(context).height * 0.88,
+                ),
+                child: panel,
+              ),
+            ),
+          )
+        : await showCenteredFloating<TitleListFilters>(
+            context,
+            maxWidth: 960,
+            builder: (_) => panel,
+          );
+    if (applied != null) widget.onChanged(applied);
+  }
+
+  /// Camada 3: filtros ativos como pílulas removíveis.
+  /// Sem linha fixa de dropdowns, tudo que difere do padrão
+  /// aparece aqui e sai num toque.
+  List<PoteCatalogActiveFilter> _activePills() {
+    final f = widget.filters;
+    void apply(TitleListFilters next) => widget.onChanged(next);
+    return [
+      if (f.sort != f.defaultSort)
+        PoteCatalogActiveFilter(
+          label: switch (f.sort) {
+            TitleSortFilter.popularity => 'Populares',
+            TitleSortFilter.release => 'Lançamento',
+            TitleSortFilter.rating => 'Nota',
+            _ => 'Atualizado recentemente',
+          },
+          icon: Icons.sort,
+          onRemove: () => apply(f.copyWith(sort: f.defaultSort)),
+        ),
+      if (f.status != 'all')
+        PoteCatalogActiveFilter(
+          label: switch (f.status) {
+            'watching' => 'Assistindo',
+            'plantowatch' => 'Quero assistir',
+            'completed' => 'Assistido',
+            'hold' => 'Em pausa',
+            'dropped' => 'Abandonado',
+            _ => f.status,
+          },
+          onRemove: () => apply(f.copyWith(status: 'all')),
+        ),
+      for (final g in f.genres)
+        PoteCatalogActiveFilter(
+          label: g,
+          onRemove: () => apply(f.toggleGenre(g)),
+        ),
+      if (f.minYear != null || f.maxYear != null)
+        PoteCatalogActiveFilter(
+          label: f.maxYear != null ? 'Antes de 1980' : '${f.minYear}+',
+          icon: Icons.calendar_month_outlined,
+          onRemove: () =>
+              apply(f.copyWith(clearMinYear: true, clearMaxYear: true)),
+        ),
+      if (f.minRating != null)
+        PoteCatalogActiveFilter(
+          label: 'Nota ${f.minRating!.toInt()}+',
+          icon: Icons.star_outline,
+          onRemove: () => apply(f.copyWith(clearMinRating: true)),
+        ),
+      if (f.localizedOnly)
+        PoteCatalogActiveFilter(
+          label: 'Localizados',
+          onRemove: () => apply(f.copyWith(localizedOnly: false)),
+        ),
+    ];
   }
 
   @override
   Widget build(BuildContext context) {
-    final active = filters.activeCount;
-    return SearchFilterBar(
-      // O ContentPageHeader já põe a margem de página.
-      padding: EdgeInsets.zero,
+    final f = widget.filters;
+    final pills = _activePills();
+    return PoteCatalogTopBar(
+      mode: widget.mode,
+      identity: widget.identity,
+      onBack: widget.onBack,
       tv: appSettings.isTvLayout,
-      activeFilters: active,
-      filtersKey: const ValueKey('content-page-filters'),
-      onFilters: () => _openFilters(context),
-      searchField: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 280),
-        child: TvTextField(
-          key: const ValueKey('content-page-search'),
-          decoration: InputDecoration(
-            isDense: true,
-            prefixIcon: const Icon(Icons.search, size: 18),
-            hintText: searchHint,
-            border: const OutlineInputBorder(),
-          ),
-          onChanged: (v) => onChanged(filters.copyWith(query: v)),
+      showFocusListenable: focusRingKeyboardNotifier,
+      searchFieldBuilder: (context, metrics) => TvTextField(
+        key: const ValueKey('content-page-search'),
+        controller: _controller,
+        textInputAction: TextInputAction.search,
+        decoration: PoteCatalogTopBar.searchDecoration(
+          hintText: widget.searchHint,
+          metrics: metrics,
+          onClear: f.query.isEmpty
+              ? null
+              : () {
+                  _controller.clear();
+                  widget.onChanged(f.copyWith(query: ''));
+                },
         ),
+        onChanged: (v) => widget.onChanged(f.copyWith(query: v)),
       ),
+      typeOptions: [
+        for (final t in const [
+          (TitleKindFilter.all, 'Todos'),
+          (TitleKindFilter.movies, 'Filmes'),
+          (TitleKindFilter.series, 'Séries'),
+          (TitleKindFilter.anime, 'Anime'),
+        ])
+          PoteCatalogTypeOption(
+            label: t.$2,
+            selected: f.kind == t.$1,
+            onSelected: () => widget.onChanged(f.copyWith(kind: t.$1)),
+          ),
+      ],
+      onFilters: _openFilters,
+      filtersKey: const ValueKey('content-page-filters'),
+      hiddenFilterCount: pills.length,
+      afterFiltersBuilder: (context, metrics) => [
+        if (metrics.width >= 900 && f.activeCount > 0)
+          IconButton(
+            style: PoteCatalogTopBar.compactIconButtonStyle(metrics),
+            icon: Icon(
+              Icons.filter_alt_off_outlined,
+              size: metrics.compactHeader ? PoteDock.icon : 20,
+            ),
+            tooltip: 'Limpar filtros',
+            onPressed: () => widget.onChanged(f.cleared()),
+          ),
+      ],
+      activeFilters: pills,
+      onClearActiveFilters: pills.isEmpty
+          ? null
+          : () => widget.onChanged(f.cleared()),
+      counterText: widget.counterText,
+      actions: widget.actions,
     );
   }
 }
@@ -10544,8 +11171,17 @@ class TitleListFiltersBar extends StatelessWidget {
 /// Aplicar/Limpar, igual ao Descobrir. Fechar sem aplicar
 /// descarta.
 class _TitleListFiltersPanel extends StatefulWidget {
-  const _TitleListFiltersPanel({required this.initial});
+  const _TitleListFiltersPanel({
+    required this.initial,
+    this.genreOptions = const [],
+    this.mode = PoteCatalogMode.global,
+  });
   final TitleListFilters initial;
+  final List<String> genreOptions;
+
+  /// provider/person: 2 colunas, sem Fonte/Escopo (só o
+  /// global do Descobrir tem essa coluna).
+  final PoteCatalogMode mode;
   @override
   State<_TitleListFiltersPanel> createState() => _TitleListFiltersPanelState();
 }
@@ -10606,45 +11242,11 @@ class _TitleListFiltersPanelState extends State<_TitleListFiltersPanel> {
           ),
           Flexible(
             child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  _label('Tipo'),
-                  Wrap(
-                    spacing: PoteSpace.xs,
-                    runSpacing: PoteSpace.xs,
-                    children: [
-                      _chip(
-                        'Tudo',
-                        _draft.kind == TitleKindFilter.all,
-                        () =>
-                            _draft = _draft.copyWith(kind: TitleKindFilter.all),
-                      ),
-                      _chip(
-                        'Filmes',
-                        _draft.kind == TitleKindFilter.movies,
-                        () => _draft = _draft.copyWith(
-                          kind: TitleKindFilter.movies,
-                        ),
-                      ),
-                      _chip(
-                        'Séries',
-                        _draft.kind == TitleKindFilter.series,
-                        () => _draft = _draft.copyWith(
-                          kind: TitleKindFilter.series,
-                        ),
-                      ),
-                      _chip(
-                        'Anime',
-                        _draft.kind == TitleKindFilter.anime,
-                        () => _draft = _draft.copyWith(
-                          kind: TitleKindFilter.anime,
-                        ),
-                      ),
-                    ],
-                  ),
-                  if (_draft.showStatus) ...[
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final sections = <Widget>[
+                  if (_draft.showStatus)
+                    Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                     _label('Status'),
                     Wrap(
                       spacing: PoteSpace.xs,
@@ -10671,15 +11273,43 @@ class _TitleListFiltersPanelState extends State<_TitleListFiltersPanel> {
                           ),
                       ],
                     ),
-                  ],
-                  _label('Organizar'),
+                    ]),
+                  if (widget.genreOptions.isNotEmpty ||
+                      _draft.genres.isNotEmpty)
+                    Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    _label('Gêneros (somam)'),
+                    poteListDropdown<String>(
+                      height: PoteSpace.visualChipHeight,
+                      value: _draft.genres.isEmpty
+                          ? ''
+                          : _draft.genres.first,
+                      label: _draft.genres.isEmpty
+                          ? 'Todos'
+                          : _draft.genres.join(' + '),
+                      selectedValues: {..._draft.genres},
+                      keepOpen: (v) => v.isNotEmpty,
+                      searchHint: 'Procurar gênero',
+                      options: [
+                        ('', 'Todos'),
+                        for (final g in widget.genreOptions) (g, g),
+                      ],
+                      onChanged: (v) => setState(
+                        () => _draft = v.isEmpty
+                            ? _draft.copyWith(genres: const [])
+                            : _draft.toggleGenre(v),
+                      ),
+                    ),
+                    ]),
+                  Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  _label('Ordenação e preferências'),
                   Wrap(
                     spacing: PoteSpace.xs,
                     runSpacing: PoteSpace.xs,
                     children: [
                       _chip(
                         'Atualizado recentemente',
-                        _draft.sort == TitleSortFilter.updated,
+                        _draft.sort == TitleSortFilter.updated ||
+                            _draft.sort == TitleSortFilter.activity,
                         () => _draft = _draft.copyWith(
                           sort: TitleSortFilter.updated,
                         ),
@@ -10707,7 +11337,9 @@ class _TitleListFiltersPanelState extends State<_TitleListFiltersPanel> {
                       ),
                     ],
                   ),
-                  _label('Ano'),
+                  ]),
+                  Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  _label('Refinar atributos — ano'),
                   Wrap(
                     spacing: PoteSpace.xs,
                     runSpacing: PoteSpace.xs,
@@ -10739,6 +11371,8 @@ class _TitleListFiltersPanelState extends State<_TitleListFiltersPanel> {
                       ),
                     ],
                   ),
+                  ]),
+                  Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                   _label('Nota mínima'),
                   Wrap(
                     spacing: PoteSpace.xs,
@@ -10758,6 +11392,8 @@ class _TitleListFiltersPanelState extends State<_TitleListFiltersPanel> {
                         ),
                     ],
                   ),
+                  ]),
+                  Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                   _label('Localização'),
                   Wrap(
                     spacing: PoteSpace.xs,
@@ -10771,7 +11407,40 @@ class _TitleListFiltersPanelState extends State<_TitleListFiltersPanel> {
                       ),
                     ],
                   ),
-                ],
+                  ]),
+                  ];
+                  // Largo: 2 colunas simétricas (provider/
+                  // person/global de grade); estreito/bottom
+                  // sheet: coluna única rolável.
+                  if (constraints.maxWidth < 760) {
+                    return Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: sections,
+                    );
+                  }
+                  final half = (sections.length / 2).ceil();
+                  return Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: sections.sublist(0, half),
+                        ),
+                      ),
+                      const SizedBox(width: PoteSpace.lg),
+                      Expanded(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: sections.sublist(half),
+                        ),
+                      ),
+                    ],
+                  );
+                },
               ),
             ),
           ),
@@ -10791,10 +11460,7 @@ class _TitleListFiltersPanelState extends State<_TitleListFiltersPanel> {
               const Spacer(),
               TextButton(
                 onPressed: () => setState(
-                  () => _draft = TitleListFilters(
-                    query: _draft.query,
-                    showStatus: _draft.showStatus,
-                  ),
+                  () => _draft = _draft.cleared(),
                 ),
                 child: const Text('Limpar'),
               ),
@@ -10811,33 +11477,45 @@ class _TitleListFiltersPanelState extends State<_TitleListFiltersPanel> {
   }
 }
 
-/// MODELO PaginaDeConteudo, cabeçalho: identidade (ícone/foto + nome +
-/// subtítulo) e, na mesma linha quando cabe, a barra de
-/// busca/filtros; contadores só-texto à direita.
+/// MODELO PaginaDeConteudo, cabeçalho: identidade (ícone/foto
+/// + nome + subtítulo) na peça única do topo — no largo à
+/// esquerda, centrada nas duas linhas de busca/rápidos, sem
+/// terceira linha e sem AppBar duplicando o nome (mockup
+/// Prime do Leandro, 29/12/2026); no estreito, acima da
+/// busca. Página empurrada passa [showBack] e o voltar mora
+/// ao lado da identidade.
 class ContentPageHeader extends StatelessWidget {
   const ContentPageHeader({
     super.key,
     required this.identity,
     required this.filters,
     required this.onChanged,
+    this.mode = PoteCatalogMode.global,
+    this.showBack = false,
     this.counterText,
-    this.trailing,
+    this.actions = const [],
     this.searchHint = 'Buscar nesta página',
+    this.genreOptions = const [],
   });
   final Widget identity;
   final TitleListFilters filters;
   final ValueChanged<TitleListFilters> onChanged;
+  final PoteCatalogMode mode;
+
+  /// Página empurrada (serviço/ator/lista/carrossel): voltar
+  /// ao lado da identidade, sem AppBar. Aba (Minha Lista)
+  /// fica sem.
+  final bool showBack;
   final String? counterText;
-  final Widget? trailing;
+
+  /// Ações da página no espaço livre do topo de catálogo
+  /// (antes da contagem), não na linha da identidade.
+  final List<Widget> actions;
   final String searchHint;
+  final List<String> genreOptions;
 
   @override
   Widget build(BuildContext context) {
-    final bar = TitleListFiltersBar(
-      filters: filters,
-      onChanged: onChanged,
-      searchHint: searchHint,
-    );
     final margin = PoteSpace.pageMargin(
       width: MediaQuery.sizeOf(context).width,
       tv: appSettings.isTvLayout,
@@ -10851,59 +11529,20 @@ class ContentPageHeader extends StatelessWidget {
         margin + inset.left,
         PoteSpace.xs + inset.top,
         margin + inset.right,
-        PoteSpace.xxs,
+        PoteSpace.xs,
       ),
-      child: LayoutBuilder(
-        builder: (context, c) {
-          if (c.maxWidth < 760) {
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Expanded(child: identity),
-                    if (counterText != null && c.maxWidth >= 560)
-                      Flexible(
-                        child: Text(
-                          counterText!,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                      ),
-                    ?trailing,
-                  ],
-                ),
-                if (counterText != null && c.maxWidth < 560)
-                  Padding(
-                    padding: const EdgeInsets.only(top: PoteSpace.xxs),
-                    child: Text(
-                      counterText!,
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                  ),
-                const SizedBox(height: PoteSpace.sm),
-                bar,
-              ],
-            );
-          }
-          return Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              Flexible(child: identity),
-              const SizedBox(width: PoteSpace.md),
-              Expanded(child: bar),
-              if (counterText != null) ...[
-                const SizedBox(width: PoteSpace.md),
-                Text(
-                  counterText!,
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-              ],
-              ?trailing,
-            ],
-          );
-        },
+      child: TitleListFiltersBar(
+        mode: mode,
+        identity: identity,
+        onBack: showBack && Navigator.of(context).canPop()
+            ? () => Navigator.of(context).pop()
+            : null,
+        filters: filters,
+        onChanged: onChanged,
+        searchHint: searchHint,
+        genreOptions: genreOptions,
+        counterText: counterText,
+        actions: actions,
       ),
     );
   }
@@ -10992,7 +11631,9 @@ class _ProviderPageState extends State<ProviderPage> {
       return IconButton(
         key: const ValueKey('provider-favorite-star'),
         tooltip: fav ? 'Desfavoritar' : 'Favoritar',
-        icon: Icon(fav ? Icons.star : Icons.star_border, size: 28),
+        icon: Icon(fav ? Icons.star : Icons.star_border, size: 22),
+        visualDensity: VisualDensity.compact,
+        padding: const EdgeInsets.all(PoteSpace.xs),
         color: fav ? Theme.of(context).colorScheme.primary : null,
         onPressed: id == null
             ? null
@@ -11008,11 +11649,13 @@ class _ProviderPageState extends State<ProviderPage> {
         ? null
         : applyTitleListFilters(_items!, _filters);
     return Scaffold(
-      appBar: AppBar(title: Text(provider.name)),
       body: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           ContentPageHeader(
+            mode: PoteCatalogMode.provider,
+            searchHint: 'Buscar no ${provider.name}...',
+            showBack: true,
             identity: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -11055,8 +11698,11 @@ class _ProviderPageState extends State<ProviderPage> {
               setState(() => _filters = f);
               if (sortChanged) _load(reset: true);
             },
-            counterText: filtered == null ? null : '${filtered.length} títulos',
-            trailing: _favoriteStar(),
+            genreOptions: titleGenreOptions(_items ?? const []),
+            counterText: filtered == null
+                ? null
+                : '${filtered.length} de ${_items!.length} títulos',
+            actions: [_favoriteStar()],
           ),
           Expanded(
             child: _error != null
@@ -11157,6 +11803,7 @@ class _PersonPageState extends State<PersonPage> {
     year: c.year,
     endpointType: c.mediaType == 'tv' ? 'tv' : 'movies',
     rating: c.rating,
+    genres: c.genres,
     externalPosterUrl: c.posterUrl,
     ids: {'tmdb': '${c.tmdbId}'},
     localizedTitle: c.title,
@@ -11167,11 +11814,13 @@ class _PersonPageState extends State<PersonPage> {
   Widget build(BuildContext context) {
     final m = widget.member;
     return Scaffold(
-      appBar: AppBar(title: Text(m.name)),
       body: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           ContentPageHeader(
+            mode: PoteCatalogMode.person,
+            searchHint: 'Buscar trabalhos de ${m.name}...',
+            showBack: true,
             identity: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -11191,25 +11840,39 @@ class _PersonPageState extends State<PersonPage> {
                     ),
                   ),
                 const SizedBox(width: PoteSpace.md),
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(m.name, style: Theme.of(context).textTheme.titleLarge),
-                    if (m.character != null)
+                Flexible(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
                       Text(
-                        'como ${m.character}',
-                        style: Theme.of(context).textTheme.bodyMedium,
+                        m.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.titleLarge,
                       ),
-                  ],
+                      if (m.character != null)
+                        Text(
+                          'como ${m.character}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.bodyMedium,
+                        ),
+                    ],
+                  ),
                 ),
               ],
             ),
             filters: _filters,
             onChanged: (f) => setState(() => _filters = f),
+            genreOptions: titleGenreOptions([
+              for (final c in _credits ?? const <PersonCredit>[]) _itemOf(c),
+            ]),
             counterText: _credits == null
                 ? null
-                : '${_credits!.length} trabalhos',
+                : '${applyTitleListFilters([
+                    for (final c in _credits!) _itemOf(c),
+                  ], _filters).length} de ${_credits!.length} trabalhos',
           ),
           Expanded(
             child: _error != null
@@ -11250,37 +11913,6 @@ class _PersonPageState extends State<PersonPage> {
 /// reordena o que já carregou/passou nos filtros. Popularidade
 /// mantém a ordem da fonte (é ela que sabe); data/nota ordenam
 /// localmente, combinável com qualquer filtro.
-/// País do item (código ou nome, como cada fonte manda)
-/// casa com o código do filtro? Desconhecido não casa.
-bool countryMatchesCode(String? country, String code) {
-  final c = country?.trim().toLowerCase();
-  if (c == null || c.isEmpty) return false;
-  const names = {
-    'brazil': 'br',
-    'united states': 'us',
-    'usa': 'us',
-    'united kingdom': 'gb',
-    'japan': 'jp',
-    'south korea': 'kr',
-    'korea': 'kr',
-    'china': 'cn',
-    'taiwan': 'tw',
-    'hong kong': 'hk',
-    'thailand': 'th',
-    'india': 'in',
-    'france': 'fr',
-    'germany': 'de',
-    'spain': 'es',
-    'italy': 'it',
-    'mexico': 'mx',
-    'argentina': 'ar',
-    'portugal': 'pt',
-    'canada': 'ca',
-    'australia': 'au',
-  };
-  return (names[c] ?? c) == code;
-}
-
 List<MediaItem> organizeItems(List<MediaItem> items, String sort) {
   // Data real da fonte; sem ela, o ano vira aproximação
   // (1º de janeiro) pra item sem data não afundar atrás de
@@ -11460,6 +12092,28 @@ class _DiscoverPageState extends State<DiscoverPage> {
   /// Fonte vale pro Descobrir inteiro, não só pesquisa.
   String _draftExtCategory = '';
   String _appliedExtCategory = '';
+
+  /// Pesquisa dentro do grupo de gêneros/tags do painel
+  /// (Leandro, 28/12/2026): o Descobrir só oferecia os
+  /// gêneros curados; as tags do AniList que aparecem no
+  /// Detalhe são centenas e não estavam no filtro. A barra
+  /// filtra os chips de gênero e, em Anime, busca na coleção
+  /// inteira de tags do AniList.
+  final _genreSearchController = TextEditingController();
+  String _genreQuery = '';
+
+  /// Pesquisa dentro do grupo de países do painel (Leandro,
+  /// 28/12/2026): país era dropdown com ~55 opções e sem
+  /// procura — fora da lista, não existia pra filtrar. Agora
+  /// lista básica de chips + barra que acha qualquer um dos
+  /// 249 países ISO, mesmo molde de gêneros/tags.
+  final _countrySearchController = TextEditingController();
+  String _countryQuery = '';
+  Future<List<AniListTagRef>>? _anilistTagsFuture;
+
+  void _ensureAnilistTags() {
+    _anilistTagsFuture ??= AniListApi().tagCollection();
+  }
   DiscoverFilters get _panelFilters => _draft ?? _f;
   String get _panelMode => _draftMode;
   bool get _draftDirty =>
@@ -11672,65 +12326,6 @@ class _DiscoverPageState extends State<DiscoverPage> {
     ],
   };
 
-  static const _countries = [
-    ('all', 'Qualquer país'),
-    ('br', 'Brasil'),
-    ('us', 'EUA'),
-    ('jp', 'Japão'),
-    ('kr', 'Coreia do Sul'),
-    ('gb', 'Reino Unido'),
-    ('cn', 'China'),
-    ('tw', 'Taiwan'),
-    ('hk', 'Hong Kong'),
-    ('th', 'Tailândia'),
-    ('in', 'Índia'),
-    ('fr', 'França'),
-    ('de', 'Alemanha'),
-    ('es', 'Espanha'),
-    ('it', 'Itália'),
-    ('mx', 'México'),
-    ('ar', 'Argentina'),
-    ('pt', 'Portugal'),
-    ('ca', 'Canadá'),
-    ('au', 'Austrália'),
-    ('za', 'África do Sul'),
-    ('at', 'Áustria'),
-    ('be', 'Bélgica'),
-    ('bo', 'Bolívia'),
-    ('cl', 'Chile'),
-    ('co', 'Colômbia'),
-    ('cu', 'Cuba'),
-    ('dk', 'Dinamarca'),
-    ('eg', 'Egito'),
-    ('ec', 'Equador'),
-    ('ph', 'Filipinas'),
-    ('fi', 'Finlândia'),
-    ('gr', 'Grécia'),
-    ('nl', 'Holanda'),
-    ('hu', 'Hungria'),
-    ('id', 'Indonésia'),
-    ('ie', 'Irlanda'),
-    ('il', 'Israel'),
-    ('my', 'Malásia'),
-    ('ng', 'Nigéria'),
-    ('no', 'Noruega'),
-    ('nz', 'Nova Zelândia'),
-    ('py', 'Paraguai'),
-    ('pe', 'Peru'),
-    ('pl', 'Polônia'),
-    ('cz', 'República Tcheca'),
-    ('ro', 'Romênia'),
-    ('ru', 'Rússia'),
-    ('sg', 'Singapura'),
-    ('se', 'Suécia'),
-    ('ch', 'Suíça'),
-    ('tr', 'Turquia'),
-    ('ua', 'Ucrânia'),
-    ('uy', 'Uruguai'),
-    ('ve', 'Venezuela'),
-    ('vn', 'Vietnã'),
-  ];
-
   /// Emissora/plataforma (segmento network do Simkl; no TMDB é
   /// o mesmo conceito, with_networks). Só slugs documentados
   /// pela API — slug desconhecido o Simkl trata como 'all' em
@@ -11836,6 +12431,8 @@ class _DiscoverPageState extends State<DiscoverPage> {
     }
     shellProfileFocusNode.removeListener(_onNavFocus);
     _controller.dispose();
+    _genreSearchController.dispose();
+    _countrySearchController.dispose();
     _focusNode.dispose();
     _filtersButtonFocusNode.dispose();
     _panelScopeNode.dispose();
@@ -11935,6 +12532,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
         _draftExtCategory = _appliedExtCategory;
         _filtersOpen = true;
       });
+      if (!_searchAll && _f.type == 'anime') _ensureAnilistTags();
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
         final selected = _effectiveMode != 'titles'
@@ -12006,12 +12604,22 @@ class _DiscoverPageState extends State<DiscoverPage> {
     var draft = _panelFilters;
     // Gênero sem equivalente no Trakt volta pra Todos em
     // vez de ser ignorado em silêncio na consulta.
-    if (_draftSource == 'trakt' &&
-        !_genreOptionsFor(
-          draft,
-          searchAll: _draftSearchAll,
-        ).any((g) => g.$1 == draft.genre)) {
-      draft = draft.copyWith(genre: 'all', clearTag: true);
+    if (_draftSource == 'trakt') {
+      final supported = {
+        for (final g in _genreOptionsFor(draft, searchAll: _draftSearchAll))
+          g.$1,
+      };
+      final kept = [
+        for (final g in draft.allGenres)
+          if (supported.contains(g)) g,
+      ];
+      if (kept.length != draft.allGenres.length) {
+        draft = draft.copyWith(
+          genre: kept.isEmpty ? 'all' : kept.first,
+          extraGenres: kept.length < 2 ? const [] : kept.sublist(1),
+          clearTag: true,
+        );
+      }
     }
     final draftAll = _draftSearchAll;
     final draftMode = _panelMode;
@@ -12116,6 +12724,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
         );
       }
     });
+    if (t == 'anime') _ensureAnilistTags();
   }
 
   void _draftSelectMode(String m) => setState(() => _draftMode = m);
@@ -12230,10 +12839,13 @@ class _DiscoverPageState extends State<DiscoverPage> {
     }
     final parts = <String>[];
     if (!quickVisible) {
-      if (_f.genre != 'all') {
-        for (final g in _genreOptions) {
-          if (g.$1 == _f.genre) parts.add(g.$2);
-        }
+      if (_f.allGenres.isNotEmpty) {
+        final labels = [
+          for (final slug in _f.allGenres)
+            for (final g in _genreOptions)
+              if (g.$1 == slug) g.$2,
+        ];
+        if (labels.isNotEmpty) parts.add(labels.join(' + '));
       }
       if (_f.hasTag) parts.add(_f.tag);
       if (_f.year != null) {
@@ -12248,10 +12860,11 @@ class _DiscoverPageState extends State<DiscoverPage> {
         }
       }
     }
-    if ((_searchAll || _f.type != 'anime') && _f.country != 'all') {
-      for (final c in _countries) {
-        if (c.$1 == _f.country) parts.add(c.$2);
-      }
+    if (_f.allCountries.isNotEmpty) {
+      final labels = [
+        for (final code in _f.allCountries) countryName(code),
+      ];
+      if (labels.isNotEmpty) parts.add(labels.join(' / '));
     }
     if (!_searchAll && !_searching && _f.network != 'all') {
       for (final n in _networks[_f.type] ?? const <(String, String)>[]) {
@@ -12297,6 +12910,86 @@ class _DiscoverPageState extends State<DiscoverPage> {
       }
     }
     return parts;
+  }
+
+  /// Camada 3 do Descobrir (UI kit 3 camadas): filtro ativo
+  /// vira pílula removível; sem filtro, linha oculta. Tipo
+  /// não entra (chip visível na barra de comando).
+  List<PoteCatalogActiveFilter> _activePills() {
+    if (_effectiveMode != 'titles') return const [];
+    void apply(DiscoverFilters f) => _applyQuickFilter(f);
+    final genreLabels = {
+      for (final g in _genreOptionsFor(_f, searchAll: _searchAll)) g.$1: g.$2,
+    };
+    return [
+      for (final slug in _f.allGenres)
+        PoteCatalogActiveFilter(
+          label: genreLabels[slug] ?? slug,
+          onRemove: () => apply(_f.toggleGenre(slug)),
+        ),
+      if (_f.hasTag)
+        PoteCatalogActiveFilter(
+          label: _f.tag,
+          onRemove: () => apply(_f.copyWith(clearTag: true)),
+        ),
+      if (_f.year != null)
+        PoteCatalogActiveFilter(
+          label: _f.yearIsDecade ? 'Anos ${_f.year}' : '${_f.year}',
+          icon: Icons.calendar_month_outlined,
+          onRemove: () => apply(_f.copyWith(clearYear: true)),
+        ),
+      if (_f.minRating != null)
+        PoteCatalogActiveFilter(
+          label: 'Nota ${_f.minRating!.toStringAsFixed(0)}+',
+          icon: Icons.star_outline,
+          onRemove: () => apply(_f.copyWith(clearRating: true)),
+        ),
+      for (final sort in _sorts)
+        if (sort.$1 == _f.sort && sort.$1 != 'popular-this-month')
+          PoteCatalogActiveFilter(
+            label: sort.$2,
+            icon: Icons.sort,
+            onRemove: () =>
+                apply(_f.copyWith(sort: 'popular-this-month')),
+          ),
+      for (final code in _f.allCountries)
+        PoteCatalogActiveFilter(
+          label: countryName(code),
+          onRemove: () => apply(_f.toggleCountry(code)),
+        ),
+      if (!_searchAll && !_searching && _f.network != 'all')
+        for (final n in _networks[_f.type] ?? const <(String, String)>[])
+          if (n.$1 == _f.network)
+            PoteCatalogActiveFilter(
+              label: n.$2,
+              onRemove: () => apply(_f.copyWith(network: 'all')),
+            ),
+      if (_f.animeType != 'all')
+        PoteCatalogActiveFilter(
+          label: 'Formato: ${_f.animeType}',
+          onRemove: () => apply(_f.copyWith(animeType: 'all')),
+        ),
+      if (_f.tvType != 'all')
+        PoteCatalogActiveFilter(
+          label: 'Formato: ${_f.tvType}',
+          onRemove: () => apply(_f.copyWith(tvType: 'all')),
+        ),
+      if (_f.ageRatingLabel != null)
+        PoteCatalogActiveFilter(
+          label: _f.ageRatingLabel!,
+          onRemove: () => apply(_f.copyWith(clearAgeRating: true)),
+        ),
+      if (_f.hideInLibrary)
+        PoteCatalogActiveFilter(
+          label: 'Ocultando minha biblioteca',
+          onRemove: () => apply(_f.copyWith(hideInLibrary: false)),
+        ),
+      if (_f.localizedOnly)
+        PoteCatalogActiveFilter(
+          label: 'Localizado',
+          onRemove: () => apply(_f.copyWith(localizedOnly: false)),
+        ),
+    ];
   }
 
   void _activate() {
@@ -12507,11 +13200,13 @@ class _DiscoverPageState extends State<DiscoverPage> {
               page: page,
               sort: filters.sort,
               genre: filters.genre,
+              extraGenres: filters.extraGenres,
               format: filters.animeType,
               year: filters.year,
               yearIsDecade: filters.yearIsDecade,
               minRating: filters.minRating,
               country: filters.country,
+              extraCountries: filters.extraCountries,
               adultOptIn:
                   !profileStore.active.kid &&
                   (filters.ageRating == 18 || filters.genre == 'hentai'),
@@ -12536,9 +13231,11 @@ class _DiscoverPageState extends State<DiscoverPage> {
               .discoverFiltered(
                 type,
                 genre: filters.genre,
+                extraGenres: filters.extraGenres,
                 year: filters.year,
                 yearIsDecade: filters.yearIsDecade,
                 country: filters.country,
+                extraCountries: filters.extraCountries,
                 network: all ? 'all' : filters.network,
                 sort: filters.sort,
                 minRating: filters.minRating,
@@ -12577,11 +13274,13 @@ class _DiscoverPageState extends State<DiscoverPage> {
             page: page,
             sort: filters.sort,
             genre: filters.genre,
+            extraGenres: filters.extraGenres,
             year: filters.year,
             yearIsDecade: filters.yearIsDecade,
             minRating: filters.minRating,
             ageRating: filters.ageRating,
             country: filters.country,
+            extraCountries: filters.extraCountries,
             network: all ? 'all' : filters.network,
           );
           items = r.items;
@@ -12615,22 +13314,81 @@ class _DiscoverPageState extends State<DiscoverPage> {
                   : filters.genre,
               network: all ? 'all' : filters.network,
             );
-            final r = await api.discover(f, page: page);
-            items = r.items;
-            hasMore = hasMore || r.hasMore;
-            total = (total != null && r.totalItems != null)
-                ? total + r.totalItems!
-                : null;
-            warning ??= r.warning;
+            if (type != 'anime' && f.allCountries.length > 1) {
+              // O caminho do Simkl leva UM país: países
+              // somados (OU) viram uma consulta por país,
+              // unidas intercaladas sem duplicar. Falha de
+              // um país não derruba os outros.
+              final pages = <DiscoverResult>[];
+              Object? countryError;
+              for (final c in f.allCountries) {
+                try {
+                  pages.add(
+                    await api.discover(
+                      f.copyWith(country: c, extraCountries: const []),
+                      page: page,
+                    ),
+                  );
+                } catch (e) {
+                  countryError ??= e;
+                }
+              }
+              if (pages.isEmpty) {
+                throw countryError ??
+                    SimklException('Nada nesses países agora.');
+              }
+              final merged = <MediaItem>[];
+              final seenKeys = <String>{};
+              var i = 0;
+              var added = true;
+              while (added) {
+                added = false;
+                for (final r in pages) {
+                  if (i >= r.items.length) continue;
+                  added = true;
+                  final item = r.items[i];
+                  if (seenKeys.add(mediaItemDedupeKey(item))) {
+                    merged.add(item);
+                  }
+                }
+                i++;
+              }
+              items = merged;
+              hasMore = hasMore || pages.any((r) => r.hasMore);
+              total =
+                  (total != null &&
+                      pages.every((r) => r.totalItems != null))
+                  ? total +
+                        pages.fold<int>(
+                          0,
+                          (sum, r) => sum + r.totalItems!,
+                        )
+                  : null;
+              for (final r in pages) {
+                warning ??= r.warning;
+              }
+            } else {
+              final r = await api.discover(f, page: page);
+              items = r.items;
+              hasMore = hasMore || r.hasMore;
+              total = (total != null && r.totalItems != null)
+                  ? total + r.totalItems!
+                  : null;
+              warning ??= r.warning;
+            }
           }
         }
         // O endpoint de anime do Simkl não tem segmento de
         // país: sem este corte, Todos + Coreia do Sul vinha
         // com anime japonês misturado (22/12/2026). País
         // desconhecido não entra em filtro de país.
-        if (type == 'anime' && filters.country != 'all') {
+        if (type == 'anime' && filters.allCountries.isNotEmpty) {
           items = items
-              .where((i) => countryMatchesCode(i.country, filters.country))
+              .where(
+                (i) => filters.allCountries.any(
+                  (c) => countryMatchesCode(i.country, c),
+                ),
+              )
               .toList();
         }
         perType[type] = items;
@@ -12889,7 +13647,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
       _historyOpen = false;
       _activeQuery = q;
       if (!_genreOptions.any((g) => g.$1 == _f.genre)) {
-        _f = _f.copyWith(genre: 'all');
+        _f = _f.copyWith(genre: 'all', extraGenres: const []);
       }
     });
     // No controle da TV, buscar é ir pros resultados: o
@@ -13118,6 +13876,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
             minRating: _f.minRating,
             ageRating: _f.ageRating,
             country: _f.country,
+            extraCountries: _f.extraCountries,
           );
           results = results == null ? r.items : [...r.items, ...results];
           hasMore = hasMore || r.hasMore;
@@ -13389,15 +14148,20 @@ class _DiscoverPageState extends State<DiscoverPage> {
   static String _norm(String s) =>
       s.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
 
-  bool _genreMatches(MediaItem item) {
-    if (_searchAll || _f.genre == 'all') return true;
+  bool _genreMatches(MediaItem item, [List<String>? genres]) {
+    final wanted = genres ?? _f.allGenres;
+    if (wanted.isEmpty) return true;
     const aliases = {
       'sciencefiction': {'sciencefiction', 'scifi'},
       'scifi': {'scifi', 'sciencefiction'},
       'koreandrama': {'koreandrama', 'drama'},
     };
-    final wanted = aliases[_norm(_f.genre)] ?? {_norm(_f.genre)};
-    return [...item.genres, ...item.tags].any((g) => wanted.contains(_norm(g)));
+    final have = [...item.genres, ...item.tags].map(_norm).toSet();
+    // Somados = E: Romance + Comédia só entra quem tem os dois.
+    return wanted.every((genre) {
+      final options = aliases[_norm(genre)] ?? {_norm(genre)};
+      return options.any(have.contains);
+    });
   }
 
   bool _formatMatches(MediaItem item) {
@@ -13415,8 +14179,10 @@ class _DiscoverPageState extends State<DiscoverPage> {
     return true;
   }
 
+  // Países somados = OU: basta nascer num deles.
   bool _countryMatches(MediaItem item) =>
-      _f.country == 'all' || countryMatchesCode(item.country, _f.country);
+      _f.allCountries.isEmpty ||
+      _f.allCountries.any((c) => countryMatchesCode(item.country, c));
 
   /// Descobrir visível: com "ocultar biblioteca" ligado, some o
   /// que já está na biblioteca (união local+Simkl, mesmo selo da
@@ -13435,6 +14201,12 @@ class _DiscoverPageState extends State<DiscoverPage> {
     }
     if (_f.ageRating != null) {
       items = items.map(withKnownCertification).where(_f.ageMatches).toList();
+    }
+    // Gêneros somados cortam na exibição onde a fonte só
+    // aceitou o principal (Simkl/extensão): sem o gênero
+    // extra conhecido, fora — somar não pode ser enfeite.
+    if (_f.extraGenres.isNotEmpty) {
+      items = items.where((i) => _genreMatches(i, _f.extraGenres)).toList();
     }
     return organizeItems(
       profileVisibleItems(items, explicitAdultOptIn: _f.isAdultOptIn),
@@ -13602,53 +14374,20 @@ class _DiscoverPageState extends State<DiscoverPage> {
     required List<(T, String)> options,
     required ValueChanged<T> onChanged,
     double height = 48,
-  }) {
-    // Altura fixa de 48 e largura da célula da grade: todos
-    // os dropdowns iguais, alvo generoso (Leandro, 22/12/2026).
-    return TvFocusFrame(
-      radius: 20,
-      child: Container(
-        height: height,
-        alignment: Alignment.center,
-        padding: const EdgeInsets.symmetric(horizontal: PoteSpace.sm),
-        decoration: BoxDecoration(
-          border: Border.all(
-            color: Theme.of(context).colorScheme.onSurface
-                .withValues(alpha: 0.24),
-          ),
-          borderRadius: BorderRadius.circular(appSettings.geoRadius(20)),
-        ),
-        child: DropdownButton<T>(
-          value: value,
-          isDense: true,
-          iconSize: 18,
-          isExpanded: true,
-          underline: const SizedBox.shrink(),
-          style: TextStyle(
-            fontFamily: 'Roboto',
-            fontSize: 13,
-            color: Theme.of(context).colorScheme.onSurface,
-          ),
-          dropdownColor: Theme.of(context).colorScheme.surfaceContainerHigh,
-          items: [
-            for (final o in options)
-              DropdownMenuItem(
-                value: o.$1,
-                child: Text(
-                  o.$2,
-                  maxLines: 1,
-                  softWrap: false,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-          ],
-          onChanged: (v) {
-            if (v != null) onChanged(v);
-          },
-        ),
-      ),
-    );
-  }
+    String? label,
+    Set<T>? selectedValues,
+    bool Function(T value)? keepOpen,
+    String searchHint = 'Procurar nesta lista',
+  }) => poteListDropdown<T>(
+    value: value,
+    options: options,
+    onChanged: onChanged,
+    height: height,
+    label: label,
+    selectedValues: selectedValues,
+    keepOpen: keepOpen,
+    searchHint: searchHint,
+  );
 
   Widget _choice(
     String label,
@@ -13942,6 +14681,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
               ('', 'Todos'),
               for (final e in categories.entries) (e.key, e.value),
             ],
+            searchHint: 'Procurar categoria',
             onChanged: (v) => setState(() => _draftExtCategory = v),
           ),
         for (final entry in extras.entries)
@@ -13951,6 +14691,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
               ('', '${entry.key}: todos'),
               for (final o in entry.value) (o, o),
             ],
+            searchHint: 'Procurar ${entry.key}',
             onChanged: (v) => setState(() {
               if (v.isEmpty) {
                 _draftExtExtra.remove(entry.key);
@@ -13981,8 +14722,9 @@ class _DiscoverPageState extends State<DiscoverPage> {
   Widget _filtersPanelBody(
     BuildContext context,
     double panelInset,
-    List<Widget> groups,
+    List<List<Widget>> columns,
   ) {
+    final groups = [for (final c in columns) ...c];
     return LayoutBuilder(
       builder: (context, constraints) {
         final layout = appSettings.effectiveLayout;
@@ -14068,29 +14810,317 @@ class _DiscoverPageState extends State<DiscoverPage> {
             ],
           );
         }
-        final cols = constraints.maxWidth >= 1080 ? 3 : 2;
-        final colW =
-            (constraints.maxWidth - panelInset * 2 - 16 * (cols - 1)) / cols;
+        // Gaveta full-width alinhada à grade: 3 colunas
+        // semânticas simétricas no largo, 2 no médio
+        // (terceira desce inteira, sem vazar capa ao lado).
+        final visible = [
+          for (final c in columns)
+            if (c.isNotEmpty) c,
+        ];
         return SingleChildScrollView(
           primary: false,
           padding: padding,
-          child: Wrap(
-            spacing: PoteSpace.md,
-            runSpacing: PoteSpace.md,
-            crossAxisAlignment: WrapCrossAlignment.start,
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              for (final g in groups)
-                SizedBox(
-                  width: g.key == const ValueKey('panel-group-full')
-                      ? constraints.maxWidth - panelInset * 2
-                      : colW,
-                  child: g,
+              for (var i = 0; i < visible.length; i++) ...[
+                if (i > 0) const SizedBox(width: PoteSpace.md),
+                Expanded(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      for (var j = 0; j < visible[i].length; j++) ...[
+                        if (j > 0) const SizedBox(height: PoteSpace.md),
+                        visible[i][j],
+                      ],
+                    ],
+                  ),
                 ),
+              ],
             ],
           ),
         );
       },
     );
+  }
+
+
+  /// Grupo Gêneros (somam) + tags do AniList, com barra de
+  /// pesquisa (Leandro, 28/12/2026): lista básica de gêneros
+  /// visível sem procurar e, em cima dela, a barra que acha
+  /// qualquer gênero do tipo e, em Anime, qualquer uma das
+  /// centenas de tags do Detalhe. Tag escolhida é opt-in
+  /// sozinha (não soma com gênero, igual Hentai), tocar de
+  /// novo limpa; escolhido fora da lista básica continua
+  /// visível pra dar pra desmarcar.
+  Widget _genreTagGroup(
+    BuildContext context,
+    DiscoverFilters f,
+    List<(String, String)> genreOptions, {
+    required bool searchAll,
+    required Widget Function(List<Widget>) wrap,
+  }) {
+    final q = foldSearchText(_genreQuery);
+    bool matches(String text) =>
+        q.isEmpty || foldSearchText(text).contains(q);
+    // Básico sem procura: os gêneros que a pessoa marca no
+    // dia a dia. O resto do vocabulário do tipo (e as tags)
+    // entra pela barra de pesquisa, sem despejar 46 chips
+    // de anime no painel.
+    const basicGenres = {
+      'action', 'adventure', 'animation', 'comedy', 'crime',
+      'documentary', 'drama', 'family', 'fantasy', 'history',
+      'horror', 'korean-drama', 'music', 'mystery', 'romance',
+      'science-fiction', 'sci-fi', 'slice-of-life', 'sports',
+      'suspense', 'thriller', 'war', 'western',
+    };
+    final genres = [
+      for (final g in genreOptions.skip(1))
+        if (q.isNotEmpty
+            ? (matches(g.$2) || matches(g.$1))
+            : (basicGenres.contains(g.$1) ||
+                f.allGenres.contains(g.$1) ||
+                (g.$1.startsWith('tag:') &&
+                    f.hasTag &&
+                    f.tag == g.$1.substring(4))))
+          g,
+    ];
+    final showTags = !searchAll && f.type == 'anime';
+    return _panelGroup([
+      _panelLabel(
+        context,
+        showTags ? 'Gêneros (somam) e tags' : 'Gêneros (somam)',
+      ),
+      TvTextField(
+        key: const ValueKey('genre-tag-search'),
+        controller: _genreSearchController,
+        contextMenuBuilder: poteTextContextMenu(),
+        textInputAction: TextInputAction.search,
+        onChanged: (v) => setState(() => _genreQuery = v),
+        decoration: InputDecoration(
+          hintText: showTags
+              ? 'Procurar gênero ou tag (ex.: Monster Girl)'
+              : 'Procurar gênero',
+          prefixIcon: const Icon(Icons.search, size: PoteDock.icon),
+          suffixIcon: _genreQuery.isEmpty
+              ? null
+              : IconButton(
+                  icon: const Icon(Icons.close, size: PoteDock.icon),
+                  tooltip: 'Limpar procura',
+                  onPressed: () => setState(() {
+                    _genreSearchController.clear();
+                    _genreQuery = '';
+                  }),
+                ),
+          isDense: true,
+        ),
+      ),
+      const SizedBox(height: PoteSpace.xs),
+      wrap([
+        _choice(
+          'Todos',
+          f.allGenres.isEmpty && !f.hasTag,
+          () => _updateDraft(f.toggleGenre('all')),
+        ),
+        for (final g in genres)
+          _choice(
+            g.$2,
+            g.$1.startsWith('tag:')
+                ? f.hasTag && f.tag == g.$1.substring(4)
+                : f.allGenres.contains(g.$1),
+            () => _updateDraft(
+              g.$1.startsWith('tag:')
+                  ? f.copyWith(
+                      genre: 'all',
+                      extraGenres: const [],
+                      tag: g.$1.substring(4),
+                    )
+                  : f.toggleGenre(g.$1),
+            ),
+          ),
+        if (genres.isEmpty)
+          Text(
+            'Nenhum gênero com esse nome.',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+      ]),
+      if (showTags) ...[
+        const SizedBox(height: PoteSpace.sm),
+        _panelLabel(context, 'Tags do AniList'),
+        FutureBuilder<List<AniListTagRef>>(
+          future: _anilistTagsFuture,
+          builder: (context, snap) {
+            if (snap.connectionState != ConnectionState.done) {
+              return Text(
+                'Carregando tags do AniList...',
+                style: Theme.of(context).textTheme.bodySmall,
+              );
+            }
+            if (snap.hasError || snap.data == null) {
+              return Text(
+                'Não deu pra carregar as tags do AniList agora; '
+                'os gêneros acima continuam valendo.',
+                style: Theme.of(context).textTheme.bodySmall,
+              );
+            }
+            final kid = profileStore.active.kid;
+            final all = [
+              for (final t in snap.data!)
+                if (!kid || !t.isAdult) t,
+            ];
+            final found = [
+              for (final t in all)
+                if (matches(t.name)) t,
+            ];
+            // Sem procura, nenhuma tag despejada: a lista
+            // básica é a de gêneros acima e tag se acha pelo
+            // nome na barra (centenas de chips travam a
+            // navegação e as 48 primeiras eram arbitrárias).
+            const cap = 48;
+            final shown = q.isEmpty
+                ? const <AniListTagRef>[]
+                : found.take(cap).toList();
+            final selectedShown = shown.any((t) => t.name == f.tag);
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                wrap([
+                  if (f.hasTag && !selectedShown)
+                    _choice(
+                      f.tag,
+                      true,
+                      () => _updateDraft(f.copyWith(clearTag: true)),
+                    ),
+                  for (final t in shown)
+                    _choice(
+                      t.name,
+                      f.hasTag && f.tag == t.name,
+                      () => _updateDraft(
+                        f.hasTag && f.tag == t.name
+                            ? f.copyWith(clearTag: true)
+                            : f.copyWith(
+                                genre: 'all',
+                                extraGenres: const [],
+                                tag: t.name,
+                              ),
+                      ),
+                    ),
+                  if (q.isNotEmpty && found.isEmpty)
+                    Text(
+                      'Nenhuma tag com esse nome.',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                ]),
+                if (q.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: PoteSpace.xs),
+                    child: Text(
+                      '${all.length} tags do AniList — procure '
+                      'pelo nome na barra acima pra marcar uma.',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  )
+                else if (found.length > shown.length)
+                  Padding(
+                    padding: const EdgeInsets.only(top: PoteSpace.xs),
+                    child: Text(
+                      'Mostrando ${shown.length} de ${found.length} '
+                      'tags — refine a procura pra achar as outras.',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ),
+              ],
+            );
+          },
+        ),
+      ],
+    ]);
+  }
+
+  /// Grupo Países (somam), mesmo molde de gêneros/tags
+  /// (Leandro, 28/12/2026): lista básica de chips visível
+  /// sem procurar e, em cima dela, barra de pesquisa que
+  /// acha qualquer um dos 249 países ISO pelo nome (com ou
+  /// sem acento), nome em inglês ou código. Antes era um
+  /// dropdown com ~55 países e sem procura — país fora da
+  /// lista não existia pra filtrar. Somar é OU: Coreia do
+  /// Sul + Japão entra obra de qualquer um dos dois;
+  /// Qualquer país limpa; escolhido fora da lista básica
+  /// continua visível pra dar pra desmarcar.
+  Widget _countryGroup(
+    BuildContext context,
+    DiscoverFilters f, {
+    required Widget Function(List<Widget>) wrap,
+  }) {
+    final found = searchCountries(_countryQuery);
+    const cap = 48;
+    final shown = found.take(cap).toList();
+    final shownCodes = {for (final c in shown) c.code};
+    return _panelGroup([
+      _panelLabel(context, 'Países (somam)'),
+      TvTextField(
+        key: const ValueKey('country-search'),
+        controller: _countrySearchController,
+        contextMenuBuilder: poteTextContextMenu(),
+        textInputAction: TextInputAction.search,
+        onChanged: (v) => setState(() => _countryQuery = v),
+        decoration: InputDecoration(
+          hintText: 'Procurar país (ex.: Filipinas, KR)',
+          prefixIcon: const Icon(Icons.search, size: PoteDock.icon),
+          suffixIcon: _countryQuery.isEmpty
+              ? null
+              : IconButton(
+                  icon: const Icon(Icons.close, size: PoteDock.icon),
+                  tooltip: 'Limpar procura',
+                  onPressed: () => setState(() {
+                    _countrySearchController.clear();
+                    _countryQuery = '';
+                  }),
+                ),
+          isDense: true,
+        ),
+      ),
+      const SizedBox(height: PoteSpace.xs),
+      wrap([
+        _choice(
+          'Qualquer país',
+          f.allCountries.isEmpty,
+          () => _updateDraft(f.toggleCountry('all')),
+        ),
+        for (final code in f.allCountries)
+          if (!shownCodes.contains(code))
+            _choice(
+              countryName(code),
+              true,
+              () => _updateDraft(f.toggleCountry(code)),
+            ),
+        for (final c in shown)
+          _choice(
+            c.name,
+            f.allCountries.contains(c.code),
+            () => _updateDraft(f.toggleCountry(c.code)),
+          ),
+        if (found.isEmpty)
+          Text(
+            'Nenhum país com esse nome.',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+      ]),
+      Padding(
+        padding: const EdgeInsets.only(top: PoteSpace.xs),
+        child: Text(
+          _countryQuery.isEmpty
+              ? 'Lista básica — procure pra achar qualquer país.'
+              : found.length > shown.length
+                  ? 'Mostrando ${shown.length} de ${found.length} '
+                      'países — refine a procura pra achar os outros.'
+                  : '${found.length} '
+                      '${found.length == 1 ? 'país encontrado' : 'países encontrados'}.',
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
+      ),
+    ]);
   }
 
   Widget _filtersPanel(
@@ -14135,135 +15165,25 @@ class _DiscoverPageState extends State<DiscoverPage> {
                 children: [
                   Flexible(
                     child: _filtersPanelBody(context, panelInset, [
-                      _panelGroup([
-                        _panelLabel(context, 'Tipo'),
-                        wrap([
-                          _choice(
-                            'Todos',
-                            mode == 'titles' && searchAll,
-                            () => _draftSelectType('all'),
-                            focusNode: _typeFocusNodes['all'],
-                          ),
-                          for (final t in const [
-                            ('movie', 'Filmes'),
-                            ('tv', 'Séries'),
-                            ('anime', 'Anime'),
-                          ])
-                            _choice(
-                              t.$2,
-                              mode == 'titles' && !searchAll && f.type == t.$1,
-                              () => _draftSelectType(t.$1),
-                              focusNode: _typeFocusNodes[t.$1],
-                            ),
-                        ]),
-                        // Dois grupos por natureza, sem traço
-                        // solto no fim da fileira (Leandro,
-                        // 22/12/2026): mídia acima, outras
-                        // buscas rotuladas abaixo.
-                        const SizedBox(height: PoteSpace.xs),
-                        _panelLabel(context, 'Outras buscas'),
-                        wrap([
-                          // Modos TMDB (pessoas/estúdios/
-                          // coleções/palavras-chave) só com
-                          // chave + busca ampliada ligada:
-                          // desligada, nem aparecem (o toggle
-                          // promete isso). Streaming/Listas
-                          // não dependem do TMDB e ficam.
-                          for (final m in _modes.skip(1))
-                            if (_tmdbSearch ||
-                                m.$1 == 'streaming' ||
-                                m.$1 == 'lists')
-                              _choice(
-                                m.$2,
-                                mode == m.$1,
-                                () => _draftSelectMode(m.$1),
-                                focusNode: _typeFocusNodes[m.$1],
-                              ),
-                        ]),
-                      ]),
-                      if (mode == 'titles') ...[
-                        _panelGroup([
-                          _panelLabel(context, 'Fonte de pesquisa'),
-                          // Mesclado é o padrão sempre; forçar uma
-                          // fonte é escolha explícita aqui dentro
-                          // (Leandro, 19/12/2026 — na barra, um
-                          // botão sempre aceso matava a mesclagem).
-                          wrap([
-                            _choice(
-                              'Mesclado',
-                              _draftSource == 'auto',
-                              () => setState(() => _draftSource = 'auto'),
-                            ),
-                            _choice(
-                              'Simkl',
-                              _draftSource == 'simkl',
-                              () => setState(() => _draftSource = 'simkl'),
-                            ),
-                            _choice(
-                              'TMDB',
-                              _draftSource == 'tmdb',
-                              () => setState(() => _draftSource = 'tmdb'),
-                            ),
-                            // Fonte específica do tipo: AniList
-                            // só anime (em Todos, só a perna de
-                            // anime), Trakt só filme/série.
-                            if (searchAll || f.type == 'anime')
-                              _choice(
-                                'AniList',
-                                _draftSource == 'anilist',
-                                () => setState(() => _draftSource = 'anilist'),
-                              ),
-                            if (searchAll || f.type != 'anime')
-                              _choice(
-                                'Trakt',
-                                _draftSource == 'trakt',
-                                () => setState(() => _draftSource = 'trakt'),
-                              ),
-                            for (final addon in addonStore.enabled)
-                              if (addon.manifest.catalogs.isNotEmpty)
-                                _choice(
-                                  addon.manifest.name,
-                                  _draftSource == 'ext:${addon.manifest.name}',
-                                  () => setState(() {
-                                    _draftSource = 'ext:${addon.manifest.name}';
-                                    _draftExtCategory = '';
-                                    _draftExtExtra = {};
-                                  }),
-                                ),
-                          ]),
-                          // Filtros próprios da extensão: só
-                          // quando ela é a fonte escolhida.
-                          if (_draftSource.startsWith('ext:'))
-                            ..._extExtraPanel(context),
-                        ]),
+                      // 3 colunas semânticas (UI kit): ordenação,
+                      // refinamento, fontes/escopo. Tipo não
+                      // repete aqui — já está na barra de comando.
+                      [
+                        if (mode == 'titles') ...[
                         _panelGroup([
                           // Organizar separado de Filtrar:
                           // linha rótulo/valor alinhada, depois
                           // switches em linhas inteiras com o
                           // controle na mesma coluna direita.
-                          Row(
-                            children: [
-                              SizedBox(
-                                width: 96,
-                                child: Text(
-                                  'Organizar',
-                                  style: Theme.of(context).textTheme.labelLarge,
-                                ),
-                              ),
-                              Flexible(
-                                child: ConstrainedBox(
-                                  constraints: const BoxConstraints(
-                                    maxWidth: 260,
-                                  ),
-                                  child: _dropdown<String>(
-                                    value: f.sort,
-                                    options: _sorts,
-                                    onChanged: (v) =>
-                                        _updateDraft(f.copyWith(sort: v)),
-                                  ),
-                                ),
-                              ),
-                            ],
+                          _panelLabel(
+                            context,
+                            'Ordenação e preferências',
+                          ),
+                          _dropdown<String>(
+                            value: f.sort,
+                            options: _sorts,
+                            onChanged: (v) =>
+                                _updateDraft(f.copyWith(sort: v)),
                           ),
                           const SizedBox(height: PoteSpace.xs),
                           _panelLabel(context, 'Filtrar'),
@@ -14313,31 +15233,32 @@ class _DiscoverPageState extends State<DiscoverPage> {
                             },
                           ),
                         ]),
+                        ],
+                      ],
+                      [
+                        if (mode == 'titles') ...[
+                        _genreTagGroup(
+                          context,
+                          f,
+                          genreOptions,
+                          searchAll: searchAll,
+                          wrap: wrap,
+                        ),
+                        if (searchAll ||
+                            f.type != 'anime' ||
+                            _draftSource == 'anilist' ||
+                            _draftSource == 'auto')
+                          _countryGroup(context, f, wrap: wrap),
                         _panelGroup([
-                          _panelLabel(context, 'Refinar'),
+                          _panelLabel(context, 'Refinar atributos'),
                           _dropdownGrid([
-                            _dropdown<String>(
-                              value: f.hasTag
-                                  ? 'tag:${f.tag}'
-                                  : genreOptions.any((g) => g.$1 == f.genre)
-                                  ? f.genre
-                                  : 'all',
-                              options: genreOptions,
-                              onChanged: (v) => _updateDraft(
-                                v.startsWith('tag:')
-                                    ? f.copyWith(
-                                        genre: 'all',
-                                        tag: v.substring(4),
-                                      )
-                                    : f.copyWith(genre: v, clearTag: true),
-                              ),
-                            ),
                             _dropdown<int>(
                               // Década vem codificada negativa (-2010).
                               value: f.year == null
                                   ? 0
                                   : (f.yearIsDecade ? -f.year! : f.year!),
                               options: years,
+                              searchHint: 'Procurar ano',
                               onChanged: (v) => _updateDraft(
                                 v == 0
                                     ? f.copyWith(clearYear: true)
@@ -14347,16 +15268,6 @@ class _DiscoverPageState extends State<DiscoverPage> {
                                       ),
                               ),
                             ),
-                            if (searchAll ||
-                                f.type != 'anime' ||
-                                _draftSource == 'anilist' ||
-                                _draftSource == 'auto')
-                              _dropdown<String>(
-                                value: f.country,
-                                options: _countries,
-                                onChanged: (v) =>
-                                    _updateDraft(f.copyWith(country: v)),
-                              ),
                             if (!searchAll &&
                                 !_searching &&
                                 _networks.containsKey(f.type) &&
@@ -14366,6 +15277,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
                               _dropdown<String>(
                                 value: f.network,
                                 options: _networks[f.type]!,
+                                searchHint: 'Procurar emissora ou estúdio',
                                 onChanged: (v) =>
                                     _updateDraft(f.copyWith(network: v)),
                               ),
@@ -14453,6 +15365,89 @@ class _DiscoverPageState extends State<DiscoverPage> {
                                 ),
                             ]),
                           ]),
+                        ],
+                      ],
+                      [
+                        if (mode == 'titles') ...[
+                        _panelGroup([
+                          _panelLabel(context, 'Fontes e escopo da busca'),
+                          // Mesclado é o padrão sempre; forçar uma
+                          // fonte é escolha explícita aqui dentro
+                          // (Leandro, 19/12/2026 — na barra, um
+                          // botão sempre aceso matava a mesclagem).
+                          wrap([
+                            _choice(
+                              'Mesclado',
+                              _draftSource == 'auto',
+                              () => setState(() => _draftSource = 'auto'),
+                            ),
+                            _choice(
+                              'Simkl',
+                              _draftSource == 'simkl',
+                              () => setState(() => _draftSource = 'simkl'),
+                            ),
+                            _choice(
+                              'TMDB',
+                              _draftSource == 'tmdb',
+                              () => setState(() => _draftSource = 'tmdb'),
+                            ),
+                            // Fonte específica do tipo: AniList
+                            // só anime (em Todos, só a perna de
+                            // anime), Trakt só filme/série.
+                            if (searchAll || f.type == 'anime')
+                              _choice(
+                                'AniList',
+                                _draftSource == 'anilist',
+                                () => setState(() => _draftSource = 'anilist'),
+                              ),
+                            if (searchAll || f.type != 'anime')
+                              _choice(
+                                'Trakt',
+                                _draftSource == 'trakt',
+                                () => setState(() => _draftSource = 'trakt'),
+                              ),
+                            for (final addon in addonStore.enabled)
+                              if (addon.manifest.catalogs.isNotEmpty)
+                                _choice(
+                                  addon.manifest.name,
+                                  _draftSource == 'ext:${addon.manifest.name}',
+                                  () => setState(() {
+                                    _draftSource = 'ext:${addon.manifest.name}';
+                                    _draftExtCategory = '';
+                                    _draftExtExtra = {};
+                                  }),
+                                ),
+                          ]),
+                          // Filtros próprios da extensão: só
+                          // quando ela é a fonte escolhida.
+                          if (_draftSource.startsWith('ext:'))
+                            ..._extExtraPanel(context),
+                        ]),
+                        ],
+                      _panelGroup([
+                        _panelLabel(context, 'Escopo de busca'),
+                        const SizedBox(height: PoteSpace.xs),
+                        _panelLabel(context, 'Outras buscas'),
+                        wrap([
+                          // Modos TMDB (pessoas/estúdios/
+                          // coleções/palavras-chave) só com
+                          // chave + busca ampliada ligada:
+                          // desligada, nem aparecem (o toggle
+                          // promete isso). Streaming/Listas
+                          // não dependem do TMDB e ficam.
+                          for (final m in _modes.skip(1))
+                            if (_tmdbSearch ||
+                                m.$1 == 'streaming' ||
+                                m.$1 == 'lists')
+                              _choice(
+                                m.$2,
+                                mode == m.$1,
+                                () => _draftSelectMode(m.$1),
+                                focusNode: _typeFocusNodes[m.$1],
+                              ),
+                        ]),
+                      ]),
+                      ],
                       ],
                     ]),
                   ),
@@ -14572,7 +15567,6 @@ class _DiscoverPageState extends State<DiscoverPage> {
         final mode = _effectiveMode;
         final width = MediaQuery.sizeOf(context).width;
         final wide = width >= 900;
-        final narrow = width < 600;
         // Cabeçalho na proporção dos chips do painel e da
         // dock (Leandro, 26/12/2026): largo fora da TV usa
         // 36 de altura e ícone 18; celular mantém alvo de
@@ -14582,52 +15576,6 @@ class _DiscoverPageState extends State<DiscoverPage> {
         // Tipos na mesma linha da busca/Mais filtros quando
         // cabe sem espremer a busca; abaixo disso voltam pra
         // fileira própria rolável (responsivo).
-        final inlineTypes = width >= 1100 && mode == 'titles';
-        final quickVisible = mode == 'titles' && width >= 1100;
-        final hiddenParts = _hiddenFilterParts(quickVisible: quickVisible);
-        final hiddenSummary = hiddenParts.isEmpty
-            ? null
-            : 'Também: ${hiddenParts.join(' · ')}';
-        final summaryText = [?hiddenSummary, ?_countText].join(' · ');
-        List<Widget> typeChips() => [
-          for (final t in const [
-            ('all', 'Todos'),
-            ('movie', 'Filmes'),
-            ('tv', 'Séries'),
-            ('anime', 'Anime'),
-          ])
-            ConstrainedBox(
-              constraints: BoxConstraints(
-                minHeight: compactHeader
-                    ? headerH
-                    : appSettings.isTvLayout
-                    ? PoteSpace.controlHeight
-                    : PoteSpace.visualChipHeight,
-              ),
-              child: ChoiceChip(
-                label: Text(
-                  t.$2,
-                  style: compactHeader ? const TextStyle(fontSize: 13) : null,
-                ),
-                selected: t.$1 == 'all'
-                    ? _searchAll
-                    : !_searchAll && _f.type == t.$1,
-                visualDensity: compactHeader ? VisualDensity.compact : null,
-                labelPadding: compactHeader
-                    ? const EdgeInsets.symmetric(horizontal: PoteSpace.xxs)
-                    : null,
-                padding: compactHeader
-                    ? const EdgeInsets.symmetric(
-                        horizontal: PoteSpace.xs,
-                        vertical: 6,
-                      )
-                    : null,
-                // Painel aberto edita rascunho: tipo inline
-                // fica visível sem aplicar por fora dele.
-                onSelected: _filtersOpen ? null : (_) => _applyTypeChip(t.$1),
-              ),
-            ),
-        ];
         final pad = PoteSpace.pageMargin(
           width: MediaQuery.sizeOf(context).width,
           tv: appSettings.isTvLayout,
@@ -14676,7 +15624,13 @@ class _DiscoverPageState extends State<DiscoverPage> {
                               'Entrar no Simkl soma o catálogo '
                               'dele e sincroniza sua lista.',
                   ),
-                Padding(
+                // Topo de catálogo: peça única do mural
+                // (PoteCatalogTopBar), a mesma de Minha Lista,
+                // serviço, ator e toda grade de mídia. Mudar
+                // busca/chip/botão/respiro lá muda aqui junto.
+                PoteCatalogTopBar(
+                  tv: appSettings.isTvLayout,
+                  showFocusListenable: focusRingKeyboardNotifier,
                   // Busca fixa fora da borda da ilha
                   // flutuante (inset dinâmico do NavShell).
                   padding: EdgeInsets.fromLTRB(
@@ -14685,10 +15639,9 @@ class _DiscoverPageState extends State<DiscoverPage> {
                     pad + MediaQuery.paddingOf(context).right,
                     10,
                   ),
-                  child: Row(
-                    children: [
-                      if (!widget.embedded)
-                        IconButton(
+                  leading: widget.embedded
+                      ? null
+                      : IconButton(
                           icon: Icon(
                             Icons.arrow_back,
                             size: compactHeader ? PoteDock.icon : 24,
@@ -14705,348 +15658,94 @@ class _DiscoverPageState extends State<DiscoverPage> {
                               : null,
                           onPressed: () => Navigator.of(context).maybePop(),
                         ),
-                      Expanded(
-                        flex: 3,
-                        child: LayoutBuilder(
-                          builder: (context, constraints) {
-                            // Mede a barra pra o histórico
-                            // flutuante ter a mesma largura,
-                            // dinâmica com a janela.
-                            if ((constraints.maxWidth - _searchBarWidth).abs() >
-                                0.5) {
-                              _searchBarWidth = constraints.maxWidth;
-                              if (_historyOpen) {
-                                WidgetsBinding.instance.addPostFrameCallback((
-                                  _,
-                                ) {
-                                  if (mounted) setState(() {});
-                                });
-                              }
-                            }
-                            return TvTextField(
-                              controller: _controller,
-                              focusNode: _focusNode,
-                              textInputAction: TextInputAction.search,
-                              onSubmitted: (_) => _submitSearch(),
-                              onChanged: (_) => setState(() {}),
-                              decoration: InputDecoration(
-                                hintText: _hint,
-                                contentPadding: compactHeader
-                                    ? const EdgeInsets.symmetric(
-                                        horizontal: PoteSpace.sm,
-                                        vertical: PoteSpace.xs,
-                                      )
-                                    : null,
-                                prefixIcon: Icon(
-                                  Icons.search,
-                                  size: compactHeader ? PoteDock.icon : 24,
-                                ),
-                                prefixIconConstraints: compactHeader
-                                    ? const BoxConstraints(
-                                        minWidth: headerH,
-                                        minHeight: headerH,
-                                      )
-                                    : null,
-                                suffixIconConstraints: compactHeader
-                                    ? const BoxConstraints(
-                                        minWidth: headerH,
-                                        minHeight: headerH,
-                                      )
-                                    : null,
-                                suffixIcon: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    if (_controller.text.isNotEmpty)
-                                      IconButton(
-                                        icon: Icon(
-                                          Icons.close,
-                                          size: compactHeader
-                                              ? PoteDock.icon
-                                              : 24,
-                                        ),
-                                        tooltip: 'Limpar busca',
-                                        style: compactHeader
-                                            ? IconButton.styleFrom(
-                                                minimumSize: const Size(
-                                                  headerH,
-                                                  headerH,
-                                                ),
-                                                fixedSize: const Size(
-                                                  headerH,
-                                                  headerH,
-                                                ),
-                                                padding: EdgeInsets.zero,
-                                                tapTargetSize:
-                                                    MaterialTapTargetSize
-                                                        .shrinkWrap,
-                                              )
-                                            : null,
-                                        onPressed: _clearSearch,
-                                      ),
-                                    // No estreito o Enter do teclado
-                                    // busca; a seta roubava largura
-                                    // do seletor de fonte.
-                                    if (!narrow)
-                                      IconButton(
-                                        icon: Icon(
-                                          Icons.arrow_forward,
-                                          size: compactHeader
-                                              ? PoteDock.icon
-                                              : 24,
-                                        ),
-                                        tooltip: 'Buscar',
-                                        style: compactHeader
-                                            ? IconButton.styleFrom(
-                                                minimumSize: const Size(
-                                                  headerH,
-                                                  headerH,
-                                                ),
-                                                fixedSize: const Size(
-                                                  headerH,
-                                                  headerH,
-                                                ),
-                                                padding: EdgeInsets.zero,
-                                                tapTargetSize:
-                                                    MaterialTapTargetSize
-                                                        .shrinkWrap,
-                                              )
-                                            : null,
-                                        onPressed: _submitSearch,
-                                      ),
-                                  ],
-                                ),
-                                isDense: true,
-                              ),
-                            );
-                          },
+                  searchFieldBuilder: (context, metrics) => LayoutBuilder(
+                    builder: (context, constraints) {
+                      // Mede a barra pra o histórico flutuante
+                      // ter a mesma largura, dinâmica com a
+                      // janela.
+                      if ((constraints.maxWidth - _searchBarWidth).abs() >
+                          0.5) {
+                        _searchBarWidth = constraints.maxWidth;
+                        if (_historyOpen) {
+                          WidgetsBinding.instance.addPostFrameCallback((_) {
+                            if (mounted) setState(() {});
+                          });
+                        }
+                      }
+                      return TvTextField(
+                        controller: _controller,
+                        focusNode: _focusNode,
+                        textInputAction: TextInputAction.search,
+                        onSubmitted: (_) => _submitSearch(),
+                        onChanged: (_) => setState(() {}),
+                        decoration: PoteCatalogTopBar.searchDecoration(
+                          hintText: _hint,
+                          metrics: metrics,
+                          onClear: _controller.text.isEmpty
+                              ? null
+                              : _clearSearch,
+                          // No estreito o Enter do teclado busca;
+                          // a seta roubava largura do seletor de
+                          // fonte.
+                          onSubmit: metrics.narrow ? null : _submitSearch,
                         ),
-                      ),
-                      if (inlineTypes) ...[
-                        const SizedBox(width: PoteSpace.xs),
-                        for (final chip in typeChips()) ...[
-                          chip,
-                          const SizedBox(width: PoteSpace.xs),
-                        ],
-                      ] else
-                        const SizedBox(width: PoteSpace.xs),
-                      Badge(
-                        offset: const Offset(-6, 6),
-                        isLabelVisible: hiddenParts.isNotEmpty,
-                        label: Text(
-                          '${_hiddenFilterCount(quickVisible: quickVisible)}',
-                        ),
-                        // Estreito: Filtros só ícone (tooltip diz o
-                        // nome) pra caber busca + seletor de fonte.
-                        child: Tooltip(
-                          // Tipos já visíveis na linha/fileira:
-                          // o botão abre o restante.
-                          message: 'Mais filtros',
-                          child: _filtersOpen
-                              ? FilledButton.tonalIcon(
-                                  focusNode: _filtersButtonFocusNode,
-                                  onPressed: _toggleFilters,
-                                  style: compactHeader
-                                      ? FilledButton.styleFrom(
-                                          minimumSize: const Size(0, headerH),
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: PoteSpace.sm,
-                                          ),
-                                          textStyle: const TextStyle(
-                                            fontSize: 13,
-                                            fontWeight: FontWeight.w600,
-                                          ),
-                                          tapTargetSize:
-                                              MaterialTapTargetSize.shrinkWrap,
-                                        )
-                                      : null,
-                                  icon: const Icon(
-                                    Icons.expand_less,
-                                    size: PoteDock.icon,
-                                  ),
-                                  label: narrow
-                                      ? const SizedBox.shrink()
-                                      : const Text('Mais filtros'),
-                                )
-                              : FilledButton.icon(
-                                  focusNode: _filtersButtonFocusNode,
-                                  onPressed: _toggleFilters,
-                                  style: compactHeader
-                                      ? FilledButton.styleFrom(
-                                          minimumSize: const Size(0, headerH),
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: PoteSpace.sm,
-                                          ),
-                                          textStyle: const TextStyle(
-                                            fontSize: 13,
-                                            fontWeight: FontWeight.w600,
-                                          ),
-                                          tapTargetSize:
-                                              MaterialTapTargetSize.shrinkWrap,
-                                        )
-                                      : null,
-                                  icon: const Icon(
-                                    Icons.tune,
-                                    size: PoteDock.icon,
-                                  ),
-                                  label: narrow
-                                      ? const SizedBox.shrink()
-                                      : const Text('Mais filtros'),
-                                ),
-                        ),
-                      ),
-                      _statusButton(context, wide: wide),
-                      if (wide &&
-                          (!_f.isDefault || !_searchAll) &&
-                          !_filtersOpen)
-                        IconButton(
-                          style: compactHeader
-                              ? IconButton.styleFrom(
-                                  minimumSize: const Size(headerH, headerH),
-                                  fixedSize: const Size(headerH, headerH),
-                                  padding: EdgeInsets.zero,
-                                  tapTargetSize:
-                                      MaterialTapTargetSize.shrinkWrap,
-                                )
-                              : null,
-                          icon: Icon(
-                            Icons.filter_alt_off_outlined,
-                            size: compactHeader ? PoteDock.icon : 20,
-                          ),
-                          tooltip: 'Limpar filtros',
-                          onPressed: _clearAppliedFilters,
-                        ),
-                    ],
+                      );
+                    },
                   ),
+                  // Painel aberto edita rascunho: tipo inline
+                  // fica visível sem aplicar por fora dele; no
+                  // estreito a fileira some atrás do painel.
+                  typeOptions:
+                      mode == 'titles' && (!_filtersOpen || width >= 1100)
+                      ? [
+                          for (final t in const [
+                            ('all', 'Todos'),
+                            ('movie', 'Filmes'),
+                            ('tv', 'Séries'),
+                            ('anime', 'Anime'),
+                          ])
+                            PoteCatalogTypeOption(
+                              label: t.$2,
+                              selected: t.$1 == 'all'
+                                  ? _searchAll
+                                  : !_searchAll && _f.type == t.$1,
+                              onSelected: _filtersOpen
+                                  ? null
+                                  : () => _applyTypeChip(t.$1),
+                            ),
+                        ]
+                      : const [],
+                  onFilters: _toggleFilters,
+                  filtersOpen: _filtersOpen,
+                  filtersFocusNode: _filtersButtonFocusNode,
+                  hiddenFilterCount: _filtersOpen
+                      ? _hiddenFilterCount(quickVisible: false)
+                      : _activePills().length,
+                  afterFiltersBuilder: (context, metrics) => [
+                    _statusButton(context, wide: metrics.width >= 900),
+                    if (metrics.width >= 900 &&
+                        (!_f.isDefault || !_searchAll) &&
+                        !_filtersOpen)
+                      IconButton(
+                        style: PoteCatalogTopBar.compactIconButtonStyle(
+                          metrics,
+                        ),
+                        icon: Icon(
+                          Icons.filter_alt_off_outlined,
+                          size: metrics.compactHeader ? PoteDock.icon : 20,
+                        ),
+                        tooltip: 'Limpar filtros',
+                        onPressed: _clearAppliedFilters,
+                      ),
+                  ],
+                  activeFilters: _filtersOpen ? const [] : _activePills(),
+                  onClearActiveFilters:
+                      _filtersOpen || _activePills().isEmpty
+                      ? null
+                      : _clearAppliedFilters,
+                  counterText: _filtersOpen ? null : _countText,
+                  summaryKey: const ValueKey('hidden-filter-summary'),
                 ),
-                if (mode == 'titles' && !_filtersOpen && !inlineTypes)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: PoteSpace.sm),
-                    child: ChipRow(
-                      tv: appSettings.isTvLayout,
-                      children: typeChips(),
-                    ),
-                  ),
-                if (quickVisible && !_filtersOpen)
-                  Padding(
-                    padding: EdgeInsets.fromLTRB(pad, 0, pad, PoteSpace.sm),
-                    child: Row(
-                      children: [
-                        for (final item in <Widget>[
-                          SizedBox(
-                            width: 210,
-                            child: _dropdown<String>(
-                              height: headerH,
-                              value: _f.sort,
-                              options: _sorts,
-                              onChanged: (v) =>
-                                  _applyQuickFilter(_f.copyWith(sort: v)),
-                            ),
-                          ),
-                          SizedBox(
-                            width: 190,
-                            child: _dropdown<String>(
-                              height: headerH,
-                              value: _f.hasTag
-                                  ? 'tag:${_f.tag}'
-                                  : _genreOptionsFor(
-                                      _f,
-                                      searchAll: _searchAll,
-                                    ).any((g) => g.$1 == _f.genre)
-                                  ? _f.genre
-                                  : 'all',
-                              options: _genreOptionsFor(
-                                _f,
-                                searchAll: _searchAll,
-                              ),
-                              onChanged: (v) => _applyQuickFilter(
-                                v.startsWith('tag:')
-                                    ? _f.copyWith(
-                                        genre: 'all',
-                                        tag: v.substring(4),
-                                      )
-                                    : _f.copyWith(genre: v, clearTag: true),
-                              ),
-                            ),
-                          ),
-                          SizedBox(
-                            width: 170,
-                            child: _dropdown<int>(
-                              height: headerH,
-                              value: _f.year == null
-                                  ? 0
-                                  : (_f.yearIsDecade ? -_f.year! : _f.year!),
-                              options: years,
-                              onChanged: (v) => _applyQuickFilter(
-                                v == 0
-                                    ? _f.copyWith(clearYear: true)
-                                    : _f.copyWith(
-                                        year: v.abs(),
-                                        yearIsDecade: v < 0,
-                                      ),
-                              ),
-                            ),
-                          ),
-                          SizedBox(
-                            width: 170,
-                            child: _dropdown<double>(
-                              height: headerH,
-                              value: _f.minRating ?? 0,
-                              options: const [
-                                (0.0, 'Qualquer nota'),
-                                (5.0, 'Nota 5+'),
-                                (6.0, 'Nota 6+'),
-                                (7.0, 'Nota 7+'),
-                                (8.0, 'Nota 8+'),
-                                (9.0, 'Nota 9+'),
-                              ],
-                              onChanged: (v) => _applyQuickFilter(
-                                v == 0
-                                    ? _f.copyWith(clearRating: true)
-                                    : _f.copyWith(minRating: v),
-                              ),
-                            ),
-                          ),
-                        ]) ...[item, const SizedBox(width: PoteSpace.xs)],
-                        if (summaryText.isNotEmpty)
-                          Expanded(
-                            child: Tooltip(
-                              message: summaryText,
-                              child: Text(
-                                summaryText,
-                                key: const ValueKey('hidden-filter-summary'),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                textAlign: TextAlign.end,
-                                style: Theme.of(context).textTheme.bodySmall
-                                    ?.copyWith(
-                                      fontSize: 12,
-                                      color: Theme.of(context)
-                                          .colorScheme
-                                          .onSurfaceVariant,
-                                    ),
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                if (!quickVisible && !_filtersOpen && summaryText.isNotEmpty)
-                  Padding(
-                    padding: EdgeInsets.fromLTRB(pad, 0, pad, PoteSpace.xs),
-                    child: Tooltip(
-                      message: summaryText,
-                      child: Text(
-                        summaryText,
-                        key: const ValueKey('hidden-filter-summary'),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          fontSize: 12,
-                          color: Theme.of(context).colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                    ),
-                  ),
                 Expanded(
                   child: LayoutBuilder(
                     builder: (context, stackConstraints) => Stack(
@@ -15135,38 +15834,36 @@ class _DiscoverPageState extends State<DiscoverPage> {
                               ),
                             ),
                           ),
-                          Positioned(
-                            top: 8,
-                            left: pad,
-                            right: pad,
-                            child: Align(
-                              alignment: Alignment.topLeft,
-                              child: ConstrainedBox(
-                                // PC: painel contido, sem faixa
-                                // larga vazia (prints 23/12/2026).
-                                constraints: BoxConstraints(
-                                  // PC usa o espaço em colunas;
-                                  // mobile/TV compactos como estão.
-                                  maxWidth:
-                                      appSettings.effectiveLayout ==
-                                              LayoutMode.tv ||
-                                          appSettings.effectiveLayout ==
-                                              LayoutMode.phone
-                                      ? 720
-                                      : 1120,
-                                ),
-                                child: _filtersPanel(
-                                  context,
-                                  _panelMode,
-                                  years,
-                                  // Cabe na área de resultados: rodapé
-                                  // Aplicar nunca cai fora da tela.
-                                  maxHeight: (stackConstraints.maxHeight * 0.78)
-                                      .clamp(0, 640),
-                                ),
+                          // Gaveta alinhada às margens da grade
+                          // (UI kit): largo/TV desce do topo em
+                          // largura inteira; celular sobe como
+                          // bottom sheet com as mesmas seções.
+                          if (width < 600 &&
+                              appSettings.effectiveLayout != LayoutMode.tv)
+                            Positioned(
+                              left: 0,
+                              right: 0,
+                              bottom: 0,
+                              child: _filtersPanel(
+                                context,
+                                _panelMode,
+                                years,
+                                maxHeight: stackConstraints.maxHeight * 0.88,
+                              ),
+                            )
+                          else
+                            Positioned(
+                              top: 8,
+                              left: pad,
+                              right: pad,
+                              child: _filtersPanel(
+                                context,
+                                _panelMode,
+                                years,
+                                maxHeight: (stackConstraints.maxHeight * 0.78)
+                                    .clamp(0, 640),
                               ),
                             ),
-                          ),
                         ],
                       ],
                     ),
@@ -15413,17 +16110,27 @@ class _LibraryPageState extends State<LibraryPage> {
   TitleListFilters _filters = const TitleListFilters(
     showStatus: true,
     sort: TitleSortFilter.updated,
+    defaultSort: TitleSortFilter.updated,
   );
   Future<List<MediaItem>>? _future;
   List<MediaItem>? _lastItems;
   bool _wasLoggedIn = simklAuth.isLoggedIn;
+
+  /// Preset vindo do título do carrossel: Continuar mostra
+  /// o mesmo conjunto/ordem da fileira; trocar o status na
+  /// mão sai do preset e volta pra biblioteca inteira.
+  LibraryCarouselPreset _preset = LibraryCarouselPreset.library;
+
+  /// Sobe a cada preset: recria o cabeçalho pra busca
+  /// visível nascer vazia junto do filtro limpo.
+  int _presetGeneration = 0;
 
   @override
   void initState() {
     super.initState();
     simklAuth.addListener(_onAuth);
     shellTabNotifier.addListener(_onTab);
-    libraryStatusRequest.addListener(_onStatusRequest);
+    libraryPresetRequest.addListener(_onPresetRequest);
     shellRetapTick.addListener(_onRetap);
     _load();
     unawaited(api.loadLocalLibrary());
@@ -15433,16 +16140,58 @@ class _LibraryPageState extends State<LibraryPage> {
   void dispose() {
     simklAuth.removeListener(_onAuth);
     shellTabNotifier.removeListener(_onTab);
-    libraryStatusRequest.removeListener(_onStatusRequest);
+    libraryPresetRequest.removeListener(_onPresetRequest);
     shellRetapTick.removeListener(_onRetap);
     super.dispose();
   }
 
-  void _onStatusRequest() {
-    final status = libraryStatusRequest.value;
-    if (status == null || !mounted) return;
-    libraryStatusRequest.value = null;
-    setState(() => _filters = _filters.copyWith(status: status));
+  void _onPresetRequest() {
+    final preset = libraryPresetRequest.value;
+    if (preset == null || !mounted) return;
+    libraryPresetRequest.value = null;
+    setState(() {
+      _preset = preset;
+      _presetGeneration++;
+      // Pré-configurada de verdade: nada do filtro/busca
+      // anterior vaza pra abertura pelo carrossel.
+      _filters = switch (preset) {
+        LibraryCarouselPreset.continueWatching => const TitleListFilters(
+          showStatus: true,
+          status: 'watching',
+          sort: TitleSortFilter.activity,
+          defaultSort: TitleSortFilter.activity,
+        ),
+        LibraryCarouselPreset.library => const TitleListFilters(
+          showStatus: true,
+          sort: TitleSortFilter.updated,
+          defaultSort: TitleSortFilter.updated,
+        ),
+      };
+      _lastItems = null;
+    });
+    _load();
+  }
+
+  void _onFiltersChanged(TitleListFilters f) {
+    // No preset Continuar, trocar o status na mão é sair
+    // dele: a página volta a ser a biblioteca inteira
+    // naquele status, por atualizado recentemente.
+    if (_preset == LibraryCarouselPreset.continueWatching &&
+        f.status != 'watching') {
+      setState(() {
+        _preset = LibraryCarouselPreset.library;
+        _filters = f.copyWith(
+          sort: f.sort == TitleSortFilter.activity
+              ? TitleSortFilter.updated
+              : f.sort,
+          defaultSort: TitleSortFilter.updated,
+        );
+        _lastItems = null;
+      });
+      _load();
+      return;
+    }
+    setState(() => _filters = f);
   }
 
   void _onTab() {
@@ -15466,9 +16215,18 @@ class _LibraryPageState extends State<LibraryPage> {
   }
 
   Future<List<MediaItem>> _libraryFuture({bool force = false}) async {
-    // Tudo de uma vez da cópia local (união local+Simkl):
-    // status/tipo/busca filtram aqui, contagem é a real.
-    final items = await api.library('all', 'all', force: force);
+    // Preset Continuar lê a mesma fonte da fileira (mesmo
+    // conjunto, mesma ordem de atividade, episódio novo
+    // destacando fora da economia de rede); o resto lê a
+    // biblioteca inteira da cópia local (união
+    // local+Simkl): status/tipo/busca filtram aqui,
+    // contagem é a real.
+    final items = _preset == LibraryCarouselPreset.continueWatching
+        ? await api.history(
+            force: force,
+            includeRecentReleases: !economyCutsExtras,
+          )
+        : await api.library('all', 'all', force: force);
     unawaited(localBase.remember(items));
     return items;
   }
@@ -15497,6 +16255,7 @@ class _LibraryPageState extends State<LibraryPage> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   ContentPageHeader(
+                    key: ValueKey('library-header-$_presetGeneration'),
                     identity: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
@@ -15512,7 +16271,12 @@ class _LibraryPageState extends State<LibraryPage> {
                               children: [
                                 const TextSpan(text: 'Minha Lista'),
                                 TextSpan(
-                                  text: ' · Sua biblioteca',
+                                  text:
+                                      _preset ==
+                                          LibraryCarouselPreset
+                                              .continueWatching
+                                      ? ' · Continuar assistindo'
+                                      : ' · Sua biblioteca',
                                   style: Theme.of(context).textTheme.bodyMedium,
                                 ),
                               ],
@@ -15525,22 +16289,22 @@ class _LibraryPageState extends State<LibraryPage> {
                       ],
                     ),
                     filters: _filters,
-                    onChanged: (f) => setState(() => _filters = f),
+                    onChanged: _onFiltersChanged,
                     searchHint: 'Buscar na minha lista…',
+                    genreOptions: titleGenreOptions(all ?? const []),
                     counterText: list == null
                         ? null
-                        : '${list.length} '
-                              '${list.length == 1 ? 'título' : 'títulos'}',
-                    trailing: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        IconButton(
-                          icon: const Icon(Icons.refresh),
-                          tooltip: 'Atualizar',
-                          onPressed: () => _load(force: true),
-                        ),
-                      ],
-                    ),
+                        : '${list.length} de ${all!.length} '
+                              '${all.length == 1 ? 'título' : 'títulos'}',
+                    actions: [
+                      IconButton(
+                        icon: const Icon(Icons.refresh, size: 22),
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.all(PoteSpace.xs),
+                        tooltip: 'Atualizar',
+                        onPressed: () => _load(force: true),
+                      ),
+                    ],
                   ),
                   if (!simklAuth.isLoggedIn)
                     Padding(
@@ -17919,7 +18683,8 @@ class _SettingsPageState extends State<SettingsPage> {
       keywords:
           'localização idioma título títulos romaji sinopse '
           'dublagem áudio legenda país português inglês japonês '
-          'original aparelho localizado',
+          'original aparelho localizado classificação etária '
+          'faixa selo idade classind',
       summary: () =>
           'Títulos ${appSettings.titleLangMoviesSeries == 'device' ? 'do aparelho' : appSettings.titleLangMoviesSeries} · '
           'anime ${appSettings.titleLangAnime == 'device' ? 'do aparelho' : appSettings.titleLangAnime} · '
@@ -18065,7 +18830,10 @@ class _SettingsPageState extends State<SettingsPage> {
         a.posterRowsTv != 2,
         !a.smoothScroll,
         !a.closeOnBackAtHome,
-        !a.showLibraryBadge || !a.showSourceBadge || !a.showReleaseBadge,
+        !a.showLibraryBadge ||
+            !a.showSourceBadge ||
+            !a.showReleaseBadge ||
+            !a.showAgeRatingBadge,
         !a.cardShadows,
         a.contentViewMode != ContentViewMode.confortavel,
       ]),
@@ -20631,6 +21399,18 @@ class _SettingsPageState extends State<SettingsPage> {
           value: appSettings.showReleaseBadge,
           onChanged: appSettings.setShowReleaseBadge,
         ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          dense: true,
+          title: const Text('Selo de classificação etária'),
+          subtitle: const Text(
+            'Selo da faixa (L, 10, 12, 14, 16, 18) no canto da '
+            'capa e no Detalhe, convertido pro sistema do teu país.',
+            style: TextStyle(fontSize: 12),
+          ),
+          value: appSettings.showAgeRatingBadge,
+          onChanged: appSettings.setShowAgeRatingBadge,
+        ),
         const SizedBox(height: PoteSpace.lg),
         _sectionHeader(Icons.tab_outlined, 'Abas visíveis'),
         const Text(
@@ -21852,6 +22632,33 @@ class _SettingsPageState extends State<SettingsPage> {
           'de dublagem nem de legenda.',
           style: TextStyle(fontSize: 12),
         ),
+        _choiceTile(
+          label: 'Classificação etária',
+          value: appSettings.ageRatingCountryPref,
+          shown: appSettings.ageRatingCountryPref == 'device'
+              ? 'Automático · ${countryName(ageRatingCountry.toLowerCase())} '
+                    '(país do aparelho)'
+              : '${countryName(appSettings.ageRatingCountryPref.toLowerCase())} '
+                    '(${appSettings.ageRatingCountryPref})',
+          options: [
+            (
+              'device',
+              'Automático · país do aparelho '
+                  '(${countryName((deviceLocale.countryCode ?? 'BR').toLowerCase())})',
+            ),
+            for (final cc in ageRatingSystemCountries)
+              (cc, '${countryName(cc.toLowerCase())} ($cc)'),
+          ],
+          onChanged: appSettings.setAgeRatingCountryPref,
+          icon: Icons.verified_user_outlined,
+        ),
+        const Text(
+          'O selo da faixa (L, 10, 12, 14, 16, 18 no Brasil) '
+          'converte a classificação da fonte pro sistema desse '
+          'país. Automático segue o país do aparelho; trocar '
+          'aqui muda só a faixa etária, não o idioma.',
+          style: TextStyle(fontSize: 12),
+        ),
         const SizedBox(height: PoteSpace.lg),
         _sectionHeader(
           Icons.record_voice_over_outlined,
@@ -21988,7 +22795,9 @@ class _SettingsPageState extends State<SettingsPage> {
     'simkl:movies': 'Simkl · Em alta Filmes',
     'simkl:tv': 'Simkl · Em alta Séries',
     'simkl:calendar': 'Simkl · Anime da semana',
+    'simkl:recent-releases': 'Simkl · Lançamentos recentes',
     'anilist:season': 'AniList · Animes da temporada',
+    'anilist:trending': 'AniList · Animes em alta',
   };
 
   String _homeRowLabel(String row) {
@@ -22698,6 +23507,7 @@ class _SettingsPageState extends State<SettingsPage> {
             'Capas menores e fileiras mais curtas; na TV o banner mantém três destaques girando devagar pros cards laterais',
             'Rolagem infinita vira botão Carregar mais',
             'Cache da Home reaproveitado por mais tempo',
+            'Carrosséis de descoberta da Home (em cartaz, doramas, em alta); Continuar e Lançamentos recentes ficam',
             'Busca de fontes em lote pequeno',
           ],
         ),
@@ -27200,10 +28010,45 @@ class _DetailPageState extends State<DetailPage> {
     if (_displayEpisodeTotal != null) '$_displayEpisodeTotal episódios',
     if (_item.runtime != null)
       _isSeries ? '${_item.runtime} min/ep' : _fmtRuntime(_item.runtime!),
-    if (_item.certification != null) certificationLabel(_item),
     if (_statusLabel.isNotEmpty) _statusLabel,
     if (_item.isSample) 'exemplo',
   ].join(' · ');
+
+  /// Linha de metadados do Detalhe com o selo de
+  /// classificação na frente (antes a faixa morava perdida
+  /// no meio do texto: "14 anos (PG-13)" entre nota e
+  /// episódios). Sem classificação conhecida, só o texto.
+  Widget _detailMetaRow(
+    BuildContext context, {
+    required TextStyle? style,
+    bool center = false,
+    int? maxLines,
+  }) {
+    final seal = appSettings.showAgeRatingBadge
+        ? ageRatingSealOf(_item)
+        : null;
+    return Row(
+      mainAxisAlignment: center
+          ? MainAxisAlignment.center
+          : MainAxisAlignment.start,
+      mainAxisSize: center ? MainAxisSize.max : MainAxisSize.min,
+      children: [
+        if (seal != null) ...[
+          AgeRatingBadge(item: _item, size: 26),
+          const SizedBox(width: PoteSpace.xs),
+        ],
+        Flexible(
+          child: Text(
+            _detailMeta,
+            maxLines: maxLines,
+            overflow: maxLines == null ? null : TextOverflow.ellipsis,
+            textAlign: center ? TextAlign.center : null,
+            style: style,
+          ),
+        ),
+      ],
+    );
+  }
 
   Widget _detailPoster(BuildContext context, double posterW) {
     // Mesma regra do card: horizontal desce pras outras
@@ -27530,8 +28375,8 @@ class _DetailPageState extends State<DetailPage> {
                               ),
                             ),
                             const SizedBox(height: PoteSpace.xs),
-                            Text(
-                              _detailMeta,
+                            _detailMetaRow(
+                              context,
                               style: theme.textTheme.bodyMedium?.copyWith(
                                 color: theme.colorScheme.onSurface.withValues(
                                   alpha: 0.88,
@@ -27752,10 +28597,9 @@ class _DetailPageState extends State<DetailPage> {
                                         ),
                                   ),
                                   const SizedBox(height: PoteSpace.xs),
-                                  Text(
-                                    _detailMeta,
+                                  _detailMetaRow(
+                                    context,
                                     maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
                                       color: Theme.of(context)
                                           .colorScheme
@@ -27796,7 +28640,6 @@ class _DetailPageState extends State<DetailPage> {
       );
     }
     if (pc) {
-      final meta = _detailMeta;
       return Row(
         key: const ValueKey('detail-pc-hero'),
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -27821,8 +28664,8 @@ class _DetailPageState extends State<DetailPage> {
                             ),
                       ),
                       const SizedBox(height: PoteSpace.xs),
-                      Text(
-                        meta,
+                      _detailMetaRow(
+                        context,
                         style: TextStyle(
                           color: Theme.of(context).colorScheme.onSurface
                               .withValues(alpha: 0.88),
@@ -27916,24 +28759,9 @@ class _DetailPageState extends State<DetailPage> {
                                 ),
                       ),
                       const SizedBox(height: PoteSpace.xs),
-                      Text(
-                        [
-                          if (_item.year != null) '${_item.year}',
-                          _item.typeLabel,
-                          if (_item.rating != null)
-                            '★ ${_item.rating!.toStringAsFixed(1)}',
-                          if (_displayEpisodeTotal != null)
-                            '$_displayEpisodeTotal episódios',
-                          if (_item.runtime != null)
-                            _isSeries
-                                ? '${_item.runtime} min/ep'
-                                : _fmtRuntime(_item.runtime!),
-                          if (_item.certification != null)
-                            certificationLabel(_item),
-                          if (_statusLabel.isNotEmpty) _statusLabel,
-                          if (_item.isSample) 'exemplo',
-                        ].join(' · '),
-                        textAlign: TextAlign.center,
+                      _detailMetaRow(
+                        context,
+                        center: true,
                         style: TextStyle(
                           color: Theme.of(context).colorScheme.onSurfaceVariant,
                           fontSize: wide ? 14 : 12,
@@ -29666,25 +30494,12 @@ class _DetailPageState extends State<DetailPage> {
   String _fmtDate(DateTime d) =>
       '${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')}/${d.year}';
 
-  String _countryName(String? code) => switch (code?.toUpperCase()) {
-    'US' => 'Estados Unidos',
-    'JP' => 'Japão',
-    'BR' => 'Brasil',
-    'GB' => 'Reino Unido',
-    'KR' => 'Coreia do Sul',
-    'CN' => 'China',
-    'TW' => 'Taiwan',
-    'HK' => 'Hong Kong',
-    'FR' => 'França',
-    'DE' => 'Alemanha',
-    'ES' => 'Espanha',
-    'IT' => 'Itália',
-    'CA' => 'Canadá',
-    'AU' => 'Austrália',
-    'IN' => 'Índia',
-    'MX' => 'México',
-    final c => c ?? '',
-  };
+  // Nome do país pela lista completa (countries.dart):
+  // código ou nome da fonte vira nome em português; o
+  // switch antigo só conhecia 16 países e o resto saía
+  // como código cru no Detalhe.
+  String _countryName(String? code) =>
+      countryName(countryCodeOf(code) ?? code);
 
   String _languageName(String? code) => switch (code?.toLowerCase()) {
     'en' => 'Inglês',
@@ -36471,18 +37286,24 @@ class _StreamingRowState extends State<_StreamingRow>
   }
 }
 
-/// Fileira de títulos via TMDB (Populares): mesmo molde das
-/// de extensão, título padronizado, só com chave.
-
-class _TmdbCatalogRow extends StatefulWidget {
-  const _TmdbCatalogRow({super.key, required this.rowKey, required this.kind});
+/// Fileira de títulos via API (TMDB descoberta, AniList em
+/// alta, Simkl lançamentos recentes): mesmo molde das de
+/// extensão — cache local primeiro, renova pelo fundo sem
+/// esvaziar, adulto/idade do perfil e sem repetir o
+/// Continuar assistindo (excludeItems).
+class _ApiCatalogRow extends StatefulWidget {
+  const _ApiCatalogRow({
+    super.key,
+    required this.rowKey,
+    this.excludeItems = const [],
+  });
   final String rowKey;
-  final String kind; // movie | tv
+  final List<MediaItem> excludeItems;
   @override
-  State<_TmdbCatalogRow> createState() => _TmdbCatalogRowState();
+  State<_ApiCatalogRow> createState() => _ApiCatalogRowState();
 }
 
-class _TmdbCatalogRowState extends State<_TmdbCatalogRow>
+class _ApiCatalogRowState extends State<_ApiCatalogRow>
     with AutomaticKeepAliveClientMixin {
   @override
   bool get wantKeepAlive => true;
@@ -36495,6 +37316,33 @@ class _TmdbCatalogRowState extends State<_TmdbCatalogRow>
     _load();
   }
 
+  Future<List<MediaItem>> _fetch() async {
+    final row = widget.rowKey;
+    if (row == 'simkl:recent-releases') {
+      // CDN público do calendário pessoal (0 cota), título
+      // no idioma configurado igual à Atividade; economia
+      // de rede só usa a base local pra localizar.
+      final recent = dedupeRecentReleaseItems(await api.recentReleases());
+      return localizeMediaTitlesDeduped(
+        recent,
+        allowNetwork: !economyCutsExtras,
+      );
+    }
+    if (row == 'anilist:trending') {
+      final page = await AniListApi().trendingPage();
+      return page.items;
+    }
+    if (!tmdbAvailable) return const [];
+    final tmdb = TmdbApi(tmdbKeyNotifier.value.trim());
+    final r = row == 'tmdb:popular-movies' || row == 'tmdb:popular-tv'
+        ? await tmdb.discoverPopular(
+            row == 'tmdb:popular-tv' ? 'tv' : 'movie',
+            language: titleTmdbLanguage,
+          )
+        : await tmdb.homeCatalog(row, language: titleTmdbLanguage);
+    return r.titles.map(mediaItemOfTmdbTitle).toList();
+  }
+
   Future<void> _load() async {
     final cache = await loadHomeRowCache(widget.rowKey);
     final cached = decodeHomeRowItems(cache.raw);
@@ -36505,14 +37353,8 @@ class _TmdbCatalogRowState extends State<_TmdbCatalogRow>
       });
     }
     if (!homeRowCacheStale(cache.at) && cached.isNotEmpty) return;
-    if (!tmdbAvailable) {
-      if (mounted) setState(() => _done = true);
-      return;
-    }
     try {
-      final r = await TmdbApi(tmdbKeyNotifier.value.trim())
-          .discoverPopular(widget.kind, language: titleTmdbLanguage);
-      final items = r.titles.map(mediaItemOfTmdbTitle).take(30).toList();
+      final items = (await _fetch()).take(30).toList();
       if (items.isNotEmpty) {
         unawaited(saveHomeRowCache(widget.rowKey, encodeHomeRowItems(items)));
         unawaited(localBase.remember(items));
@@ -36537,10 +37379,16 @@ class _TmdbCatalogRowState extends State<_TmdbCatalogRow>
           ? const SizedBox.shrink()
           : SizedBox(height: homeRowPlaceholderHeight(context));
     }
-    final visible = items.where(profileStore.active.allowsItem).toList();
+    final visible = filterHomeDiscoveryItems(
+      items.where(profileStore.active.allowsItem).toList(),
+      widget.excludeItems,
+    );
     if (visible.isEmpty) return const SizedBox.shrink();
     return _Carousel(
-      title: tmdbRowLabels[widget.rowKey] ?? widget.rowKey,
+      title:
+          apiHomeRowTitles[widget.rowKey] ??
+          tmdbRowLabels[widget.rowKey] ??
+          widget.rowKey,
       rowKey: widget.rowKey,
       items: visible,
     );

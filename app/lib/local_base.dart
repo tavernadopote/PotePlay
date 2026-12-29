@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'countries.dart';
 import 'disk_cache.dart';
 import 'privacy.dart';
 import 'simkl.dart';
@@ -549,31 +550,12 @@ class LocalBase {
   /// passa no filtro: mostrar tudo era o bug (Séries + Japão
   /// com a cota do Simkl estourada devolvia o catálogo inteiro).
   static String? _countryOf(MediaItem item) {
-    const names = {
-      'brazil': 'br',
-      'united states': 'us',
-      'usa': 'us',
-      'united kingdom': 'gb',
-      'japan': 'jp',
-      'south korea': 'kr',
-      'korea': 'kr',
-      'china': 'cn',
-      'taiwan': 'tw',
-      'hong kong': 'hk',
-      'thailand': 'th',
-      'india': 'in',
-      'france': 'fr',
-      'germany': 'de',
-      'spain': 'es',
-      'italy': 'it',
-      'mexico': 'mx',
-      'argentina': 'ar',
-      'portugal': 'pt',
-      'canada': 'ca',
-      'australia': 'au',
-    };
-    final raw = item.country?.trim().toLowerCase();
-    if (raw != null && raw.isNotEmpty) return names[raw] ?? raw;
+    // Código/nome/apelido de qualquer um dos 249 países
+    // (countries.dart); nome fora do mapa antigo voltava
+    // cru e o item sumia do filtro daquele país.
+    final known = countryCodeOf(item.country);
+    if (known != null) return known;
+    if (item.country?.trim().isNotEmpty ?? false) return null;
     const byLanguage = {
       'ja': 'jp',
       'ko': 'kr',
@@ -622,12 +604,12 @@ class LocalBase {
       if (f.minRating != null && (item.rating ?? 0) < f.minRating!) {
         continue;
       }
-      if (!_genreMatches(item, f.genre)) continue;
+      if (!f.allGenres.every((g) => _genreMatches(item, g))) continue;
       if (!_tagMatches(item, f.tag)) continue;
       if (!f.ageMatches(item)) continue;
-      if (f.type != 'anime' &&
-          f.country != 'all' &&
-          _countryOf(item) != f.country) {
+      // Países somados = OU: basta nascer num deles.
+      if (f.allCountries.isNotEmpty &&
+          !f.allCountries.contains(_countryOf(item))) {
         continue;
       }
       if (!_formatMatches(item, f)) continue;

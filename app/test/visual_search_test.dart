@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:poteplay/main.dart';
 import 'package:poteplay/settings.dart';
+import 'package:poteplay/settings/design_system.dart';
 import 'package:poteplay/simkl.dart';
 
 Future<void> _loadFont() async {
@@ -164,22 +165,19 @@ void main() {
     expect(button.center.dy, closeTo(search.center.dy, 1));
     expect(tester.getSize(find.byType(FilledButton).first).height, 36);
     expect(tester.getSize(find.byType(ChoiceChip).first).height, 36);
-    // Filtros rápidos principais na tela (Organizar/Gênero/
-    // Ano/Nota), mesma linha compacta; resto no Mais filtros.
-    final quick = find.byType(DropdownButton<String>);
-    expect(quick, findsWidgets);
-    final quickYear = tester.getRect(find.text('Qualquer ano'));
-    final quickRating = tester.getRect(find.text('Qualquer nota'));
-    expect(quickRating.center.dy, closeTo(quickYear.center.dy, 1));
-    expect(quickYear.height, lessThanOrEqualTo(36));
-    // Refinar do painel: 5 itens numa linha só no PC.
+    // UI kit 3 camadas: sem linha fixa de dropdowns.
+    expect(find.text('Qualquer ano'), findsNothing);
     await tester.tap(find.text('Mais filtros'));
     await tester.pump();
-    final refineYear = tester.getRect(find.text('Qualquer ano').last);
-    for (final label in ['Qualquer país', 'Qualquer faixa', 'Qualquer nota']) {
-      final r = tester.getRect(find.text(label).last);
-      expect(r.center.dy, closeTo(refineYear.center.dy, 1), reason: label);
+    // Gaveta 3 colunas semânticas, Tipo sem duplicar.
+    for (final label in [
+      'Ordenação e preferências',
+      'Refinar atributos',
+      'Fontes e escopo da busca',
+    ]) {
+      expect(find.text(label), findsOneWidget, reason: label);
     }
+    expect(find.text('Tipo'), findsNothing);
     await tester.tap(find.text('Mais filtros'));
     await tester.pump();
 
@@ -194,7 +192,7 @@ void main() {
     expect(find.byTooltip('Mais filtros'), findsOneWidget);
   });
 
-  testWidgets('resumo só nomeia filtros ocultos, pequeno abaixo da busca', (
+  testWidgets('filtros ativos como pílulas removíveis abaixo da busca', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(1280, 800);
@@ -219,46 +217,35 @@ void main() {
     );
     await tester.pump();
 
-    final summaryFinder = find.byKey(const ValueKey('hidden-filter-summary'));
-    expect(summaryFinder, findsOneWidget);
-    final summary = tester.widget<Text>(summaryFinder).data!;
-    expect(
-      summary,
-      'Também: Japão · 12 anos · Ocultando minha biblioteca · Localizado',
-    );
-    expect(summary, isNot(contains('Todos')));
-    expect(summary, isNot(contains('Filmes')));
-    expect(summary, isNot(contains('Ação')));
-    expect(summary, isNot(contains('2024')));
-    expect(summary, isNot(contains('Melhor nota')));
-    expect(summary, isNot(contains('Popularidade')));
-    // Sem faixa nova no PC: mora na linha dos rápidos, abaixo
-    // da busca, alinhado à direita e em fonte pequena.
+    // Camada 3: pílulas removíveis nomeiam cada filtro ativo.
+    for (final label in [
+      'Ação',
+      '2024',
+      'Japão',
+      'Melhor nota',
+      '12 anos',
+      'Ocultando minha biblioteca',
+      'Localizado',
+    ]) {
+      expect(
+        find.byKey(ValueKey('active-filter-$label')),
+        findsOneWidget,
+        reason: label,
+      );
+    }
+    expect(find.text('Limpar tudo'), findsOneWidget);
+    expect(find.text('7'), findsOneWidget); // badge = pílulas
     final search = tester.getRect(find.byType(TextField));
-    final quickYear = tester.getRect(find.text('2024').first);
-    final summaryRect = tester.getRect(summaryFinder);
-    expect(summaryRect.top, greaterThan(search.bottom));
-    expect(summaryRect.center.dy, closeTo(quickYear.center.dy, 1));
-    expect(tester.widget<Text>(summaryFinder).style?.fontSize, 12);
-    // Badge do Mais filtros conta só os quatro ocultos.
-    expect(find.text('4'), findsOneWidget);
-    // Sem terceira fileira de chips removíveis repetindo o
-    // resumo/controles rápidos (Leandro, 26/12/2026).
-    expect(find.byKey(const ValueKey('active-filter-Ação')), findsNothing);
-    expect(find.byKey(const ValueKey('active-filter-2024')), findsNothing);
-    expect(find.byKey(const ValueKey('active-filter-Japão')), findsNothing);
-
-    // Estreito não tem rápidos: gênero/ano/ordenação voltam a
-    // ser ocultos e entram na linha pequena abaixo dos tipos.
+    final pill = tester.getRect(
+      find.byKey(const ValueKey('active-filter-Ação')),
+    );
+    expect(pill.top, greaterThan(search.bottom));
+    // Estreito: pílulas rolam na horizontal, mesmas ativas.
     tester.view.physicalSize = const Size(400, 800);
     await tester.pump();
-    final narrowSummary = tester.widget<Text>(summaryFinder).data!;
-    expect(narrowSummary, contains('Ação'));
-    expect(narrowSummary, contains('2024'));
-    expect(narrowSummary, contains('Melhor nota'));
-    expect(narrowSummary, contains('Japão'));
-    expect(narrowSummary, isNot(contains('Filmes')));
-    final narrowType = tester.getRect(find.text('Filmes').first);
-    expect(tester.getRect(summaryFinder).top, greaterThan(narrowType.bottom));
+    expect(
+      find.byKey(const ValueKey('active-filter-Ação')),
+      findsOneWidget,
+    );
   });
 }

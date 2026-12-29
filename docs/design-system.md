@@ -218,7 +218,8 @@ cima tentando imitar o padrão. No código o mural mora em
   `PoteAlpha`, `PoteType`, `PoteControlMetrics` e a
   geometria ativa (`PoteGeometry`).
 - Peças canônicas: `PoteButton`, `PoteChoiceChip`,
-  `PoteSelectableCard`, `PotePanel`, `PoteStateView`,
+  `PoteSelectableCard`, `PoteUnrollDropdown`, `PotePanel`,
+  `PoteStateView`, `PoteCatalogTopBar`,
   `PageHeader`, `SearchFilterBar`, `ChipRow` e
   `SectionHeader`.
 - `PoteDesignMural` reúne amostras vivas das peças pra
@@ -234,6 +235,38 @@ cima tentando imitar o padrão. No código o mural mora em
   fixa, e o respiro vertical acompanha a curva — escala de
   fonte/interface faz o card crescer em vez de espremer o
   texto sob a borda (caso Preto AMOLED em Aparência).
+- Dropdown: `PoteUnrollDropdown` desenrola do próprio
+  botão — mesma largura, raio e borda fechado/aberto, topo
+  da lista virando barra de procura em lista longa (> 8),
+  como histórico de pesquisa. DropdownButton cru do
+  Material (retângulo seco sem relação com a forma
+  fechada) não volta.
+- Topo de catálogo (29/12/2026): `PoteCatalogTopBar` é a
+  peça única em 3 camadas do Descobrir e de toda grade de
+  mídia (Minha Lista, serviço, ator, emissora/estúdio/
+  coleção/palavra-chave, carrossel, listas externas, grade
+  de serviços): contexto/identidade, comando (busca +
+  tipos + Mais filtros com badge) e refinamento/status.
+  `PoteCatalogMode` global/provider/person: painel global
+  tem 3 colunas semânticas (Ordenação e preferências /
+  Refinar atributos / Fontes e escopo), provider/person
+  2 colunas sem Fonte/Escopo; gaveta alinhada às margens
+  da grade, celular como bottom sheet. Fechado sem filtro
+  oculta a camada 3; com filtro, só pílulas removíveis +
+  Limpar tudo — sem linha fixa de dropdowns duplicando o
+  painel e sem repetir Tipos dentro dele.
+  Decoração da busca nasce de `searchDecoration`; página só
+  liga estado, painel e controles rápidos nela. Identidade
+  da página (logo/foto + nome + subtítulo) entra no slot
+  `identity`: no largo à esquerda, centrada nas duas linhas
+  (busca + rápidos), sem terceira linha; no estreito acima
+  da busca. `onBack` põe o voltar ao lado da identidade —
+  página de catálogo empurrada não tem AppBar repetindo o
+  nome. Ação da
+  página (favorito, atualizar) entra no slot `actions`, no
+  espaço livre antes da contagem — nunca redesenhando o
+  topo nem espremendo a busca. Alterar a peça altera todas
+  as páginas juntas, como instância de componente do Figma.
 - Regra pra tela nova ou tela tocada: botão/chip/card/foco
   vêm do mural. Controle cru do Material só quando o tema
   já é a peça canônica dele (switch, slider, segmented) ou

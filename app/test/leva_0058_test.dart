@@ -365,7 +365,7 @@ void main() {
       );
       await tester.tap(find.byKey(const ValueKey('content-page-filters')));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Filmes'));
+      await tester.tap(find.text('Filmes').last);
       await tester.pump();
       await tester.tap(find.text('Aplicar filtros'));
       await tester.pumpAndSettle();
