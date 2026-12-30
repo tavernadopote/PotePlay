@@ -142,3 +142,14 @@ antes de cada push com `[publicar ...]`.
   DateTime UTC. Prevenção: peça que muda de arquivo/tamanho
   = grep nos testes pelo tipo, caminho e pixel antigos;
   data com toLocal compara instante (isAtSameMomentAs).
+- CI 184/185 (0.2.14): painel novo com variável `columns`
+  sombreada por bool + fechamento a mais derrubou analyze;
+  depois 1205 testes passaram e 4 falharam — futuro de tags
+  AniList com erro async solto ao fechar o painel
+  (`ignore()` no futuro, erro continua no FutureBuilder),
+  switches lado a lado em coluna larga contra teste que
+  cravava empilhado, e mock HTTP sem UTF-8 manglando
+  acento. Prevenção: rodar analyze + suíte do recorte da CI
+  local antes do push quando houver Flutter na VM
+  (`.tmp/flutter`), e mock com acento nasce
+  `Response.bytes(utf8.encode(...))`.
