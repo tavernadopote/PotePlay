@@ -343,7 +343,8 @@ class TmdbApi {
     final uri = Uri.parse('https://api.themoviedb.org/3/$kind/$id').replace(
       queryParameters: {
         'language': language,
-        'append_to_response': 'credits,watch/providers,keywords,alternative_titles',
+        'append_to_response':
+            'credits,watch/providers,keywords,alternative_titles',
         if (!isBearer) 'api_key': apiKey,
       },
     );
@@ -560,6 +561,8 @@ class TmdbApi {
     int page = 1,
     String language = 'pt-BR',
     String? nameTranslation,
+    int? keywordId,
+    bool adultOptIn = false,
   }) async {
     // Faixa etária na fonte: certificação BR exata (L/10/12/
     // 14/16/18) do discover; 18 também libera include_adult.
@@ -567,7 +570,7 @@ class TmdbApi {
     // esvaziava a grade (22/12/2026).
     final params = <String, String>{
       'page': '$page',
-      'include_adult': ageRating == 18 ? 'true' : 'false',
+      'include_adult': ageRating == 18 || adultOptIn ? 'true' : 'false',
       if (ageRating != null) ...{
         'certification_country': 'BR',
         'certification': ageRating == 0 ? 'L' : '$ageRating',
@@ -579,6 +582,10 @@ class TmdbApi {
     if (nameTranslation != null && nameTranslation.isNotEmpty) {
       params['with_name_translation'] = nameTranslation;
     }
+    // Palavra-chave mesclada ao tema (Leandro, 30/12/2026):
+    // a perna TMDB da grade unida, com os mesmos filtros
+    // híbridos das outras pernas.
+    if (keywordId != null) params['with_keywords'] = '$keywordId';
     // Gêneros somados: vírgula no with_genres é E no TMDB
     // (Romance + Comédia = os dois). Sem mapa pra algum,
     // null e quem chama cai pro Simkl + corte local.
@@ -779,15 +786,10 @@ class TmdbApi {
   };
 
   static String homeCatalogKind(String row) =>
-      row == 'tmdb:now-playing' || row == 'tmdb:top-movies'
-      ? 'movie'
-      : 'tv';
+      row == 'tmdb:now-playing' || row == 'tmdb:top-movies' ? 'movie' : 'tv';
 
   /// Parâmetros puros/testáveis de cada fileira.
-  static Map<String, String> homeCatalogParams(
-    String row, {
-    DateTime? now,
-  }) {
+  static Map<String, String> homeCatalogParams(String row, {DateTime? now}) {
     final today = now ?? DateTime.now();
     String day(DateTime d) =>
         '${d.year}-${d.month.toString().padLeft(2, '0')}-'
@@ -811,9 +813,7 @@ class TmdbApi {
         params['vote_count.gte'] = '500';
         params['without_genres'] = '16,10763,10764,10767';
       case 'tmdb:tv-airing':
-        params['air_date.gte'] = day(
-          today.subtract(const Duration(days: 7)),
-        );
+        params['air_date.gte'] = day(today.subtract(const Duration(days: 7)));
         params['air_date.lte'] = day(today);
         params['without_genres'] = '16,10763,10764,10767';
       case 'tmdb:dorama-trending' || 'tmdb:dorama-airing':
@@ -821,9 +821,7 @@ class TmdbApi {
         params['with_original_language'] = 'ko';
         params['without_genres'] = '16,10763,10764,10767';
         if (row == 'tmdb:dorama-airing') {
-          params['air_date.gte'] = day(
-            today.subtract(const Duration(days: 7)),
-          );
+          params['air_date.gte'] = day(today.subtract(const Duration(days: 7)));
           params['air_date.lte'] = day(today);
         } else {
           params['first_air_date.lte'] = day(today);
@@ -1340,8 +1338,7 @@ class TmdbApi {
                 : null),
       status: j['status']?.toString(),
       year: () {
-        final d = (j['release_date'] ?? j['first_air_date'] ?? '')
-            .toString();
+        final d = (j['release_date'] ?? j['first_air_date'] ?? '').toString();
         return d.length >= 4 ? int.tryParse(d.substring(0, 4)) : null;
       }(),
     );

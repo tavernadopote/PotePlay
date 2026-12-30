@@ -1092,6 +1092,10 @@ class PoteCatalogTopBar extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Row(
+                // Tops na mesma linha: busca/chips/botão e a
+                // identidade à esquerda nascem juntos
+                // (Leandro, 30/12/2026).
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   ?leading,
                   Expanded(child: searchFieldBuilder(context, metrics)),
@@ -1226,6 +1230,7 @@ class PoteCatalogTopBar extends StatelessWidget {
 
           if (identity == null && onBack == null) return controls;
           final identityRow = Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               if (onBack != null) ...[
                 IconButton(
@@ -1250,12 +1255,14 @@ class PoteCatalogTopBar extends StatelessWidget {
               ],
             );
           }
-          // Largo: identidade à esquerda centrada nas duas
-          // linhas (busca + rápidos), controles à direita
-          // inteiros — duas linhas no total, sem AppBar
-          // duplicando o nome (mockup Prime, 29/12/2026).
+          // Largo: identidade à esquerda com o TOPO na
+          // mesma linha do topo da busca (correção Leandro,
+          // 30/12/2026 — centrada, o topo dela nascia acima
+          // do topo da busca), controles à direita inteiros
+          // — duas linhas no total, sem AppBar duplicando o
+          // nome (mockup Prime, 29/12/2026).
           return Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               SizedBox(width: identityWidth, child: identityRow),
               const SizedBox(width: PoteSpace.md),
@@ -1726,6 +1733,7 @@ class PoteUnrollDropdown<T> extends StatefulWidget {
     this.searchHint = 'Procurar nesta lista',
     this.tv = false,
     this.searchFieldBuilder,
+    this.onQueryChanged,
   });
 
   final T value;
@@ -1751,6 +1759,13 @@ class PoteUnrollDropdown<T> extends StatefulWidget {
   final bool tv;
   final PoteUnrollSearchFieldBuilder? searchFieldBuilder;
 
+  /// Procura digitada, pra quem completa as opções de fora
+  /// enquanto a lista está aberta (palavras-chave do TMDB
+  /// no Descobrir: universo grande demais pra pré-carregar,
+  /// a busca na lista pergunta à fonte e as opções novas
+  /// entram mescladas). Fechar/abrir avisa ''.
+  final ValueChanged<String>? onQueryChanged;
+
   @override
   State<PoteUnrollDropdown<T>> createState() => _PoteUnrollDropdownState<T>();
 }
@@ -1770,6 +1785,17 @@ class _PoteUnrollDropdownState<T> extends State<PoteUnrollDropdown<T>> {
 
   bool get _open => _entry != null;
   bool get _searchable => widget.options.length > 8;
+
+  /// Raio que realmente desenha, igual fechado e aberto.
+  /// Raio maior que metade da altura do botão (Bem redondo:
+  /// geoRadius(20) = 32 num botão de 48) é cortado pelo
+  /// retângulo fechado pra 24, mas a lista aberta, alta,
+  /// usava os 32 inteiros — os arcos dos cantos de cima não
+  /// coincidiam e a borda do botão fechado aparecia atrás
+  /// da lista, como uma segunda borda desalinhada (print
+  /// Leandro, 30/12/2026). Teto na metade da altura: o topo
+  /// da lista é o botão, no mesmo arco.
+  double get _radius => math.min(widget.radius, widget.height / 2);
   Set<T> get _selected => widget.selectedValues ?? {widget.value};
 
   String get _label {
@@ -1856,6 +1882,7 @@ class _PoteUnrollDropdownState<T> extends State<PoteUnrollDropdown<T>> {
     _screen = MediaQuery.sizeOf(context);
     _query = '';
     _searchController.clear();
+    widget.onQueryChanged?.call('');
     _openCount++;
     final entry = OverlayEntry(builder: _buildOverlay);
     _entry = entry;
@@ -1892,6 +1919,7 @@ class _PoteUnrollDropdownState<T> extends State<PoteUnrollDropdown<T>> {
     _entry = null;
     _query = '';
     _searchController.clear();
+    widget.onQueryChanged?.call('');
     if (mounted) setState(() {});
     if (refocus && mounted) _anchorNode.requestFocus();
   }
@@ -1947,6 +1975,7 @@ class _PoteUnrollDropdownState<T> extends State<PoteUnrollDropdown<T>> {
         _searchNode,
         (v) {
           _query = v;
+          widget.onQueryChanged?.call(v);
           _entry?.markNeedsBuild();
         },
         widget.searchHint,
@@ -1962,6 +1991,7 @@ class _PoteUnrollDropdownState<T> extends State<PoteUnrollDropdown<T>> {
       textInputAction: TextInputAction.search,
       onChanged: (v) {
         _query = v;
+        widget.onQueryChanged?.call(v);
         _entry?.markNeedsBuild();
       },
       decoration: InputDecoration(
@@ -1979,7 +2009,7 @@ class _PoteUnrollDropdownState<T> extends State<PoteUnrollDropdown<T>> {
 
   Widget _buildOverlay(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final radius = BorderRadius.circular(widget.radius);
+    final radius = BorderRadius.circular(_radius);
     final visible = _visible;
     // Altura desejada: topo (o botão virado procura) + até
     // 8 opções; o resto rola dentro da mesma forma.
@@ -2042,7 +2072,9 @@ class _PoteUnrollDropdownState<T> extends State<PoteUnrollDropdown<T>> {
                       // pela animação: sem overflow nos
                       // primeiros quadros do desenrolar.
                       child: ClipRRect(
-                        borderRadius: radius,
+                        borderRadius: BorderRadius.circular(
+                          math.max(0, _radius - 1),
+                        ),
                         child: OverflowBox(
                           alignment: Alignment.topCenter,
                           minHeight: openHeight - 2,
@@ -2178,7 +2210,7 @@ class _PoteUnrollDropdownState<T> extends State<PoteUnrollDropdown<T>> {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final radius = BorderRadius.circular(widget.radius);
+    final radius = BorderRadius.circular(_radius);
     return CompositedTransformTarget(
       link: _link,
       child: Semantics(

@@ -143,17 +143,81 @@ String? detectOverviewLanguage(String text) {
       .toList();
   if (words.length < 4) return null;
   const ptWords = {
-    'de', 'da', 'do', 'das', 'dos', 'que', 'uma', 'um', 'para',
-    'com', 'em', 'os', 'as', 'ao', 'aos', 'é', 'são', 'foi',
-    'mais', 'como', 'quando', 'sua', 'seu', 'suas', 'seus',
-    'ele', 'ela', 'eles', 'elas', 'mas', 'por', 'pelo', 'pela',
-    'não', 'também', 'após', 'sobre', 'entre', 'onde', 'isso',
+    'de',
+    'da',
+    'do',
+    'das',
+    'dos',
+    'que',
+    'uma',
+    'um',
+    'para',
+    'com',
+    'em',
+    'os',
+    'as',
+    'ao',
+    'aos',
+    'é',
+    'são',
+    'foi',
+    'mais',
+    'como',
+    'quando',
+    'sua',
+    'seu',
+    'suas',
+    'seus',
+    'ele',
+    'ela',
+    'eles',
+    'elas',
+    'mas',
+    'por',
+    'pelo',
+    'pela',
+    'não',
+    'também',
+    'após',
+    'sobre',
+    'entre',
+    'onde',
+    'isso',
   };
   const enWords = {
-    'the', 'of', 'and', 'to', 'in', 'is', 'for', 'with', 'as',
-    'by', 'an', 'be', 'this', 'that', 'from', 'or', 'at', 'on',
-    'are', 'was', 'were', 'his', 'her', 'their', 'he', 'she',
-    'they', 'but', 'after', 'when', 'who', 'into', 'about',
+    'the',
+    'of',
+    'and',
+    'to',
+    'in',
+    'is',
+    'for',
+    'with',
+    'as',
+    'by',
+    'an',
+    'be',
+    'this',
+    'that',
+    'from',
+    'or',
+    'at',
+    'on',
+    'are',
+    'was',
+    'were',
+    'his',
+    'her',
+    'their',
+    'he',
+    'she',
+    'they',
+    'but',
+    'after',
+    'when',
+    'who',
+    'into',
+    'about',
   };
   var pt = 0;
   var en = 0;
@@ -466,6 +530,17 @@ class MediaItem {
         'extension_icon': iconUrl ?? extensionIconUrl,
       });
 
+  /// Cópia com uma tag a mais (palavra-chave do TMDB que
+  /// trouxe o título pra grade mesclada: o corte local de
+  /// gênero/tag reconhece o título pela palavra que o
+  /// achou, sem fingir que a fonte declarou a tag).
+  MediaItem withTag(String tag) => tags.contains(tag)
+      ? this
+      : MediaItem.fromCacheJson({
+          ...toCacheJson(full: true),
+          'tags': [...tags, tag],
+        });
+
   /// Parse defensivo de `user_rating`: número ou texto,
   /// só 1–10 vale (0/fora da faixa = sem nota).
   static int? parseUserRating(dynamic v) {
@@ -591,8 +666,7 @@ class MediaItem {
     final external = externalFanartUrl;
     if (external == null) return simkl;
     if (simkl == null) return external;
-    return backdropCandidateScore(external) >=
-            backdropCandidateScore(simkl)
+    return backdropCandidateScore(external) >= backdropCandidateScore(simkl)
         ? external
         : simkl;
   }
@@ -636,7 +710,11 @@ class MediaItem {
   List<String> get posterCandidates {
     final seen = <String>{};
     return [
-      for (final u in [externalPosterUrl, simklPosterUrl, ...posterAlternatives])
+      for (final u in [
+        externalPosterUrl,
+        simklPosterUrl,
+        ...posterAlternatives,
+      ])
         if (u != null && u.isNotEmpty && seen.add(u)) u,
     ];
   }
@@ -1144,8 +1222,8 @@ class MediaItem {
     tags: {...tags, ...other.tags}.toList(),
     sources: {...sources, ...other.sources}.toList(),
     extensionIconUrl: other.extensionIconUrl ?? extensionIconUrl,
-    watchedEpisodeCount: (other.watchedEpisodeCount ?? 0) >
-            (watchedEpisodeCount ?? 0)
+    watchedEpisodeCount:
+        (other.watchedEpisodeCount ?? 0) > (watchedEpisodeCount ?? 0)
         ? other.watchedEpisodeCount
         : watchedEpisodeCount,
     unairedEpisodeCount: other.unairedEpisodeCount ?? unairedEpisodeCount,
@@ -1179,7 +1257,7 @@ class MediaItem {
           director: director,
           certification: certification,
           externalPosterUrl: externalPosterUrl,
-      posterAlternatives: posterAlternatives,
+          posterAlternatives: posterAlternatives,
           externalFanartUrl: externalFanartUrl,
           sourceType: sourceType,
           sourceId: sourceId,
@@ -1396,7 +1474,10 @@ class MediaItem {
             AltTitle(name: '$e'),
       ],
       externalPosterUrl: j['externalPosterUrl']?.toString(),
-      posterAlternatives: asList(j['posterAlternatives']).map((e) => '$e').where((e) => e.isNotEmpty).toList(),
+      posterAlternatives: asList(j['posterAlternatives'])
+          .map((e) => '$e')
+          .where((e) => e.isNotEmpty)
+          .toList(),
       externalFanartUrl: j['externalFanartUrl']?.toString(),
       sourceType: j['sourceType']?.toString(),
       sourceId: j['sourceId']?.toString(),
@@ -1602,6 +1683,8 @@ class DiscoverFilters {
     this.hideInLibrary = false, // filtro local: oculta a biblioteca
     this.localizedOnly = false, // só com título localizado (pista)
     this.tag = '', // tema/tag do Detalhe fora do vocabulário de gênero
+    this.keywordId, // palavra-chave TMDB mesclada ao tema
+    this.keywordName = '',
     this.ageRating, // null=todas; 0=Livre, 10, 12, 14, 16, 18
   });
   final String type;
@@ -1652,6 +1735,18 @@ class DiscoverFilters {
   /// base local + AniList (anime), nunca nesse endpoint.
   final String tag;
 
+  /// Palavra-chave do TMDB escolhida na MESMA lista de
+  /// gêneros/tags (Leandro, 30/12/2026): nome igual a um
+  /// gênero/tag não duplica — um item só, mesclado, que
+  /// busca nas duas fontes e junta o resultado na grade
+  /// (ex.: "Hentai" tag + "hentai" palavra-chave). Sem
+  /// gênero/tag junto, a grade é só a da palavra-chave;
+  /// com, é a união das duas pernas, sem duplicar título.
+  final int? keywordId;
+  final String keywordName;
+
+  bool get hasKeyword => keywordId != null;
+
   /// Faixa etária exata (Livre/10/12/14/16/18), filtro local
   /// sobre a classificação conhecida: sem classificação, fora
   /// (nunca inventa faixa). Escolher 18 é opt-in adulto da
@@ -1684,7 +1779,10 @@ class DiscoverFilters {
     }
     final current = allCountries;
     final next = current.contains(c)
-        ? [for (final x in current) if (x != c) x]
+        ? [
+            for (final x in current)
+              if (x != c) x,
+          ]
         : [...current, c];
     return copyWith(
       country: next.isEmpty ? 'all' : next.first,
@@ -1697,11 +1795,19 @@ class DiscoverFilters {
   /// ele (o próximo vira principal); 'all' limpa tudo.
   DiscoverFilters toggleGenre(String g) {
     if (g == 'all') {
-      return copyWith(genre: 'all', extraGenres: const [], clearTag: true);
+      return copyWith(
+        genre: 'all',
+        extraGenres: const [],
+        clearTag: true,
+        clearKeyword: true,
+      );
     }
     final current = allGenres;
     final next = current.contains(g)
-        ? [for (final x in current) if (x != g) x]
+        ? [
+            for (final x in current)
+              if (x != g) x,
+          ]
         : [...current, g];
     return copyWith(
       genre: next.isEmpty ? 'all' : next.first,
@@ -1716,7 +1822,10 @@ class DiscoverFilters {
 
   /// Opt-in adulto explícito desta página (tag adulta ou
   /// faixa 18 escolhida): só vale em perfil adulto.
-  bool get isAdultOptIn => isAdultTag || ageRating == 18;
+  bool get isAdultKeyword =>
+      hasKeyword && isAdultContentLabel(keywordName, broad: true);
+
+  bool get isAdultOptIn => isAdultTag || isAdultKeyword || ageRating == 18;
 
   String? get ageRatingLabel => ageRating == null
       ? null
@@ -1760,6 +1869,8 @@ class DiscoverFilters {
       other.hideInLibrary == hideInLibrary &&
       other.localizedOnly == localizedOnly &&
       other.tag == tag &&
+      other.keywordId == keywordId &&
+      other.keywordName == keywordName &&
       other.ageRating == ageRating;
 
   @override
@@ -1779,6 +1890,8 @@ class DiscoverFilters {
     hideInLibrary,
     localizedOnly,
     tag,
+    keywordId,
+    keywordName,
     ageRating,
   );
 
@@ -1796,6 +1909,7 @@ class DiscoverFilters {
       !hideInLibrary &&
       !localizedOnly &&
       tag.isEmpty &&
+      keywordId == null &&
       ageRating == null;
 
   DiscoverFilters copyWith({
@@ -1817,6 +1931,9 @@ class DiscoverFilters {
     bool? localizedOnly,
     String? tag,
     bool clearTag = false,
+    int? keywordId,
+    String? keywordName,
+    bool clearKeyword = false,
     int? ageRating,
     bool clearAgeRating = false,
   }) => DiscoverFilters(
@@ -1835,6 +1952,8 @@ class DiscoverFilters {
     hideInLibrary: hideInLibrary ?? this.hideInLibrary,
     localizedOnly: localizedOnly ?? this.localizedOnly,
     tag: clearTag ? '' : (tag ?? this.tag),
+    keywordId: clearKeyword ? null : (keywordId ?? this.keywordId),
+    keywordName: clearKeyword ? '' : (keywordName ?? this.keywordName),
     ageRating: clearAgeRating ? null : (ageRating ?? this.ageRating),
   );
 
@@ -2257,17 +2376,15 @@ DateTime? continueWatchingActivityAt(
     return latest;
   }
 
-  final watchedAt = latestOf([
-    item.lastWatchedAt,
-    progressAt,
-    localHistoryAt,
-  ]);
+  final watchedAt = latestOf([item.lastWatchedAt, progressAt, localHistoryAt]);
   final limit = now ?? DateTime.now();
-  final releasedAt = latestOf([
-    item.lastAired,
-    item.airDate,
-    latestReleaseAt,
-  ].where((date) => date == null || !date.isAfter(limit)));
+  final releasedAt = latestOf(
+    [
+      item.lastAired,
+      item.airDate,
+      latestReleaseAt,
+    ].where((date) => date == null || !date.isAfter(limit)),
+  );
   if (releasedAt != null &&
       (watchedAt == null || releasedAt.isAfter(watchedAt))) {
     return releasedAt;
@@ -2482,13 +2599,11 @@ class SimklApi {
   /// selo do card mostra o desenho do estado (assistindo,
   /// abandonado...), não bandeirinha genérica. Local vence a
   /// cópia Simkl, como no resto do rastreio.
-  static final libraryStatusNotifier =
-      ValueNotifier<Map<String, String>>(const {});
+  static final libraryStatusNotifier = ValueNotifier<Map<String, String>>(
+    const {},
+  );
 
-  static String? libraryStatusOf(
-    MediaItem item,
-    Map<String, String> statuses,
-  ) {
+  static String? libraryStatusOf(MediaItem item, Map<String, String> statuses) {
     for (final k in libraryKeysOf(item)) {
       final v = statuses[k];
       if (v != null) return v;
@@ -3746,9 +3861,8 @@ class SimklApi {
       return {
         for (final e in decoded.entries)
           if (e.value is num &&
-              !DateTime.fromMillisecondsSinceEpoch(
-                (e.value as num).toInt(),
-              ).isBefore(since))
+              !DateTime.fromMillisecondsSinceEpoch((e.value as num).toInt())
+                  .isBefore(since))
             '${e.key}': DateTime.fromMillisecondsSinceEpoch(
               (e.value as num).toInt(),
             ),
@@ -3758,9 +3872,7 @@ class SimklApi {
     }
   }
 
-  Future<void> _recordContinueReleaseDates(
-    Iterable<MediaItem> items,
-  ) async {
+  Future<void> _recordContinueReleaseDates(Iterable<MediaItem> items) async {
     final now = _clock();
     final since = now.subtract(const Duration(days: 45));
     final dates = {...await _loadContinueReleaseDates()};
@@ -3788,8 +3900,7 @@ class SimklApi {
       await prefs.setString(
         _continueReleaseDatesKey,
         jsonEncode({
-          for (final e in kept.take(500))
-            e.key: e.value.millisecondsSinceEpoch,
+          for (final e in kept.take(500)) e.key: e.value.millisecondsSinceEpoch,
         }),
       );
     } catch (_) {
@@ -4077,10 +4188,7 @@ class SimklApi {
       final lastWatched = DateTime.tryParse('${entry['last_watched_at']}');
       // Adicionado/editado mais recente manda na ordem da
       // Minha Lista: só assistido escondia o recém-adicionado.
-      final when = [
-        ?addedAt,
-        ?lastWatched,
-      ].fold<DateTime>(
+      final when = [?addedAt, ?lastWatched].fold<DateTime>(
         DateTime.fromMillisecondsSinceEpoch(0),
         (a, b) => b.isAfter(a) ? b : a,
       );
@@ -4115,8 +4223,7 @@ class SimklApi {
           // "assistindo com episódio esperando" de série/anime
           // terminado que o Simkl mantém em watching.
           watchedEpisodeCount: asInt(
-            entry['watched_episodes_count'] ??
-                entry['watched_episode_count'],
+            entry['watched_episodes_count'] ?? entry['watched_episode_count'],
           ),
           unairedEpisodeCount: asInt(
             entry['not_aired_episodes_count'] ??
@@ -4255,10 +4362,8 @@ class SimklApi {
   /// conta ativa) pro selo na capa. Sem simklId não entra.
   void _publishLibraryKeys({List<(DateTime, MediaItem)>? simklEntries}) {
     final local =
-        _localLibraries[_profilePrefix] ??
-        const <String, LocalLibraryEntry>{};
-    final remote =
-        simklEntries ?? _libraries[_scope]?.entries ?? const [];
+        _localLibraries[_profilePrefix] ?? const <String, LocalLibraryEntry>{};
+    final remote = simklEntries ?? _libraries[_scope]?.entries ?? const [];
     final keys = <String>{
       for (final e in local.values)
         if (e.status != null || e.watched.isNotEmpty) ...libraryKeysOf(e.item),
@@ -4855,16 +4960,11 @@ class SimklApi {
       } catch (_) {}
     }
     if (_loggedIn && includeRecentReleases) {
-      final check = personalCalendar(force: force).then(
-        (_) {},
-        onError: (_) {},
-      );
+      final check = personalCalendar(force: force)
+          .then((_) {}, onError: (_) {});
       // Calendário lento/fora não segura a Home: o que chegar
       // depois fica guardado e ordena na próxima abertura.
-      await check.timeout(
-        const Duration(seconds: 3),
-        onTimeout: () {},
-      );
+      await check.timeout(const Duration(seconds: 3), onTimeout: () {});
     }
     final releaseDates = await _loadContinueReleaseDates();
     final entries = await _unionEntries();
@@ -4904,9 +5004,7 @@ class SimklApi {
       DateTime? progressAt;
       DateTime? latest = item.lastWatchedAt;
       for (final k in keys) {
-        if (!k.startsWith(marker) ||
-            k.endsWith('_at') ||
-            k.endsWith('_dur')) {
+        if (!k.startsWith(marker) || k.endsWith('_at') || k.endsWith('_dur')) {
           continue;
         }
         // Episódio já assistido: posição salva é resto, não

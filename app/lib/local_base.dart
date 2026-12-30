@@ -605,7 +605,18 @@ class LocalBase {
         continue;
       }
       if (!f.allGenres.every((g) => _genreMatches(item, g))) continue;
-      if (!_tagMatches(item, f.tag)) continue;
+      if (!_tagMatches(item, f.tag) &&
+          !(f.hasKeyword && _tagMatches(item, f.keywordName))) {
+        continue;
+      }
+      // Palavra-chave sozinha na base local: só quem a
+      // palavra marcou, nunca o catálogo geral.
+      if (f.hasKeyword &&
+          f.allGenres.isEmpty &&
+          !f.hasTag &&
+          !_tagMatches(item, f.keywordName)) {
+        continue;
+      }
       if (!f.ageMatches(item)) continue;
       // Países somados = OU: basta nascer num deles.
       if (f.allCountries.isNotEmpty &&

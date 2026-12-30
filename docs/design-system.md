@@ -250,16 +250,18 @@ cima tentando imitar o padrão. No código o mural mora em
   `PoteCatalogMode` global/provider/person: painel global
   tem 3 colunas semânticas (Ordenação e preferências /
   Refinar atributos / Fontes e escopo), provider/person
-  2 colunas sem Fonte/Escopo; gaveta alinhada às margens
-  da grade, celular como bottom sheet. Fechado sem filtro
+  2 colunas sem Fonte/Escopo; gaveta sobre o catálogo
+  alinhada às margens da grade em TODA página de
+  catálogo (30/12/2026 — modal centralizado nas grades
+  era fracionamento), celular como bottom sheet. Fechado sem filtro
   oculta a camada 3; com filtro, só pílulas removíveis +
   Limpar tudo — sem linha fixa de dropdowns duplicando o
   painel e sem repetir Tipos dentro dele.
   Decoração da busca nasce de `searchDecoration`; página só
   liga estado, painel e controles rápidos nela. Identidade
   da página (logo/foto + nome + subtítulo) entra no slot
-  `identity`: no largo à esquerda, centrada nas duas linhas
-  (busca + rápidos), sem terceira linha; no estreito acima
+  `identity`: no largo à esquerda, topo alinhado com o topo da
+  busca (30/12/2026), sem terceira linha; no estreito acima
   da busca. `onBack` põe o voltar ao lado da identidade —
   página de catálogo empurrada não tem AppBar repetindo o
   nome. Ação da

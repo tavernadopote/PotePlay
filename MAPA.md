@@ -296,7 +296,7 @@ todos os usos, sem caçar tela por tela.
   Trakt e grade de carrossel. Topo é o padrão do Descobrir
   (Leandro, 29/12/2026 — era o padrão, fracionou, igualado
   de novo): identidade (ícone/foto + nome + subtítulo) no
-  largo à esquerda, centrada nas duas linhas do topo
+  largo à esquerda, topo alinhado com o topo da busca
   (mockup Prime do Leandro, 29/12/2026 — sem terceira
   linha e sem AppBar duplicando o nome; voltar ao lado da
   identidade nas páginas empurradas), no estreito acima da

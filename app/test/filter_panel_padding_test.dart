@@ -61,22 +61,20 @@ void main() {
     await tester.pumpAndSettle();
 
     final panel = tester.getRect(
-      find
-          .ancestor(of: find.text('Filtros'), matching: find.byType(Material))
-          .first,
+      find.byKey(const ValueKey('content-filters-panel')),
     );
     final tipo = tester.getRect(find.text('Ordenação e preferências'));
     final sem = tester.getRect(find.text('Sem filtro ativo'));
     final aplicar = tester.getRect(
       find.ancestor(
-        of: find.text('Aplicar filtros'),
+        of: find.text('Aplicar'),
         matching: find.byType(FilledButton),
       ),
     );
-    expect(tipo.left - panel.left, greaterThanOrEqualTo(24));
-    expect(sem.left - panel.left, greaterThanOrEqualTo(24));
-    expect(panel.right - aplicar.right, greaterThanOrEqualTo(24));
-    expect(panel.bottom - aplicar.bottom, greaterThanOrEqualTo(22));
+    expect(tipo.left - panel.left, greaterThanOrEqualTo(16));
+    expect(sem.left - panel.left, greaterThanOrEqualTo(16));
+    expect(panel.right - aplicar.right, greaterThanOrEqualTo(16));
+    expect(panel.bottom - aplicar.bottom, greaterThanOrEqualTo(16));
     expect(tester.takeException(), isNull);
   });
 }

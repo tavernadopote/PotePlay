@@ -10231,6 +10231,7 @@ class _TmdbRefPageState extends State<TmdbRefPage> {
             searchHint: 'Buscar em ${widget.ref.name}...',
             showBack: true,
             identity: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
                 SmartLogo(
@@ -10963,6 +10964,7 @@ Widget poteListDropdown<T>({
   Set<T>? selectedValues,
   bool Function(T value)? keepOpen,
   String searchHint = 'Procurar nesta lista',
+  ValueChanged<String>? onQueryChanged,
 }) {
   return TvFocusFrame(
     radius: 20,
@@ -10976,6 +10978,7 @@ Widget poteListDropdown<T>({
       height: height,
       radius: appSettings.geoRadius(20),
       searchHint: searchHint,
+      onQueryChanged: onQueryChanged,
       tv: appSettings.isTvLayout,
       searchFieldBuilder:
           (context, controller, focusNode, onChanged, hint, autofocus) =>
@@ -11065,6 +11068,15 @@ class _TitleListFiltersBarState extends State<TitleListFiltersBar> {
     text: widget.filters.query,
   );
 
+  /// Painel padrão sobre o catálogo (Leandro, 30/12/2026):
+  /// o mesmo desenho do Descobrir — gaveta larga alinhada
+  /// às margens da grade, por cima dela, sem empurrar e sem
+  /// virar modal centralizado. A âncora é o próprio topo.
+  final LayerLink _panelLink = LayerLink();
+  OverlayEntry? _panelEntry;
+  Size _panelAnchorSize = Size.zero;
+  bool get _panelOpen => _panelEntry != null;
+
   @override
   void didUpdateWidget(TitleListFiltersBar old) {
     super.didUpdateWidget(old);
@@ -11078,43 +11090,98 @@ class _TitleListFiltersBarState extends State<TitleListFiltersBar> {
 
   @override
   void dispose() {
+    _panelEntry?.remove();
+    _panelEntry = null;
     _controller.dispose();
     super.dispose();
   }
 
+  void _closePanel() {
+    _panelEntry?.remove();
+    _panelEntry = null;
+    if (mounted) setState(() {});
+  }
+
   Future<void> _openFilters() async {
+    if (_panelOpen) {
+      _closePanel();
+      return;
+    }
     // Celular: bottom sheet com as mesmas seções; largo/TV:
-    // gaveta centrada de 2 colunas (provider/person sem
-    // Fonte/Escopo — essa coluna só existe no global).
-    final panel = _TitleListFiltersPanel(
-      initial: widget.filters,
-      genreOptions: widget.genreOptions,
-      countryOptions: widget.countryOptions,
-      mode: widget.mode,
-    );
+    // gaveta sobre o catálogo alinhada ao topo/grade, igual
+    // ao Descobrir (provider/person sem Fonte/Escopo — essa
+    // coluna só existe no global).
     final mobile =
         MediaQuery.sizeOf(context).width < 600 &&
         appSettings.effectiveLayout != LayoutMode.tv;
-    final applied = mobile
-        ? await showModalBottomSheet<TitleListFilters>(
-            context: context,
-            isScrollControlled: true,
-            showDragHandle: true,
-            builder: (_) => SafeArea(
-              child: ConstrainedBox(
-                constraints: BoxConstraints(
-                  maxHeight: MediaQuery.sizeOf(context).height * 0.88,
-                ),
-                child: panel,
+    if (mobile) {
+      final applied = await showModalBottomSheet<TitleListFilters>(
+        context: context,
+        isScrollControlled: true,
+        showDragHandle: true,
+        builder: (sheetContext) => SafeArea(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(context).height * 0.88,
+            ),
+            child: _TitleListFiltersPanel(
+              initial: widget.filters,
+              genreOptions: widget.genreOptions,
+              countryOptions: widget.countryOptions,
+              mode: widget.mode,
+              onApply: (f) => Navigator.of(sheetContext).pop(f),
+              onClose: () => Navigator.of(sheetContext).pop(),
+            ),
+          ),
+        ),
+      );
+      if (applied != null) widget.onChanged(applied);
+      return;
+    }
+    final box = context.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize) return;
+    _panelAnchorSize = box.size;
+    final entry = OverlayEntry(
+      builder: (overlayContext) {
+        final screen = MediaQuery.sizeOf(overlayContext);
+        final top = box.localToGlobal(Offset.zero).dy;
+        final maxHeight = (screen.height - top - _panelAnchorSize.height - 20)
+            .clamp(240.0, 640.0);
+        return Stack(
+          children: [
+            Positioned.fill(
+              child: GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                onTap: _closePanel,
               ),
             ),
-          )
-        : await showCenteredFloating<TitleListFilters>(
-            context,
-            maxWidth: 960,
-            builder: (_) => panel,
-          );
-    if (applied != null) widget.onChanged(applied);
+            CompositedTransformFollower(
+              link: _panelLink,
+              showWhenUnlinked: false,
+              offset: Offset(0, _panelAnchorSize.height + PoteSpace.xs),
+              child: SizedBox(
+                width: _panelAnchorSize.width,
+                child: _TitleListFiltersPanel(
+                  initial: widget.filters,
+                  genreOptions: widget.genreOptions,
+                  countryOptions: widget.countryOptions,
+                  mode: widget.mode,
+                  maxHeight: maxHeight,
+                  onApply: (f) {
+                    _closePanel();
+                    widget.onChanged(f);
+                  },
+                  onClose: _closePanel,
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+    _panelEntry = entry;
+    Overlay.of(context, rootOverlay: true).insert(entry);
+    setState(() {});
   }
 
   /// Camada 3: filtros ativos como pílulas removíveis.
@@ -11187,96 +11254,125 @@ class _TitleListFiltersBarState extends State<TitleListFiltersBar> {
   Widget build(BuildContext context) {
     final f = widget.filters;
     final pills = _activePills();
-    return PoteCatalogTopBar(
-      mode: widget.mode,
-      identity: widget.identity,
-      onBack: widget.onBack,
-      tv: appSettings.isTvLayout,
-      showFocusListenable: focusRingKeyboardNotifier,
-      searchFieldBuilder: (context, metrics) => TvTextField(
-        key: const ValueKey('content-page-search'),
-        controller: _controller,
-        textInputAction: TextInputAction.search,
-        decoration: PoteCatalogTopBar.searchDecoration(
-          hintText: widget.searchHint,
-          metrics: metrics,
-          onClear: f.query.isEmpty
-              ? null
-              : () {
-                  _controller.clear();
-                  widget.onChanged(f.copyWith(query: ''));
-                },
+    return CompositedTransformTarget(
+      link: _panelLink,
+      child: PoteCatalogTopBar(
+        mode: widget.mode,
+        identity: widget.identity,
+        onBack: widget.onBack,
+        tv: appSettings.isTvLayout,
+        showFocusListenable: focusRingKeyboardNotifier,
+        searchFieldBuilder: (context, metrics) => TvTextField(
+          key: const ValueKey('content-page-search'),
+          controller: _controller,
+          textInputAction: TextInputAction.search,
+          decoration: PoteCatalogTopBar.searchDecoration(
+            hintText: widget.searchHint,
+            metrics: metrics,
+            onClear: f.query.isEmpty
+                ? null
+                : () {
+                    _controller.clear();
+                    widget.onChanged(f.copyWith(query: ''));
+                  },
+          ),
+          onChanged: (v) => widget.onChanged(f.copyWith(query: v)),
         ),
-        onChanged: (v) => widget.onChanged(f.copyWith(query: v)),
-      ),
-      typeOptions: [
-        for (final t in const [
-          (TitleKindFilter.all, 'Todos'),
-          (TitleKindFilter.movies, 'Filmes'),
-          (TitleKindFilter.series, 'Séries'),
-          (TitleKindFilter.anime, 'Anime'),
-        ])
-          PoteCatalogTypeOption(
-            label: t.$2,
-            selected: f.kind == t.$1,
-            onSelected: () => widget.onChanged(f.copyWith(kind: t.$1)),
-          ),
-      ],
-      onFilters: _openFilters,
-      filtersKey: const ValueKey('content-page-filters'),
-      hiddenFilterCount: pills.length,
-      afterFiltersBuilder: (context, metrics) => [
-        if (metrics.width >= 900 && f.activeCount > 0)
-          IconButton(
-            style: PoteCatalogTopBar.compactIconButtonStyle(metrics),
-            icon: Icon(
-              Icons.filter_alt_off_outlined,
-              size: metrics.compactHeader ? PoteDock.icon : 20,
+        typeOptions: [
+          for (final t in const [
+            (TitleKindFilter.all, 'Todos'),
+            (TitleKindFilter.movies, 'Filmes'),
+            (TitleKindFilter.series, 'Séries'),
+            (TitleKindFilter.anime, 'Anime'),
+          ])
+            PoteCatalogTypeOption(
+              label: t.$2,
+              selected: f.kind == t.$1,
+              onSelected: () => widget.onChanged(f.copyWith(kind: t.$1)),
             ),
-            tooltip: 'Limpar filtros',
-            onPressed: () => widget.onChanged(f.cleared()),
-          ),
-      ],
-      activeFilters: pills,
-      onClearActiveFilters: pills.isEmpty
-          ? null
-          : () => widget.onChanged(f.cleared()),
-      counterText: widget.counterText,
-      actions: widget.actions,
+        ],
+        onFilters: _openFilters,
+        filtersOpen: _panelOpen,
+        filtersKey: const ValueKey('content-page-filters'),
+        hiddenFilterCount: pills.length,
+        afterFiltersBuilder: (context, metrics) => [
+          if (metrics.width >= 900 && f.activeCount > 0)
+            IconButton(
+              style: PoteCatalogTopBar.compactIconButtonStyle(metrics),
+              icon: Icon(
+                Icons.filter_alt_off_outlined,
+                size: metrics.compactHeader ? PoteDock.icon : 20,
+              ),
+              tooltip: 'Limpar filtros',
+              onPressed: () => widget.onChanged(f.cleared()),
+            ),
+        ],
+        activeFilters: pills,
+        onClearActiveFilters: pills.isEmpty
+            ? null
+            : () => widget.onChanged(f.cleared()),
+        counterText: widget.counterText,
+        actions: widget.actions,
+      ),
     );
   }
 }
 
-/// Painel de filtros do modelo PaginaDeConteudo: rascunho +
-/// Aplicar/Limpar, igual ao Descobrir. Fechar sem aplicar
-/// descarta.
+/// Painel de filtros do modelo PaginaDeConteudo: o MESMO
+/// padrão do Descobrir (Leandro, 30/12/2026) — gaveta larga
+/// sobre o catálogo, alinhada às margens da grade, colunas
+/// semânticas, dropdowns desenrolando e rodapé de uma linha
+/// com estado + Limpar/Aplicar. Provider/person/Minha Lista
+/// têm 2 colunas (Fonte/Escopo só existe no global do
+/// Descobrir; Status entra na primeira coluna onde a página
+/// tem status). Rascunho + Aplicar; fechar descarta.
 class _TitleListFiltersPanel extends StatefulWidget {
   const _TitleListFiltersPanel({
     required this.initial,
+    required this.onApply,
+    required this.onClose,
     this.genreOptions = const [],
     this.countryOptions = const [],
     this.mode = PoteCatalogMode.global,
+    this.maxHeight,
   });
   final TitleListFilters initial;
+  final ValueChanged<TitleListFilters> onApply;
+  final VoidCallback onClose;
   final List<String> genreOptions;
   final List<String> countryOptions;
 
   /// provider/person: 2 colunas, sem Fonte/Escopo (só o
   /// global do Descobrir tem essa coluna).
   final PoteCatalogMode mode;
+  final double? maxHeight;
   @override
   State<_TitleListFiltersPanel> createState() => _TitleListFiltersPanelState();
 }
 
 class _TitleListFiltersPanelState extends State<_TitleListFiltersPanel> {
   late TitleListFilters _draft = widget.initial;
+  final ScrollController _scrollController = ScrollController();
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
 
   Widget _label(String text) => Padding(
-    padding: const EdgeInsets.only(top: 14, bottom: PoteSpace.xs),
+    padding: const EdgeInsets.only(bottom: PoteSpace.xxs),
     child: Text(
       text,
-      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+      style: Theme.of(context).textTheme.labelLarge
+          ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
     ),
+  );
+
+  Widget _group(List<Widget> children) => Column(
+    mainAxisSize: MainAxisSize.min,
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: children,
   );
 
   Widget _chip(
@@ -11290,337 +11386,412 @@ class _TitleListFiltersPanelState extends State<_TitleListFiltersPanel> {
     label: label,
     selected: selected,
     icon: icon,
-    fontSize: 12,
     onSelected: (_) => setState(onTap),
   );
 
+  Widget _wrap(List<Widget> children) => Wrap(
+    spacing: PoteSpace.xs,
+    runSpacing: PoteSpace.xs,
+    crossAxisAlignment: WrapCrossAlignment.center,
+    children: children,
+  );
+
+  /// Grade de dropdowns igual à do Descobrir: células de
+  /// mesma largura, última fileira sem órfão desalinhado.
+  Widget _dropdownGrid(List<Widget> cells) {
+    if (cells.isEmpty) return const SizedBox.shrink();
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final cols = constraints.maxWidth >= 560 ? 3 : 2;
+        final rows = <Widget>[];
+        for (var i = 0; i < cells.length; i += cols) {
+          final slice = cells.sublist(
+            i,
+            i + cols > cells.length ? cells.length : i + cols,
+          );
+          if (rows.isNotEmpty) rows.add(const SizedBox(height: PoteSpace.xs));
+          rows.add(
+            Row(
+              children: [
+                for (var j = 0; j < cols; j++) ...[
+                  if (j > 0) const SizedBox(width: PoteSpace.xs),
+                  Expanded(
+                    child: j < slice.length
+                        ? slice[j]
+                        : const SizedBox(height: 48),
+                  ),
+                ],
+              ],
+            ),
+          );
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: rows,
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    // Cabeçalho e rodapé fixos, só as seções rolam: Aplicar
-    // nunca fica fora da tela em janela baixa (19/12/2026).
-    return Padding(
-      // Respiro interno acompanha o raio da janela (24):
-      // Tipo/Sem/Aplicar não encostam na curva do canto.
-      padding: const EdgeInsets.fromLTRB(PoteSpace.lg, 22, PoteSpace.lg, 22),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              const Expanded(
-                child: Text(
-                  'Filtros',
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+    final panelRadius = appSettings.geometry.radii.panel;
+    final panelInset = MediaQuery.sizeOf(context).width < 600
+        ? 16.0
+        : panelRadius.clamp(22.0, 28.0);
+    final columns = <List<Widget>>[
+      [
+        _group([
+          _label('Ordenação e preferências'),
+          poteListDropdown<TitleSortFilter>(
+            value: _draft.sort == TitleSortFilter.activity
+                ? TitleSortFilter.updated
+                : _draft.sort,
+            options: const [
+              (TitleSortFilter.updated, 'Atualizado recentemente'),
+              (TitleSortFilter.popularity, 'Populares'),
+              (TitleSortFilter.release, 'Lançamento'),
+              (TitleSortFilter.rating, 'Nota'),
+            ],
+            onChanged: (v) => setState(() => _draft = _draft.copyWith(sort: v)),
+          ),
+          if (_draft.showStatus) ...[
+            const SizedBox(height: PoteSpace.sm),
+            _label('Status'),
+            _wrap([
+              for (final st in const [
+                ('all', 'Todos'),
+                ('watching', 'Assistindo'),
+                ('plantowatch', 'Quero assistir'),
+                ('completed', 'Assistido'),
+                ('hold', 'Em pausa'),
+                ('dropped', 'Abandonado'),
+              ])
+                _chip(
+                  st.$2,
+                  _draft.status == st.$1,
+                  () => _draft = _draft.copyWith(status: st.$1),
+                  icon: st.$1 == 'all'
+                      ? Icons.apps_outlined
+                      : trackingStatusIcon(
+                          st.$1,
+                          selected: _draft.status == st.$1,
+                        ),
+                ),
+            ]),
+          ],
+          const SizedBox(height: PoteSpace.sm),
+          _label('Filtrar'),
+          TvFocusFrame(
+            child: InkWell(
+              borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
+              onTap: () => setState(
+                () => _draft = _draft.copyWith(
+                  localizedOnly: !_draft.localizedOnly,
                 ),
               ),
-              IconButton(
-                tooltip: 'Fechar',
-                visualDensity: VisualDensity.compact,
-                icon: const Icon(Icons.close, size: 18),
-                onPressed: () => Navigator.of(context).pop(),
-              ),
-            ],
-          ),
-          Flexible(
-            child: SingleChildScrollView(
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  final sections = <Widget>[
-                    if (_draft.showStatus)
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          _label('Status'),
-                          Wrap(
-                            spacing: PoteSpace.xs,
-                            runSpacing: PoteSpace.xs,
-                            children: [
-                              for (final st in const [
-                                ('all', 'Todos'),
-                                ('watching', 'Assistindo'),
-                                ('plantowatch', 'Quero assistir'),
-                                ('completed', 'Assistido'),
-                                ('hold', 'Em pausa'),
-                                ('dropped', 'Abandonado'),
-                              ])
-                                _chip(
-                                  st.$2,
-                                  _draft.status == st.$1,
-                                  () => _draft = _draft.copyWith(status: st.$1),
-                                  icon: st.$1 == 'all'
-                                      ? Icons.apps_outlined
-                                      : trackingStatusIcon(
-                                          st.$1,
-                                          selected: _draft.status == st.$1,
-                                        ),
-                                ),
-                            ],
-                          ),
-                        ],
+              child: SizedBox(
+                height: 48,
+                child: Row(
+                  children: [
+                    const Expanded(
+                      child: Text(
+                        'Localizado',
+                        style: TextStyle(fontSize: 13),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                       ),
-                    if (widget.genreOptions.isNotEmpty ||
-                        _draft.genres.isNotEmpty)
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          _label('Gêneros (somam)'),
-                          poteListDropdown<String>(
-                            height: PoteSpace.visualChipHeight,
-                            value: _draft.genres.isEmpty
-                                ? ''
-                                : _draft.genres.first,
-                            label: _draft.genres.isEmpty
-                                ? 'Todos'
-                                : _draft.genres.join(' + '),
-                            selectedValues: {..._draft.genres},
-                            keepOpen: (v) => v.isNotEmpty,
-                            searchHint: 'Procurar gênero',
-                            options: [
-                              ('', 'Todos'),
-                              for (final g in widget.genreOptions) (g, g),
-                            ],
-                            onChanged: (v) => setState(
-                              () => _draft = v.isEmpty
-                                  ? _draft.copyWith(genres: const [])
-                                  : _draft.toggleGenre(v),
-                            ),
-                          ),
-                        ],
+                    ),
+                    const SizedBox(width: PoteSpace.xs),
+                    ExcludeFocus(
+                      child: Switch(
+                        value: _draft.localizedOnly,
+                        onChanged: (v) => setState(
+                          () => _draft = _draft.copyWith(localizedOnly: v),
+                        ),
                       ),
-                    if (widget.countryOptions.isNotEmpty ||
-                        _draft.countries.isNotEmpty)
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          _label('Países (somam)'),
-                          poteListDropdown<String>(
-                            height: PoteSpace.visualChipHeight,
-                            value: _draft.countries.isEmpty
-                                ? ''
-                                : _draft.countries.first,
-                            label: _draft.countries.isEmpty
-                                ? 'Qualquer país'
-                                : _draft.countries.map(countryName).join(' + '),
-                            selectedValues: {..._draft.countries},
-                            keepOpen: (v) => v.isNotEmpty,
-                            searchHint: 'Procurar país',
-                            options: [
-                              ('', 'Qualquer país'),
-                              for (final c in widget.countryOptions)
-                                (c, countryName(c)),
-                            ],
-                            onChanged: (v) => setState(
-                              () => _draft = v.isEmpty
-                                  ? _draft.copyWith(countries: const [])
-                                  : _draft.toggleCountry(v),
-                            ),
-                          ),
-                        ],
-                      ),
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        _label('Ordenação e preferências'),
-                        Wrap(
-                          spacing: PoteSpace.xs,
-                          runSpacing: PoteSpace.xs,
-                          children: [
-                            _chip(
-                              'Atualizado recentemente',
-                              _draft.sort == TitleSortFilter.updated ||
-                                  _draft.sort == TitleSortFilter.activity,
-                              () => _draft = _draft.copyWith(
-                                sort: TitleSortFilter.updated,
-                              ),
-                            ),
-                            _chip(
-                              'Populares',
-                              _draft.sort == TitleSortFilter.popularity,
-                              () => _draft = _draft.copyWith(
-                                sort: TitleSortFilter.popularity,
-                              ),
-                            ),
-                            _chip(
-                              'Lançamento',
-                              _draft.sort == TitleSortFilter.release,
-                              () => _draft = _draft.copyWith(
-                                sort: TitleSortFilter.release,
-                              ),
-                            ),
-                            _chip(
-                              'Nota',
-                              _draft.sort == TitleSortFilter.rating,
-                              () => _draft = _draft.copyWith(
-                                sort: TitleSortFilter.rating,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
                     ),
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        _label('Refinar atributos — ano'),
-                        Wrap(
-                          spacing: PoteSpace.xs,
-                          runSpacing: PoteSpace.xs,
-                          children: [
-                            _chip(
-                              'Qualquer ano',
-                              _draft.minYear == null && _draft.maxYear == null,
-                              () => _draft = _draft.copyWith(
-                                clearMinYear: true,
-                                clearMaxYear: true,
-                              ),
-                            ),
-                            for (final y in [2020, 2010, 2000, 1990, 1980])
-                              _chip(
-                                '$y+',
-                                _draft.minYear == y,
-                                () => _draft = _draft.copyWith(
-                                  minYear: y,
-                                  clearMaxYear: true,
-                                ),
-                              ),
-                            _chip(
-                              'Antes de 1980',
-                              _draft.maxYear == 1979,
-                              () => _draft = _draft.copyWith(
-                                clearMinYear: true,
-                                maxYear: 1979,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        _label('Nota mínima'),
-                        Wrap(
-                          spacing: PoteSpace.xs,
-                          runSpacing: PoteSpace.xs,
-                          children: [
-                            _chip(
-                              'Qualquer nota',
-                              _draft.minRating == null,
-                              () => _draft = _draft.copyWith(
-                                clearMinRating: true,
-                              ),
-                            ),
-                            for (final r in [6, 7, 8, 9])
-                              _chip(
-                                'Nota $r+',
-                                _draft.minRating == r.toDouble(),
-                                () => _draft = _draft.copyWith(
-                                  minRating: r.toDouble(),
-                                ),
-                              ),
-                          ],
-                        ),
-                      ],
-                    ),
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        _label('Faixa etária'),
-                        Wrap(
-                          spacing: PoteSpace.xs,
-                          runSpacing: PoteSpace.xs,
-                          children: [
-                            _chip(
-                              'Qualquer faixa',
-                              _draft.ageRating == null,
-                              () => _draft = _draft.copyWith(
-                                clearAgeRating: true,
-                              ),
-                            ),
-                            for (final age in const [0, 10, 12, 14, 16, 18])
-                              _chip(
-                                age == 0 ? 'Livre' : '$age anos',
-                                _draft.ageRating == age,
-                                () => _draft = _draft.copyWith(ageRating: age),
-                              ),
-                          ],
-                        ),
-                      ],
-                    ),
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        _label('Localização'),
-                        Wrap(
-                          spacing: PoteSpace.xs,
-                          children: [
-                            _chip(
-                              'Localizado',
-                              _draft.localizedOnly,
-                              () => _draft = _draft.copyWith(
-                                localizedOnly: !_draft.localizedOnly,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ];
-                  // Largo: 2 colunas simétricas (provider/
-                  // person/global de grade); estreito/bottom
-                  // sheet: coluna única rolável.
-                  if (constraints.maxWidth < 760) {
-                    return Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: sections,
-                    );
-                  }
-                  // Fileiras de 2 seções alinhadas pelo topo:
-                  // dividir a lista ao meio em duas colunas
-                  // deixava um lado cheio e o outro vazio,
-                  // desalinhado (print Prime, 29/12/2026).
-                  final colWidth = (constraints.maxWidth - PoteSpace.lg) / 2;
-                  return Wrap(
-                    spacing: PoteSpace.lg,
-                    runSpacing: PoteSpace.md,
-                    crossAxisAlignment: WrapCrossAlignment.start,
-                    children: [
-                      for (final section in sections)
-                        SizedBox(width: colWidth, child: section),
-                    ],
-                  );
-                },
+                  ],
+                ),
               ),
             ),
           ),
-          const SizedBox(height: PoteSpace.md),
-          // Contagem acima das ações: rodapé nunca trunca.
-          Text(
-            _draft.activeCount == 0
-                ? 'Sem filtro ativo'
-                : '${_draft.activeCount} filtro(s) ativo(s)',
-            style: const TextStyle(fontSize: 12),
-            maxLines: 1,
-            softWrap: false,
-          ),
-          const SizedBox(height: PoteSpace.xs),
-          Row(
-            children: [
-              const Spacer(),
-              TextButton(
-                onPressed: () => setState(() => _draft = _draft.cleared()),
-                child: const Text('Limpar'),
+        ]),
+      ],
+      [
+        if (widget.genreOptions.isNotEmpty || _draft.genres.isNotEmpty)
+          _group([
+            _label('Gêneros (somam)'),
+            poteListDropdown<String>(
+              value: _draft.genres.isEmpty ? '' : _draft.genres.first,
+              label: _draft.genres.isEmpty
+                  ? 'Todos'
+                  : _draft.genres.join(' + '),
+              selectedValues: {..._draft.genres},
+              keepOpen: (v) => v.isNotEmpty,
+              searchHint: 'Procurar gênero',
+              options: [
+                ('', 'Todos'),
+                for (final g in widget.genreOptions) (g, g),
+              ],
+              onChanged: (v) => setState(
+                () => _draft = v.isEmpty
+                    ? _draft.copyWith(genres: const [])
+                    : _draft.toggleGenre(v),
               ),
-              const SizedBox(width: PoteSpace.xs),
-              FilledButton(
-                onPressed: () => Navigator.of(context).pop(_draft),
-                child: const Text('Aplicar filtros'),
+            ),
+          ]),
+        if (widget.countryOptions.isNotEmpty || _draft.countries.isNotEmpty)
+          _group([
+            _label('Países (somam)'),
+            poteListDropdown<String>(
+              value: _draft.countries.isEmpty ? '' : _draft.countries.first,
+              label: _draft.countries.isEmpty
+                  ? 'Qualquer país'
+                  : _draft.countries.map(countryName).join(' + '),
+              selectedValues: {..._draft.countries},
+              keepOpen: (v) => v.isNotEmpty,
+              searchHint: 'Procurar país',
+              options: [
+                ('', 'Qualquer país'),
+                for (final c in widget.countryOptions) (c, countryName(c)),
+              ],
+              onChanged: (v) => setState(
+                () => _draft = v.isEmpty
+                    ? _draft.copyWith(countries: const [])
+                    : _draft.toggleCountry(v),
               ),
-            ],
+            ),
+          ]),
+        _group([
+          _label('Refinar atributos'),
+          _dropdownGrid([
+            poteListDropdown<int>(
+              value: _draft.maxYear != null ? -1979 : (_draft.minYear ?? 0),
+              searchHint: 'Procurar ano',
+              options: const [
+                (0, 'Qualquer ano'),
+                (2020, '2020+'),
+                (2010, '2010+'),
+                (2000, '2000+'),
+                (1990, '1990+'),
+                (1980, '1980+'),
+                (-1979, 'Antes de 1980'),
+              ],
+              onChanged: (v) => setState(
+                () => _draft = v == 0
+                    ? _draft.copyWith(clearMinYear: true, clearMaxYear: true)
+                    : v < 0
+                    ? _draft.copyWith(clearMinYear: true, maxYear: 1979)
+                    : _draft.copyWith(minYear: v, clearMaxYear: true),
+              ),
+            ),
+            poteListDropdown<int>(
+              value: _draft.ageRating ?? -1,
+              options: const [
+                (-1, 'Qualquer faixa'),
+                (0, 'Livre'),
+                (10, '10 anos'),
+                (12, '12 anos'),
+                (14, '14 anos'),
+                (16, '16 anos'),
+                (18, '18 anos'),
+              ],
+              onChanged: (v) => setState(
+                () => _draft = v < 0
+                    ? _draft.copyWith(clearAgeRating: true)
+                    : _draft.copyWith(ageRating: v),
+              ),
+            ),
+            poteListDropdown<double>(
+              value: _draft.minRating ?? 0,
+              options: const [
+                (0.0, 'Qualquer nota'),
+                (6.0, 'Nota 6+'),
+                (7.0, 'Nota 7+'),
+                (8.0, 'Nota 8+'),
+                (9.0, 'Nota 9+'),
+              ],
+              onChanged: (v) => setState(
+                () => _draft = v == 0
+                    ? _draft.copyWith(clearMinRating: true)
+                    : _draft.copyWith(minRating: v),
+              ),
+            ),
+          ]),
+        ]),
+      ],
+    ];
+    final visible = [
+      for (final c in columns)
+        if (c.isNotEmpty) c,
+    ];
+    return FocusScope(
+      child: Focus(
+        canRequestFocus: false,
+        onKeyEvent: (node, event) {
+          if (event is KeyDownEvent &&
+              (event.logicalKey == LogicalKeyboardKey.escape ||
+                  event.logicalKey == LogicalKeyboardKey.goBack)) {
+            widget.onClose();
+            return KeyEventResult.handled;
+          }
+          return KeyEventResult.ignored;
+        },
+        child: FrostedSurface(
+          key: const ValueKey('content-filters-panel'),
+          strong: true,
+          shadow: true,
+          radius: BorderRadius.circular(panelRadius),
+          child: Material(
+            color: Colors.transparent,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: widget.maxHeight ?? double.infinity,
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Flexible(
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        final padding = EdgeInsets.fromLTRB(
+                          panelInset,
+                          panelInset,
+                          panelInset,
+                          PoteSpace.md,
+                        );
+                        if (constraints.maxWidth < 760) {
+                          return SingleChildScrollView(
+                            controller: _scrollController,
+                            primary: false,
+                            padding: padding,
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                for (final c in visible)
+                                  for (final g in c) ...[
+                                    g,
+                                    const SizedBox(height: PoteSpace.sm),
+                                  ],
+                              ],
+                            ),
+                          );
+                        }
+                        return SingleChildScrollView(
+                          controller: _scrollController,
+                          primary: false,
+                          padding: padding,
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              for (var i = 0; i < visible.length; i++) ...[
+                                if (i > 0) const SizedBox(width: PoteSpace.md),
+                                Expanded(
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
+                                    children: [
+                                      for (
+                                        var j = 0;
+                                        j < visible[i].length;
+                                        j++
+                                      ) ...[
+                                        if (j > 0)
+                                          const SizedBox(height: PoteSpace.md),
+                                        visible[i][j],
+                                      ],
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                  Padding(
+                    padding: EdgeInsets.fromLTRB(
+                      panelInset,
+                      6,
+                      panelInset,
+                      panelInset,
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            _draft.activeCount == 0
+                                ? 'Sem filtro ativo'
+                                : '${_draft.activeCount} filtro(s) ativo(s)',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.bodySmall
+                                ?.copyWith(
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .onSurfaceVariant,
+                                ),
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: () =>
+                              setState(() => _draft = _draft.cleared()),
+                          style: TextButton.styleFrom(
+                            minimumSize: Size(
+                              0,
+                              appSettings.isTvLayout
+                                  ? PoteSpace.controlHeight
+                                  : PoteSpace.visualControlHeight,
+                            ),
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                          ),
+                          child: const Text(
+                            'Limpar',
+                            maxLines: 1,
+                            softWrap: false,
+                          ),
+                        ),
+                        const SizedBox(width: PoteSpace.xxs),
+                        SizedBox(
+                          height: appSettings.isTvLayout
+                              ? PoteSpace.controlHeight
+                              : PoteSpace.visualControlHeight,
+                          child: FilledButton.icon(
+                            onPressed: () => widget.onApply(_draft),
+                            style: FilledButton.styleFrom(
+                              minimumSize: Size(
+                                0,
+                                appSettings.isTvLayout
+                                    ? PoteSpace.controlHeight
+                                    : PoteSpace.visualControlHeight,
+                              ),
+                              visualDensity: VisualDensity.compact,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                              ),
+                            ),
+                            icon: const Icon(Icons.check, size: 18),
+                            label: const Text(
+                              'Aplicar',
+                              maxLines: 1,
+                              softWrap: false,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ),
-        ],
+        ),
       ),
     );
   }
@@ -11809,6 +11980,7 @@ class _ProviderPageState extends State<ProviderPage> {
             searchHint: 'Buscar no ${provider.name}...',
             showBack: true,
             identity: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
                 SmartLogo(
@@ -11975,6 +12147,7 @@ class _PersonPageState extends State<PersonPage> {
             searchHint: 'Buscar trabalhos de ${m.name}...',
             showBack: true,
             identity: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
                 if (m.photoUrl != null)
@@ -12249,6 +12422,51 @@ class _DiscoverPageState extends State<DiscoverPage> {
 
   Future<List<AniListTagRef>>? _anilistTagsFuture;
 
+  /// Palavras-chave do TMDB achadas pela procura dentro do
+  /// dropdown de gêneros/tags (Leandro, 30/12/2026): elas
+  /// moram na MESMA lista, mescladas por nome com gênero/
+  /// tag igual — nada de lista separada de palavras-chave
+  /// pra abrir de novo. Universo grande demais pra
+  /// pré-carregar: digitar pergunta ao TMDB (debounce) e as
+  /// opções entram na lista aberta.
+  List<TmdbRef> _keywordOptions = const [];
+  Timer? _keywordTimer;
+  int _keywordGeneration = 0;
+
+  bool get _keywordSearchAvailable =>
+      tmdbAvailable &&
+      tmdbFeaturesNotifier.value.search &&
+      (_draftSource == 'auto' || _draftSource == 'tmdb');
+
+  void _onThemeQueryChanged(String query) {
+    _keywordTimer?.cancel();
+    final q = query.trim();
+    if (q.length < 2 || !_keywordSearchAvailable) {
+      if (_keywordOptions.isNotEmpty) {
+        setState(() => _keywordOptions = const []);
+      }
+      return;
+    }
+    final generation = ++_keywordGeneration;
+    _keywordTimer = Timer(const Duration(milliseconds: 350), () async {
+      try {
+        final r = await TmdbApi(tmdbKeyNotifier.value.trim())
+            .searchRefs('keywords', q, language: titleTmdbLanguage);
+        if (!mounted || generation != _keywordGeneration) return;
+        final kid = profileStore.active.kid;
+        setState(() {
+          _keywordOptions = [
+            for (final ref in r.refs)
+              if (!kid || !isAdultContentLabel(ref.name, broad: true)) ref,
+          ];
+        });
+      } catch (_) {
+        // Palavra-chave fora do ar não derruba o painel:
+        // gêneros/tags continuam valendo.
+      }
+    });
+  }
+
   void _ensureAnilistTags() {
     // ignore(): o erro continua chegando no FutureBuilder
     // (texto nomeado no painel), mas não vira erro async
@@ -12348,7 +12566,6 @@ class _DiscoverPageState extends State<DiscoverPage> {
     ('people', 'Pessoas'),
     ('companies', 'Estúdios'),
     ('collections', 'Coleções'),
-    ('keywords', 'Palavras-chave'),
     ('streaming', 'Streaming'),
     ('lists', 'Listas'),
   ];
@@ -12576,6 +12793,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
     _focusNode.dispose();
     _filtersButtonFocusNode.dispose();
     _panelScopeNode.dispose();
+    _keywordTimer?.cancel();
     _filtersScrollController.dispose();
     for (final node in _typeFocusNodes.values) {
       node.dispose();
@@ -12861,6 +13079,8 @@ class _DiscoverPageState extends State<DiscoverPage> {
           hideInLibrary: _panelFilters.hideInLibrary,
           localizedOnly: _panelFilters.localizedOnly,
           ageRating: _panelFilters.ageRating,
+          keywordId: _panelFilters.keywordId,
+          keywordName: _panelFilters.keywordName,
         );
       }
     });
@@ -12988,6 +13208,11 @@ class _DiscoverPageState extends State<DiscoverPage> {
         if (labels.isNotEmpty) parts.add(labels.join(' + '));
       }
       if (_f.hasTag) parts.add(_f.tag);
+      if (_f.hasKeyword &&
+          _norm(_f.keywordName) != _norm(_f.tag) &&
+          !_f.allGenres.any((g) => _norm(g) == _norm(_f.keywordName))) {
+        parts.add(_f.keywordName);
+      }
       if (_f.year != null) {
         parts.add(_f.yearIsDecade ? 'Anos ${_f.year}' : '${_f.year}');
       }
@@ -13069,6 +13294,13 @@ class _DiscoverPageState extends State<DiscoverPage> {
         PoteCatalogActiveFilter(
           label: _f.tag,
           onRemove: () => apply(_f.copyWith(clearTag: true)),
+        ),
+      if (_f.hasKeyword &&
+          _norm(_f.keywordName) != _norm(_f.tag) &&
+          !_f.allGenres.any((g) => _norm(g) == _norm(_f.keywordName)))
+        PoteCatalogActiveFilter(
+          label: _f.keywordName,
+          onRemove: () => apply(_f.copyWith(clearKeyword: true)),
         ),
       if (_f.year != null)
         PoteCatalogActiveFilter(
@@ -13232,8 +13464,104 @@ class _DiscoverPageState extends State<DiscoverPage> {
   /// Simkl. Todos mistura os três tipos intercalados. Filtro
   /// sem equivalente no TMDB cai pro Simkl naquele tipo.
   /// Base local NÃO entra aqui — só quando tudo falha.
+  /// Perna da palavra-chave TMDB da grade mesclada: títulos
+  /// dela com os mesmos filtros híbridos (ano/país/nota/
+  /// faixa/localizado), marcados com a palavra pra o corte
+  /// local reconhecer quem entrou por ela.
+  Future<({List<MediaItem> items, bool hasMore, int? total})> _keywordPage(
+    DiscoverFilters filters,
+    bool all,
+    int page,
+  ) async {
+    if (!filters.hasKeyword || !_tmdbSearch) {
+      return (items: const <MediaItem>[], hasMore: false, total: 0);
+    }
+    if (profileStore.active.kid && filters.isAdultKeyword) {
+      return (items: const <MediaItem>[], hasMore: false, total: 0);
+    }
+    final kinds = all || filters.type == 'anime'
+        ? const ['movie', 'tv']
+        : [filters.type];
+    final items = <MediaItem>[];
+    final seen = <String>{};
+    var hasMore = false;
+    int? total = 0;
+    for (final kind in kinds) {
+      final r = await TmdbApi(tmdbKeyNotifier.value.trim()).discoverFiltered(
+        kind,
+        year: filters.year,
+        yearIsDecade: filters.yearIsDecade,
+        country: filters.country,
+        extraCountries: filters.extraCountries,
+        sort: filters.sort,
+        minRating: filters.minRating,
+        ageRating: filters.ageRating,
+        page: page,
+        language: titleTmdbLanguage,
+        nameTranslation: filters.localizedOnly ? localizationTarget.tag : null,
+        keywordId: filters.keywordId,
+        adultOptIn: !profileStore.active.kid && filters.isAdultKeyword,
+      );
+      if (r == null) continue;
+      hasMore = hasMore || page < r.totalPages;
+      total = (total != null && r.totalResults != null)
+          ? total + r.totalResults!
+          : null;
+      for (final t in r.titles) {
+        final item = mediaItemOfTmdbTitle(t).withTag(filters.keywordName);
+        if (seen.add(mediaItemDedupeKey(item))) items.add(item);
+      }
+    }
+    return (items: items, hasMore: hasMore, total: total);
+  }
+
   Future<({List<MediaItem> items, bool hasMore, int? total, String? warning})>
   _discoverPage(DiscoverFilters filters, bool all, int page) async {
+    // Palavra-chave mesclada (Leandro, 30/12/2026): o
+    // resultado dela entra na grade junto do gênero/tag de
+    // mesmo nome, união sem duplicar. Palavra sozinha, a
+    // grade é só a dela — nada de catálogo geral misturado.
+    if (filters.hasKeyword) {
+      final keyword = await _keywordPage(filters, all, page);
+      final hasTheme = filters.hasTag || filters.allGenres.isNotEmpty;
+      if (!hasTheme) {
+        return (
+          items: keyword.items,
+          hasMore: keyword.hasMore,
+          total: keyword.total,
+          warning: keyword.items.isEmpty && page == 1
+              ? 'Nada nessa palavra-chave agora.'
+              : null,
+        );
+      }
+      final base = await _discoverPage(
+        filters.copyWith(clearKeyword: true),
+        all,
+        page,
+      );
+      final merged = <MediaItem>[];
+      final seen = <String>{};
+      var i = 0;
+      var added = true;
+      while (added) {
+        added = false;
+        for (final list in [base.items, keyword.items]) {
+          if (i >= list.length) continue;
+          added = true;
+          final item = list[i];
+          if (seen.add(mediaItemDedupeKey(item))) merged.add(item);
+        }
+        i++;
+      }
+      return (
+        items: merged,
+        hasMore: base.hasMore || keyword.hasMore,
+        total: (base.total != null && keyword.total != null)
+            ? base.total! + keyword.total!
+            : null,
+        warning: base.warning,
+      );
+    }
     // Tag do Detalhe (ou gênero fora do vocabulário do Simkl,
     // ex.: hentai vindo de filtro antigo) nunca vai pro
     // endpoint de gêneros: slug desconhecido volta `null`.
@@ -14045,9 +14373,29 @@ class _DiscoverPageState extends State<DiscoverPage> {
         // alternativo na base local.
         // Mesmo pareamento em lote da grade do Descobrir:
         // busca de anime mostra Simkl + AniList no card.
+        // Palavra-chave mesclada também entra nos resultados
+        // da busca (Leandro, 30/12/2026), não numa grade
+        // separada: união com o que a busca achou, sem
+        // duplicar título.
+        if (_f.hasKeyword) {
+          try {
+            final keyword = await _keywordPage(_f, _searchAll, page);
+            final current = results;
+            final seen = {for (final e in current) mediaItemDedupeKey(e)};
+            final mergedResults = <MediaItem>[
+              ...current,
+              for (final e in keyword.items)
+                if (seen.add(mediaItemDedupeKey(e))) e,
+            ];
+            results = mergedResults;
+            hasMore = hasMore || keyword.hasMore;
+          } catch (_) {
+            // Perna da palavra falhou: busca principal vale.
+          }
+        }
         if (!AppSettings.weakTv) await localBase.ensureLoaded();
         results = await pairAnimeGridItems(
-          results,
+          results ?? const <MediaItem>[],
           fetchAniListIdsByMal: AniListApi().anilistIdsByMalIds,
           simklIdForMal: localBase.simklIdForMal,
         );
@@ -14338,7 +14686,14 @@ class _DiscoverPageState extends State<DiscoverPage> {
     // aceitou o principal (Simkl/extensão): sem o gênero
     // extra conhecido, fora — somar não pode ser enfeite.
     if (_f.extraGenres.isNotEmpty) {
-      items = items.where((i) => _genreMatches(i, _f.extraGenres)).toList();
+      items = items
+          .where(
+            (i) =>
+                _genreMatches(i, _f.extraGenres) ||
+                (_f.hasKeyword &&
+                    i.tags.any((t) => _norm(t) == _norm(_f.keywordName))),
+          )
+          .toList();
     }
     return organizeItems(
       profileVisibleItems(items, explicitAdultOptIn: _f.isAdultOptIn),
@@ -14352,8 +14707,12 @@ class _DiscoverPageState extends State<DiscoverPage> {
     ], explicitAdultOptIn: _f.isAdultOptIn).isEmpty) {
       return false;
     }
+    final themeNames = [...item.genres, ...item.tags].map(_norm).toSet();
+    final byKeyword =
+        _f.hasKeyword && themeNames.contains(_norm(_f.keywordName));
     if (_f.hasTag &&
-        ![...item.genres, ...item.tags].any((g) => _norm(g) == _norm(_f.tag)) &&
+        !themeNames.contains(_norm(_f.tag)) &&
+        !byKeyword &&
         !(_f.isAdultTag && (item.certificationAge ?? 0) >= 18)) {
       return false;
     }
@@ -14370,7 +14729,11 @@ class _DiscoverPageState extends State<DiscoverPage> {
     if (_f.minRating != null && (item.rating ?? 0) < _f.minRating!) {
       return false;
     }
-    return _genreMatches(item) && _formatMatches(item) && _countryMatches(item);
+    // Quem entrou pela palavra-chave não precisa declarar o
+    // gênero de mesmo nome; os outros cortes continuam.
+    return (byKeyword || _genreMatches(item)) &&
+        _formatMatches(item) &&
+        _countryMatches(item);
   }
 
   /// Busca mesclada (Leandro, 19/12/2026): resultados
@@ -14510,6 +14873,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
     Set<T>? selectedValues,
     bool Function(T value)? keepOpen,
     String searchHint = 'Procurar nesta lista',
+    ValueChanged<String>? onQueryChanged,
   }) => poteListDropdown<T>(
     value: value,
     options: options,
@@ -14519,6 +14883,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
     selectedValues: selectedValues,
     keepOpen: keepOpen,
     searchHint: searchHint,
+    onQueryChanged: onQueryChanged,
   );
 
   Widget _choice(
@@ -14977,14 +15342,22 @@ class _DiscoverPageState extends State<DiscoverPage> {
     );
   }
 
-  /// Gêneros/tags e países como dropdown desenrolando do
-  /// próprio botão, igual ao ano (Leandro, 29/12/2026):
+  /// Gêneros/tags/palavras-chave como dropdown desenrolando
+  /// do próprio botão, igual ao ano (Leandro, 29/12/2026):
   /// parede de chips fazia o painel gigante e tag fora da
   /// procura não aparecia. Na lista vão TODOS os gêneros do
   /// tipo e, em Anime, todas as tags do AniList; a busca
   /// travada no topo do botão acha qualquer um pelo nome e
   /// o resto rola dentro da mesma forma. Gênero soma (E),
   /// tag é opt-in sozinha, país soma (OU).
+  ///
+  /// Palavra-chave do TMDB mora na MESMA lista (Leandro,
+  /// 30/12/2026): nada de lista separada pra abrir de novo.
+  /// Nome igual a um gênero/tag NÃO duplica — um item só,
+  /// mesclado, que busca nas duas fontes e junta o
+  /// resultado na grade ("Hentai" tag + "hentai"
+  /// palavra-chave). Digitar na procura pergunta ao TMDB e
+  /// as palavras achadas entram mescladas na lista aberta.
   Widget _genreTagGroup(
     BuildContext context,
     DiscoverFilters f,
@@ -14993,43 +15366,183 @@ class _DiscoverPageState extends State<DiscoverPage> {
     required Widget Function(List<Widget>) wrap,
   }) {
     final showTags = !searchAll && f.type == 'anime';
+    final showKeywords = _keywordSearchAvailable;
     final labels = {for (final g in genreOptions) g.$1: g.$2};
+
+    // Um item da lista mesclada: componentes que ele liga
+    // juntos (gênero, tag e/ou palavra-chave de mesmo nome).
+    String encode({String? genre, String? tag, TmdbRef? keyword}) => [
+      if (genre != null) 'genre:$genre',
+      if (tag != null) 'tag:$tag',
+      if (keyword != null) 'kw:${keyword.id}:${keyword.name}',
+    ].join('|');
+
+    bool componentActive(String part) {
+      if (part.startsWith('genre:')) {
+        return f.allGenres.contains(part.substring(6));
+      }
+      if (part.startsWith('tag:')) {
+        return f.hasTag && f.tag == part.substring(4);
+      }
+      if (part.startsWith('kw:')) {
+        return f.hasKeyword && '${f.keywordId}' == part.split(':')[1];
+      }
+      return false;
+    }
+
+    DiscoverFilters pick(String value) {
+      if (value == 'all') return f.toggleGenre('all');
+      final parts = value.split('|');
+      final allActive = parts.every(componentActive);
+      var next = f;
+      if (allActive) {
+        // Escolher de novo o item mesclado desliga o tema
+        // inteiro dele, nas duas fontes.
+        for (final part in parts) {
+          if (part.startsWith('genre:')) {
+            next = next.toggleGenre(part.substring(6));
+          } else if (part.startsWith('tag:')) {
+            next = next.copyWith(clearTag: true);
+          } else if (part.startsWith('kw:')) {
+            next = next.copyWith(clearKeyword: true);
+          }
+        }
+        return next;
+      }
+      final hasGenre = parts.any((x) => x.startsWith('genre:'));
+      final hasTag = parts.any((x) => x.startsWith('tag:'));
+      final hasKeyword = parts.any((x) => x.startsWith('kw:'));
+      // Tema novo substitui o tema anterior (tag/palavra
+      // sozinha não soma com gênero de outro nome); gênero
+      // continua somando com gênero.
+      if (hasTag || (hasKeyword && !hasGenre)) {
+        next = next.copyWith(genre: 'all', extraGenres: const []);
+      }
+      if (hasGenre || (hasKeyword && !hasTag)) {
+        next = next.copyWith(clearTag: true);
+      }
+      if (!hasKeyword &&
+          next.hasKeyword &&
+          !parts.any(
+            (x) =>
+                _norm(x.split(':').skip(1).join(':')) ==
+                _norm(next.keywordName),
+          )) {
+        next = next.copyWith(clearKeyword: true);
+      }
+      for (final part in parts) {
+        if (part.startsWith('genre:')) {
+          final g = part.substring(6);
+          if (!next.allGenres.contains(g)) {
+            final genres = [...next.allGenres, g];
+            next = next.copyWith(
+              genre: genres.first,
+              extraGenres: genres.length < 2 ? const [] : genres.sublist(1),
+            );
+          }
+        } else if (part.startsWith('tag:')) {
+          next = next.copyWith(tag: part.substring(4));
+        } else if (part.startsWith('kw:')) {
+          final bits = part.split(':');
+          next = next.copyWith(
+            keywordId: int.tryParse(bits[1]),
+            keywordName: bits.skip(2).join(':'),
+          );
+        }
+      }
+      return next;
+    }
+
     Widget dropdown(List<(String, String)> tagOptions, {String? note}) {
+      // Mescla por nome normalizado: gênero/tag/palavra de
+      // mesmo nome viram UM item com os componentes juntos.
+      final byName = <String, ({String value, String label})>{};
+      final order = <String>[];
+      void add(String value, String label) {
+        final key = _norm(label);
+        final existing = byName[key];
+        if (existing == null) {
+          byName[key] = (value: value, label: label);
+          order.add(key);
+        } else if (!existing.value.split('|').contains(value)) {
+          byName[key] = (
+            value: '${existing.value}|$value',
+            label: existing.label,
+          );
+        }
+      }
+
+      for (final g in genreOptions.skip(1)) {
+        if (g.$1.startsWith('tag:')) {
+          add(g.$1, g.$2);
+        } else {
+          add(encode(genre: g.$1), g.$2);
+        }
+      }
+      for (final t in tagOptions) {
+        add(t.$1, t.$2);
+      }
+      if (showKeywords) {
+        for (final ref in _keywordOptions) {
+          add(encode(keyword: ref), ref.name);
+        }
+        // Palavra já escolhida continua visível/marcada na
+        // lista mesmo sem a procura digitada de novo.
+        if (f.hasKeyword && !_keywordOptions.any((r) => r.id == f.keywordId)) {
+          add(
+            encode(
+              keyword: TmdbRef(id: f.keywordId!, name: f.keywordName),
+            ),
+            f.keywordName,
+          );
+        }
+      }
+      final options = <(String, String)>[
+        ('all', 'Todos'),
+        for (final key in order) (byName[key]!.value, byName[key]!.label),
+      ];
+      final selected = <String>{
+        for (final o in options.skip(1))
+          if (o.$1.split('|').any(componentActive)) o.$1,
+      };
+      final closedLabels = <String>[
+        for (final g in f.allGenres) labels[g] ?? g,
+        if (f.hasTag &&
+            !f.allGenres.any((g) => _norm(labels[g] ?? g) == _norm(f.tag)))
+          f.tag,
+        if (f.hasKeyword &&
+            _norm(f.keywordName) != _norm(f.tag) &&
+            !f.allGenres.any(
+              (g) => _norm(labels[g] ?? g) == _norm(f.keywordName),
+            ))
+          f.keywordName,
+      ];
       return _panelGroup([
         _panelLabel(
           context,
-          showTags ? 'Gêneros (somam) e tags' : 'Gêneros (somam)',
+          showTags && showKeywords
+              ? 'Gêneros (somam), tags e palavras-chave'
+              : showTags
+              ? 'Gêneros (somam) e tags'
+              : showKeywords
+              ? 'Gêneros (somam) e palavras-chave'
+              : 'Gêneros (somam)',
         ),
         _dropdown<String>(
-          value: f.hasTag
-              ? 'tag:${f.tag}'
-              : (f.allGenres.isEmpty ? 'all' : f.allGenres.first),
-          label: f.hasTag
-              ? f.tag
-              : f.allGenres.isEmpty
-              ? 'Todos'
-              : f.allGenres.map((g) => labels[g] ?? g).join(' + '),
-          selectedValues: {...f.allGenres, if (f.hasTag) 'tag:${f.tag}'},
+          value: selected.isEmpty ? 'all' : selected.first,
+          label: closedLabels.isEmpty ? 'Todos' : closedLabels.join(' + '),
+          selectedValues: selected,
           keepOpen: (v) => v != 'all',
-          searchHint: showTags ? 'Procurar gênero ou tag' : 'Procurar gênero',
-          options: [
-            ('all', 'Todos'),
-            for (final g in genreOptions.skip(1)) g,
-            ...tagOptions,
-          ],
-          onChanged: (v) => _updateDraft(
-            v == 'all'
-                ? f.toggleGenre('all')
-                : v.startsWith('tag:')
-                ? (f.hasTag && f.tag == v.substring(4)
-                      ? f.copyWith(clearTag: true)
-                      : f.copyWith(
-                          genre: 'all',
-                          extraGenres: const [],
-                          tag: v.substring(4),
-                        ))
-                : f.toggleGenre(v),
-          ),
+          searchHint: showTags && showKeywords
+              ? 'Procurar gênero, tag ou palavra-chave'
+              : showTags
+              ? 'Procurar gênero ou tag'
+              : showKeywords
+              ? 'Procurar gênero ou palavra-chave'
+              : 'Procurar gênero',
+          options: options,
+          onQueryChanged: showKeywords ? _onThemeQueryChanged : null,
+          onChanged: (v) => _updateDraft(pick(v)),
         ),
         if (note != null)
           Padding(
@@ -16226,6 +16739,7 @@ class _LibraryPageState extends State<LibraryPage> {
                   ContentPageHeader(
                     key: ValueKey('library-header-$_presetGeneration'),
                     identity: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Icon(

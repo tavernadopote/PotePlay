@@ -163,7 +163,9 @@ void main() {
       expect(out.map((e) => e.title), ['Série Nova']);
     });
 
-    testWidgets('barra no padrão Descobrir: busca, tipos e Mais filtros', (tester) async {
+    testWidgets('barra no padrão Descobrir: busca, tipos e Mais filtros', (
+      tester,
+    ) async {
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
@@ -181,9 +183,11 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('content-page-filters')));
       await tester.pumpAndSettle();
       expect(find.text('Todos'), findsWidgets);
-      expect(find.text('Lançamento'), findsOneWidget);
+      // Painel padrão Descobrir: ordenação é dropdown.
+      expect(find.text('Ordenação e preferências'), findsOneWidget);
+      expect(find.text('Populares'), findsOneWidget);
       expect(find.text('Localizado'), findsOneWidget);
-      expect(find.text('Aplicar filtros'), findsOneWidget);
+      expect(find.text('Aplicar'), findsOneWidget);
     });
   });
 
