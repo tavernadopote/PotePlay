@@ -627,17 +627,18 @@ $_mediaFields
     final effectiveCountry = wantedCountries.length == 1
         ? wantedCountries.single
         : null;
-    final label = genre == null || genre == 'all'
-        ? null
-        : _titleCase(genre.replaceAll('-', ' '));
+    // Vocabulário comum do Descobrir chama de
+    // science-fiction; na AniList o gênero é Sci-Fi.
+    String canonical(String slug) =>
+        slug == 'science-fiction' ? 'Sci-Fi' : _titleCase(slug.replaceAll('-', ' '));
+    final label = genre == null || genre == 'all' ? null : canonical(genre);
     final isGenre = label != null && _genres.contains(label.toLowerCase());
     // Gêneros somados que a AniList reconhece vão todos em
     // genre_in (a obra precisa ter todos); o que é tema/tag
     // não entra aqui e corta localmente na exibição.
     final extraLabels = [
       for (final g in extraGenres)
-        if (_genres.contains(g.replaceAll('-', ' ')))
-          _titleCase(g.replaceAll('-', ' ')),
+        if (_genres.contains(canonical(g).toLowerCase())) canonical(g),
     ];
     final data = await _post(
       '''

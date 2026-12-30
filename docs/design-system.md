@@ -241,6 +241,11 @@ cima tentando imitar o padrão. No código o mural mora em
   como histórico de pesquisa. DropdownButton cru do
   Material (retângulo seco sem relação com a forma
   fechada) não volta.
+  Opção só-de-pesquisa (`searchOnlyValues`, 30/12/2026):
+  lista apresentável sem digitar é a interseção das
+  fontes do escopo; pesquisando é a união (tag do
+  AniList, palavra-chave do TMDB, gênero de um tipo só).
+  Escolhido continua visível/marcado sem pesquisar.
 - Topo de catálogo (29/12/2026): `PoteCatalogTopBar` é a
   peça única em 3 camadas do Descobrir e de toda grade de
   mídia (Minha Lista, serviço, ator, emissora/estúdio/

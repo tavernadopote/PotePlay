@@ -10965,6 +10965,7 @@ Widget poteListDropdown<T>({
   bool Function(T value)? keepOpen,
   String searchHint = 'Procurar nesta lista',
   ValueChanged<String>? onQueryChanged,
+  Set<T> searchOnlyValues = const {},
 }) {
   return TvFocusFrame(
     radius: 20,
@@ -10979,6 +10980,7 @@ Widget poteListDropdown<T>({
       radius: appSettings.geoRadius(20),
       searchHint: searchHint,
       onQueryChanged: onQueryChanged,
+      searchOnlyValues: searchOnlyValues,
       tv: appSettings.isTvLayout,
       searchFieldBuilder:
           (context, controller, focusNode, onChanged, hint, autofocus) =>
@@ -12890,7 +12892,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
         _draftExtCategory = _appliedExtCategory;
         _filtersOpen = true;
       });
-      if (!_searchAll && _f.type == 'anime') _ensureAnilistTags();
+      if (_searchAll || _f.type == 'anime') _ensureAnilistTags();
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
         final selected = _effectiveMode != 'titles'
@@ -13084,7 +13086,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
         );
       }
     });
-    if (t == 'anime') _ensureAnilistTags();
+    if (t == 'anime' || t == 'all') _ensureAnilistTags();
   }
 
   void _draftSelectMode(String m) => setState(() => _draftMode = m);
@@ -13394,8 +13396,14 @@ class _DiscoverPageState extends State<DiscoverPage> {
   /// Perfil adulto: o clique na tag é o opt-in desta página,
   /// mesmo com "ocultar adulto" ligado nas recomendações.
   Future<({List<MediaItem> items, bool hasMore, int? total, String? warning})>
-  _tagDiscoverPage(DiscoverFilters filters, int page) async {
-    if (profileStore.active.kid) {
+  _tagDiscoverPage(
+    DiscoverFilters filters,
+    int page, {
+    bool all = false,
+  }) async {
+    // Infantil só é barrado em tag adulta; tag comum
+    // (pesquisada em Todos/Anime) vale como qualquer filtro.
+    if (profileStore.active.kid && filters.isAdultTag) {
       return (
         items: const <MediaItem>[],
         hasMore: false,
@@ -13414,10 +13422,24 @@ class _DiscoverPageState extends State<DiscoverPage> {
         (filters.network == 'all' ||
             (item.network ?? '').toLowerCase() ==
                 filters.network.toLowerCase());
+    // Em Todos a base local entra dos três tipos; o tipo
+    // guardado no filtro é só o último escopo estreito.
     final local = page == 1
-        ? (await localBase.browse(filters)).where(extraFilters).toList()
+        ? (all
+                  ? [
+                      for (final type in const ['movie', 'tv', 'anime'])
+                        ...await localBase.browse(
+                          filters.copyWith(type: type),
+                        ),
+                    ]
+                  : await localBase.browse(filters))
+              .where(extraFilters)
+              .toList()
         : const <MediaItem>[];
-    if (filters.type != 'anime') {
+    // Tag é vocabulário do AniList (anime): em Anime e em
+    // Todos a perna dele busca de verdade; em Filmes/
+    // Séries, só a base local responde pela tag.
+    if (!all && filters.type != 'anime') {
       return (
         items: local,
         hasMore: false,
@@ -13583,7 +13605,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
                   )
                   .join(' '),
             );
-      return _tagDiscoverPage(tagFilters, page);
+      return _tagDiscoverPage(tagFilters, page, all: all);
     }
     // Fonte forçada = extensão, ou app zerado (sem login
     // Simkl, sem chave TMDB) com extensão instalada: o
@@ -14874,6 +14896,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
     bool Function(T value)? keepOpen,
     String searchHint = 'Procurar nesta lista',
     ValueChanged<String>? onQueryChanged,
+    Set<T> searchOnlyValues = const {},
   }) => poteListDropdown<T>(
     value: value,
     options: options,
@@ -14884,6 +14907,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
     keepOpen: keepOpen,
     searchHint: searchHint,
     onQueryChanged: onQueryChanged,
+    searchOnlyValues: searchOnlyValues,
   );
 
   Widget _choice(
@@ -15358,6 +15382,15 @@ class _DiscoverPageState extends State<DiscoverPage> {
   /// resultado na grade ("Hentai" tag + "hentai"
   /// palavra-chave). Digitar na procura pergunta ao TMDB e
   /// as palavras achadas entram mescladas na lista aberta.
+  ///
+  /// Lista apresentável × pesquisa (Leandro, 30/12/2026):
+  /// sem digitar, só o que existe em TODAS as fontes do
+  /// escopo (interseção — Romance, que Simkl/TMDB/AniList
+  /// têm). Pesquisando, a união de tudo que o app alcança:
+  /// tag do AniList, palavra-chave do TMDB e gênero
+  /// específico de um tipo entram mesmo existindo numa
+  /// fonte só ("Hentai" em Todos acha tag + palavra-chave
+  /// mescladas, sem trocar pra Anime).
   Widget _genreTagGroup(
     BuildContext context,
     DiscoverFilters f,
@@ -15365,7 +15398,13 @@ class _DiscoverPageState extends State<DiscoverPage> {
     required bool searchAll,
     required Widget Function(List<Widget>) wrap,
   }) {
-    final showTags = !searchAll && f.type == 'anime';
+    // Tag do AniList é perna de anime: entra em Anime e em
+    // Todos (união da pesquisa), nunca em Filmes/Séries —
+    // o tipo escolhido continua sendo o escopo. Fonte
+    // forçada sem AniList não recebe tag disfarçada.
+    final showTags =
+        (searchAll || f.type == 'anime') &&
+        (_draftSource == 'auto' || _draftSource == 'anilist');
     final showKeywords = _keywordSearchAvailable;
     final labels = {for (final g in genreOptions) g.$1: g.$2};
 
@@ -15453,38 +15492,168 @@ class _DiscoverPageState extends State<DiscoverPage> {
       return next;
     }
 
+    // Apresentável = interseção das fontes do escopo:
+    // Todos, o comum a filme/série/anime; Filmes, Simkl ∩
+    // TMDB; Séries, Simkl ∩ TMDB (o TMDB funde/não tem
+    // vários); Anime, Simkl ∩ gêneros do AniList. O resto
+    // do vocabulário continua na lista, só pesquisando.
+    final presentable = searchAll
+        ? const {
+            'action',
+            'adventure',
+            'comedy',
+            'drama',
+            'fantasy',
+            'horror',
+            'mystery',
+            'romance',
+            'science-fiction',
+            'thriller',
+          }
+        : switch (f.type) {
+            'tv' => const {
+              'action',
+              'adventure',
+              'animation',
+              'children',
+              'comedy',
+              'crime',
+              'documentary',
+              'drama',
+              'family',
+              'fantasy',
+              'mystery',
+              'news',
+              'reality',
+              'science-fiction',
+              'soap',
+              'talk-show',
+              'war',
+              'western',
+            },
+            'anime' => const {
+              'action',
+              'adventure',
+              'comedy',
+              'drama',
+              'ecchi',
+              'fantasy',
+              'horror',
+              'music',
+              'mystery',
+              'romance',
+              'sci-fi',
+              'thriller',
+            },
+            _ => const {
+              'action',
+              'adventure',
+              'animation',
+              'comedy',
+              'crime',
+              'documentary',
+              'drama',
+              'family',
+              'fantasy',
+              'history',
+              'horror',
+              'music',
+              'mystery',
+              'romance',
+              'science-fiction',
+              'thriller',
+              'tv-movie',
+              'war',
+              'western',
+            },
+          };
+
     Widget dropdown(List<(String, String)> tagOptions, {String? note}) {
       // Mescla por nome normalizado: gênero/tag/palavra de
       // mesmo nome viram UM item com os componentes juntos.
-      final byName = <String, ({String value, String label})>{};
+      // Item mesclado é apresentável se qualquer componente
+      // dele for (gênero comum + palavra de mesmo nome
+      // continua na lista sem pesquisar).
+      final byName = <String, ({String value, String label, bool searchOnly})>{};
       final order = <String>[];
-      void add(String value, String label) {
+      void add(String value, String label, {bool searchOnly = false}) {
         final key = _norm(label);
         final existing = byName[key];
         if (existing == null) {
-          byName[key] = (value: value, label: label);
+          byName[key] = (value: value, label: label, searchOnly: searchOnly);
           order.add(key);
-        } else if (!existing.value.split('|').contains(value)) {
+        } else {
           byName[key] = (
-            value: '${existing.value}|$value',
+            value: existing.value.split('|').contains(value)
+                ? existing.value
+                : '${existing.value}|$value',
             label: existing.label,
+            searchOnly: existing.searchOnly && searchOnly,
           );
         }
       }
 
       for (final g in genreOptions.skip(1)) {
         if (g.$1.startsWith('tag:')) {
-          add(g.$1, g.$2);
+          // Tag explícita (Hentai) não é gênero comum:
+          // só pesquisando.
+          add(g.$1, g.$2, searchOnly: true);
         } else {
-          add(encode(genre: g.$1), g.$2);
+          add(
+            encode(genre: g.$1),
+            g.$2,
+            searchOnly: !presentable.contains(g.$1),
+          );
+        }
+      }
+      if (searchAll) {
+        // União da pesquisa em Todos: gênero específico de
+        // série e tema de anime que o vocabulário comum
+        // (filme) não tem. Série entra como gênero (perna
+        // Simkl/TMDB dela); anime entra como tag do AniList
+        // com o nome canônico dele, rótulo em português.
+        // Nada disso aparece sem digitar.
+        final baseSlugs = {for (final g in genreOptions) g.$1};
+        for (final g in _genres['tv']!.skip(1)) {
+          // 'suspense' é o mesmo conceito do 'thriller'
+          // apresentável; duplicar o rótulo mesclaria dois
+          // gêneros somando com E.
+          if (baseSlugs.contains(g.$1) || g.$1 == 'suspense') continue;
+          add(encode(genre: g.$1), g.$2, searchOnly: true);
+        }
+        if (showTags) {
+          final kid = profileStore.active.kid;
+          for (final g in _genres['anime']!.skip(1)) {
+            if (baseSlugs.contains(g.$1)) continue;
+            // Rótulo igual ao de série já adicionado
+            // (Esporte, Infantil) não mescla conceito
+            // diferente no mesmo item.
+            if (g.$1 == 'sports' || g.$1 == 'kids') continue;
+            final canonical = g.$1
+                .split('-')
+                .map(
+                  (w) => w.isEmpty
+                      ? w
+                      : '${w[0].toUpperCase()}${w.substring(1)}',
+                )
+                .join(' ');
+            if (kid && isAdultContentLabel(canonical, broad: true)) {
+              continue;
+            }
+            add('tag:$canonical', g.$2, searchOnly: true);
+          }
+          add('tag:Mahou Shoujo', 'Mahou Shoujo', searchOnly: true);
+          if (!kid) add('tag:Hentai', 'Hentai', searchOnly: true);
         }
       }
       for (final t in tagOptions) {
-        add(t.$1, t.$2);
+        // Tag do AniList só existe numa fonte: pesquisa
+        // alcança, lista apresentável não mostra.
+        add(t.$1, t.$2, searchOnly: true);
       }
       if (showKeywords) {
         for (final ref in _keywordOptions) {
-          add(encode(keyword: ref), ref.name);
+          add(encode(keyword: ref), ref.name, searchOnly: true);
         }
         // Palavra já escolhida continua visível/marcada na
         // lista mesmo sem a procura digitada de novo.
@@ -15494,6 +15663,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
               keyword: TmdbRef(id: f.keywordId!, name: f.keywordName),
             ),
             f.keywordName,
+            searchOnly: true,
           );
         }
       }
@@ -15541,6 +15711,10 @@ class _DiscoverPageState extends State<DiscoverPage> {
               ? 'Procurar gênero ou palavra-chave'
               : 'Procurar gênero',
           options: options,
+          searchOnlyValues: {
+            for (final key in order)
+              if (byName[key]!.searchOnly) byName[key]!.value,
+          },
           onQueryChanged: showKeywords ? _onThemeQueryChanged : null,
           onChanged: (v) => _updateDraft(pick(v)),
         ),
@@ -15860,7 +16034,10 @@ class _DiscoverPageState extends State<DiscoverPage> {
                               _choice(
                                 'Mesclado',
                                 _draftSource == 'auto',
-                                () => setState(() => _draftSource = 'auto'),
+                                () {
+                                  setState(() => _draftSource = 'auto');
+                                  _ensureAnilistTags();
+                                },
                               ),
                               _choice(
                                 'Simkl',
@@ -15879,8 +16056,10 @@ class _DiscoverPageState extends State<DiscoverPage> {
                                 _choice(
                                   'AniList',
                                   _draftSource == 'anilist',
-                                  () =>
-                                      setState(() => _draftSource = 'anilist'),
+                                  () {
+                                    setState(() => _draftSource = 'anilist');
+                                    _ensureAnilistTags();
+                                  },
                                 ),
                               if (searchAll || f.type != 'anime')
                                 _choice(

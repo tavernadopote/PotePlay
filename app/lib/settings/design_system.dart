@@ -1734,6 +1734,7 @@ class PoteUnrollDropdown<T> extends StatefulWidget {
     this.tv = false,
     this.searchFieldBuilder,
     this.onQueryChanged,
+    this.searchOnlyValues = const {},
   });
 
   final T value;
@@ -1766,6 +1767,15 @@ class PoteUnrollDropdown<T> extends StatefulWidget {
   /// entram mescladas). Fechar/abrir avisa ''.
   final ValueChanged<String>? onQueryChanged;
 
+  /// Valores que só aparecem pesquisando (Leandro,
+  /// 30/12/2026): a lista apresentável, sem digitar, é a
+  /// interseção — o que existe em todas as fontes do
+  /// escopo. A pesquisa é a união: alcança também o que
+  /// só existe numa fonte (tag do AniList, palavra-chave
+  /// do TMDB, gênero específico de um tipo). Valor já
+  /// escolhido continua visível/marcado sem pesquisar.
+  final Set<T> searchOnlyValues;
+
   @override
   State<PoteUnrollDropdown<T>> createState() => _PoteUnrollDropdownState<T>();
 }
@@ -1784,7 +1794,8 @@ class _PoteUnrollDropdownState<T> extends State<PoteUnrollDropdown<T>> {
   int _openCount = 0;
 
   bool get _open => _entry != null;
-  bool get _searchable => widget.options.length > 8;
+  bool get _searchable =>
+      widget.options.length > 8 || widget.searchOnlyValues.isNotEmpty;
 
   /// Raio que realmente desenha, igual fechado e aberto.
   /// Raio maior que metade da altura do botão (Bem redondo:
@@ -1844,7 +1855,11 @@ class _PoteUnrollDropdownState<T> extends State<PoteUnrollDropdown<T>> {
     final q = _fold(_query.trim());
     return [
       for (var i = 0; i < widget.options.length; i++)
-        if (q.isEmpty || _fold(widget.options[i].$2).contains(q)) i,
+        if (q.isEmpty
+            ? !widget.searchOnlyValues.contains(widget.options[i].$1) ||
+                  _selected.contains(widget.options[i].$1)
+            : _fold(widget.options[i].$2).contains(q))
+          i,
     ];
   }
 
@@ -1855,8 +1870,15 @@ class _PoteUnrollDropdownState<T> extends State<PoteUnrollDropdown<T>> {
   void didUpdateWidget(PoteUnrollDropdown<T> oldWidget) {
     super.didUpdateWidget(oldWidget);
     // Opções/rótulo novos com a lista aberta (gênero somado
-    // muda o ✓ e o rótulo): o overlay relê o widget atual.
-    _entry?.markNeedsBuild();
+    // muda o ✓ e o rótulo; tags do AniList chegam depois de
+    // abrir): o overlay relê o widget atual. Pós-frame:
+    // marcar durante o build estoura o framework.
+    final entry = _entry;
+    if (entry != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && identical(_entry, entry)) entry.markNeedsBuild();
+      });
+    }
   }
 
   @override
