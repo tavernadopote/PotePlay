@@ -930,12 +930,12 @@ class PoteCatalogTopBar extends StatelessWidget {
         );
     return InputDecoration(
       isDense: true,
+      // Altura travada na régua: sem isto o campo nascia 40
+      // ao lado de chips/botão de 36 (desalinhado).
+      constraints: compact ? BoxConstraints(maxHeight: h) : null,
       hintText: hintText,
       contentPadding: compact
-          ? const EdgeInsets.symmetric(
-              horizontal: PoteSpace.sm,
-              vertical: PoteSpace.xs,
-            )
+          ? const EdgeInsets.symmetric(horizontal: PoteSpace.sm)
           : null,
       prefixIcon: Icon(Icons.search, size: metrics.iconSize),
       prefixIconConstraints: compact
@@ -979,9 +979,9 @@ class PoteCatalogTopBar extends StatelessWidget {
           final width = constraints.maxWidth.isFinite
               ? constraints.maxWidth
               : MediaQuery.sizeOf(context).width;
-          final identitySide = identity != null && width >= 1100;
+          final identitySide = identity != null && width >= 1200;
           final identityWidth = identitySide
-              ? (width * 0.24).clamp(260.0, 360.0)
+              ? (width * 0.24).clamp(280.0, 350.0)
               : 0.0;
           final metrics = PoteCatalogTopMetrics(
             width: width,

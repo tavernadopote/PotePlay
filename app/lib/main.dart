@@ -2440,6 +2440,7 @@ class TvTextField extends StatefulWidget {
     this.textAlign = TextAlign.start,
     this.style,
     this.readOnly = false,
+    this.bare = false,
   });
   final TextEditingController? controller;
   final InputDecoration? decoration;
@@ -2459,6 +2460,12 @@ class TvTextField extends StatefulWidget {
   final TextAlign textAlign;
   final TextStyle? style;
   final bool readOnly;
+
+  /// Sem a pílula própria: dentro do dropdown desenrolado a
+  /// forma é a do botão fechado e a busca fica travada no
+  /// mesmo canto dele (Leandro, 29/12/2026) — pílula dentro
+  /// de pílula desalinhava a busca da lista.
+  final bool bare;
   @override
   State<TvTextField> createState() => _TvTextFieldState();
 }
@@ -2627,6 +2634,7 @@ class _TvTextFieldState extends State<TvTextField> {
       showCursor: !tv || _editing,
       onTap: tv && !_editing ? _enterEditing : null,
     );
+    if (!tv && widget.bare) return field;
     if (!tv) {
       // Vidro fingido (onda 1): campo repete dezenas de
       // vezes na tela; blur real aqui multiplicava shader.
@@ -8449,6 +8457,7 @@ class _CarouselGridPageState extends State<CarouselGridPage> {
             filters: _filters,
             onChanged: (f) => setState(() => _filters = f),
             genreOptions: titleGenreOptions(widget.items),
+            countryOptions: titleCountryOptions(widget.items),
             counterText: '${filtered.length} de ${widget.items.length} títulos',
           ),
           Expanded(
@@ -10260,6 +10269,7 @@ class _TmdbRefPageState extends State<TmdbRefPage> {
             filters: _filters,
             onChanged: (f) => setState(() => _filters = f),
             genreOptions: titleGenreOptions(allItems ?? const []),
+            countryOptions: titleCountryOptions(allItems ?? const []),
             counterText: items == null
                 ? null
                 : '${items.length} de ${allItems!.length} títulos',
@@ -10378,6 +10388,7 @@ class _SimklListPageState extends State<SimklListPage> {
                   filters: _filters,
                   onChanged: (f) => setState(() => _filters = f),
                   genreOptions: titleGenreOptions(_items),
+                  countryOptions: titleCountryOptions(_items),
                   counterText:
                       '${applyTitleListFilters(_items, _filters).length} de '
                       '${list.itemCount ?? _items.length} títulos',
@@ -10503,6 +10514,7 @@ class _AniListUserListsPageState extends State<AniListUserListsPage> {
                   filters: _filters,
                   onChanged: (f) => setState(() => _filters = f),
                   genreOptions: titleGenreOptions(lists[_selected].items),
+                  countryOptions: titleCountryOptions(lists[_selected].items),
                   counterText:
                       '${applyTitleListFilters(lists[_selected].items, _filters).length} de '
                       '${lists[_selected].items.length} títulos',
@@ -10657,6 +10669,7 @@ class _TraktListPageState extends State<TraktListPage> {
                   filters: _filters,
                   onChanged: (f) => setState(() => _filters = f),
                   genreOptions: titleGenreOptions(_items),
+                  countryOptions: titleCountryOptions(_items),
                   counterText:
                       '${applyTitleListFilters(_items, _filters).length} de '
                       '${list.itemCount ?? _items.length} títulos',
@@ -10719,6 +10732,8 @@ class TitleListFilters {
     this.status = 'all',
     this.showStatus = false,
     this.genres = const [],
+    this.countries = const [],
+    this.ageRating,
     this.defaultSort = TitleSortFilter.popularity,
   });
   final TitleKindFilter kind;
@@ -10744,6 +10759,14 @@ class TitleListFilters {
   /// fonte não declarou não vira filtro decorativo.
   final List<String> genres;
 
+  /// Países somados (OU, igual ao Descobrir), códigos ISO
+  /// presentes na grade; e faixa etária exata (banda do
+  /// selo), como no Descobrir. Sem isso o painel da grade
+  /// tinha meia dúzia de itens contra o Descobrir cheio
+  /// (Leandro, 29/12/2026).
+  final List<String> countries;
+  final int? ageRating;
+
   /// Ordenação de fábrica da página (Minha Lista: atualizado
   /// recentemente; Continuar: atividade; resto: ordem da
   /// fonte). Badge/Limpar comparam com ela, não com um
@@ -10756,6 +10779,8 @@ class TitleListFilters {
       (kind != TitleKindFilter.all ? 1 : 0) +
       (sort != defaultSort ? 1 : 0) +
       genres.length +
+      countries.length +
+      (ageRating != null ? 1 : 0) +
       (localizedOnly ? 1 : 0) +
       (minYear != null || maxYear != null ? 1 : 0) +
       (minRating != null ? 1 : 0) +
@@ -10775,6 +10800,9 @@ class TitleListFilters {
     String? status,
     bool? showStatus,
     List<String>? genres,
+    List<String>? countries,
+    int? ageRating,
+    bool clearAgeRating = false,
     TitleSortFilter? defaultSort,
   }) => TitleListFilters(
     kind: kind ?? this.kind,
@@ -10787,6 +10815,8 @@ class TitleListFilters {
     status: status ?? this.status,
     showStatus: showStatus ?? this.showStatus,
     genres: genres ?? this.genres,
+    countries: countries ?? this.countries,
+    ageRating: clearAgeRating ? null : (ageRating ?? this.ageRating),
     defaultSort: defaultSort ?? this.defaultSort,
   );
 
@@ -10798,6 +10828,15 @@ class TitleListFilters {
               if (g != genre) g,
           ]
         : [...genres, genre],
+  );
+
+  TitleListFilters toggleCountry(String code) => copyWith(
+    countries: countries.contains(code)
+        ? [
+            for (final c in countries)
+              if (c != code) c,
+          ]
+        : [...countries, code],
   );
 
   /// Limpar volta ao padrão da página, mantendo a busca
@@ -10822,6 +10861,19 @@ List<String> titleGenreOptions(List<MediaItem> items) {
     }
   }
   return seen.toList()..sort();
+}
+
+/// Países presentes nos itens (código ISO), ordem do nome:
+/// opção do dropdown de país das grades.
+List<String> titleCountryOptions(List<MediaItem> items) {
+  final seen = <String>{};
+  for (final item in items) {
+    for (final c in appCountries) {
+      if (countryMatchesCode(item.country, c.code)) seen.add(c.code);
+    }
+  }
+  return seen.toList()
+    ..sort((a, b) => countryName(a).compareTo(countryName(b)));
 }
 
 /// Título localizado de verdade: nome exibido diferente do
@@ -10864,7 +10916,14 @@ List<MediaItem> applyTitleListFilters(
     final genreOk = f.genres.every(
       (g) => itemGenres.contains(g.trim().toLowerCase()),
     );
+    final countryOk =
+        f.countries.isEmpty ||
+        f.countries.any((c) => countryMatchesCode(i.country, c));
+    final ageOk =
+        f.ageRating == null || DiscoverFilters.ageBandOf(i) == f.ageRating;
     return kindOk &&
+        countryOk &&
+        ageOk &&
         statusOk &&
         queryOk &&
         yearOk &&
@@ -10921,6 +10980,7 @@ Widget poteListDropdown<T>({
       searchFieldBuilder:
           (context, controller, focusNode, onChanged, hint, autofocus) =>
               TvTextField(
+                bare: true,
                 key: const ValueKey('pote-unroll-search'),
                 controller: controller,
                 focusNode: focusNode,
@@ -10935,8 +10995,13 @@ Widget poteListDropdown<T>({
                   enabledBorder: InputBorder.none,
                   focusedBorder: InputBorder.none,
                   isDense: true,
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: PoteSpace.sm,
+                  // Busca travada no canto do botão fechado:
+                  // mesmo respiro esquerdo do rótulo, sem
+                  // caixa de ícone larga empurrando o texto.
+                  contentPadding: const EdgeInsets.only(left: PoteSpace.sm),
+                  prefixIconConstraints: const BoxConstraints(
+                    minWidth: 30,
+                    minHeight: 36,
                   ),
                 ),
                 style: const TextStyle(fontSize: 13),
@@ -10963,6 +11028,7 @@ class TitleListFiltersBar extends StatefulWidget {
     this.onBack,
     this.searchHint = 'Buscar nesta página',
     this.genreOptions = const [],
+    this.countryOptions = const [],
     this.counterText,
     this.actions = const [],
   });
@@ -10979,6 +11045,7 @@ class TitleListFiltersBar extends StatefulWidget {
   /// Gêneros presentes na grade (titleGenreOptions): sem
   /// gênero declarado, o dropdown nem aparece.
   final List<String> genreOptions;
+  final List<String> countryOptions;
 
   /// Contagem à direita da linha rápida ("90 de 45002
   /// títulos" no Descobrir); no estreito vai na linha do
@@ -11022,6 +11089,7 @@ class _TitleListFiltersBarState extends State<TitleListFiltersBar> {
     final panel = _TitleListFiltersPanel(
       initial: widget.filters,
       genreOptions: widget.genreOptions,
+      countryOptions: widget.countryOptions,
       mode: widget.mode,
     );
     final mobile =
@@ -11096,6 +11164,16 @@ class _TitleListFiltersBarState extends State<TitleListFiltersBar> {
           label: 'Nota ${f.minRating!.toInt()}+',
           icon: Icons.star_outline,
           onRemove: () => apply(f.copyWith(clearMinRating: true)),
+        ),
+      for (final c in f.countries)
+        PoteCatalogActiveFilter(
+          label: countryName(c),
+          onRemove: () => apply(f.toggleCountry(c)),
+        ),
+      if (f.ageRating != null)
+        PoteCatalogActiveFilter(
+          label: f.ageRating == 0 ? 'Livre' : '${f.ageRating} anos',
+          onRemove: () => apply(f.copyWith(clearAgeRating: true)),
         ),
       if (f.localizedOnly)
         PoteCatalogActiveFilter(
@@ -11176,10 +11254,12 @@ class _TitleListFiltersPanel extends StatefulWidget {
   const _TitleListFiltersPanel({
     required this.initial,
     this.genreOptions = const [],
+    this.countryOptions = const [],
     this.mode = PoteCatalogMode.global,
   });
   final TitleListFilters initial;
   final List<String> genreOptions;
+  final List<String> countryOptions;
 
   /// provider/person: 2 colunas, sem Fonte/Escopo (só o
   /// global do Descobrir tem essa coluna).
@@ -11308,6 +11388,36 @@ class _TitleListFiltersPanelState extends State<_TitleListFiltersPanel> {
                           ),
                         ],
                       ),
+                    if (widget.countryOptions.isNotEmpty ||
+                        _draft.countries.isNotEmpty)
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          _label('Países (somam)'),
+                          poteListDropdown<String>(
+                            height: PoteSpace.visualChipHeight,
+                            value: _draft.countries.isEmpty
+                                ? ''
+                                : _draft.countries.first,
+                            label: _draft.countries.isEmpty
+                                ? 'Qualquer país'
+                                : _draft.countries.map(countryName).join(' + '),
+                            selectedValues: {..._draft.countries},
+                            keepOpen: (v) => v.isNotEmpty,
+                            searchHint: 'Procurar país',
+                            options: [
+                              ('', 'Qualquer país'),
+                              for (final c in widget.countryOptions)
+                                (c, countryName(c)),
+                            ],
+                            onChanged: (v) => setState(
+                              () => _draft = v.isEmpty
+                                  ? _draft.copyWith(countries: const [])
+                                  : _draft.toggleCountry(v),
+                            ),
+                          ),
+                        ],
+                      ),
                     Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -11416,6 +11526,31 @@ class _TitleListFiltersPanelState extends State<_TitleListFiltersPanel> {
                     Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
+                        _label('Faixa etária'),
+                        Wrap(
+                          spacing: PoteSpace.xs,
+                          runSpacing: PoteSpace.xs,
+                          children: [
+                            _chip(
+                              'Qualquer faixa',
+                              _draft.ageRating == null,
+                              () => _draft = _draft.copyWith(
+                                clearAgeRating: true,
+                              ),
+                            ),
+                            for (final age in const [0, 10, 12, 14, 16, 18])
+                              _chip(
+                                age == 0 ? 'Livre' : '$age anos',
+                                _draft.ageRating == age,
+                                () => _draft = _draft.copyWith(ageRating: age),
+                              ),
+                          ],
+                        ),
+                      ],
+                    ),
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
                         _label('Localização'),
                         Wrap(
                           spacing: PoteSpace.xs,
@@ -11442,25 +11577,18 @@ class _TitleListFiltersPanelState extends State<_TitleListFiltersPanel> {
                       children: sections,
                     );
                   }
-                  final half = (sections.length / 2).ceil();
-                  return Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                  // Fileiras de 2 seções alinhadas pelo topo:
+                  // dividir a lista ao meio em duas colunas
+                  // deixava um lado cheio e o outro vazio,
+                  // desalinhado (print Prime, 29/12/2026).
+                  final colWidth = (constraints.maxWidth - PoteSpace.lg) / 2;
+                  return Wrap(
+                    spacing: PoteSpace.lg,
+                    runSpacing: PoteSpace.md,
+                    crossAxisAlignment: WrapCrossAlignment.start,
                     children: [
-                      Expanded(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: sections.sublist(0, half),
-                        ),
-                      ),
-                      const SizedBox(width: PoteSpace.lg),
-                      Expanded(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: sections.sublist(half),
-                        ),
-                      ),
+                      for (final section in sections)
+                        SizedBox(width: colWidth, child: section),
                     ],
                   );
                 },
@@ -11517,6 +11645,7 @@ class ContentPageHeader extends StatelessWidget {
     this.actions = const [],
     this.searchHint = 'Buscar nesta página',
     this.genreOptions = const [],
+    this.countryOptions = const [],
   });
   final Widget identity;
   final TitleListFilters filters;
@@ -11534,6 +11663,7 @@ class ContentPageHeader extends StatelessWidget {
   final List<Widget> actions;
   final String searchHint;
   final List<String> genreOptions;
+  final List<String> countryOptions;
 
   @override
   Widget build(BuildContext context) {
@@ -11562,6 +11692,7 @@ class ContentPageHeader extends StatelessWidget {
         onChanged: onChanged,
         searchHint: searchHint,
         genreOptions: genreOptions,
+        countryOptions: countryOptions,
         counterText: counterText,
         actions: actions,
       ),
@@ -11682,8 +11813,8 @@ class _ProviderPageState extends State<ProviderPage> {
               children: [
                 SmartLogo(
                   url: provider.logoUrl,
-                  width: 64,
-                  height: 64,
+                  width: 52,
+                  height: 52,
                   radius: appSettings.geoRadius(12),
                   padding: 6,
                   fallback: const Icon(Icons.tv_outlined, size: 40),
@@ -11698,7 +11829,7 @@ class _ProviderPageState extends State<ProviderPage> {
                         provider.name,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.titleLarge,
+                        style: Theme.of(context).textTheme.titleMedium,
                       ),
                       Text(
                         'Streaming · Brasil',
@@ -11720,6 +11851,7 @@ class _ProviderPageState extends State<ProviderPage> {
               if (sortChanged) _load(reset: true);
             },
             genreOptions: titleGenreOptions(_items ?? const []),
+            countryOptions: titleCountryOptions(_items ?? const []),
             counterText: filtered == null
                 ? null
                 : '${filtered.length} de ${_items!.length} títulos',
@@ -11887,6 +12019,9 @@ class _PersonPageState extends State<PersonPage> {
             filters: _filters,
             onChanged: (f) => setState(() => _filters = f),
             genreOptions: titleGenreOptions([
+              for (final c in _credits ?? const <PersonCredit>[]) _itemOf(c),
+            ]),
+            countryOptions: titleCountryOptions([
               for (final c in _credits ?? const <PersonCredit>[]) _itemOf(c),
             ]),
             counterText: _credits == null
@@ -12112,22 +12247,6 @@ class _DiscoverPageState extends State<DiscoverPage> {
   String _draftExtCategory = '';
   String _appliedExtCategory = '';
 
-  /// Pesquisa dentro do grupo de gêneros/tags do painel
-  /// (Leandro, 28/12/2026): o Descobrir só oferecia os
-  /// gêneros curados; as tags do AniList que aparecem no
-  /// Detalhe são centenas e não estavam no filtro. A barra
-  /// filtra os chips de gênero e, em Anime, busca na coleção
-  /// inteira de tags do AniList.
-  final _genreSearchController = TextEditingController();
-  String _genreQuery = '';
-
-  /// Pesquisa dentro do grupo de países do painel (Leandro,
-  /// 28/12/2026): país era dropdown com ~55 opções e sem
-  /// procura — fora da lista, não existia pra filtrar. Agora
-  /// lista básica de chips + barra que acha qualquer um dos
-  /// 249 países ISO, mesmo molde de gêneros/tags.
-  final _countrySearchController = TextEditingController();
-  String _countryQuery = '';
   Future<List<AniListTagRef>>? _anilistTagsFuture;
 
   void _ensureAnilistTags() {
@@ -12454,8 +12573,6 @@ class _DiscoverPageState extends State<DiscoverPage> {
     }
     shellProfileFocusNode.removeListener(_onNavFocus);
     _controller.dispose();
-    _genreSearchController.dispose();
-    _countrySearchController.dispose();
     _focusNode.dispose();
     _filtersButtonFocusNode.dispose();
     _panelScopeNode.dispose();
@@ -14860,14 +14977,14 @@ class _DiscoverPageState extends State<DiscoverPage> {
     );
   }
 
-  /// Grupo Gêneros (somam) + tags do AniList, com barra de
-  /// pesquisa (Leandro, 28/12/2026): lista básica de gêneros
-  /// visível sem procurar e, em cima dela, a barra que acha
-  /// qualquer gênero do tipo e, em Anime, qualquer uma das
-  /// centenas de tags do Detalhe. Tag escolhida é opt-in
-  /// sozinha (não soma com gênero, igual Hentai), tocar de
-  /// novo limpa; escolhido fora da lista básica continua
-  /// visível pra dar pra desmarcar.
+  /// Gêneros/tags e países como dropdown desenrolando do
+  /// próprio botão, igual ao ano (Leandro, 29/12/2026):
+  /// parede de chips fazia o painel gigante e tag fora da
+  /// procura não aparecia. Na lista vão TODOS os gêneros do
+  /// tipo e, em Anime, todas as tags do AniList; a busca
+  /// travada no topo do botão acha qualquer um pelo nome e
+  /// o resto rola dentro da mesma forma. Gênero soma (E),
+  /// tag é opt-in sozinha, país soma (OU).
   Widget _genreTagGroup(
     BuildContext context,
     DiscoverFilters f,
@@ -14875,281 +14992,98 @@ class _DiscoverPageState extends State<DiscoverPage> {
     required bool searchAll,
     required Widget Function(List<Widget>) wrap,
   }) {
-    final q = foldSearchText(_genreQuery);
-    bool matches(String text) => q.isEmpty || foldSearchText(text).contains(q);
-    // Básico sem procura: os gêneros que a pessoa marca no
-    // dia a dia. O resto do vocabulário do tipo (e as tags)
-    // entra pela barra de pesquisa, sem despejar 46 chips
-    // de anime no painel.
-    const basicGenres = {
-      'action',
-      'adventure',
-      'animation',
-      'comedy',
-      'crime',
-      'documentary',
-      'drama',
-      'family',
-      'fantasy',
-      'history',
-      'horror',
-      'korean-drama',
-      'music',
-      'mystery',
-      'romance',
-      'science-fiction',
-      'sci-fi',
-      'slice-of-life',
-      'sports',
-      'suspense',
-      'thriller',
-      'war',
-      'western',
-    };
-    final genres = [
-      for (final g in genreOptions.skip(1))
-        if (q.isNotEmpty
-            ? (matches(g.$2) || matches(g.$1))
-            : (basicGenres.contains(g.$1) ||
-                  f.allGenres.contains(g.$1) ||
-                  (g.$1.startsWith('tag:') &&
-                      f.hasTag &&
-                      f.tag == g.$1.substring(4))))
-          g,
-    ];
     final showTags = !searchAll && f.type == 'anime';
-    return _panelGroup([
-      _panelLabel(
-        context,
-        showTags ? 'Gêneros (somam) e tags' : 'Gêneros (somam)',
-      ),
-      TvTextField(
-        key: const ValueKey('genre-tag-search'),
-        controller: _genreSearchController,
-        contextMenuBuilder: poteTextContextMenu(),
-        textInputAction: TextInputAction.search,
-        onChanged: (v) => setState(() => _genreQuery = v),
-        decoration: InputDecoration(
-          hintText: showTags
-              ? 'Procurar gênero ou tag (ex.: Monster Girl)'
-              : 'Procurar gênero',
-          prefixIcon: const Icon(Icons.search, size: PoteDock.icon),
-          suffixIcon: _genreQuery.isEmpty
-              ? null
-              : IconButton(
-                  icon: const Icon(Icons.close, size: PoteDock.icon),
-                  tooltip: 'Limpar procura',
-                  onPressed: () => setState(() {
-                    _genreSearchController.clear();
-                    _genreQuery = '';
-                  }),
-                ),
-          isDense: true,
+    final labels = {for (final g in genreOptions) g.$1: g.$2};
+    Widget dropdown(List<(String, String)> tagOptions, {String? note}) {
+      return _panelGroup([
+        _panelLabel(
+          context,
+          showTags ? 'Gêneros (somam) e tags' : 'Gêneros (somam)',
         ),
-      ),
-      const SizedBox(height: PoteSpace.xs),
-      wrap([
-        _choice(
-          'Todos',
-          f.allGenres.isEmpty && !f.hasTag,
-          () => _updateDraft(f.toggleGenre('all')),
+        _dropdown<String>(
+          value: f.hasTag
+              ? 'tag:${f.tag}'
+              : (f.allGenres.isEmpty ? 'all' : f.allGenres.first),
+          label: f.hasTag
+              ? f.tag
+              : f.allGenres.isEmpty
+              ? 'Todos'
+              : f.allGenres.map((g) => labels[g] ?? g).join(' + '),
+          selectedValues: {...f.allGenres, if (f.hasTag) 'tag:${f.tag}'},
+          keepOpen: (v) => v != 'all',
+          searchHint: showTags ? 'Procurar gênero ou tag' : 'Procurar gênero',
+          options: [
+            ('all', 'Todos'),
+            for (final g in genreOptions.skip(1)) g,
+            ...tagOptions,
+          ],
+          onChanged: (v) => _updateDraft(
+            v == 'all'
+                ? f.toggleGenre('all')
+                : v.startsWith('tag:')
+                ? (f.hasTag && f.tag == v.substring(4)
+                      ? f.copyWith(clearTag: true)
+                      : f.copyWith(
+                          genre: 'all',
+                          extraGenres: const [],
+                          tag: v.substring(4),
+                        ))
+                : f.toggleGenre(v),
+          ),
         ),
-        for (final g in genres)
-          _choice(
-            g.$2,
-            g.$1.startsWith('tag:')
-                ? f.hasTag && f.tag == g.$1.substring(4)
-                : f.allGenres.contains(g.$1),
-            () => _updateDraft(
-              g.$1.startsWith('tag:')
-                  ? f.copyWith(
-                      genre: 'all',
-                      extraGenres: const [],
-                      tag: g.$1.substring(4),
-                    )
-                  : f.toggleGenre(g.$1),
-            ),
+        if (note != null)
+          Padding(
+            padding: const EdgeInsets.only(top: PoteSpace.xs),
+            child: Text(note, style: Theme.of(context).textTheme.bodySmall),
           ),
-        if (genres.isEmpty)
-          Text(
-            'Nenhum gênero com esse nome.',
-            style: Theme.of(context).textTheme.bodySmall,
-          ),
-      ]),
-      if (showTags) ...[
-        const SizedBox(height: PoteSpace.sm),
-        _panelLabel(context, 'Tags do AniList'),
-        FutureBuilder<List<AniListTagRef>>(
-          future: _anilistTagsFuture,
-          builder: (context, snap) {
-            if (snap.connectionState != ConnectionState.done) {
-              return Text(
-                'Carregando tags do AniList...',
-                style: Theme.of(context).textTheme.bodySmall,
-              );
-            }
-            if (snap.hasError || snap.data == null) {
-              return Text(
+      ]);
+    }
+
+    if (!showTags) return dropdown(const []);
+    return FutureBuilder<List<AniListTagRef>>(
+      future: _anilistTagsFuture,
+      builder: (context, snap) {
+        if (snap.connectionState != ConnectionState.done) {
+          return dropdown(const [], note: 'Carregando tags do AniList...');
+        }
+        if (snap.hasError || snap.data == null) {
+          return dropdown(
+            const [],
+            note:
                 'Não deu pra carregar as tags do AniList agora; '
-                'os gêneros acima continuam valendo.',
-                style: Theme.of(context).textTheme.bodySmall,
-              );
-            }
-            final kid = profileStore.active.kid;
-            final all = [
-              for (final t in snap.data!)
-                if (!kid || !t.isAdult) t,
-            ];
-            final found = [
-              for (final t in all)
-                if (matches(t.name)) t,
-            ];
-            // Sem procura, nenhuma tag despejada: a lista
-            // básica é a de gêneros acima e tag se acha pelo
-            // nome na barra (centenas de chips travam a
-            // navegação e as 48 primeiras eram arbitrárias).
-            const cap = 48;
-            final shown = q.isEmpty
-                ? const <AniListTagRef>[]
-                : found.take(cap).toList();
-            final selectedShown = shown.any((t) => t.name == f.tag);
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                wrap([
-                  if (f.hasTag && !selectedShown)
-                    _choice(
-                      f.tag,
-                      true,
-                      () => _updateDraft(f.copyWith(clearTag: true)),
-                    ),
-                  for (final t in shown)
-                    _choice(
-                      t.name,
-                      f.hasTag && f.tag == t.name,
-                      () => _updateDraft(
-                        f.hasTag && f.tag == t.name
-                            ? f.copyWith(clearTag: true)
-                            : f.copyWith(
-                                genre: 'all',
-                                extraGenres: const [],
-                                tag: t.name,
-                              ),
-                      ),
-                    ),
-                  if (q.isNotEmpty && found.isEmpty)
-                    Text(
-                      'Nenhuma tag com esse nome.',
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                ]),
-                if (q.isEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(top: PoteSpace.xs),
-                    child: Text(
-                      '${all.length} tags do AniList — procure '
-                      'pelo nome na barra acima pra marcar uma.',
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                  )
-                else if (found.length > shown.length)
-                  Padding(
-                    padding: const EdgeInsets.only(top: PoteSpace.xs),
-                    child: Text(
-                      'Mostrando ${shown.length} de ${found.length} '
-                      'tags — refine a procura pra achar as outras.',
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                  ),
-              ],
-            );
-          },
-        ),
-      ],
-    ]);
+                'os gêneros continuam valendo.',
+          );
+        }
+        final kid = profileStore.active.kid;
+        final tags = [
+          for (final t in snap.data!)
+            if (!kid || !t.isAdult) ('tag:${t.name}', t.name),
+        ];
+        return dropdown(tags);
+      },
+    );
   }
 
-  /// Grupo Países (somam), mesmo molde de gêneros/tags
-  /// (Leandro, 28/12/2026): lista básica de chips visível
-  /// sem procurar e, em cima dela, barra de pesquisa que
-  /// acha qualquer um dos 249 países ISO pelo nome (com ou
-  /// sem acento), nome em inglês ou código. Antes era um
-  /// dropdown com ~55 países e sem procura — país fora da
-  /// lista não existia pra filtrar. Somar é OU: Coreia do
-  /// Sul + Japão entra obra de qualquer um dos dois;
-  /// Qualquer país limpa; escolhido fora da lista básica
-  /// continua visível pra dar pra desmarcar.
   Widget _countryGroup(
     BuildContext context,
     DiscoverFilters f, {
     required Widget Function(List<Widget>) wrap,
   }) {
-    final found = searchCountries(_countryQuery);
-    const cap = 48;
-    final shown = found.take(cap).toList();
-    final shownCodes = {for (final c in shown) c.code};
     return _panelGroup([
       _panelLabel(context, 'Países (somam)'),
-      TvTextField(
-        key: const ValueKey('country-search'),
-        controller: _countrySearchController,
-        contextMenuBuilder: poteTextContextMenu(),
-        textInputAction: TextInputAction.search,
-        onChanged: (v) => setState(() => _countryQuery = v),
-        decoration: InputDecoration(
-          hintText: 'Procurar país (ex.: Filipinas, KR)',
-          prefixIcon: const Icon(Icons.search, size: PoteDock.icon),
-          suffixIcon: _countryQuery.isEmpty
-              ? null
-              : IconButton(
-                  icon: const Icon(Icons.close, size: PoteDock.icon),
-                  tooltip: 'Limpar procura',
-                  onPressed: () => setState(() {
-                    _countrySearchController.clear();
-                    _countryQuery = '';
-                  }),
-                ),
-          isDense: true,
-        ),
-      ),
-      const SizedBox(height: PoteSpace.xs),
-      wrap([
-        _choice(
-          'Qualquer país',
-          f.allCountries.isEmpty,
-          () => _updateDraft(f.toggleCountry('all')),
-        ),
-        for (final code in f.allCountries)
-          if (!shownCodes.contains(code))
-            _choice(
-              countryName(code),
-              true,
-              () => _updateDraft(f.toggleCountry(code)),
-            ),
-        for (final c in shown)
-          _choice(
-            c.name,
-            f.allCountries.contains(c.code),
-            () => _updateDraft(f.toggleCountry(c.code)),
-          ),
-        if (found.isEmpty)
-          Text(
-            'Nenhum país com esse nome.',
-            style: Theme.of(context).textTheme.bodySmall,
-          ),
-      ]),
-      Padding(
-        padding: const EdgeInsets.only(top: PoteSpace.xs),
-        child: Text(
-          _countryQuery.isEmpty
-              ? 'Lista básica — procure pra achar qualquer país.'
-              : found.length > shown.length
-              ? 'Mostrando ${shown.length} de ${found.length} '
-                    'países — refine a procura pra achar os outros.'
-              : '${found.length} '
-                    '${found.length == 1 ? 'país encontrado' : 'países encontrados'}.',
-          style: Theme.of(context).textTheme.bodySmall,
-        ),
+      _dropdown<String>(
+        value: f.allCountries.isEmpty ? 'all' : f.allCountries.first,
+        label: f.allCountries.isEmpty
+            ? 'Qualquer país'
+            : f.allCountries.map(countryName).join(' + '),
+        selectedValues: {...f.allCountries},
+        keepOpen: (v) => v != 'all',
+        searchHint: 'Procurar país',
+        options: [
+          ('all', 'Qualquer país'),
+          for (final c in appCountries) (c.code, c.name),
+        ],
+        onChanged: (v) => _updateDraft(f.toggleCountry(v)),
       ),
     ]);
   }
@@ -16326,6 +16260,7 @@ class _LibraryPageState extends State<LibraryPage> {
                     onChanged: _onFiltersChanged,
                     searchHint: 'Buscar na minha lista…',
                     genreOptions: titleGenreOptions(all ?? const []),
+                    countryOptions: titleCountryOptions(all ?? const []),
                     counterText: list == null
                         ? null
                         : '${list.length} de ${all!.length} '
