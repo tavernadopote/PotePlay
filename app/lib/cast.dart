@@ -481,6 +481,29 @@ class CastService {
     }
   }
 
+  /// Conecta no aparelho SEM carregar mídia (Leandro,
+  /// 31/12/2026): pareia primeiro, e o que a pessoa
+  /// reproduzir depois (filme, episódio, canal) já vai pra
+  /// TV porque a sessão está aberta. False = sessão não
+  /// abriu; o motivo fica em [lastConnectError].
+  Future<bool> connectOnly({required String deviceId}) async {
+    if (!supportedPlatform) return false;
+    lastConnectError = null;
+    try {
+      final raw = await _channel.invokeMethod<Object?>('connect', {
+        'deviceId': deviceId,
+      });
+      final result = castConnectResult(raw);
+      lastConnectError = result.error;
+      return result.ok;
+    } on PlatformException catch (e) {
+      lastConnectError = e.message;
+      return false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
   /// Troca a fonte SEM encerrar a sessão: carrega o item novo
   /// no receptor já conectado, na posição dada (continuação —
   /// quem chama decide a posição, sem pergunta). False =
@@ -583,6 +606,12 @@ typedef CastConnectFunction = Future<bool> Function({
   int positionMs,
 });
 
+/// Conectar sem mídia (assinatura do
+/// CastService.connectOnly; pública pra injeção em teste).
+typedef CastConnectOnlyFunction = Future<bool> Function({
+  required String deviceId,
+});
+
 /// Carregar item avulso na sessão aberta (assinatura
 /// simplificada do CastService.loadSource; idem).
 typedef CastLoadFunction = Future<bool> Function(
@@ -626,6 +655,7 @@ class CastSession extends ChangeNotifier {
   CastSession.forTesting({
     Stream<CastPlaybackState>? states,
     CastConnectFunction? connectAndLoad,
+    CastConnectOnlyFunction? connectOnly,
     CastLoadFunction? loadItem,
     Future<void> Function()? queueNext,
     Future<void> Function()? queuePrevious,
@@ -635,6 +665,7 @@ class CastSession extends ChangeNotifier {
   }) : this._internal(
          states: states,
          connectAndLoad: connectAndLoad,
+         connectOnly: connectOnly,
          loadItem: loadItem,
          queueNext: queueNext,
          queuePrevious: queuePrevious,
@@ -646,6 +677,7 @@ class CastSession extends ChangeNotifier {
   CastSession._internal({
     Stream<CastPlaybackState>? states,
     CastConnectFunction? connectAndLoad,
+    CastConnectOnlyFunction? connectOnly,
     CastLoadFunction? loadItem,
     Future<void> Function()? queueNext,
     Future<void> Function()? queuePrevious,
@@ -666,6 +698,10 @@ class CastSession extends ChangeNotifier {
              startIndex: startIndex,
              positionMs: positionMs,
            )),
+       _connectOnlyFn =
+           connectOnly ??
+           (({required deviceId}) =>
+               CastService.instance.connectOnly(deviceId: deviceId)),
        _loadFn =
            loadItem ??
            ((item, positionMs) => CastService.instance.loadSource(
@@ -682,6 +718,7 @@ class CastSession extends ChangeNotifier {
 
   final Stream<CastPlaybackState>? _statesOverride;
   final CastConnectFunction _connectFn;
+  final CastConnectOnlyFunction _connectOnlyFn;
   final CastLoadFunction _loadFn;
   final Future<void> Function() _queueNextFn;
   final Future<void> Function() _queuePreviousFn;
@@ -763,6 +800,11 @@ class CastSession extends ChangeNotifier {
   /// e receptor conectado/conectando.
   bool get visible =>
       currentItem != null && !_stale && (connected || connecting);
+
+  /// Conectado na TV sem mídia ainda (pareou primeiro): o
+  /// próximo filme/episódio/canal reproduzido vai direto pra
+  /// ela. Botão mostra conectado, sem capa.
+  bool get connectedWithoutMedia => connected && currentItem == null;
 
   /// Começa a ouvir o estado nativo (uma vez). Registro e
   /// conexão já chamam; quem monta botão/barra NÃO chama —
@@ -882,6 +924,39 @@ class CastSession extends ChangeNotifier {
       onProgress: onProgress,
       onItemChanged: onItemChanged,
     );
+    return true;
+  }
+
+  /// Conecta no aparelho SEM mídia (Leandro, 31/12/2026):
+  /// pareia primeiro e reproduzir depois já joga pra TV —
+  /// quem reproduz lê [connected] e carrega na sessão aberta.
+  /// Fila de transmissão anterior não sobrevive: conectar
+  /// vazio é destino novo, progresso final sai antes.
+  /// Falha não mexe na sessão anterior.
+  Future<bool> connectToDevice({required String deviceId}) async {
+    ensureListening();
+    final wasStale = _stale;
+    _awaitingConnection = true;
+    _stale = false;
+    final ok = await _connectOnlyFn(deviceId: deviceId);
+    if (!ok) {
+      _awaitingConnection = false;
+      _stale = wasStale && _queue.isNotEmpty;
+      _lastError = CastService.instance.lastConnectError;
+      notifyListeners();
+      return false;
+    }
+    if (_queue.isNotEmpty) {
+      _emitFinalProgress();
+      _clear(disconnected: false);
+      // _clear zera o aguardando: a conexão que abriu é
+      // desta chamada e o estado conectado pode ainda não
+      // ter chegado — sem isto a fila (vazia) não vira velha
+      // de qualquer jeito, mas o registro da conexão fica.
+      _awaitingConnection = !_state.connected;
+    }
+    _lastError = null;
+    notifyListeners();
     return true;
   }
 

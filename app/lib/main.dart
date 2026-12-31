@@ -3473,22 +3473,15 @@ class _ShellState extends State<Shell> {
 }
 
 /// Toque no botão redondo da dock: com mídia na TV abre o
-/// controle dela; sem mídia, orienta onde começar (o botão
-/// não inventa transmissão sem obra escolhida).
+/// controle dela; sem mídia, conecta na TV primeiro
+/// (Leandro, 31/12/2026) — reproduzir depois já vai pra ela.
 void _openCastFromDock(BuildContext context) {
   final item = CastSession.instance.currentItem;
   if (item != null &&
       (CastSession.instance.connected || CastSession.instance.connecting)) {
     showCastDirectFlow(context, item: item, warnings: const []);
   } else {
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text(
-          'Abra um filme, episódio ou canal e toque em conectar '
-          'no topo da página dele pra transmitir pra TV.',
-        ),
-      ),
-    );
+    showCastConnectFlow(context);
   }
 }
 
@@ -4050,14 +4043,9 @@ class _CastTopButton extends StatelessWidget {
                 CastSession.instance.connecting)) {
           showCastDirectFlow(context, item: item, warnings: const []);
         } else {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text(
-                'Abra um filme, episódio ou canal e toque em conectar '
-                'no topo da página dele pra transmitir pra TV.',
-              ),
-            ),
-          );
+          // Sem mídia: conecta primeiro (Leandro,
+          // 31/12/2026); reproduzir depois já vai pra TV.
+          showCastConnectFlow(context);
         }
       },
     );

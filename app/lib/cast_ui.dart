@@ -264,6 +264,9 @@ class _CastDirectPageState extends State<CastDirectPage> {
   /// pergunta podendo zerar). Depois de conectar, quem manda
   /// é a posição do receptor/última conhecida.
   late int _initialPositionMs;
+
+  /// Sessão já aberta ao abrir esta tela: carrega direto.
+  bool _alreadyConnected = false;
   int _lastKnownPositionMs = 0;
   bool _switchingSource = false;
   String? _switchFailure;
@@ -281,6 +284,14 @@ class _CastDirectPageState extends State<CastDirectPage> {
     _lastKnownPositionMs = _initialPositionMs;
     _stateSub = CastService.instance.states.listen(_onState);
     CastSession.instance.addListener(_onSessionChanged);
+    // Já conectado na TV (pareou antes, sem mídia ou com
+    // outra): reproduzir carrega direto na sessão aberta,
+    // sem escolher aparelho de novo (Leandro, 31/12/2026).
+    _alreadyConnected = CastSession.instance.connected;
+    if (_alreadyConnected) {
+      _phase = _CastPhase.connecting;
+      _connectingName = CastSession.instance.deviceName;
+    }
     unawaited(_checkAvailable());
     // Pergunta continuar/começar SÓ aqui, na primeira
     // abertura e com marcador — igual ao player interno.
@@ -289,9 +300,65 @@ class _CastDirectPageState extends State<CastDirectPage> {
       markerMs: widget.startPositionMs,
       mode: widget.resumeAskMode,
     )) {
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        await _askResume();
+        // Pergunta respondida: só então carrega na TV já
+        // conectada, na posição decidida.
+        if (_alreadyConnected && mounted) unawaited(_loadIntoConnected());
+      });
+    } else if (_alreadyConnected) {
       WidgetsBinding.instance.addPostFrameCallback(
-        (_) => unawaited(_askResume()),
+        (_) => unawaited(_loadIntoConnected()),
       );
+    }
+  }
+
+  /// Carrega o item na sessão já aberta (sem escolher
+  /// aparelho): mesmo conectar+registrar do toque no
+  /// aparelho — no nativo, sessão conectada ignora o
+  /// deviceId e só carrega a fila.
+  Future<void> _loadIntoConnected() async {
+    if (_item.url.isEmpty) {
+      setState(() {
+        _phase = _CastPhase.discovering;
+        _failure =
+            'Esta fonte não tem endereço HTTP pra TV buscar '
+            'sozinha — escolha outra fonte em Fontes.';
+      });
+      _startDiscoveryKeepingFailure();
+      return;
+    }
+    var ok = false;
+    try {
+      ok = await CastSession.instance
+          .connect(
+            deviceId: '',
+            item: _item,
+            upcoming: widget.upcoming,
+            positionMs: _initialPositionMs,
+            resolveNext: widget.resolveNext,
+            onAddManualMedia: widget.onAddManualMedia,
+            onProgress: _sessionProgress,
+            onItemChanged: widget.onItemChanged,
+          )
+          .timeout(const Duration(seconds: 30));
+    } on TimeoutException {
+      ok = false;
+    }
+    if (!mounted) return;
+    if (ok) {
+      setState(() => _phase = _CastPhase.controls);
+    } else {
+      // Sessão caiu/recusou: volta pra escolha de aparelho
+      // com o motivo, sem fingir que carregou.
+      setState(() {
+        _phase = _CastPhase.discovering;
+        _failure = castConnectFailureMessage(
+          nativeError: _state.error ?? CastService.instance.lastConnectError,
+          deviceName: _connectingName ?? 'TV',
+        );
+      });
+      _startDiscoveryKeepingFailure();
     }
   }
 
@@ -409,6 +476,9 @@ class _CastDirectPageState extends State<CastDirectPage> {
       setState(() => _phase = _CastPhase.unavailable);
       return;
     }
+    // Já conectado: a carga automática cuida da tela;
+    // descoberta só se ela falhar.
+    if (_alreadyConnected && _phase == _CastPhase.connecting) return;
     _startDiscovery();
   }
 
@@ -875,11 +945,15 @@ class _CastDirectPageState extends State<CastDirectPage> {
         if (_state.connected) ...[
           _CastNotice(
             icon: Icons.cast_connected,
-            text:
-                'Já transmitindo pra '
-                '${_state.deviceName ?? 'TV'}. Tocar num aparelho '
-                'abaixo troca o vídeo pra este título; ou só abra '
-                'os controles do que já está tocando.',
+            text: CastSession.instance.currentItem == null
+                ? 'Conectado em ${_state.deviceName ?? 'TV'}, '
+                      'sem mídia ainda. Tocar num aparelho abaixo '
+                      'manda este título pra ele.'
+                : 'Já transmitindo pra '
+                      '${_state.deviceName ?? 'TV'}. Tocar num '
+                      'aparelho abaixo troca o vídeo pra este '
+                      'título; ou só abra os controles do que já '
+                      'está tocando.',
           ),
           const SizedBox(height: PoteSpace.xs),
           FilledButton.tonalIcon(
@@ -1586,6 +1660,272 @@ class _CastRemoteControlsState extends State<CastRemoteControls> {
   }
 }
 
+/// Abre a tela de conectar na TV SEM mídia (Leandro,
+/// 31/12/2026): pareia primeiro; depois, reproduzir filme,
+/// episódio ou canal já joga pra TV porque a sessão está
+/// aberta. É o toque no botão da dock/topo quando não há
+/// mídia transmitindo — nunca um aviso mandando abrir mídia
+/// antes (era o desenho invertido).
+Future<void> showCastConnectFlow(BuildContext context) {
+  return Navigator.of(context).push<void>(
+    MaterialPageRoute<void>(builder: (_) => const CastConnectPage()),
+  );
+}
+
+/// Escolher aparelho e conectar vazio; conectado, mostra o
+/// destino e deixa fechar (continua conectado), trocar de
+/// aparelho ou desconectar.
+class CastConnectPage extends StatefulWidget {
+  const CastConnectPage({super.key});
+
+  @override
+  State<CastConnectPage> createState() => _CastConnectPageState();
+}
+
+class _CastConnectPageState extends State<CastConnectPage> {
+  List<CastDevice> _devices = const [];
+  bool _checking = true;
+  bool _available = true;
+  bool _connecting = false;
+  String? _connectingName;
+  String? _failure;
+  DateTime _searchingSince = DateTime.now();
+  Timer? _pollTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    CastSession.instance.ensureListening();
+    CastSession.instance.addListener(_onSessionChanged);
+    unawaited(_checkAvailable());
+  }
+
+  @override
+  void dispose() {
+    _pollTimer?.cancel();
+    CastSession.instance.removeListener(_onSessionChanged);
+    unawaited(CastService.instance.stopDiscovery());
+    super.dispose();
+  }
+
+  void _onSessionChanged() {
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _checkAvailable() async {
+    final ok = await CastService.instance.available();
+    if (!mounted) return;
+    setState(() {
+      _checking = false;
+      _available = ok;
+    });
+    if (ok) _startDiscovery();
+  }
+
+  void _startDiscovery() {
+    _searchingSince = DateTime.now();
+    unawaited(_refreshDevices());
+    _pollTimer?.cancel();
+    _pollTimer = Timer.periodic(
+      const Duration(seconds: 2),
+      (_) => unawaited(_refreshDevices()),
+    );
+  }
+
+  Future<void> _refreshDevices() async {
+    final found = await CastService.instance.startDiscovery();
+    if (!mounted) return;
+    setState(() => _devices = found);
+  }
+
+  Future<void> _connect(CastDevice device) async {
+    setState(() {
+      _connecting = true;
+      _connectingName = device.name;
+      _failure = null;
+    });
+    var ok = false;
+    try {
+      ok = await CastSession.instance
+          .connectToDevice(deviceId: device.id)
+          .timeout(const Duration(seconds: 30));
+    } on TimeoutException {
+      ok = CastSession.instance.connected;
+    }
+    if (!mounted) return;
+    setState(() {
+      _connecting = false;
+      if (!ok) {
+        _failure = castConnectFailureMessage(
+          nativeError: CastService.instance.lastConnectError,
+          deviceName: device.name,
+        );
+      }
+    });
+  }
+
+  Future<void> _disconnect() async {
+    await CastSession.instance.disconnect();
+    if (mounted) setState(() => _failure = null);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final margin = PoteSpace.pageMargin(
+      width: MediaQuery.sizeOf(context).width,
+      tv: false,
+    );
+    final session = CastSession.instance;
+    final connected = session.connected;
+    return Scaffold(
+      appBar: AppBar(title: const Text('Conectar na TV')),
+      body: SafeArea(
+        child: SingleChildScrollView(
+          padding: EdgeInsets.fromLTRB(
+            margin,
+            PoteSpace.md,
+            margin,
+            PoteSpace.lg,
+          ),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(
+                maxWidth: PoteSpace.dialogMaxWidth,
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _CastNotice(
+                    icon: connected
+                        ? Icons.cast_connected
+                        : Icons.cast_outlined,
+                    text: connected
+                        ? 'Conectado em ${session.deviceName ?? 'TV'}. '
+                              'Agora é só reproduzir um filme, episódio '
+                              'ou canal: vai direto pra TV, sem abrir o '
+                              'player do celular.'
+                        : 'Conecte na TV primeiro, sem mídia. Depois, '
+                              'reproduzir um filme, episódio ou canal já '
+                              'joga direto pra ela.',
+                  ),
+                  const SizedBox(height: PoteSpace.md),
+                  if (_checking)
+                    const _CastBusy('Conferindo o Chromecast neste aparelho…')
+                  else if (!_available) ...[
+                    const _CastNotice(
+                      icon: Icons.cast_outlined,
+                      text:
+                          'O Google Cast não está disponível neste '
+                          'aparelho. Transmitir precisa do Google Play '
+                          'Services ativo no celular — sem ele, não há '
+                          'como procurar a TV. Assistir aqui no '
+                          'aparelho continua normal.',
+                    ),
+                    const SizedBox(height: PoteSpace.sm),
+                    FilledButton.tonalIcon(
+                      onPressed: () {
+                        setState(() => _checking = true);
+                        unawaited(_checkAvailable());
+                      },
+                      icon: const Icon(Icons.refresh, size: 18),
+                      label: const Text('Tentar de novo'),
+                    ),
+                  ] else ...[
+                    if (_failure != null) ...[
+                      _CastNotice(icon: Icons.error_outline, text: _failure!),
+                      const SizedBox(height: PoteSpace.sm),
+                    ],
+                    if (_connecting)
+                      _CastBusy(
+                        'Conectando em ${_connectingName ?? 'aparelho'}…',
+                      )
+                    else ...[
+                      Text(
+                        connected ? 'Trocar de aparelho' : 'Escolha o aparelho',
+                        style: Theme.of(context).textTheme.titleSmall,
+                      ),
+                      const SizedBox(height: PoteSpace.xs),
+                      if (_devices.isEmpty) ...[
+                        const _CastBusy(
+                          'Procurando aparelhos na rede… Chromecast ou '
+                          'TV com Cast, no mesmo Wi-Fi do celular.',
+                        ),
+                        if (castShowDiscoveryChecklist(
+                          deviceCount: _devices.length,
+                          searchingFor: DateTime.now().difference(
+                            _searchingSince,
+                          ),
+                        )) ...[
+                          const SizedBox(height: PoteSpace.sm),
+                          const _CastNotice(
+                            icon: Icons.checklist_outlined,
+                            text:
+                                'Nada apareceu ainda. Confira na TV: ela '
+                                'está ligada e no mesmo Wi-Fi; o '
+                                'Chromecast built-in/Google Cast está '
+                                'ativado; e o Google Play Services da TV '
+                                'está ativo (se o debloat desativou algum '
+                                'dos dois, o Cast não aparece nem '
+                                'responde). A procura continua enquanto '
+                                'esta tela estiver aberta.',
+                          ),
+                        ],
+                      ] else
+                        for (final device in _devices)
+                          Card(
+                            child: ListTile(
+                              selected: device.selected,
+                              selectedTileColor: Theme.of(context)
+                                  .colorScheme
+                                  .primary
+                                  .withValues(alpha: PoteAlpha.selected),
+                              leading: Icon(
+                                device.selected
+                                    ? Icons.cast_connected
+                                    : Icons.cast,
+                              ),
+                              title: Text(device.name),
+                              subtitle: device.description == null
+                                  ? null
+                                  : Text(device.description!),
+                              trailing: const Icon(Icons.chevron_right),
+                              onTap: () => unawaited(_connect(device)),
+                            ),
+                          ),
+                    ],
+                    if (connected) ...[
+                      const SizedBox(height: PoteSpace.lg),
+                      FilledButton.tonalIcon(
+                        key: const ValueKey('cast-connect-close'),
+                        style: FilledButton.styleFrom(
+                          minimumSize: const Size.fromHeight(48),
+                        ),
+                        onPressed: () => Navigator.of(context).pop(),
+                        icon: const Icon(Icons.close, size: 18),
+                        label: const Text('Fechar (continua conectado)'),
+                      ),
+                      const SizedBox(height: PoteSpace.xs),
+                      OutlinedButton.icon(
+                        key: const ValueKey('cast-connect-disconnect'),
+                        style: OutlinedButton.styleFrom(
+                          minimumSize: const Size.fromHeight(48),
+                        ),
+                        onPressed: () => unawaited(_disconnect()),
+                        icon: const Icon(Icons.cast_outlined, size: 18),
+                        label: const Text('Desconectar'),
+                      ),
+                    ],
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// Botão redondo da transmissão ao lado da dock do celular
 /// (Leandro, 31/12/2026): separado da dock, depois de
 /// Configurações — sem mídia é só o ícone de transmitir;
@@ -1623,7 +1963,14 @@ class CastDockButton extends StatelessWidget {
             ? (session.positionMs / session.durationMs).clamp(0.0, 1.0)
             : null;
         final tooltip = item == null
-            ? 'Transmitir pra TV'
+            ? session.connectedWithoutMedia
+                  ? 'Conectado em ${session.deviceName ?? 'TV'} — '
+                        'reproduzir algo vai pra TV; toque pra '
+                        'desconectar ou trocar de aparelho'
+                  : session.connecting
+                  ? 'Conectando à TV…'
+                  : 'Transmitir pra TV — conectar sem mídia e '
+                        'reproduzir depois já vai pra TV'
             : session.buffering
             ? '${item.title} — carregando na TV, abrir controles'
             : session.playing
@@ -1659,7 +2006,11 @@ class CastDockButton extends StatelessWidget {
                               _dockFallback(context, item != null),
                         )
                       else
-                        _dockFallback(context, item != null),
+                        _dockFallback(
+                          context,
+                          item != null,
+                          connected: session.connectedWithoutMedia,
+                        ),
                       if (item != null && progress != null)
                         CircularProgressIndicator(
                           value: progress,
@@ -1706,15 +2057,25 @@ class CastDockButton extends StatelessWidget {
     );
   }
 
-  Widget _dockFallback(BuildContext context, bool hasItem) {
+  Widget _dockFallback(
+    BuildContext context,
+    bool hasItem, {
+    bool connected = false,
+  }) {
     final theme = Theme.of(context);
     return Container(
-      color: theme.colorScheme.surfaceContainer,
+      color: connected
+          ? theme.colorScheme.primaryContainer
+          : theme.colorScheme.surfaceContainer,
       alignment: Alignment.center,
       child: Icon(
-        hasItem ? Icons.movie_outlined : Icons.cast,
+        hasItem
+            ? Icons.movie_outlined
+            : connected
+            ? Icons.cast_connected
+            : Icons.cast,
         size: size * 0.38,
-        color: hasItem ? theme.colorScheme.primary : null,
+        color: hasItem || connected ? theme.colorScheme.primary : null,
       ),
     );
   }
@@ -1749,7 +2110,10 @@ class CastConnectButton extends StatelessWidget {
           size: 22,
           color: active ? theme.colorScheme.primary : null,
         );
-        final tooltip = session.connected
+        final tooltip = session.connectedWithoutMedia
+            ? 'Conectado em ${session.deviceName ?? 'TV'} — '
+                  'reproduzir algo vai pra TV'
+            : session.connected
             ? 'Transmitindo pra ${session.deviceName ?? 'TV'} — '
                   'abrir controles'
             : session.connecting

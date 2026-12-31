@@ -109,7 +109,14 @@ class CastBridge(private val context: Context, messenger: BinaryMessenger) {
         override fun onSessionStarting(session: CastSession) = emitState()
         override fun onSessionStarted(session: CastSession, sessionId: String) {
             attachRemote(session)
-            flushPendingLoad()
+            // Pendente sem carga = conectar sem mídia: a
+            // sessão aberta já é o sucesso (reproduzir depois
+            // carrega nela). Com carga, quem resolve é o load.
+            if (pendingLoad == null && pendingResult != null) {
+                finishPending(true)
+            } else {
+                flushPendingLoad()
+            }
             emitState()
         }
         override fun onSessionStartFailed(session: CastSession, error: Int) {
@@ -132,7 +139,11 @@ class CastBridge(private val context: Context, messenger: BinaryMessenger) {
             emitState()
         override fun onSessionResumed(session: CastSession, wasSuspended: Boolean) {
             attachRemote(session)
-            flushPendingLoad()
+            if (pendingLoad == null && pendingResult != null) {
+                finishPending(true)
+            } else {
+                flushPendingLoad()
+            }
             emitState()
         }
         override fun onSessionResumeFailed(session: CastSession, error: Int) {
@@ -187,6 +198,7 @@ class CastBridge(private val context: Context, messenger: BinaryMessenger) {
                     stopDiscovery()
                     result.success(null)
                 }
+                "connect" -> connectOnly(call.arguments as? Map<*, *>, result)
                 "connectAndLoad" -> connectAndLoad(call.arguments as? Map<*, *>, result)
                 "load" -> loadInSession(call.arguments as? Map<*, *>, result)
                 "play" -> { playOrReload(); result.success(null) }
@@ -219,6 +231,12 @@ class CastBridge(private val context: Context, messenger: BinaryMessenger) {
                 "queueNext" -> { remote()?.queueNext(null); result.success(null) }
                 "queuePrevious" -> { remote()?.queuePrev(null); result.success(null) }
                 "disconnect" -> {
+                    // Desconectar com conectar pendente resolve
+                    // o futuro do Dart em vez de pendurar.
+                    if (pendingResult != null) {
+                        lastError = "Conexão cancelada."
+                        finishPending(false)
+                    }
                     lastLoadArgs = null
                     loadGeneration++
                     loadInFlight = false
@@ -318,6 +336,47 @@ class CastBridge(private val context: Context, messenger: BinaryMessenger) {
         if (tickerRunning) return
         tickerRunning = true
         handler.postDelayed(ticker, 1000)
+    }
+
+    /**
+     * Conecta no aparelho SEM carregar mídia (Leandro,
+     * 31/12/2026): pareia primeiro; o que reproduzir depois
+     * carrega na sessão aberta via connectAndLoad/load.
+     * O resultado resolve quando a sessão abre (ou falha),
+     * sem esperar load nenhum.
+     */
+    private fun connectOnly(args: Map<*, *>?, result: MethodChannel.Result) {
+        if (args == null || ensureContext() == null) {
+            lastError = "Google Cast indisponível neste aparelho."
+            result.success(mapOf("ok" to false, "error" to lastError))
+            return
+        }
+        lastError = null
+        startTicker()
+        val deviceId = args["deviceId"] as? String
+        val route = routes().firstOrNull { it.id == deviceId }
+        val current = session()
+        if (current != null && current.isConnected &&
+            (route == null || route.isSelected)
+        ) {
+            // Já conectado neste aparelho: nada a fazer.
+            result.success(mapOf("ok" to true, "error" to null))
+            emitState()
+            return
+        }
+        if (route == null) {
+            lastError = "Aparelho não encontrado na rede. " +
+                "Confira se ele está ligado e no mesmo Wi-Fi."
+            result.success(mapOf("ok" to false, "error" to lastError))
+            emitState()
+            return
+        }
+        // Sessão abre ao selecionar a rota; onSessionStarted
+        // resolve o pendente (sem pendingLoad = conectar vazio).
+        pendingLoad = null
+        pendingResult = result
+        router.selectRoute(route)
+        emitState()
     }
 
     private fun connectAndLoad(args: Map<*, *>?, result: MethodChannel.Result) {

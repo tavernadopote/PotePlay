@@ -144,6 +144,59 @@ void main() {
     expect(noText.canControlSubtitles, isFalse);
   });
 
+  test('conectar sem mídia pareia e reproduzir depois carrega', () async {
+    String? connectedTo;
+    final session = CastSession.forTesting(
+      connectOnly: ({required deviceId}) async {
+        connectedTo = deviceId;
+        return true;
+      },
+      connectAndLoad: ({
+        required deviceId,
+        required queue,
+        startIndex = 0,
+        positionMs = 0,
+      }) async => true,
+    );
+    final ok = await session.connectToDevice(deviceId: 'tv-sala');
+    expect(ok, isTrue);
+    expect(connectedTo, 'tv-sala');
+    // Sessão abre sem item: conectado sem mídia, sem capa.
+    session.debugHandleState(
+      const CastPlaybackState(
+        available: true,
+        connected: true,
+        deviceName: 'TV da sala',
+        playerState: 'idle',
+      ),
+    );
+    expect(session.connected, isTrue);
+    expect(session.connectedWithoutMedia, isTrue);
+    expect(session.currentItem, isNull);
+    expect(session.visible, isFalse);
+    // Reproduzir depois carrega na sessão aberta e registra.
+    final loaded = await session.connect(
+      deviceId: '',
+      item: const CastMediaItem(
+        url: 'https://cdn.exemplo.com/filme.mp4',
+        title: 'Filme',
+      ),
+    );
+    expect(loaded, isTrue);
+    expect(session.currentItem?.title, 'Filme');
+    expect(session.connectedWithoutMedia, isFalse);
+  });
+
+  test('conectar sem mídia falhando não inventa conexão', () async {
+    final session = CastSession.forTesting(
+      connectOnly: ({required deviceId}) async => false,
+    );
+    expect(await session.connectToDevice(deviceId: 'tv'), isFalse);
+    expect(session.connected, isFalse);
+    expect(session.connectedWithoutMedia, isFalse);
+    expect(session.currentItem, isNull);
+  });
+
   test('troca de fonte mantém posição do receptor ou âncora', () {
     expect(
       castSwitchPositionMs(

@@ -421,6 +421,38 @@ void main() {
       expect(taps, 1);
     });
 
+    testWidgets('botão da dock conectado sem mídia mostra conectado', (
+      tester,
+    ) async {
+      final session = CastSession.forTesting();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: CastDockButton(session: session, size: 60, onTap: () {}),
+            ),
+          ),
+        ),
+      );
+      expect(find.byIcon(Icons.cast), findsOneWidget);
+      // Pareou primeiro, sem mídia: ícone conectado, sem capa.
+      session.debugHandleState(
+        const CastPlaybackState(
+          available: true,
+          connected: true,
+          deviceName: 'Android TV',
+          playerState: 'idle',
+        ),
+      );
+      await tester.pump();
+      expect(find.byIcon(Icons.cast_connected), findsOneWidget);
+      expect(find.byType(Image), findsNothing);
+      final semantics = tester.getSemantics(
+        find.byKey(const ValueKey('cast-dock-button')),
+      );
+      expect(semantics.label, contains('Conectado em Android TV'));
+    });
+
     test('canal ao vivo vira item live de transmissão', () {
       const channel = Channel(
         name: 'Esporte 1',
