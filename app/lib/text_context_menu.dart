@@ -13,6 +13,64 @@ import 'package:material_ui/material_ui.dart';
 /// Campo oculto (token/senha/PIN): só Colar, nunca
 /// copiar/recortar o segredo. Campo comum: itens padrão do
 /// Flutter com Colar garantido na posição usual.
+/// Texto de leitura selecionável (título/sinopse do
+/// Detalhe): arrastar seleciona, clique direito/segurar
+/// abre o menu com **Copiar** (e Selecionar tudo) — nada
+/// de editar, colar ou compartilhar escondido aqui.
+/// [selectable] desligado (TV, onde não há ponteiro e o
+/// D-pad não pode cair num texto) devolve [Text] comum,
+/// mesmo desenho.
+Widget poteSelectableText(
+  String text, {
+  TextStyle? style,
+  TextAlign? textAlign,
+  int? maxLines,
+  bool selectable = true,
+}) {
+  if (!selectable) {
+    return Text(
+      text,
+      style: style,
+      textAlign: textAlign,
+      maxLines: maxLines,
+      overflow: maxLines == null ? null : TextOverflow.ellipsis,
+    );
+  }
+  return SelectableText(
+    text,
+    style: style,
+    textAlign: textAlign,
+    maxLines: maxLines,
+    contextMenuBuilder: (context, state) {
+      // Copiar sempre oferecido, mesmo se o menu padrão
+      // nascer sem ele (sem seleção ainda): copiar sem
+      // seleção simplesmente não muda a área de transferência.
+      final items = [
+        for (final item in state.contextMenuButtonItems)
+          if (item.type == ContextMenuButtonType.copy ||
+              item.type == ContextMenuButtonType.selectAll)
+            item,
+      ];
+      if (!items.any((i) => i.type == ContextMenuButtonType.copy)) {
+        items.insert(
+          0,
+          ContextMenuButtonItem(
+            type: ContextMenuButtonType.copy,
+            onPressed: () {
+              state.copySelection(SelectionChangedCause.toolbar);
+              state.hideToolbar();
+            },
+          ),
+        );
+      }
+      return AdaptiveTextSelectionToolbar.buttonItems(
+        anchors: state.contextMenuAnchors,
+        buttonItems: items,
+      );
+    },
+  );
+}
+
 EditableTextContextMenuBuilder poteTextContextMenu({bool obscureText = false}) {
   return (context, state) {
     final readOnly = state.widget.readOnly;

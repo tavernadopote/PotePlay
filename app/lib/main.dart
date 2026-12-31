@@ -37,6 +37,7 @@ import 'languages.dart';
 import 'local_base.dart';
 import 'local_media.dart';
 import 'mal_rating.dart';
+import 'media_links.dart';
 import 'media_merge.dart';
 import 'memory_house.dart';
 import 'player.dart';
@@ -753,15 +754,19 @@ Future<List<MediaItem>> localizeMediaTitles(
   /// Economia de rede: só a base local (sem chamada nova).
   bool allowNetwork = true,
 }) async {
-  if (items.isEmpty || !tmdbFeaturesNotifier.value.localizedTitles) {
-    return items;
+  if (items.isEmpty) return items;
+  // Classificação já conhecida carimba no item mesmo com
+  // título localizado desligado: selo do card não depende
+  // desse recurso nem de abrir o Detalhe.
+  if (!tmdbFeaturesNotifier.value.localizedTitles) {
+    return [for (final item in items) withKnownCertification(item)];
   }
   var out = [
     for (final item in items)
       () {
         final known = localBase.knownItemFor(item);
-        if (known == null) return item;
-        var filled = item;
+        if (known == null) return withKnownCertification(item);
+        var filled = withKnownCertification(item);
         if (filled.tmdbId == null && known.tmdbId != null) {
           filled = filled.withIds({'tmdb': known.tmdbId!});
         }
@@ -870,6 +875,13 @@ Future<List<MediaItem>> localizeMediaTitlesDeduped(
             found.localizedTitleLanguage ??
                 titleLanguageTagOf(out) ??
                 titleTmdbLanguage,
+          );
+        }
+        // Classificação do representante vale pra cada
+        // ocorrência (mesma obra, selo em todas).
+        if (found.certification != null) {
+          out = out.mergedWith(
+            MediaItem(title: out.title, certification: found.certification),
           );
         }
         return out;
@@ -1049,16 +1061,28 @@ AgeRatingSealData? ageRatingSealOf(MediaItem item) => ageRatingSeal(
 
 /// Selo desenhado (card e Detalhe), com o significado no
 /// Semantics/tooltip e o código original da fonte ao lado
-/// na descrição — conversão não esconde a origem.
+/// na descrição — conversão não esconde a origem. A
+/// configuração "Selo de classificação etária" (Selos na
+/// capa) manda só nos cards (grade/carrossel/lista); o
+/// Detalhe mostra sempre ([alwaysShow]), porque lá a faixa
+/// é informação da obra, não enfeite de capa.
 class AgeRatingBadge extends StatelessWidget {
-  const AgeRatingBadge({super.key, required this.item, this.size = 22});
+  const AgeRatingBadge({
+    super.key,
+    required this.item,
+    this.size = 22,
+    this.alwaysShow = false,
+  });
 
   final MediaItem item;
   final double size;
+  final bool alwaysShow;
 
   @override
   Widget build(BuildContext context) {
-    if (!appSettings.showAgeRatingBadge) return const SizedBox.shrink();
+    if (!alwaysShow && !appSettings.showAgeRatingBadge) {
+      return const SizedBox.shrink();
+    }
     final seal = ageRatingSealOf(item);
     if (seal == null) return const SizedBox.shrink();
     final description = ageRatingSealDescription(
@@ -1096,6 +1120,106 @@ MediaItem withKnownCertification(MediaItem item) {
   final known = localBase.certificationFor(item);
   if (known == null) return item;
   return item.mergedWith(MediaItem(title: item.title, certification: known));
+}
+
+/// O item ainda pode ganhar classificação sem abrir o
+/// Detalhe? Só com ponte pra fonte leve: TMDB (chave do
+/// usuário) ou MAL (anime com idMal + Client ID). Simkl por
+/// item queimaria a cota diária — fora daqui de propósito.
+bool _canEnrichAgeRating(MediaItem item) =>
+    item.certification == null &&
+    ((item.tmdbId != null && tmdbAvailable) ||
+        (item.endpointType == 'anime' &&
+            item.malId != null &&
+            effectiveMalClientId.isNotEmpty));
+
+/// Completa a classificação de UM item atrás da grade (card
+/// visível): primeiro o já conhecido na base local, depois
+/// TMDB/MAL em consulta leve cacheada. O que aprende entra
+/// na base local (cache) — próxima grade/carrossel já nasce
+/// com selo, sem rede e sem abrir o Detalhe. Falha devolve
+/// o item como veio; nunca trava quem chama.
+Future<MediaItem> enrichAgeRatingOf(
+  MediaItem item, {
+  TmdbApi? tmdbOverride,
+  MalRatingApi? malOverride,
+}) async {
+  var out = withKnownCertification(item);
+  if (out.certification != null) return out;
+  String? cert;
+  try {
+    if (out.tmdbId != null && (tmdbAvailable || tmdbOverride != null)) {
+      final api = tmdbOverride ?? TmdbApi(tmdbKeyNotifier.value.trim());
+      cert = await api.certification(
+        out.endpointType,
+        out.tmdbId!,
+        country: ageRatingCountry,
+        animeType: out.animeType,
+      );
+    }
+    if (cert == null &&
+        out.endpointType == 'anime' &&
+        out.malId != null &&
+        (effectiveMalClientId.isNotEmpty || malOverride != null)) {
+      final mal = malOverride ?? MalRatingApi(clientId: effectiveMalClientId);
+      cert = MalRatingApi.certificationOf(await mal.ratingOf(out.malId!));
+    }
+  } catch (_) {
+    return out;
+  }
+  if (cert == null) return out;
+  out = out.mergedWith(MediaItem(title: out.title, certification: cert));
+  // Guardar com o item no cache: selo futuro não depende
+  // de rede nem de abrir o Detalhe (privacidade manda
+  // dentro da base local).
+  unawaited(localBase.remember([out]));
+  return out;
+}
+
+/// Completa a classificação de uma lista (grade/carrossel)
+/// em lotes pequenos, pra rodar ATRÁS da tela já pintada
+/// (Home/Descobrir chamam sem esperar a grade). Carimba a
+/// classificação NO item devolvido — quem guarda a lista
+/// guarda o selo junto. Sem selo ligado nos cards, só o
+/// carimbo do já conhecido (sem gastar rede por enfeite
+/// desligado). [limit] protege lista gigante (Minha Lista):
+/// enriquece a cabeça, o resto o card visível completa.
+Future<List<MediaItem>> enrichAgeRatings(
+  List<MediaItem> items, {
+  TmdbApi? tmdbOverride,
+  MalRatingApi? malOverride,
+  int limit = 60,
+}) async {
+  final out = [for (final item in items) withKnownCertification(item)];
+  // Selo desligado ou economia de rede: só o já conhecido,
+  // nenhuma consulta nova atrás da grade.
+  if (!appSettings.showAgeRatingBadge || economyCutsExtras) return out;
+  final pending = <int>[
+    for (var i = 0; i < out.length && i < limit; i++)
+      if (out[i].certification == null &&
+          (tmdbOverride != null || malOverride != null
+              ? (out[i].tmdbId != null || out[i].malId != null)
+              : _canEnrichAgeRating(out[i])))
+        i,
+  ];
+  const batch = 8;
+  for (var start = 0; start < pending.length; start += batch) {
+    final slice = pending.sublist(
+      start,
+      start + batch > pending.length ? pending.length : start + batch,
+    );
+    await Future.wait([
+      for (final i in slice)
+        () async {
+          out[i] = await enrichAgeRatingOf(
+            out[i],
+            tmdbOverride: tmdbOverride,
+            malOverride: malOverride,
+          );
+        }(),
+    ]);
+  }
+  return out;
 }
 
 /// Rótulo adulto de chip do Detalhe/filtro (Hentai/Ecchi/
@@ -1537,6 +1661,122 @@ Future<void> confirmStremioInstall(String link) async {
   }
 }
 
+/// Resolve um link de obra (TMDB/Simkl/AniList/MAL/Trakt)
+/// pro item do Detalhe, só pelas pontes de ID que já
+/// existem: Simkl detalha pelo próprio ID e resolve
+/// TMDB/MAL/AniList via `/search/id`; AniList detalha o
+/// anime direto (público, sem login); Trakt só com Client
+/// ID configurado. Sem ponte, null — nunca abre obra
+/// chutada pelo slug/nome.
+Future<MediaItem?> resolveMediaLink(MediaLinkTarget target) async {
+  try {
+    switch (target.service) {
+      case 'simkl':
+        final seed = MediaItem(
+          title: '',
+          simklId: int.parse(target.id),
+          endpointType: target.endpointType,
+          sources: const ['simkl'],
+        );
+        final detail = await api.detail(seed);
+        return (detail == null || detail.title.trim().isEmpty) ? null : detail;
+      case 'tmdb':
+        return await api.byTmdbId(target.id, endpointType: target.endpointType);
+      case 'anilist':
+        final detail = await AniListApi().mediaDetail(anilistId: target.id);
+        if (detail != null) return detail;
+        return await api.byExternalId('anilist', target.id);
+      case 'mal':
+        final detail = await AniListApi().mediaDetail(malId: target.id);
+        if (detail != null) return detail;
+        return await api.byExternalId('mal', target.id);
+      case 'trakt':
+        if (effectiveTraktClientId.isEmpty) return null;
+        final seed = MediaItem(
+          title: '',
+          endpointType: target.endpointType,
+          ids: {
+            if (int.tryParse(target.id) != null)
+              'trakt': target.id
+            else
+              'slug': target.id,
+          },
+          sources: const ['trakt'],
+        );
+        return await TraktApi(effectiveTraktClientId).detailOf(seed);
+    }
+  } catch (_) {
+    return null;
+  }
+  return null;
+}
+
+/// Deep link de obra: resolve e abre o Detalhe por cima da
+/// tela atual. Falha de ponte/rede e corte do perfil
+/// (infantil/ocultar adulto, mesma trava das listas)
+/// avisam sem abrir nada.
+Future<void> openMediaLink(MediaLinkTarget target) async {
+  final context = navigatorKey.currentContext;
+  if (context == null) return;
+  void snack(String message) {
+    if (context.mounted) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(message)));
+    }
+  }
+
+  final item = await resolveMediaLink(target);
+  if (!context.mounted) return;
+  if (item == null) {
+    snack(
+      'Não consegui abrir esse link do '
+      '${mediaLinkServiceLabel(target.service)} por aqui.',
+    );
+    return;
+  }
+  if (profileVisibleItems([item]).isEmpty) {
+    snack('Esse título não está disponível neste perfil.');
+    return;
+  }
+  await Navigator.of(context)
+      .push(fadeSlideRoute(builder: (_) => DetailPage(item: item)));
+}
+
+/// Roteia todo link que entra no app (intent do Android,
+/// argumento no PC): transferência app↔app, instalação
+/// `stremio://` e obra de TMDB/Simkl/AniList/MAL/Trakt.
+/// `poteplay://auth` NÃO passa aqui — é o retorno do login
+/// Simkl e mora no canal próprio (auth.dart).
+Future<void> handleIncomingLink(String raw) async {
+  final transfer = SecureTransferLink.tryParse(raw);
+  if (transfer != null) {
+    final ctx = navigatorKey.currentContext;
+    if (ctx != null && ctx.mounted) {
+      await showSecureTransferDialog(
+        ctx,
+        profileStore: profileStore,
+        settings: appSettings,
+        initialLink: transfer,
+        onImported: () async {
+          await addonStore.load();
+          await channelStore.load();
+          await simklAuth.loadForProfile(profileStore.activeId);
+          await aniListAuth.loadForProfile(profileStore.activeId);
+          await traktAuth.loadForProfile(profileStore.activeId);
+          await tmdbKeySharing.reload();
+        },
+      );
+    }
+    return;
+  }
+  if (raw.startsWith('stremio://')) {
+    await confirmStremioInstall(raw);
+    return;
+  }
+  final media = parseMediaLink(raw);
+  if (media != null) await openMediaLink(media);
+}
+
 /// Abre uma página no navegador do sistema (ex.: /configure de
 /// uma extensão).
 Future<void> openExternalUrl(String url) async {
@@ -1912,66 +2152,31 @@ Future<void> main(List<String> args) async {
     } catch (_) {}
   }());
   runApp(const PotePlayApp());
-  // Install in Stremio (Android intent / Linux %u): confirma
-  // antes de instalar, nunca direto; config da URL não loga.
+  // Links que abrem o app (Android intent / argumento no
+  // PC): extensão stremio:// confirma antes de instalar,
+  // transferência pede confirmação, obra de TMDB/Simkl/
+  // AniList/MAL/Trakt abre o Detalhe. Roteio único em
+  // handleIncomingLink; poteplay://auth é do login e não
+  // passa por aqui.
   WidgetsBinding.instance.addPostFrameCallback((_) async {
     String? link;
     for (final a in args) {
-      if (a.startsWith('stremio://')) link = a;
+      if (a.startsWith('stremio://') ||
+          a.startsWith('poteplay://transfer') ||
+          parseMediaLink(a) != null) {
+        link = a;
+      }
     }
     if (Platform.isAndroid) {
       const channel = MethodChannel('poteplay/deeplink');
       channel.setMethodCallHandler((call) async {
         if (call.method == 'onLink') {
-          final raw = call.arguments.toString();
-          final transfer = SecureTransferLink.tryParse(raw);
-          if (transfer != null) {
-            final ctx = navigatorKey.currentContext;
-            if (ctx != null && ctx.mounted) {
-              await showSecureTransferDialog(
-                ctx,
-                profileStore: profileStore,
-                settings: appSettings,
-                initialLink: transfer,
-                onImported: () async {
-                  await addonStore.load();
-                  await channelStore.load();
-                  await simklAuth.loadForProfile(profileStore.activeId);
-                  await aniListAuth.loadForProfile(profileStore.activeId);
-                  await traktAuth.loadForProfile(profileStore.activeId);
-                  await tmdbKeySharing.reload();
-                },
-              );
-            }
-          } else {
-            await confirmStremioInstall(raw);
-          }
+          await handleIncomingLink(call.arguments.toString());
         }
       });
       link ??= await channel.invokeMethod<String>('initialLink');
     }
-    if (link != null && link.startsWith('poteplay://transfer')) {
-      final transfer = SecureTransferLink.tryParse(link);
-      final ctx = navigatorKey.currentContext;
-      if (transfer != null && ctx != null && ctx.mounted) {
-        await showSecureTransferDialog(
-          ctx,
-          profileStore: profileStore,
-          settings: appSettings,
-          initialLink: transfer,
-          onImported: () async {
-            await addonStore.load();
-            await channelStore.load();
-            await simklAuth.loadForProfile(profileStore.activeId);
-            await aniListAuth.loadForProfile(profileStore.activeId);
-            await traktAuth.loadForProfile(profileStore.activeId);
-            await tmdbKeySharing.reload();
-          },
-        );
-      }
-    } else if (link != null && link.startsWith('stremio://')) {
-      await confirmStremioInstall(link);
-    }
+    if (link != null) await handleIncomingLink(link);
   });
 }
 
@@ -2816,6 +3021,9 @@ class _ShellState extends State<Shell> {
         _index = shellTabNotifier.value;
         _activatedTabs.add(_index);
       });
+      // Canais abre com a última lista boa; revalida por
+      // trás só o que venceu o prazo.
+      if (_index == 4) channelStore.ensureChannelsFresh();
     }
   }
 
@@ -2834,6 +3042,7 @@ class _ShellState extends State<Shell> {
       _index = i;
       _activatedTabs.add(i);
     });
+    if (i == 4) channelStore.ensureChannelsFresh();
     _pokePhoneNav();
   }
 
@@ -6198,8 +6407,35 @@ class _PosterCardState extends State<PosterCard> {
   bool _focused = false;
   double? _aspect;
 
+  /// Classificação aprendida atrás do card (TMDB/MAL/base
+  /// local) quando a lista não trouxe: o selo aparece sem
+  /// abrir o Detalhe e sem travar a grade — card pinta na
+  /// hora, selo entra quando a consulta leve volta.
+  String? _learnedCertification;
+  String? _enrichingKey;
+
   void _onModality() {
     if (mounted && _focused) setState(() {});
+  }
+
+  void _maybeEnrichAgeRating() {
+    final item = widget.item;
+    // Economia de rede: selo só do já conhecido (cache/item),
+    // nenhuma consulta nova atrás da grade.
+    if (!appSettings.showAgeRatingBadge || economyCutsExtras) return;
+    if (withKnownCertification(item).certification != null) return;
+    if (!_canEnrichAgeRating(item)) return;
+    final key = mediaItemDedupeKey(item);
+    if (_enrichingKey == key) return;
+    _enrichingKey = key;
+    unawaited(() async {
+      final enriched = await enrichAgeRatingOf(item);
+      if (!mounted || mediaItemDedupeKey(widget.item) != key) return;
+      final cert = enriched.certification;
+      if (cert != null && cert != _learnedCertification) {
+        setState(() => _learnedCertification = cert);
+      }
+    }());
   }
 
   @override
@@ -6207,6 +6443,7 @@ class _PosterCardState extends State<PosterCard> {
     super.initState();
     _aspect = LocalPoster.aspectOf(widget.item.posterUrl);
     focusRingKeyboardNotifier.addListener(_onModality);
+    _maybeEnrichAgeRating();
   }
 
   @override
@@ -6221,11 +6458,26 @@ class _PosterCardState extends State<PosterCard> {
     if (old.item.posterUrl != widget.item.posterUrl) {
       _aspect = LocalPoster.aspectOf(widget.item.posterUrl);
     }
+    if (mediaItemDedupeKey(old.item) != mediaItemDedupeKey(widget.item)) {
+      _learnedCertification = null;
+      _enrichingKey = null;
+    }
+    _maybeEnrichAgeRating();
   }
 
   @override
   Widget build(BuildContext context) {
-    final item = widget.item;
+    // Item efetivo: classificação aprendida atrás do card
+    // carimbada nele (selo, trava adulta e abertura do
+    // Detalhe enxergam a mesma faixa).
+    final item = _learnedCertification == null
+        ? widget.item
+        : widget.item.mergedWith(
+            MediaItem(
+              title: widget.item.title,
+              certification: _learnedCertification,
+            ),
+          );
     final shownTitle = displayTitleOf(item);
     // Esporte/ao vivo com fanart: a capa é a horizontal,
     // não o logo quadrado.
@@ -6568,22 +6820,6 @@ class _PosterCardState extends State<PosterCard> {
                                       },
                                     ),
                                   ),
-                                // Selo de classificação etária no
-                                // canto inferior direito (ClassInd
-                                // no BR): faixa bate o olho, sem
-                                // ler metadado. Título compacto
-                                // ganha respiro à direita pra não
-                                // passar por baixo dele.
-                                if (appSettings.showAgeRatingBadge &&
-                                    ageRatingSealOf(item) != null)
-                                  Positioned(
-                                    right: 6,
-                                    bottom: 8,
-                                    child: AgeRatingBadge(
-                                      item: item,
-                                      size: appSettings.compactCard ? 20 : 22,
-                                    ),
-                                  ),
                                 // Card compacto (0.1.4/0.1.7): título
                                 // dentro da capa sobre degradê, em
                                 // qualquer tela (grade e carrossel da
@@ -6635,6 +6871,25 @@ class _PosterCardState extends State<PosterCard> {
                                           ],
                                         ),
                                       ),
+                                    ),
+                                  ),
+                                // Selo de classificação etária no
+                                // canto inferior direito (ClassInd
+                                // no BR): faixa bate o olho, sem
+                                // ler metadado. NA FRENTE do
+                                // degradê do título compacto —
+                                // atrás dele a cor da faixa saía
+                                // lavada (Leandro, 31/12/2026);
+                                // título ganha respiro à direita
+                                // pra não passar por baixo dele.
+                                if (appSettings.showAgeRatingBadge &&
+                                    ageRatingSealOf(item) != null)
+                                  Positioned(
+                                    right: 6,
+                                    bottom: 8,
+                                    child: AgeRatingBadge(
+                                      item: item,
+                                      size: appSettings.compactCard ? 20 : 22,
                                     ),
                                   ),
                                 // Progresso local (Continuar): barrinha na
@@ -6858,17 +7113,34 @@ class DetailedListTile extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                     ),
                     const SizedBox(height: PoteSpace.xxs),
-                    Text(
-                      [
-                        if (item.year != null) '${item.year}',
-                        item.typeLabel,
-                        if (item.rating != null)
-                          '★ ${item.rating!.toStringAsFixed(1)}',
-                        if (item.episodeLabel != null) item.episodeLabel!,
-                      ].join(' · '),
-                      style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                        color: scheme.onSurface.withValues(alpha: 0.65),
-                      ),
+                    Row(
+                      children: [
+                        // Mesmo selo do card (respeita a
+                        // configuração de Selos na capa):
+                        // lista detalhada não fica sem faixa.
+                        if (appSettings.showAgeRatingBadge &&
+                            ageRatingSealOf(item) != null) ...[
+                          AgeRatingBadge(item: item, size: 20),
+                          const SizedBox(width: PoteSpace.xs),
+                        ],
+                        Flexible(
+                          child: Text(
+                            [
+                              if (item.year != null) '${item.year}',
+                              item.typeLabel,
+                              if (item.rating != null)
+                                '★ ${item.rating!.toStringAsFixed(1)}',
+                              if (item.episodeLabel != null) item.episodeLabel!,
+                            ].join(' · '),
+                            style: Theme.of(context).textTheme.labelMedium
+                                ?.copyWith(
+                                  color: scheme.onSurface.withValues(
+                                    alpha: 0.65,
+                                  ),
+                                ),
+                          ),
+                        ),
+                      ],
                     ),
                     if (item.overview != null &&
                         item.overview!.trim().isNotEmpty) ...[
@@ -7543,6 +7815,7 @@ class _HomePageState extends State<HomePage> {
       final limit = economyCutsExtras ? 12 : 60;
       Future<List<MediaItem>> enrich(List<MediaItem> items) =>
           enrichLocalizedTitles(items.take(limit).toList())
+              .then(enrichAgeRatings)
               .then((head) => [...head, ...items.skip(limit)]);
       final home = data.$1;
       final enrichedHome = economyCutsExtras
@@ -13428,9 +13701,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
         ? (all
                   ? [
                       for (final type in const ['movie', 'tv', 'anime'])
-                        ...await localBase.browse(
-                          filters.copyWith(type: type),
-                        ),
+                        ...await localBase.browse(filters.copyWith(type: type)),
                     ]
                   : await localBase.browse(filters))
               .where(extraFilters)
@@ -13927,6 +14198,10 @@ class _DiscoverPageState extends State<DiscoverPage> {
           simklIdForMal: localBase.simklIdForMal,
         );
         enriched = await enrichLocalizedTitles(enriched);
+        // Classificação atrás da grade já pintada: selo do
+        // card sem abrir o Detalhe, carimbada no item e no
+        // cache (base local) pra próxima visita.
+        enriched = await enrichAgeRatings(enriched);
         if (_f.localizedOnly) {
           final signaled = await enrichLocalizedTitles(
             enriched,
@@ -15574,7 +15849,8 @@ class _DiscoverPageState extends State<DiscoverPage> {
       // Item mesclado é apresentável se qualquer componente
       // dele for (gênero comum + palavra de mesmo nome
       // continua na lista sem pesquisar).
-      final byName = <String, ({String value, String label, bool searchOnly})>{};
+      final byName =
+          <String, ({String value, String label, bool searchOnly})>{};
       final order = <String>[];
       void add(String value, String label, {bool searchOnly = false}) {
         final key = _norm(label);
@@ -15632,9 +15908,8 @@ class _DiscoverPageState extends State<DiscoverPage> {
             final canonical = g.$1
                 .split('-')
                 .map(
-                  (w) => w.isEmpty
-                      ? w
-                      : '${w[0].toUpperCase()}${w.substring(1)}',
+                  (w) =>
+                      w.isEmpty ? w : '${w[0].toUpperCase()}${w.substring(1)}',
                 )
                 .join(' ');
             if (kid && isAdultContentLabel(canonical, broad: true)) {
@@ -16031,14 +16306,10 @@ class _DiscoverPageState extends State<DiscoverPage> {
                             // (Leandro, 19/12/2026 — na barra, um
                             // botão sempre aceso matava a mesclagem).
                             wrap([
-                              _choice(
-                                'Mesclado',
-                                _draftSource == 'auto',
-                                () {
-                                  setState(() => _draftSource = 'auto');
-                                  _ensureAnilistTags();
-                                },
-                              ),
+                              _choice('Mesclado', _draftSource == 'auto', () {
+                                setState(() => _draftSource = 'auto');
+                                _ensureAnilistTags();
+                              }),
                               _choice(
                                 'Simkl',
                                 _draftSource == 'simkl',
@@ -26164,6 +26435,7 @@ class _DetailPageState extends State<DetailPage> {
           _item.tmdbId!,
           language: tmdbLanguage,
           animeType: _item.animeType,
+          certificationCountry: ageRatingCountry,
         );
         if (mounted && extras != null) {
           setState(() {
@@ -26192,6 +26464,10 @@ class _DetailPageState extends State<DetailPage> {
                       },
                 runtime: extras.runtime,
                 status: extras.status,
+                // Classificação do TMDB entra na mescla (mais
+                // restritiva vence) e na base local: card
+                // futuro nasce com selo sem reabrir o Detalhe.
+                certification: extras.certification,
                 network: extras.networks.firstOrNull,
                 externalPosterUrl: extras.posterPath == null
                     ? null
@@ -26855,6 +27131,154 @@ class _DetailPageState extends State<DetailPage> {
     }
   }
 
+  bool _seasonMenuOpen = false;
+
+  /// Menu de contexto do chip/botão de temporada: marcar a
+  /// temporada inteira, desmarcar ou marcar esta e as
+  /// anteriores. Opção sem nada pra mudar nasce desligada.
+  Future<void> _seasonMenu(
+    String season, {
+    Offset? anchorPoint,
+    Rect? anchor,
+  }) async {
+    if (_seasonMenuOpen || _busyList) return;
+    _seasonMenuOpen = true;
+    try {
+      bool hasChanges(SeasonMarkAction action) =>
+          seasonMarkChanges(_episodes, season, action, _watched).isNotEmpty;
+      final specials = season == 'Especiais';
+      final choice = await showAnchoredOptions<String>(
+        context,
+        anchor: anchor,
+        anchorPoint: anchorPoint,
+        options: [
+          AnchoredOption(
+            value: 'mark',
+            label: specials
+                ? 'Marcar Especiais como assistidos'
+                : 'Marcar $season como assistida',
+            icon: Icons.done_all,
+            enabled: hasChanges(SeasonMarkAction.mark),
+          ),
+          AnchoredOption(
+            value: 'previous',
+            label: specials
+                ? 'Marcar Especiais e as temporadas anteriores '
+                      'como assistidos'
+                : 'Marcar $season e as anteriores como assistidas',
+            icon: Icons.playlist_add_check,
+            enabled: hasChanges(SeasonMarkAction.markWithPrevious),
+          ),
+          AnchoredOption(
+            value: 'unmark',
+            label: 'Desmarcar $season',
+            icon: Icons.remove_done,
+            enabled: hasChanges(SeasonMarkAction.unmark),
+          ),
+        ],
+      );
+      if (!mounted || choice == null) return;
+      await _applySeasonMark(season, switch (choice) {
+        'previous' => SeasonMarkAction.markWithPrevious,
+        'unmark' => SeasonMarkAction.unmark,
+        _ => SeasonMarkAction.mark,
+      });
+    } finally {
+      _seasonMenuOpen = false;
+    }
+  }
+
+  /// Aplica a ação de temporada reusando a marcação em lote
+  /// existente: Local primeiro (setEpisodesWatched grava no
+  /// aparelho e enfileira o Simkl), destinos conectados
+  /// depois. Marcar nunca reduz a nuvem (sincronia só soma);
+  /// desmarcar é manual e propaga a redução.
+  Future<void> _applySeasonMark(String season, SeasonMarkAction action) async {
+    final changes = seasonMarkChanges(_episodes, season, action, _watched);
+    if (changes.isEmpty) return;
+    final marking = action != SeasonMarkAction.unmark;
+    setState(() {
+      _busyList = true;
+      _busyEps.addAll(changes.map((e) => e.key));
+    });
+    _bumpTracking();
+    try {
+      final moved = await api.setEpisodesWatched(
+        _item,
+        changes,
+        marking,
+        syncToSimkl: simklSyncs(_item),
+      );
+      final newWatched = {..._watched};
+      for (final ep in changes) {
+        marking ? newWatched.add(ep.key) : newWatched.remove(ep.key);
+      }
+      final regular = _regularEpisodes;
+      final airedRegular = regular.where((e) => e.aired).toList();
+      final allAiredWatched =
+          airedRegular.isNotEmpty &&
+          airedRegular.every((e) => newWatched.contains(e.key));
+      final regularWatched = regular
+          .where((e) => newWatched.contains(e.key))
+          .length;
+      // Status segue a régua da contagem manual: concluir
+      // tudo que já saiu vira Assistido, marcar parcial vira
+      // Assistindo sem atropelar Em pausa/Abandonado, e
+      // desmarcar de um Assistido volta pra Assistindo (ou
+      // Quero assistir se não sobrou episódio marcado).
+      String? status;
+      if (marking) {
+        if (allAiredWatched) {
+          status = 'completed';
+        } else if (_listStatus != 'hold' && _listStatus != 'dropped') {
+          status = 'watching';
+        }
+      } else if (_listStatus == 'completed' && !allAiredWatched) {
+        status = regularWatched > 0 ? 'watching' : 'plantowatch';
+      }
+      if (status != null && status != _listStatus) {
+        await api.setListStatus(_item, status, syncToSimkl: simklSyncs(_item));
+      }
+      final effectiveStatus = status ?? (moved ? 'watching' : _listStatus);
+      final failed = await syncTrackingDestinations(
+        _item,
+        status: effectiveStatus,
+        progress: regularWatched,
+        episodesWatched: marking ? changes : const [],
+        episodesUnwatched: marking ? const [] : changes,
+        explicitReduction: !marking,
+      );
+      if (marking) {
+        appSettings.recordWatchedType(
+          watchedTypeOfItem(_item),
+          looksAdult: _item.looksAdult,
+        );
+      }
+      if (mounted) {
+        setState(() {
+          _watched = newWatched;
+          if (effectiveStatus != null) _listStatus = effectiveStatus;
+          _countController.text = '${_watchedRegularCount()}';
+        });
+      }
+      await _refreshEpisodeFractions();
+      _snack(
+        (marking ? '$season marcada como assistida.' : '$season desmarcada.') +
+            syncFailureNote(failed),
+      );
+    } catch (e) {
+      _snack(e.toString());
+    } finally {
+      if (mounted) {
+        setState(() {
+          _busyList = false;
+          _busyEps.removeAll(changes.map((e) => e.key));
+        });
+      }
+      _bumpTracking();
+    }
+  }
+
   Future<void> _setStatus(String status, String label) async {
     // Sem login vai pra biblioteca local; pareia ao conectar.
     setState(() => _busyList = true);
@@ -27270,6 +27694,28 @@ class _DetailPageState extends State<DetailPage> {
       ),
       warnings: castWarningsForSource(source),
       startPositionMs: start?.inMilliseconds ?? 0,
+      // Fontes na tela de transmitir: mesmo SourcesPanel do
+      // player (hierarquia configurada, fonte atual marcada);
+      // trocar continua de onde a TV parou, sem desconectar
+      // e sem pergunta. Pergunta continuar/começar só na
+      // primeira abertura, no modo configurado.
+      source: source,
+      resumeAskMode: appSettings.resumeAskMode,
+      sourcesPanelBuilder: (ctx, current, onChosen, onClose) => SourcesPanel(
+        item: _item,
+        episode: target,
+        current: current,
+        onChosen: onChosen,
+        onClose: onClose,
+        fill: true,
+      ),
+      onSourceChanged: (chosen) {
+        if (!chosen.isP2p) {
+          unawaited(
+            lastSourceCache.rememberFor(_item, chosen, episode: target),
+          );
+        }
+      },
       onProgress: (position, duration) {
         // Progresso/continuar e assistido valem igual ao
         // player local, alimentados pelo receiver.
@@ -27969,6 +28415,8 @@ class _DetailPageState extends State<DetailPage> {
       onTapEpisode: _primaryEpisodeAction,
       onToggleEpisode: _toggleEpisode,
       onLongPressEpisode: (ep, point) => _episodeMenu(ep, anchorPoint: point),
+      onSeasonMenu: (season, point, anchor) =>
+          _seasonMenu(season, anchorPoint: point, anchor: anchor),
       fractions: _episodeFractions,
       // Ilha no topo: compartilhar mora embaixo da ilha
       // de Configurações (Leandro, 28/12/2026) e o
@@ -28284,12 +28732,42 @@ class _DetailPageState extends State<DetailPage> {
     ),
   );
 
+  /// Compartilhar: um link por serviço que tem esta obra
+  /// (ID conhecido — sem ponte, sem opção inventada) pra
+  /// pessoa escolher qual copiar, mais o título como antes.
+  /// Sem link nenhum, copia o título direto, sem menu.
   Future<void> _shareDetail() async {
     final year = _item.year == null ? '' : ' (${_item.year})';
-    await Clipboard.setData(
-      ClipboardData(text: '$_displayTitle$year — PotePlay'),
+    final titleText = '$_displayTitle$year — PotePlay';
+    final options = mediaShareOptionsOf(_item, sourceItems: _sourceItems);
+    if (options.isEmpty) {
+      await Clipboard.setData(ClipboardData(text: titleText));
+      if (mounted) _snack('Título copiado para compartilhar.');
+      return;
+    }
+    final choice = await showAnchoredOptions<String>(
+      context,
+      options: [
+        for (final option in options)
+          AnchoredOption(
+            value: option.url,
+            label: 'Copiar link do ${option.label}',
+            icon: Icons.link,
+          ),
+        const AnchoredOption(
+          value: '',
+          label: 'Copiar título',
+          icon: Icons.title,
+        ),
+      ],
     );
-    if (mounted) _snack('Título copiado para compartilhar.');
+    if (!mounted || choice == null) return;
+    await Clipboard.setData(
+      ClipboardData(text: choice.isEmpty ? titleText : choice),
+    );
+    if (mounted) {
+      _snack(choice.isEmpty ? 'Título copiado.' : 'Link copiado: $choice');
+    }
   }
 
   void _toggleSaved() {
@@ -28684,7 +29162,9 @@ class _DetailPageState extends State<DetailPage> {
     bool center = false,
     int? maxLines,
   }) {
-    final seal = appSettings.showAgeRatingBadge ? ageRatingSealOf(_item) : null;
+    // Detalhe mostra sempre: a configuração de Selos na
+    // capa manda só nos cards (grade/carrossel).
+    final seal = ageRatingSealOf(_item);
     return Row(
       mainAxisAlignment: center
           ? MainAxisAlignment.center
@@ -28692,7 +29172,7 @@ class _DetailPageState extends State<DetailPage> {
       mainAxisSize: center ? MainAxisSize.max : MainAxisSize.min,
       children: [
         if (seal != null) ...[
-          AgeRatingBadge(item: _item, size: 26),
+          AgeRatingBadge(item: _item, size: 26, alwaysShow: true),
           const SizedBox(width: PoteSpace.xs),
         ],
         Flexible(
@@ -29025,7 +29505,7 @@ class _DetailPageState extends State<DetailPage> {
                         Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(
+                            poteSelectableText(
                               _displayTitle,
                               style: theme.textTheme.headlineMedium?.copyWith(
                                 color: theme.colorScheme.onSurface,
@@ -29240,10 +29720,10 @@ class _DetailPageState extends State<DetailPage> {
                               Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Text(
+                                  poteSelectableText(
                                     _displayTitle,
                                     maxLines: 2,
-                                    overflow: TextOverflow.ellipsis,
+                                    selectable: false,
                                     style: Theme.of(context)
                                         .textTheme
                                         .headlineMedium
@@ -29313,7 +29793,7 @@ class _DetailPageState extends State<DetailPage> {
                   Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
+                      poteSelectableText(
                         _displayTitle,
                         style: Theme.of(context).textTheme.headlineMedium
                             ?.copyWith(
@@ -29402,7 +29882,7 @@ class _DetailPageState extends State<DetailPage> {
                   Column(
                     crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
-                      Text(
+                      poteSelectableText(
                         _displayTitle,
                         textAlign: TextAlign.center,
                         style:
@@ -29852,7 +30332,9 @@ class _DetailPageState extends State<DetailPage> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (_loading) const LinearProgressIndicator(minHeight: 2),
-        Text(
+        // Sinopse selecionável com Copiar (PC/celular); na
+        // TV segue texto comum pro D-pad não cair nela.
+        poteSelectableText(
           cleanSynopsisText(
             // Mais completa no idioma da pessoa vence:
             // localizada curta do TMDB não rebaixa a completa
@@ -29868,7 +30350,7 @@ class _DetailPageState extends State<DetailPage> {
                 'Sem sinopse por aqui ainda.',
           ),
           maxLines: maxLines,
-          overflow: maxLines == null ? null : TextOverflow.ellipsis,
+          selectable: appSettings.effectiveLayout != LayoutMode.tv,
           style:
               (wide
                       ? Theme.of(context).textTheme.bodyLarge
@@ -29927,6 +30409,8 @@ class _DetailPageState extends State<DetailPage> {
                 loggedIn: _loggedIn,
                 selectedSeason: _season,
                 onSeason: (name) => setState(() => _season = name),
+                onSeasonMenu: (season, point, anchor) =>
+                    _seasonMenu(season, anchorPoint: point, anchor: anchor),
                 autoPlay: appSettings.autoPlayEpisode,
                 // OK rápido: mesma ação principal do clique.
                 onTapEpisode: _primaryEpisodeAction,
@@ -30125,9 +30609,25 @@ class _DetailPageState extends State<DetailPage> {
     // só ao fechar (X, voltar ou tocar fora), numa única
     // sincronização com a nuvem.
     var draftStatus = _listStatus ?? 'none';
-    var draftCount = _isSeries ? _watchedRegularCount() : 0;
+    // Rascunho é o conjunto de episódios regulares marcados,
+    // não só a contagem: marcar uma temporada inteira pode
+    // deixar marca não contígua (só a Temporada 2), e a
+    // contagem pura reescreveria isso pros primeiros N ao
+    // fechar. O contador deriva do conjunto.
+    var draftWatched = <String>{
+      for (final ep in _regularEpisodes)
+        if (_watched.contains(ep.key)) ep.key,
+    };
+    var draftCount = draftWatched.length;
     var draftRating = _userRating;
     final total = _regularEpisodes.length;
+    // Temporadas regulares com episódio já exibido ganham
+    // linha própria no popup; Especiais ficam fora da
+    // contagem de regulares (menu do chip cuida deles).
+    final draftSeasons = [
+      for (final entry in episodeSeasonGroups(_episodes).entries)
+        if (entry.key != 'Especiais' && entry.value.any((e) => e.aired)) entry,
+    ];
     // Esc fecha o popup mesmo com foco numa bolinha/chip:
     // a tecla não chegava ao DismissIntent da rota.
     bool escHandler(KeyEvent event) {
@@ -30207,7 +30707,13 @@ class _DetailPageState extends State<DetailPage> {
                               onSelected: (_) => setDraft(() {
                                 draftStatus = value;
                                 if (value == 'completed' && total > 0) {
-                                  draftCount = total;
+                                  // Assistido marca o que já saiu;
+                                  // episódio futuro não se marca.
+                                  draftWatched = {
+                                    for (final ep in _regularEpisodes)
+                                      if (ep.aired) ep.key,
+                                  };
+                                  draftCount = draftWatched.length;
                                 }
                               }),
                             ),
@@ -30226,7 +30732,14 @@ class _DetailPageState extends State<DetailPage> {
                             tooltip: 'Um a menos',
                             onPressed: draftCount <= 0
                                 ? null
-                                : () => setDraft(() => draftCount--),
+                                : () => setDraft(() {
+                                    draftWatched = trackingDraftAfterCountStep(
+                                      _regularEpisodes,
+                                      draftWatched,
+                                      -1,
+                                    );
+                                    draftCount = draftWatched.length;
+                                  }),
                             icon: const Icon(Icons.remove_circle_outline),
                           ),
                           Text(
@@ -30237,7 +30750,14 @@ class _DetailPageState extends State<DetailPage> {
                             tooltip: 'Um a mais',
                             onPressed: total > 0 && draftCount >= total
                                 ? null
-                                : () => setDraft(() => draftCount++),
+                                : () => setDraft(() {
+                                    draftWatched = trackingDraftAfterCountStep(
+                                      _regularEpisodes,
+                                      draftWatched,
+                                      1,
+                                    );
+                                    draftCount = draftWatched.length;
+                                  }),
                             icon: const Icon(Icons.add_circle_outline),
                           ),
                         ],
@@ -30247,6 +30767,26 @@ class _DetailPageState extends State<DetailPage> {
                           value: (draftCount / total).clamp(0.0, 1.0),
                           minHeight: 4,
                         ),
+                      if (draftSeasons.isNotEmpty) ...[
+                        const SizedBox(height: PoteSpace.sm),
+                        _fieldLabelTracking(context, 'Temporadas'),
+                        for (final entry in draftSeasons)
+                          _trackingSeasonRow(
+                            context,
+                            season: entry.key,
+                            episodes: entry.value,
+                            draftWatched: draftWatched,
+                            onAction: (action) => setDraft(() {
+                              draftWatched = trackingDraftAfterSeasonMark(
+                                _episodes,
+                                entry.key,
+                                action,
+                                draftWatched,
+                              );
+                              draftCount = draftWatched.length;
+                            }),
+                          ),
+                      ],
                     ],
                     const SizedBox(height: PoteSpace.md),
                     _fieldLabelTracking(context, 'Sua nota'),
@@ -30318,22 +30858,110 @@ class _DetailPageState extends State<DetailPage> {
       draftStatus: draftStatus,
       draftCount: draftCount,
       draftRating: draftRating,
+      draftWatchedKeys: _isSeries ? draftWatched : null,
     );
     _bumpTracking();
   }
 
+  /// Linha de temporada do popup: nome + quantos dos já
+  /// exibidos estão marcados no rascunho e os três botões
+  /// de temporada inteira (marcar esta, esta e as
+  /// anteriores, desmarcar esta). Só mexe no rascunho —
+  /// aplica ao fechar, como o resto do popup. Botões de
+  /// verdade, focáveis no controle, com rótulo completo.
+  Widget _trackingSeasonRow(
+    BuildContext context, {
+    required String season,
+    required List<EpisodeItem> episodes,
+    required Set<String> draftWatched,
+    required void Function(SeasonMarkAction action) onAction,
+  }) {
+    final aired = episodes.where((e) => e.aired).toList();
+    final marked = aired.where((e) => draftWatched.contains(e.key)).length;
+    bool hasChanges(SeasonMarkAction action) =>
+        seasonMarkChanges(_episodes, season, action, draftWatched).isNotEmpty;
+    Widget actionButton(
+      SeasonMarkAction action,
+      String keyName,
+      IconData icon,
+      String label,
+    ) {
+      return IconButton(
+        key: ValueKey('tracking-season-$keyName-$season'),
+        tooltip: label,
+        onPressed: hasChanges(action) ? () => onAction(action) : null,
+        icon: Icon(icon, size: 20),
+        style: IconButton.styleFrom(
+          minimumSize: const Size(
+            PoteSpace.visualControlHeight,
+            PoteSpace.visualControlHeight,
+          ),
+        ),
+      );
+    }
+
+    return Row(
+      children: [
+        Expanded(
+          child: Text(
+            '$season · $marked de ${aired.length}',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(context).textTheme.bodyMedium,
+          ),
+        ),
+        actionButton(
+          SeasonMarkAction.mark,
+          'mark',
+          Icons.done_all,
+          'Marcar $season inteira como assistida',
+        ),
+        actionButton(
+          SeasonMarkAction.markWithPrevious,
+          'previous',
+          Icons.playlist_add_check,
+          'Marcar $season e as anteriores como assistidas',
+        ),
+        actionButton(
+          SeasonMarkAction.unmark,
+          'unmark',
+          Icons.remove_done,
+          'Desmarcar $season',
+        ),
+      ],
+    );
+  }
+
   /// Aplica o rascunho do popup uma vez só: Local primeiro,
   /// depois uma única sincronização com os destinos.
+  /// [draftWatchedKeys] é o conjunto exato de regulares
+  /// marcados no rascunho (temporada inteira pode deixar
+  /// marca não contígua); sem ele, vale a contagem pura dos
+  /// atalhos rápidos (primeiros N).
   Future<void> _applyTrackingDraft({
     required String draftStatus,
     required int draftCount,
     required int? draftRating,
+    Set<String>? draftWatchedKeys,
   }) async {
     final oldStatus = _listStatus;
-    final oldCount = _isSeries ? _watchedRegularCount() : 0;
     final ratingChanged = draftRating != _userRating;
+    final regular = _regularEpisodes;
+    final oldRegularWatched = <String>{
+      for (final ep in regular)
+        if (_watched.contains(ep.key)) ep.key,
+    };
+    final desired = draftWatchedKeys == null
+        ? regular
+              .take(draftCount.clamp(0, regular.length))
+              .map((e) => e.key)
+              .toSet()
+        : draftWatchedKeys.intersection(regular.map((e) => e.key).toSet());
+    final watchedChanged =
+        desired.length != oldRegularWatched.length ||
+        !desired.containsAll(oldRegularWatched);
     if (draftStatus == (oldStatus ?? 'none') &&
-        draftCount == oldCount &&
+        !watchedChanged &&
         !ratingChanged) {
       return;
     }
@@ -30357,9 +30985,7 @@ class _DetailPageState extends State<DetailPage> {
         _snack('Removido da sua lista.${syncFailureNote(failed)}');
         return;
       }
-      final regular = _regularEpisodes;
-      final n = draftCount.clamp(0, regular.length);
-      final desired = regular.take(n).map((e) => e.key).toSet();
+      final n = desired.length;
       final toAdd = regular
           .where((e) => desired.contains(e.key) && !_watched.contains(e.key))
           .toList();
@@ -30383,8 +31009,22 @@ class _DetailPageState extends State<DetailPage> {
         await api.setMovieWatched(_item, true);
       }
       var status = draftStatus;
+      final airedRegular = regular.where((e) => e.aired).toList();
+      final allAiredWatched =
+          airedRegular.isNotEmpty &&
+          airedRegular.every((e) => desired.contains(e.key));
       if (_isSeries && regular.isNotEmpty && n >= regular.length) {
         status = 'completed';
+      } else if (_isSeries &&
+          status == 'completed' &&
+          watchedChanged &&
+          !allAiredWatched) {
+        // Desmarcou episódio/temporada de um Assistido no
+        // rascunho: volta pra Assistindo (ou Quero assistir
+        // sem nenhum marcado). Sem mudança de marca, um
+        // Assistido com episódio futuro por sair não rebaixa
+        // só por mexer na nota.
+        status = n > 0 ? 'watching' : 'plantowatch';
       } else if (_isSeries &&
           n > 0 &&
           status != 'hold' &&
@@ -30410,7 +31050,9 @@ class _DetailPageState extends State<DetailPage> {
         episodesUnwatched: toRemove,
         rating: draftRating,
         ratingSet: ratingChanged,
-        explicitReduction: n < oldCount,
+        // Só soma no marcar; desmarcar no rascunho é manual
+        // e propaga a redução pros destinos.
+        explicitReduction: toRemove.isNotEmpty,
       );
       if (mounted) {
         setState(() {
@@ -31908,6 +32550,17 @@ class _DetailPageState extends State<DetailPage> {
                               right: 6,
                               child: LibraryStatusBadge(item: m),
                             ),
+                            // Mesmo selo de idade do card comum
+                            // (configuração de Selos na capa):
+                            // carrossel do Detalhe não fica sem
+                            // faixa quando ela é conhecida.
+                            if (appSettings.showAgeRatingBadge &&
+                                ageRatingSealOf(m) != null)
+                              Positioned(
+                                right: 6,
+                                bottom: 6,
+                                child: AgeRatingBadge(item: m, size: 20),
+                              ),
                           ],
                         ),
                         const SizedBox(height: PoteSpace.xs),
@@ -32426,20 +33079,28 @@ class _DetailPageState extends State<DetailPage> {
           style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
         ),
       ),
-      if (groups.length > 1)
-        SizedBox(
-          height: 36,
-          child: ListView(
-            scrollDirection: Axis.horizontal,
-            padding: EdgeInsets.zero,
-            children: [
-              for (final (i, name) in groups.keys.indexed)
-                Padding(
-                  padding: const EdgeInsets.only(right: PoteSpace.xs),
-                  child: CarouselEndStop(
-                    isFirst: i == 0,
-                    isLast: i == groups.length - 1,
+      // Chip de temporada sempre visível (inclusive
+      // Temporada 1 única, como na TV e no PC): além de
+      // selecionar, ele é o alvo do menu de contexto de
+      // marcar a temporada inteira.
+      SizedBox(
+        height: 36,
+        child: ListView(
+          scrollDirection: Axis.horizontal,
+          padding: EdgeInsets.zero,
+          children: [
+            for (final (i, name) in groups.keys.indexed)
+              Padding(
+                padding: const EdgeInsets.only(right: PoteSpace.xs),
+                child: CarouselEndStop(
+                  isFirst: i == 0,
+                  isLast: i == groups.length - 1,
+                  child: SeasonChipContextMenu(
+                    season: name,
+                    onMenu: (season, point, anchor) =>
+                        _seasonMenu(season, anchorPoint: point, anchor: anchor),
                     child: ChoiceChip(
+                      key: ValueKey('season-chip-$name'),
                       label: Text(name, style: const TextStyle(fontSize: 14)),
                       visualDensity: VisualDensity.compact,
                       padding: PoteSpace.chip,
@@ -32451,9 +33112,10 @@ class _DetailPageState extends State<DetailPage> {
                     ),
                   ),
                 ),
-            ],
-          ),
+              ),
+          ],
         ),
+      ),
       ArrowCarousel(
         height: cardW * 9 / 16 + 86,
         child: (controller) => ListView.separated(
@@ -32655,9 +33317,12 @@ class _DetailPageState extends State<DetailPage> {
 /// Episódios no layout TV (decisão do Leandro, 16/12/2026):
 /// linha de temporadas (carrossel) + linha de episódios da
 /// temporada, logo abaixo da descrição e acima do elenco.
-/// Foco só nos episódios — o ícone de assistido é só indicador,
-/// nunca parada de foco; segurar OK ou botão de opções abre o
-/// menu do episódio (assistir/fontes/marcar/anteriores).
+/// O ícone de assistido é só indicador, nunca parada de
+/// foco; segurar OK ou botão de opções abre o menu do
+/// episódio (assistir/fontes/marcar/anteriores). O chip de
+/// temporada é parada de foco mesmo sendo único: OK curto
+/// seleciona e a tecla de opções abre o menu de marcar a
+/// temporada inteira.
 class DetailTvEpisodes extends StatelessWidget {
   const DetailTvEpisodes({
     super.key,
@@ -32667,6 +33332,7 @@ class DetailTvEpisodes extends StatelessWidget {
     required this.loggedIn,
     required this.selectedSeason,
     required this.onSeason,
+    this.onSeasonMenu,
     required this.autoPlay,
     required this.onTapEpisode,
     required this.onMenuEpisode,
@@ -32681,6 +33347,10 @@ class DetailTvEpisodes extends StatelessWidget {
   final bool loggedIn;
   final String? selectedSeason;
   final void Function(String season) onSeason;
+
+  /// Menu de contexto da temporada (tecla de opções com o
+  /// chip focado, toque longo ou botão direito).
+  final void Function(String season, Offset? point, Rect? anchor)? onSeasonMenu;
 
   /// OK rápido reproduz direto (true) ou abre Fontes (false).
   final bool autoPlay;
@@ -32742,16 +33412,23 @@ class DetailTvEpisodes extends StatelessWidget {
                       ),
                       child: TvFocusFrame(
                         exactRadius: appSettings.geometry.radii.chip,
-                        // Temporada única é só rótulo: não é parada
-                        // de foco (↓ não pode gastar um aperto nela).
-                        child: ExcludeFocus(
-                          excluding: groups.length == 1,
-                          child: ChoiceChip(
-                            label: Text(name),
-                            selected: name == selected,
-                            onSelected: (_) => onSeason(name),
-                          ),
-                        ),
+                        child: onSeasonMenu == null
+                            ? ChoiceChip(
+                                key: ValueKey('detail-tv-season-$name'),
+                                label: Text(name),
+                                selected: name == selected,
+                                onSelected: (_) => onSeason(name),
+                              )
+                            : SeasonChipContextMenu(
+                                season: name,
+                                onMenu: onSeasonMenu!,
+                                child: ChoiceChip(
+                                  key: ValueKey('detail-tv-season-$name'),
+                                  label: Text(name),
+                                  selected: name == selected,
+                                  onSelected: (_) => onSeason(name),
+                                ),
+                              ),
                       ),
                     );
                   },
@@ -33126,6 +33803,128 @@ Map<String, List<EpisodeItem>> episodeSeasonGroups(List<EpisodeItem> episodes) {
   };
 }
 
+/// Ação de temporada inteira (menu de contexto do chip e
+/// linhas do popup de rastreio): marcar só ela, desmarcar
+/// só ela ou marcar ela e todas as anteriores.
+enum SeasonMarkAction { mark, unmark, markWithPrevious }
+
+/// Episódios no escopo da ação: a temporada nomeada ou,
+/// em [SeasonMarkAction.markWithPrevious], ela e os grupos
+/// anteriores na ordem de exibição (Especiais por último,
+/// então "anteriores" de uma temporada regular nunca
+/// inclui especiais; nos Especiais inclui tudo).
+List<EpisodeItem> seasonMarkScope(
+  List<EpisodeItem> episodes,
+  String season,
+  SeasonMarkAction action,
+) {
+  final groups = episodeSeasonGroups(episodes);
+  final index = groups.keys.toList().indexOf(season);
+  if (index < 0) return const [];
+  if (action != SeasonMarkAction.markWithPrevious) return groups[season]!;
+  return [for (final entry in groups.entries.take(index + 1)) ...entry.value];
+}
+
+/// O que a ação realmente muda sobre [watched]: marcar só
+/// alcança episódio já exibido e ainda não marcado (não
+/// saiu, não marca — mesma regra do menu do episódio);
+/// desmarcar alcança o que estiver marcado na temporada.
+List<EpisodeItem> seasonMarkChanges(
+  List<EpisodeItem> episodes,
+  String season,
+  SeasonMarkAction action,
+  Set<String> watched,
+) {
+  final scope = seasonMarkScope(episodes, season, action);
+  return action == SeasonMarkAction.unmark
+      ? scope.where((e) => watched.contains(e.key)).toList()
+      : scope.where((e) => e.aired && !watched.contains(e.key)).toList();
+}
+
+/// Rascunho do popup depois da ação de temporada: conjunto
+/// de chaves marcadas, sem tocar no que está fora do escopo
+/// (marcar a Temporada 2 não inventa a 1 nem apaga marca
+/// solta de outra temporada).
+Set<String> trackingDraftAfterSeasonMark(
+  List<EpisodeItem> episodes,
+  String season,
+  SeasonMarkAction action,
+  Set<String> draftWatched,
+) {
+  final changes = seasonMarkChanges(episodes, season, action, draftWatched);
+  final next = {...draftWatched};
+  for (final ep in changes) {
+    action == SeasonMarkAction.unmark ? next.remove(ep.key) : next.add(ep.key);
+  }
+  return next;
+}
+
+/// Contador do popup sobre o conjunto do rascunho: "+" marca
+/// o primeiro regular ainda não marcado na ordem da lista e
+/// "−" desmarca o último marcado — com marcas não contíguas
+/// (temporada marcada sozinha) o contador não reescreve o
+/// conjunto pros primeiros N como fazia a contagem pura.
+Set<String> trackingDraftAfterCountStep(
+  List<EpisodeItem> regular,
+  Set<String> draftWatched,
+  int delta,
+) {
+  final next = {...draftWatched};
+  if (delta > 0) {
+    for (final ep in regular) {
+      if (!next.contains(ep.key)) {
+        next.add(ep.key);
+        break;
+      }
+    }
+  } else if (delta < 0) {
+    for (final ep in regular.reversed) {
+      if (next.remove(ep.key)) break;
+    }
+  }
+  return next;
+}
+
+/// Menu de contexto no chip de temporada, igual nas três
+/// superfícies do Detalhe (carrossel, TV e coluna do PC):
+/// toque longo e botão direito abrem; na TV, com o chip
+/// focado, a tecla de opções abre — o clique/OK curto
+/// continua só selecionando a temporada.
+class SeasonChipContextMenu extends StatelessWidget {
+  const SeasonChipContextMenu({
+    super.key,
+    required this.season,
+    required this.onMenu,
+    required this.child,
+  });
+
+  final String season;
+  final void Function(String season, Offset? point, Rect? anchor) onMenu;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return Focus(
+      canRequestFocus: false,
+      onKeyEvent: (node, event) {
+        if (event is KeyDownEvent && isOptionsKey(event.logicalKey)) {
+          onMenu(season, null, anchorRectOf(node.context!));
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
+      },
+      child: GestureDetector(
+        onLongPress: () => onMenu(season, null, anchorRectOf(context)),
+        onSecondaryTapDown: (d) => onMenu(season, d.globalPosition, null),
+        child: Semantics(
+          hint: 'Segure ou use a tecla de opções para marcar a temporada',
+          child: child,
+        ),
+      ),
+    );
+  }
+}
+
 /// Quantos chips de temporada cabem em 2 linhas na largura
 /// dada, reservando espaço pro chip "Mostrar mais" quando
 /// sobra temporada escondida. Largura estimada pelo texto.
@@ -33162,8 +33961,10 @@ int visibleSeasonChips(List<String> labels, double width) {
 /// Coluna direita de episódios do Detalhe no modo PC:
 /// cabeçalho com botões arredondados de temporada (filtro,
 /// sempre pelo menos Temporada 1, até 2 linhas recolhido,
-/// Mostrar mais/menos, busca só com muitas temporadas) e
-/// lista rolável dos episódios da temporada selecionada.
+/// Mostrar mais/menos, busca só com muitas temporadas;
+/// botão direito/toque longo no chip abre o menu de marcar
+/// a temporada inteira) e lista rolável dos episódios da
+/// temporada selecionada.
 class DetailEpisodeColumn extends StatefulWidget {
   const DetailEpisodeColumn({
     super.key,
@@ -33174,6 +33975,7 @@ class DetailEpisodeColumn extends StatefulWidget {
     required this.onTapEpisode,
     required this.onToggleEpisode,
     this.onLongPressEpisode,
+    this.onSeasonMenu,
     this.fractions = const {},
     this.loading = false,
     this.error,
@@ -33199,6 +34001,9 @@ class DetailEpisodeColumn extends StatefulWidget {
   final void Function(EpisodeItem, [Offset? point, Rect? anchor]) onTapEpisode;
   final void Function(EpisodeItem) onToggleEpisode;
   final void Function(EpisodeItem, Offset? point)? onLongPressEpisode;
+
+  /// Menu de contexto da temporada no chip do cabeçalho.
+  final void Function(String season, Offset? point, Rect? anchor)? onSeasonMenu;
   final Map<String, double> fractions;
 
   @override
@@ -33308,20 +34113,43 @@ class _DetailEpisodeColumnState extends State<DetailEpisodeColumn> {
                 runSpacing: PoteSpace.xs,
                 children: [
                   for (final name in shown.take(visible))
-                    ChoiceChip(
-                      label: Text(name, style: const TextStyle(fontSize: 12)),
-                      visualDensity: VisualDensity.compact,
-                      selected: name == selected,
-                      onSelected: groups.isEmpty
-                          ? null
-                          : (_) => setState(() {
-                              _season = name;
-                              // Selecionar recolhe sozinho.
-                              _expanded = false;
-                              _searching = false;
-                              _query = '';
-                            }),
-                    ),
+                    if (widget.onSeasonMenu == null || groups.isEmpty)
+                      ChoiceChip(
+                        key: ValueKey('detail-pc-season-$name'),
+                        label: Text(name, style: const TextStyle(fontSize: 12)),
+                        visualDensity: VisualDensity.compact,
+                        selected: name == selected,
+                        onSelected: groups.isEmpty
+                            ? null
+                            : (_) => setState(() {
+                                _season = name;
+                                // Selecionar recolhe sozinho.
+                                _expanded = false;
+                                _searching = false;
+                                _query = '';
+                              }),
+                      )
+                    else
+                      SeasonChipContextMenu(
+                        season: name,
+                        onMenu: widget.onSeasonMenu!,
+                        child: ChoiceChip(
+                          key: ValueKey('detail-pc-season-$name'),
+                          label: Text(
+                            name,
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                          visualDensity: VisualDensity.compact,
+                          selected: name == selected,
+                          onSelected: (_) => setState(() {
+                            _season = name;
+                            // Selecionar recolhe sozinho.
+                            _expanded = false;
+                            _searching = false;
+                            _query = '';
+                          }),
+                        ),
+                      ),
                   if (overflow)
                     ActionChip(
                       label: const Text(

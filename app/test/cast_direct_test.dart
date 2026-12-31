@@ -4,6 +4,7 @@ import 'package:poteplay/cast.dart';
 import 'package:poteplay/settings/design_system.dart';
 import 'package:poteplay/cast_ui.dart';
 import 'package:poteplay/extensions.dart';
+import 'package:poteplay/settings.dart' show ResumeAskMode;
 
 void main() {
   group('transmitir direto do episódio (item 9)', () {
@@ -117,6 +118,39 @@ void main() {
         'Aparelho não encontrado na rede.',
       );
     });
+    test('pergunta continuar só na abertura, com marcador e modo', () {
+      expect(
+        castResumePromptNeeded(markerMs: 23 * 60000, mode: ResumeAskMode.ask),
+        isTrue,
+      );
+      // Marcador curto não é progresso real.
+      expect(
+        castResumePromptNeeded(markerMs: 10000, mode: ResumeAskMode.ask),
+        isFalse,
+      );
+      expect(
+        castResumePromptNeeded(
+          markerMs: 23 * 60000,
+          mode: ResumeAskMode.alwaysResume,
+        ),
+        isFalse,
+      );
+      expect(
+        castInitialPositionMs(
+          markerMs: 23 * 60000,
+          mode: ResumeAskMode.alwaysRestart,
+        ),
+        0,
+      );
+      expect(
+        castInitialPositionMs(
+          markerMs: 23 * 60000,
+          mode: ResumeAskMode.alwaysResume,
+        ),
+        23 * 60000,
+      );
+    });
+
     Widget remote(CastRemoteControls controls) => MaterialApp(
       theme: ThemeData(
         brightness: Brightness.dark,
@@ -202,6 +236,119 @@ void main() {
       expect(seeks, [50000, 70000]);
       expect(toggles, 1);
     });
+    testWidgets('Fontes no controle e faixas só com declaração', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(400, 1000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      var sourcesTaps = 0;
+      final audioPicks = <int>[];
+      final subtitlePicks = <int>[];
+      const declared = CastPlaybackState(
+        connected: true,
+        playerState: 'playing',
+        positionMs: 600000,
+        durationMs: 3600000,
+        capabilities: CastReceiverCapabilities(
+          editTracks: true,
+          tracks: [
+            CastTrack(id: 10, type: 'audio', label: 'Português'),
+            CastTrack(id: 11, type: 'audio', label: 'English'),
+            CastTrack(id: 20, type: 'text', label: 'pt'),
+          ],
+          activeTrackIds: [10, 20],
+        ),
+      );
+      await tester.pumpWidget(
+        remote(
+          CastRemoteControls(
+            state: declared,
+            onSources: () => sourcesTaps++,
+            onAudioTrack: audioPicks.add,
+            onSubtitle: subtitlePicks.add,
+          ),
+        ),
+      );
+      // Botão Fontes igual ao player (list_alt + Fontes).
+      expect(find.byKey(const ValueKey('cast-sources')), findsOneWidget);
+      expect(find.text('Fontes'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('cast-sources')));
+      expect(sourcesTaps, 1);
+      expect(find.text('Áudio'), findsOneWidget);
+      expect(find.text('Legenda'), findsOneWidget);
+      await tester.tap(find.text('English'));
+      await tester.tap(find.text('Sem legenda'));
+      // IDs declarados pelo receptor, não índices da lista.
+      expect(audioPicks, [11]);
+      expect(subtitlePicks, [-1]);
+
+      // Sem declaração: faixas somem, Fontes continua.
+      await tester.pumpWidget(
+        remote(
+          CastRemoteControls(
+            state: const CastPlaybackState(
+              connected: true,
+              playerState: 'playing',
+              positionMs: 600000,
+              durationMs: 3600000,
+              capabilities: CastReceiverCapabilities(
+                tracks: [
+                  CastTrack(id: 10, type: 'audio', label: 'Português'),
+                  CastTrack(id: 11, type: 'audio', label: 'English'),
+                  CastTrack(id: 20, type: 'text', label: 'pt'),
+                ],
+              ),
+            ),
+            onSources: () {},
+          ),
+        ),
+      );
+      expect(find.text('Áudio'), findsNothing);
+      expect(find.text('Legenda'), findsNothing);
+      expect(find.text('Fontes'), findsOneWidget);
+    });
+
+    testWidgets('primeira abertura pergunta continuar ou começar', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(400, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      Widget page(ResumeAskMode mode) => MaterialApp(
+        theme: ThemeData(
+          brightness: Brightness.dark,
+          extensions: const [PoteGeometry(GeometryPreset.redondo)],
+        ),
+        home: CastDirectPage(
+          key: ValueKey(mode),
+          item: const CastMediaItem(
+            url: 'https://cdn.exemplo.com/ep1.mp4',
+            title: 'Série — T1:E1',
+          ),
+          warnings: const [],
+          startPositionMs: 23 * 60000,
+          resumeAskMode: mode,
+        ),
+      );
+      await tester.pumpWidget(page(ResumeAskMode.ask));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(find.text('Continuar de onde parou?'), findsOneWidget);
+      expect(find.text('Continuar em 23:00'), findsOneWidget);
+      await tester.tap(find.text('Começar do início'));
+      await tester.pumpAndSettle();
+      expect(find.text('Continuar de onde parou?'), findsNothing);
+      expect(find.text('Continua de 23:00'), findsNothing);
+
+      // Modo continuar automaticamente: sem pergunta.
+      await tester.pumpWidget(page(ResumeAskMode.alwaysResume));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(find.text('Continuar de onde parou?'), findsNothing);
+      expect(find.text('Continua de 23:00'), findsOneWidget);
+    });
+
     testWidgets('página de transmitir monta na altura do celular', (
       tester,
     ) async {

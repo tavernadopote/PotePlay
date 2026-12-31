@@ -85,11 +85,23 @@ void main() {
       'volume': 0.5,
       'queueLength': 3,
       'queueIndex': 1,
-      'activeSubtitleIndex': 0,
+      'editTracks': true,
+      'tracks': [
+        {'id': 10, 'type': 'audio', 'label': 'Português', 'language': 'pt'},
+        {'id': 11, 'type': 'audio', 'label': 'English', 'language': 'en'},
+        {'id': 20, 'type': 'text', 'label': 'pt', 'language': 'pt'},
+        {'id': 30, 'type': 'video'},
+      ],
+      'activeTrackIds': [11, 20],
     });
     expect(state.playing, isTrue);
     expect(state.deviceName, 'TV da sala');
     expect(state.queueLength, 3);
+    // Capacidades declaradas: faixas pelo ID do receptor.
+    expect(state.capabilities.canControlAudio, isTrue);
+    expect(state.capabilities.canControlSubtitles, isTrue);
+    expect(state.capabilities.activeAudioTrackId, 11);
+    expect(state.capabilities.activeSubtitleTrackId, 20);
     final device = CastDevice.fromMap({
       'id': 'abc',
       'name': 'TV da sala',
@@ -97,5 +109,61 @@ void main() {
     });
     expect(device?.selected, isTrue);
     expect(CastDevice.fromMap({'id': '', 'name': 'x'}), isNull);
+  });
+
+  test('sem declaração do receptor, sem controle de faixa', () {
+    const tracks = [
+      CastTrack(id: 1, type: 'audio', label: 'PT'),
+      CastTrack(id: 2, type: 'audio', label: 'EN'),
+      CastTrack(id: 3, type: 'text', label: 'pt'),
+    ];
+    // Não declarou (null) ou declarou que não aceita: nada.
+    for (final edit in <bool?>[null, false]) {
+      final caps = CastReceiverCapabilities(editTracks: edit, tracks: tracks);
+      expect(caps.canControlAudio, isFalse);
+      expect(caps.canControlSubtitles, isFalse);
+    }
+    // Declarou, mas uma faixa de áudio só não é escolha.
+    const single = CastReceiverCapabilities(
+      editTracks: true,
+      tracks: [
+        CastTrack(id: 1, type: 'audio', label: 'PT'),
+        CastTrack(id: 3, type: 'text', label: 'pt'),
+      ],
+    );
+    expect(single.canControlAudio, isFalse);
+    expect(single.canControlSubtitles, isTrue);
+    // Declarou sem faixa de texto: legenda não aparece.
+    const noText = CastReceiverCapabilities(
+      editTracks: true,
+      tracks: [
+        CastTrack(id: 1, type: 'audio'),
+        CastTrack(id: 2, type: 'audio'),
+      ],
+    );
+    expect(noText.canControlSubtitles, isFalse);
+  });
+
+  test('troca de fonte mantém posição do receptor ou âncora', () {
+    expect(
+      castSwitchPositionMs(
+        receiverPositionMs: 600000,
+        lastKnownPositionMs: 590000,
+      ),
+      600000,
+    );
+    // Fonte errou e receptor zerou: continua da última conhecida.
+    expect(
+      castSwitchPositionMs(receiverPositionMs: 0, lastKnownPositionMs: 590000),
+      590000,
+    );
+    // Pessoa voltou o vídeo: posição atual menor vence a âncora.
+    expect(
+      castSwitchPositionMs(
+        receiverPositionMs: 120000,
+        lastKnownPositionMs: 590000,
+      ),
+      120000,
+    );
   });
 }

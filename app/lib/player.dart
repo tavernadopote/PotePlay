@@ -7336,10 +7336,11 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   }
 
   /// Controles da transmissão: tocar/pausar, ±10s, volume,
-  /// legenda externa, fila (quando há mais de um item) e
-  /// encerrar (retoma no celular de onde a TV parou).
+  /// Fontes (troca sem desconectar, continuando de onde a TV
+  /// parou), áudio/legenda só se o receptor declarar, fila
+  /// (quando há mais de um item) e encerrar (retoma no
+  /// celular de onde a TV parou).
   Future<void> _showCastControls() async {
-    final subs = _castItem().acceptedSubtitles;
     await showDialog<void>(
       context: context,
       builder: (dialogContext) => StreamBuilder<CastPlaybackState>(
@@ -7372,10 +7373,18 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                     const SizedBox(height: PoteSpace.sm),
                     // Mesmo controle remoto da tela de transmitir
                     // direto: linha do tempo, transporte alinhado,
-                    // volume e legenda num molde só.
+                    // volume, Fontes e faixas declaradas num
+                    // molde só. Fontes fecha o diálogo e abre o
+                    // painel do player; escolher lá troca na TV
+                    // sem desconectar (ver _switchSource).
                     CastRemoteControls(
                       state: state,
-                      subtitles: subs,
+                      onSources: widget.sourcesPanelBuilder == null
+                          ? null
+                          : () {
+                              Navigator.of(dialogContext).pop();
+                              _togglePanel(_PlayerPanel.sources);
+                            },
                       onQueuePrevious: state.queueLength > 1
                           ? () =>
                                 unawaited(CastService.instance.queuePrevious())
@@ -8982,6 +8991,52 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   }) async {
     if (sameSourceIdentity(chosen, _source)) {
       return; // mesma fonte de verdade: não reinicia nada
+    }
+    // Transmitindo: trocar de fonte é na TV, sem desconectar
+    // e sem pergunta continuar/começar — continua da posição
+    // do receptor (ou da última conhecida se ele zerou no
+    // erro). O player local segue pausado atrás; fonte P2P
+    // não transmite direto e não derruba a transmissão.
+    if (_castState.connected) {
+      _closePanel();
+      if (chosen.isP2p || (chosen.url ?? '').isEmpty) {
+        _showFeedback(
+          Icons.cast,
+          'Fonte P2P não transmite direto — a TV continua na '
+          'fonte atual. Encerre a transmissão pra assistir aqui.',
+        );
+        return;
+      }
+      final at = Duration(
+        milliseconds: castSwitchPositionMs(
+          receiverPositionMs: _castState.positionMs,
+          lastKnownPositionMs: _position.inMilliseconds,
+        ),
+      );
+      widget.onSourceChanged?.call(chosen);
+      setState(() {
+        _source = chosen;
+        _position = at;
+        _lastPosition = at;
+        _continuationAt = at;
+        _error = null;
+      });
+      final ok = await CastService.instance.loadSource(
+        item: _castItem(),
+        positionMs: widget.item.isLive ? 0 : at.inMilliseconds,
+      );
+      if (!mounted) return;
+      _showFeedback(
+        ok ? Icons.cast_connected : Icons.cast,
+        ok
+            ? 'Fonte trocada na TV, continuando de '
+                  '${formatResumeTime(at)}'
+            : CastService.instance.lastConnectError ??
+                  'A TV recusou esta fonte — toque em Fontes '
+                      'pra pular pra outra, sem desconectar.',
+      );
+      _poke();
+      return;
     }
     // Geração nova ANTES de qualquer await: evento atrasado
     // da fonte velha não pode marcar a nova como morta.

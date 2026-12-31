@@ -55,6 +55,58 @@
                 <category android:name="android.intent.category.BROWSABLE"/>
                 <data android:scheme="stremio"/>
             </intent-filter>
+            <!-- Deep link de obra: link TMDB/Simkl/AniList/MAL/
+                 Trakt abre a obra no PotePlay. Sem autoVerify
+                 (os domínios não são nossos, App Links
+                 verificado exige assetlinks no site deles):
+                 o Android oferece a escolha ao usuário. Um
+                 filtro por host pra scheme/host/path não
+                 cruzarem entre serviços. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="https" android:host="www.themoviedb.org" android:pathPrefix="/movie/"/>
+                <data android:scheme="https" android:host="www.themoviedb.org" android:pathPrefix="/tv/"/>
+                <data android:scheme="https" android:host="themoviedb.org" android:pathPrefix="/movie/"/>
+                <data android:scheme="https" android:host="themoviedb.org" android:pathPrefix="/tv/"/>
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="https" android:host="simkl.com" android:pathPrefix="/movies/"/>
+                <data android:scheme="https" android:host="simkl.com" android:pathPrefix="/movie/"/>
+                <data android:scheme="https" android:host="simkl.com" android:pathPrefix="/tv/"/>
+                <data android:scheme="https" android:host="simkl.com" android:pathPrefix="/anime/"/>
+                <data android:scheme="https" android:host="www.simkl.com" android:pathPrefix="/movies/"/>
+                <data android:scheme="https" android:host="www.simkl.com" android:pathPrefix="/movie/"/>
+                <data android:scheme="https" android:host="www.simkl.com" android:pathPrefix="/tv/"/>
+                <data android:scheme="https" android:host="www.simkl.com" android:pathPrefix="/anime/"/>
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="https" android:host="anilist.co" android:pathPrefix="/anime/"/>
+                <data android:scheme="https" android:host="www.anilist.co" android:pathPrefix="/anime/"/>
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="https" android:host="myanimelist.net" android:pathPrefix="/anime/"/>
+                <data android:scheme="https" android:host="www.myanimelist.net" android:pathPrefix="/anime/"/>
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="https" android:host="trakt.tv" android:pathPrefix="/movies/"/>
+                <data android:scheme="https" android:host="trakt.tv" android:pathPrefix="/shows/"/>
+                <data android:scheme="https" android:host="www.trakt.tv" android:pathPrefix="/movies/"/>
+                <data android:scheme="https" android:host="www.trakt.tv" android:pathPrefix="/shows/"/>
+            </intent-filter>
         </activity>
         <!-- Sem Activity de player separada: Leandro rejeitou a
              tela que parecia outro player; o interno mora na

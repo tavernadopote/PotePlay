@@ -162,6 +162,137 @@ class CastMediaItem {
   }
 }
 
+/// Uma faixa que o RECEPTOR declarou no estado da mídia
+/// (MediaInfo.mediaTracks do Cast; num receptor DLNA seria a
+/// faixa declarada nas ações/estado dele). Faixa que só a
+/// fonte conhece, sem o receptor declarar, não vira controle:
+/// prometer troca de áudio/legenda que a TV não declarou é
+/// botão decorativo.
+class CastTrack {
+  const CastTrack({
+    required this.id,
+    required this.type,
+    this.label,
+    this.language,
+  });
+
+  /// ID da faixa no receptor (é ele que volta no comando de
+  /// troca — nunca o índice na nossa lista).
+  final int id;
+
+  /// audio | text | video (como o nativo traduz o tipo).
+  final String type;
+  final String? label;
+  final String? language;
+
+  bool get isAudio => type == 'audio';
+  bool get isText => type == 'text';
+
+  String get displayLabel {
+    final name = label?.trim();
+    if (name != null && name.isNotEmpty) return name;
+    final lang = language?.trim();
+    if (lang != null && lang.isNotEmpty) return lang;
+    return isAudio ? 'Áudio' : 'Legenda';
+  }
+
+  static CastTrack? fromMap(Object? value) {
+    if (value is! Map) return null;
+    final id = value['id'];
+    final type = value['type']?.toString() ?? '';
+    if (id is! num || type.isEmpty) return null;
+    return CastTrack(
+      id: id.toInt(),
+      type: type,
+      label: value['label']?.toString(),
+      language: value['language']?.toString(),
+    );
+  }
+}
+
+/// O que o receptor DECLAROU que aceita controlar. Hoje quem
+/// alimenta é o Cast (supportedMediaCommands com EDIT_TRACKS
+/// + faixas do MediaInfo). DLNA ainda não tem descoberta/
+/// controle no app — quando tiver, as capacidades declaradas
+/// dele (ações de transporte/faixas) entram neste mesmo
+/// modelo; sem declaração, [editTracks] fica null e nenhum
+/// controle de faixa aparece.
+class CastReceiverCapabilities {
+  const CastReceiverCapabilities({
+    this.editTracks,
+    this.tracks = const [],
+    this.activeTrackIds = const [],
+  });
+
+  /// Receptor declarou que aceita trocar faixas
+  /// (COMMAND_EDIT_TRACKS no Cast). Null = não declarou /
+  /// estado ainda não chegou: não prometer.
+  final bool? editTracks;
+  final List<CastTrack> tracks;
+  final List<int> activeTrackIds;
+
+  List<CastTrack> get audioTracks => [
+    for (final t in tracks)
+      if (t.isAudio) t,
+  ];
+
+  List<CastTrack> get subtitleTracks => [
+    for (final t in tracks)
+      if (t.isText) t,
+  ];
+
+  /// Controle de legenda só com declaração + faixa de texto
+  /// declarada pelo receptor.
+  bool get canControlSubtitles =>
+      editTracks == true && subtitleTracks.isNotEmpty;
+
+  /// Controle de áudio só com declaração + escolha real
+  /// (mais de uma faixa declarada; uma só não é escolha).
+  bool get canControlAudio => editTracks == true && audioTracks.length > 1;
+
+  int? get activeSubtitleTrackId {
+    for (final t in subtitleTracks) {
+      if (activeTrackIds.contains(t.id)) return t.id;
+    }
+    return null;
+  }
+
+  int? get activeAudioTrackId {
+    for (final t in audioTracks) {
+      if (activeTrackIds.contains(t.id)) return t.id;
+    }
+    return null;
+  }
+
+  static CastReceiverCapabilities fromMap(Map<dynamic, dynamic> m) {
+    final rawTracks = m['tracks'];
+    final rawActive = m['activeTrackIds'];
+    return CastReceiverCapabilities(
+      editTracks: m['editTracks'] is bool ? m['editTracks'] as bool : null,
+      tracks: [
+        if (rawTracks is List)
+          for (final e in rawTracks) ?CastTrack.fromMap(e),
+      ],
+      activeTrackIds: [
+        if (rawActive is List)
+          for (final e in rawActive)
+            if (e is num) e.toInt(),
+      ],
+    );
+  }
+}
+
+/// Posição que a TROCA de fonte deve manter na TV: a do
+/// receptor agora; se ele zerou (fonte recusada/erro), a
+/// última posição conhecida da sessão; nunca o marcador
+/// antigo por cima de uma posição atual válida (a pessoa pode
+/// ter voltado o vídeo de propósito). Troca de fonte é
+/// continuação: sem pergunta continuar/começar.
+int castSwitchPositionMs({
+  required int receiverPositionMs,
+  required int lastKnownPositionMs,
+}) => receiverPositionMs > 0 ? receiverPositionMs : lastKnownPositionMs;
+
 class CastDevice {
   const CastDevice({
     required this.id,
@@ -203,7 +334,7 @@ class CastPlaybackState {
     this.muted = false,
     this.queueLength = 0,
     this.queueIndex = -1,
-    this.activeSubtitleIndex = -1,
+    this.capabilities = const CastReceiverCapabilities(),
     this.error,
   });
 
@@ -221,7 +352,10 @@ class CastPlaybackState {
   final bool muted;
   final int queueLength;
   final int queueIndex;
-  final int activeSubtitleIndex;
+
+  /// Capacidades/faixas que o receptor declarou neste estado.
+  /// Sem declaração, controles de áudio/legenda não aparecem.
+  final CastReceiverCapabilities capabilities;
   final String? error;
 
   bool get playing => playerState == 'playing';
@@ -240,9 +374,7 @@ class CastPlaybackState {
       muted: m['muted'] == true,
       queueLength: asInt(m['queueLength']),
       queueIndex: m['queueIndex'] is num ? asInt(m['queueIndex']) : -1,
-      activeSubtitleIndex: m['activeSubtitleIndex'] is num
-          ? asInt(m['activeSubtitleIndex'])
-          : -1,
+      capabilities: CastReceiverCapabilities.fromMap(m),
       error: m['error']?.toString(),
     );
   }
@@ -348,6 +480,35 @@ class CastService {
     }
   }
 
+  /// Troca a fonte SEM encerrar a sessão: carrega o item novo
+  /// no receptor já conectado, na posição dada (continuação —
+  /// quem chama decide a posição, sem pergunta). False =
+  /// receptor recusou/sem sessão; o motivo fica em
+  /// [lastConnectError] e a sessão NÃO é desconectada, pra
+  /// pessoa pular pra outra fonte em Fontes.
+  Future<bool> loadSource({
+    required CastMediaItem item,
+    int positionMs = 0,
+  }) async {
+    if (!supportedPlatform || item.url.isEmpty) return false;
+    lastConnectError = null;
+    try {
+      final raw = await _channel.invokeMethod<Object?>('load', {
+        'queue': [item.toMap()],
+        'startIndex': 0,
+        'positionMs': positionMs,
+      });
+      final result = castConnectResult(raw);
+      lastConnectError = result.error;
+      return result.ok;
+    } on PlatformException catch (e) {
+      lastConnectError = e.message;
+      return false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
   Future<void> play() => _call('play');
   Future<void> pause() => _call('pause');
   Future<void> stop() => _call('stop');
@@ -357,8 +518,15 @@ class CastService {
       _call('setVolume', {'volume': volume.clamp(0.0, 1.0)});
   Future<void> setMuted(bool muted) => _call('setMuted', {'muted': muted});
 
-  /// Legenda externa pelo índice aceito (-1 desliga).
-  Future<void> setSubtitle(int index) => _call('setSubtitle', {'index': index});
+  /// Legenda pelo ID de faixa que o receptor declarou
+  /// (-1 desliga só a legenda, mantém o áudio ativo).
+  Future<void> setSubtitle(int trackId) =>
+      _call('setSubtitle', {'index': trackId});
+
+  /// Áudio pelo ID de faixa que o receptor declarou
+  /// (mantém a legenda ativa).
+  Future<void> setAudioTrack(int trackId) =>
+      _call('setAudioTrack', {'index': trackId});
 
   Future<void> queueNext() => _call('queueNext');
   Future<void> queuePrevious() => _call('queuePrevious');

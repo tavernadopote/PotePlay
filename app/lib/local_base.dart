@@ -441,6 +441,12 @@ class LocalBase {
     String? key;
     if (item.simklId != null) key = _bySimkl[_simklIndexKey(item)];
     if (key == null && item.tmdbId != null) key = _byTmdb[_tmdbIndexKey(item)];
+    // Anime da AniList sem simkl/tmdb: o MAL casa com a
+    // entrada já vista (Detalhe guardou a faixa fina) e o
+    // card ganha selo sem reabrir o Detalhe.
+    if (key == null && item.endpointType == 'anime' && item.malId != null) {
+      key = _byMal[item.malId];
+    }
     return key == null ? null : _entries[key]?.$2.certification;
   }
 

@@ -188,6 +188,7 @@ class CastBridge(private val context: Context, messenger: BinaryMessenger) {
                     result.success(null)
                 }
                 "connectAndLoad" -> connectAndLoad(call.arguments as? Map<*, *>, result)
+                "load" -> loadInSession(call.arguments as? Map<*, *>, result)
                 "play" -> { playOrReload(); result.success(null) }
                 "pause" -> { remote()?.pause(); result.success(null) }
                 "stop" -> { remote()?.stop(); result.success(null) }
@@ -209,6 +210,10 @@ class CastBridge(private val context: Context, messenger: BinaryMessenger) {
                 }
                 "setSubtitle" -> {
                     setSubtitle(call.argument<Number>("index")?.toInt() ?: -1)
+                    result.success(null)
+                }
+                "setAudioTrack" -> {
+                    setAudioTrack(call.argument<Number>("index")?.toInt() ?: -1)
                     result.success(null)
                 }
                 "queueNext" -> { remote()?.queueNext(null); result.success(null) }
@@ -349,6 +354,29 @@ class CastBridge(private val context: Context, messenger: BinaryMessenger) {
         pendingResult = result
         router.selectRoute(route)
         emitState()
+    }
+
+    /**
+     * Troca de fonte na sessão JÁ aberta: carrega o item novo
+     * no mesmo receptor, na posição que o Dart mandar
+     * (continuação de onde parou, sem pergunta e sem
+     * desconectar). Recusa volta ok=false com o motivo e a
+     * sessão fica de pé pra pular pra outra fonte.
+     */
+    private fun loadInSession(args: Map<*, *>?, result: MethodChannel.Result) {
+        val current = session()
+        if (args == null || current == null || !current.isConnected) {
+            lastError = "Sem transmissão ativa pra trocar de fonte. " +
+                "Conecte num aparelho primeiro."
+            result.success(mapOf("ok" to false, "error" to lastError))
+            emitState()
+            return
+        }
+        lastError = null
+        startTicker()
+        loadQueue(args) { ok ->
+            result.success(mapOf("ok" to ok, "error" to lastError))
+        }
     }
 
     private fun flushPendingLoad() {
@@ -628,24 +656,40 @@ class CastBridge(private val context: Context, messenger: BinaryMessenger) {
         attempt(0)
     }
 
-    private fun setSubtitle(index: Int) {
+    /**
+     * Troca uma faixa pelo ID que o receptor declarou,
+     * preservando as faixas ativas dos outros tipos (trocar
+     * legenda não derruba o áudio escolhido e vice-versa).
+     * [trackId] negativo desliga só aquele tipo (legenda).
+     * Só é chamado quando o receptor declarou EDIT_TRACKS +
+     * a faixa; sem declaração a UI nem mostra o controle.
+     */
+    private fun setTrackOfType(type: Int, trackId: Int) {
         val remote = remote() ?: return
         try {
-            if (index < 0) {
-                // Desliga só a legenda, mantém outras faixas ativas.
-                val status = remote.mediaStatus ?: return
-                val keep = status.activeTrackIds
-                    ?.filter { id ->
-                        status.mediaInfo?.mediaTracks
-                            ?.firstOrNull { it.id == id }?.type != MediaTrack.TYPE_TEXT
-                    }?.toLongArray() ?: longArrayOf()
-                remote.setActiveMediaTracks(keep)
-            } else {
-                remote.setActiveMediaTracks(longArrayOf(index.toLong()))
+            val status = remote.mediaStatus ?: return
+            val tracks = status.mediaInfo?.mediaTracks ?: return
+            val keep = status.activeTrackIds
+                ?.filter { id ->
+                    tracks.firstOrNull { it.id == id }?.type != type
+                }?.toMutableList() ?: mutableListOf()
+            if (trackId >= 0) {
+                // ID que o receptor não declarou não atravessa.
+                if (tracks.none { it.id == trackId.toLong() && it.type == type }) {
+                    return
+                }
+                keep.add(trackId.toLong())
             }
+            remote.setActiveMediaTracks(keep.toLongArray())
         } catch (_: Exception) {
         }
     }
+
+    private fun setSubtitle(trackId: Int) =
+        setTrackOfType(MediaTrack.TYPE_TEXT, trackId)
+
+    private fun setAudioTrack(trackId: Int) =
+        setTrackOfType(MediaTrack.TYPE_AUDIO, trackId)
 
     private fun emitState() {
         val sink = eventSink ?: return
@@ -659,10 +703,30 @@ class CastBridge(private val context: Context, messenger: BinaryMessenger) {
             MediaStatus.PLAYER_STATE_LOADING -> "buffering"
             else -> "idle"
         }
-        val activeSubtitle = status?.activeTrackIds?.firstOrNull { id ->
-            status.mediaInfo?.mediaTracks
-                ?.firstOrNull { it.id == id }?.type == MediaTrack.TYPE_TEXT
-        }?.toInt() ?: -1
+        // Capacidades DECLARADAS pelo receptor: comandos que
+        // ele diz aceitar (supportedMediaCommands) + faixas
+        // que ele reporta no MediaInfo. Sem status, nada é
+        // declarado (editTracks null) e a UI não mostra
+        // controle de áudio/legenda — nunca prometer troca
+        // que a TV não declarou aceitar.
+        val editTracks: Boolean? = status?.let {
+            (it.supportedMediaCommands and
+                MediaStatus.COMMAND_EDIT_TRACKS) != 0L
+        }
+        val declaredTracks = status?.mediaInfo?.mediaTracks
+            ?.map { track ->
+                mapOf(
+                    "id" to track.id,
+                    "type" to when (track.type) {
+                        MediaTrack.TYPE_AUDIO -> "audio"
+                        MediaTrack.TYPE_TEXT -> "text"
+                        MediaTrack.TYPE_VIDEO -> "video"
+                        else -> "unknown"
+                    },
+                    "label" to track.name,
+                    "language" to track.language
+                )
+            } ?: emptyList()
         sink.success(
             mapOf(
                 "available" to (castContext != null),
@@ -681,7 +745,10 @@ class CastBridge(private val context: Context, messenger: BinaryMessenger) {
                         item.itemId == it.currentItemId
                     }
                 } ?: -1),
-                "activeSubtitleIndex" to activeSubtitle,
+                "editTracks" to editTracks,
+                "tracks" to declaredTracks,
+                "activeTrackIds" to
+                    (status?.activeTrackIds?.toList() ?: emptyList<Long>()),
                 "error" to lastError
             )
         )

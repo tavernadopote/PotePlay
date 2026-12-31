@@ -119,26 +119,32 @@ class MainActivity : FlutterActivity() {
                 result.success(intent?.data?.toString())
             } else result.notImplemented()
         }
-        // App aberto pelo retorno do login (processo novo).
-        // Link stremio:// é lido pelo Dart via initialLink.
+        // App aberto pelo retorno do login (processo novo):
+        // SÓ poteplay://auth vai pro canal de login. Link de
+        // obra (https TMDB/Simkl/AniList/MAL/Trakt), stremio://
+        // e poteplay://transfer são lidos pelo Dart via
+        // initialLink — mandar obra pro login cancelaria um
+        // login em andamento.
         intent?.data
-            ?.takeIf { it.scheme != "stremio" && it.host != "transfer" }
+            ?.takeIf { it.scheme == "poteplay" && it.host == "auth" }
             ?.let { channel?.invokeMethod("onCallback", it.toString()) }
     }
 
     // App já aberto recebe link novo: roteia pelo esquema —
-    // stremio:// instala extensão, poteplay://auth é o
-    // retorno do login Simkl. Um não pode cair no outro
-    // (stremio no canal de login cancelaria um login em
-    // andamento; auth no deeplink tentaria instalar).
+    // poteplay://auth é o retorno do login Simkl; todo o
+    // resto (stremio:// instala extensão, poteplay://transfer
+    // importa, https de TMDB/Simkl/AniList/MAL/Trakt abre a
+    // obra) vai pro deeplink do Dart. Um não pode cair no
+    // outro (obra/stremio no canal de login cancelaria um
+    // login em andamento; auth no deeplink tentaria abrir).
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         intent.data?.let { uri ->
-            if (uri.scheme == "stremio" || uri.host == "transfer") {
-                deeplinkChannel?.invokeMethod("onLink", uri.toString())
-            } else {
+            if (uri.scheme == "poteplay" && uri.host == "auth") {
                 channel?.invokeMethod("onCallback", uri.toString())
+            } else {
+                deeplinkChannel?.invokeMethod("onLink", uri.toString())
             }
         }
     }

@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show File, GZipCodec, Platform;
 
-import 'package:flutter/foundation.dart' show ValueListenable;
+import 'package:flutter/foundation.dart' show ValueListenable, compute;
 import 'package:flutter/services.dart' show MethodChannel;
 import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
@@ -1609,6 +1609,109 @@ String _appendCatchupUrl(String url, DateTime start, DateTime now) {
       .toString();
 }
 
+/// Impressão digital barata da lista de canais (ordem conta):
+/// revalidação que volta igual NÃO troca a lista, não salva
+/// tudo de novo e não notifica — abrir Canais não pisca nem
+/// reconstrói a grade à toa na TV fraca. FNV-1a sobre os
+/// campos que a tela/reprodução usam.
+int channelListFingerprint(List<Channel> channels) {
+  var hash = 0x811c9dc5;
+  void mix(String? value) {
+    final text = value ?? '';
+    for (final unit in text.codeUnits) {
+      hash = ((hash ^ unit) * 0x01000193) & 0xffffffff;
+    }
+    hash = ((hash ^ 0xff) * 0x01000193) & 0xffffffff;
+  }
+
+  mix('${channels.length}');
+  for (final c in channels) {
+    mix(c.name);
+    mix(c.url);
+    mix(c.logo);
+    mix(c.group);
+    mix(c.tvgId);
+    mix(c.number?.toString());
+    mix(c.playlistId);
+    mix(c.cmd);
+    mix(c.streamId);
+    mix(c.catchupSource);
+    mix(c.catchupDays?.toString());
+    mix(c.catchupType);
+    mix(c.addonId);
+    mix(c.sourceType);
+    mix(c.sourceId);
+    mix(c.isSports ? '1' : '0');
+    final headerKeys = c.httpHeaders.keys.toList()..sort();
+    for (final k in headerKeys) {
+      mix(k);
+      mix(c.httpHeaders[k]);
+    }
+  }
+  return hash;
+}
+
+/// Acima disto, parse/decode de lista roda fora da thread da
+/// tela (compute): lista de milhares de canais não congela a
+/// abertura na TV de 1 GB. Abaixo, direto (isolate custaria
+/// mais que o parse).
+const channelLargeListChars = 256 * 1024;
+
+List<ChannelPlaylist> _decodePlaylistsJson(String raw) {
+  final out = <ChannelPlaylist>[];
+  // Lista a lista: uma malformada não derruba as outras.
+  for (final e in jsonDecode(raw) as List) {
+    try {
+      out.add(ChannelPlaylist.fromJson((e as Map).cast<String, dynamic>()));
+    } catch (_) {}
+  }
+  return out;
+}
+
+Future<List<ChannelPlaylist>> decodeChannelPlaylists(String raw) =>
+    raw.length > channelLargeListChars
+    ? compute(_decodePlaylistsJson, raw)
+    : Future.value(_decodePlaylistsJson(raw));
+
+/// Parse M3U grande fora da thread da tela; pequeno, direto.
+Future<List<Channel>> parseM3uMaybeIsolate(String body) =>
+    body.length > channelLargeListChars
+    ? compute(parseM3u, body)
+    : Future.value(parseM3u(body));
+
+/// Canal de extensão no cache persistente: SÓ identidade e
+/// exibição (nome/logo/grupo/id da extensão). Sem URL de
+/// reprodução (ela só existe ao abrir, via extensão), sem
+/// endereço/config da extensão — nenhum segredo novo no
+/// aparelho além do que já fica nas listas próprias.
+Map<String, dynamic> extensionChannelToCacheJson(Channel c) => {
+  'name': c.name,
+  if (c.logo != null) 'logo': c.logo,
+  if (c.group != null) 'group': c.group,
+  'addonId': c.addonId,
+  if (c.sourceType != null) 'sourceType': c.sourceType,
+  if (c.sourceId != null) 'sourceId': c.sourceId,
+  if (c.isSports) 'isSports': true,
+};
+
+Channel? extensionChannelFromCacheJson(Map<String, dynamic> j) {
+  final addonId = j['addonId']?.toString();
+  final sourceId = j['sourceId']?.toString();
+  if (addonId == null || addonId.isEmpty) return null;
+  if (sourceId == null || sourceId.isEmpty) return null;
+  return Channel(
+    name: '${j['name'] ?? 'Canal'}',
+    url: '',
+    logo: j['logo']?.toString(),
+    group: j['group']?.toString(),
+    playlistId: 'ext:$addonId',
+    addonId: addonId,
+    sourceType: j['sourceType']?.toString(),
+    sourceId: sourceId,
+    isSports: j['isSports'] == true,
+  );
+}
+
 /// Uma sessão de canal aberta, pega em
 /// [ChannelStore.tryAcquireChannelSession]. [release] é
 /// idempotente: chamar duas vezes não rouba a vaga de outra
@@ -1643,6 +1746,33 @@ class ChannelStore extends ChangeNotifier {
   List<Channel> extensionChannels = const [];
   DateTime? _extensionChannelsAt;
   Future<void>? _extensionChannelsLoad;
+  bool _extensionCacheRestored = false;
+
+  // ----- Canais instantâneo: última lista boa no aparelho -----
+  /// Revalidação por trás só quando vence o prazo (ou a lista
+  /// muda): abrir Canais mostra o cache na hora e, dentro do
+  /// prazo, nem toca na rede — economia de rede e da TV fraca.
+  static const extensionChannelsTtl = Duration(minutes: 30);
+  static const m3uPlaylistTtl = Duration(hours: 12);
+  static const accountPlaylistTtl = Duration(hours: 24);
+  static const epgTtl = Duration(minutes: 30);
+
+  /// Tetos do cache de extensão (derivado, pode truncar):
+  /// aparelho de ~1 GB RAM / ~2 GB de armazenamento não guarda
+  /// catálogo infinito. Lista própria do usuário nunca trunca.
+  static const maxCachedExtensionChannels = 2000;
+  static const maxExtensionCacheBytes = 1536 * 1024;
+
+  /// Quando cada lista foi buscada com sucesso (epoch ms),
+  /// persistido em `channel_refresh_meta_v1` (pequeno). Sem
+  /// registro (legado) = vencida, revalida na abertura.
+  final Map<String, int> _playlistFetchedAt = {};
+  final Map<String, DateTime> _playlistRefreshAttemptAt = {};
+  Future<void>? _staleRefreshSweep;
+  DateTime? _epgFetchedAt;
+  String _epgFetchedUrl = '';
+  Future<void>? _epgLoad;
+  String _epgLoadUrl = '';
 
   // Derivados cacheados: digitar na busca reconstrói a tela,
   // não a lista inteira (dedupe/contagem/esporte). Qualquer
@@ -1787,21 +1917,119 @@ class ChannelStore extends ChangeNotifier {
     return out;
   }
 
-  /// Busca os canais das extensões (cache 15 min; erro mantém
-  /// os que já tinha). Chamado ao abrir a área de Canais.
-  Future<void> loadExtensionChannels({bool force = false}) {
+  /// Restaura a última lista boa de canais de extensão do
+  /// aparelho (mesmo shared_preferences local das listas
+  /// próprias), pra Canais abrir mostrando na hora em vez de
+  /// esperar cada catálogo responder. Canal de extensão
+  /// removida/desligada/fora do perfil não volta do cache.
+  Future<void> _restoreExtensionCache() async {
+    if (_extensionCacheRestored) return;
+    _extensionCacheRestored = true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString('channel_extension_cache_v1');
+      if (raw == null || raw.isEmpty) return;
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return;
+      final savedAt = (decoded['savedAt'] as num?)?.toInt();
+      final restored = <Channel>[
+        for (final e
+            in ((decoded['channels'] as List?) ?? const []).whereType<Map>())
+          ?extensionChannelFromCacheJson(e.cast<String, dynamic>()),
+      ].take(maxCachedExtensionChannels).toList();
+      if (restored.isEmpty) return;
+      // Só substitui se ainda não há lista viva (revalidação
+      // pode ter pousado antes do restore terminar).
+      if (extensionChannels.isEmpty) {
+        extensionChannels = _prunedToEnabledAddons(restored);
+      }
+      if (savedAt != null) {
+        _extensionChannelsAt ??= DateTime.fromMillisecondsSinceEpoch(savedAt);
+      }
+    } catch (_) {}
+  }
+
+  List<Channel> _prunedToEnabledAddons(List<Channel> channels) {
     final store = addonStore;
-    if (store == null) return Future.value();
+    if (store == null) return channels;
+    final enabledIds = {for (final a in store.enabled) a.manifest.id};
+    return [
+      for (final c in channels)
+        if (enabledIds.contains(c.addonId)) c,
+    ];
+  }
+
+  /// Grava a última lista boa com teto de entradas e de
+  /// tamanho: estourando, guarda o começo (a lista viva em
+  /// memória continua inteira; só o cache trunca).
+  Future<void> _saveExtensionCache() async {
+    try {
+      final capped = extensionChannels
+          .take(maxCachedExtensionChannels)
+          .toList();
+      var encoded = jsonEncode({
+        'savedAt': _extensionChannelsAt?.millisecondsSinceEpoch,
+        'channels': [for (final c in capped) extensionChannelToCacheJson(c)],
+      });
+      var keep = capped.length;
+      while (encoded.length > maxExtensionCacheBytes && keep > 0) {
+        keep = (keep * 3) ~/ 4;
+        encoded = jsonEncode({
+          'savedAt': _extensionChannelsAt?.millisecondsSinceEpoch,
+          'channels': [
+            for (final c in capped.take(keep)) extensionChannelToCacheJson(c),
+          ],
+        });
+      }
+      final prefs = await SharedPreferences.getInstance();
+      if (keep == 0) {
+        await prefs.remove('channel_extension_cache_v1');
+      } else {
+        await prefs.setString('channel_extension_cache_v1', encoded);
+      }
+    } catch (_) {}
+  }
+
+  bool get _hasLiveExtensionCatalog =>
+      addonStore?.enabled.any((a) => a.manifest.catalogs.any(isLiveCatalog)) ??
+      false;
+
+  /// Busca os canais das extensões por trás do cache: dentro
+  /// do prazo nem toca na rede; vencido, revalida e só troca
+  /// (uma notificação só) se a lista mudou. Erro ou resposta
+  /// vazia com catálogo vivo mantém a última lista boa — ela
+  /// nunca some porque uma extensão caiu. Chamado ao abrir
+  /// Canais; a tela já nasceu com o cache restaurado.
+  Future<void> loadExtensionChannels({bool force = false}) async {
+    final store = addonStore;
+    if (store == null) return;
+    await _restoreExtensionCache();
+    // Extensão desligada/removida desde o cache: poda na hora,
+    // sem esperar a rede.
+    final pruned = _prunedToEnabledAddons(extensionChannels);
+    if (pruned.length != extensionChannels.length) {
+      extensionChannels = pruned;
+      notifyListeners();
+    }
+    if (!_hasLiveExtensionCatalog) {
+      if (extensionChannels.isNotEmpty) {
+        extensionChannels = const [];
+        _extensionChannelsAt = null;
+        notifyListeners();
+        unawaited(_saveExtensionCache());
+      }
+      return;
+    }
     if (!force &&
         _extensionChannelsAt != null &&
         DateTime.now().difference(_extensionChannelsAt!) <
-            const Duration(minutes: 15)) {
-      return Future.value();
+            extensionChannelsTtl) {
+      return;
     }
     return _extensionChannelsLoad ??= () async {
       try {
         final items = await store.liveCatalogItems();
-        extensionChannels = [
+        final fresh = [
           for (final e in items)
             Channel(
               name: e.item.title,
@@ -1821,11 +2049,91 @@ class ChannelStore extends ChangeNotifier {
               isSports: isSportsCatalog(e.catalog),
             ),
         ];
+        if (fresh.isEmpty && extensionChannels.isNotEmpty) {
+          // Última lista boa fica; sem marcar como fresca, a
+          // próxima abertura tenta de novo.
+          return;
+        }
         _extensionChannelsAt = DateTime.now();
+        if (channelListFingerprint(fresh) ==
+            channelListFingerprint(extensionChannels)) {
+          // Igual: só renova o prazo no cache, sem trocar a
+          // lista nem reconstruir a tela.
+          unawaited(_saveExtensionCache());
+          return;
+        }
+        extensionChannels = fresh;
         notifyListeners();
+        unawaited(_saveExtensionCache());
       } catch (_) {
       } finally {
         _extensionChannelsLoad = null;
+      }
+    }();
+  }
+
+  /// A lista precisa revalidar por trás? Sem origem (arquivo/
+  /// colada) nunca; sem registro de busca (legado) sim; M3U
+  /// por URL vence em [m3uPlaylistTtl] ou quando o token dos
+  /// canais está vencendo (Pluto ~24 h — amostra o primeiro
+  /// token, são da mesma geração); Xtream/Stalker em
+  /// [accountPlaylistTtl].
+  bool playlistNeedsRefresh(ChannelPlaylist p, {DateTime? now}) {
+    if (p.kind == 'm3u' && (p.sourceUrl ?? '').isEmpty) return false;
+    final at = now ?? DateTime.now();
+    if (p.kind == 'm3u') {
+      var scanned = 0;
+      for (final c in p.channels) {
+        if (++scanned > 100) break;
+        final expiry = channelTokenExpiry(c.url);
+        if (expiry != null) {
+          if (expiry.isBefore(at.add(const Duration(hours: 2)))) {
+            return true;
+          }
+          break;
+        }
+      }
+    }
+    final fetchedAt = _playlistFetchedAt[p.id];
+    if (fetchedAt == null) return true;
+    final ttl = p.kind == 'm3u' ? m3uPlaylistTtl : accountPlaylistTtl;
+    return at.millisecondsSinceEpoch - fetchedAt >= ttl.inMilliseconds;
+  }
+
+  /// Abertura de Canais: a tela já mostra a última lista boa;
+  /// isto revalida por trás só o que venceu — extensão, uma
+  /// lista própria por vez (progressivo, cada troca pousa
+  /// sozinha sem piscar o resto) e o EPG. Falha mantém a
+  /// cópia salva e não tenta de novo por 5 min nesta sessão.
+  void ensureChannelsFresh({bool force = false}) {
+    unawaited(loadExtensionChannels(force: force).catchError((_) {}));
+    if (epgUrl.isNotEmpty &&
+        (force ||
+            epg == null ||
+            _epgFetchedUrl != epgUrl ||
+            _epgFetchedAt == null ||
+            DateTime.now().difference(_epgFetchedAt!) >= epgTtl)) {
+      unawaited(refreshEpg().catchError((_) {}));
+    }
+    _staleRefreshSweep ??= () async {
+      try {
+        for (final p in List.of(playlists)) {
+          if (!force && !playlistNeedsRefresh(p)) continue;
+          if (p.kind == 'm3u' && (p.sourceUrl ?? '').isEmpty) continue;
+          final attempted = _playlistRefreshAttemptAt[p.id];
+          if (!force &&
+              attempted != null &&
+              DateTime.now().difference(attempted) <
+                  const Duration(minutes: 5)) {
+            continue;
+          }
+          _playlistRefreshAttemptAt[p.id] = DateTime.now();
+          try {
+            await refreshPlaylist(p);
+          } catch (_) {}
+        }
+      } finally {
+        _staleRefreshSweep = null;
       }
     }();
   }
@@ -1995,14 +2303,9 @@ class ChannelStore extends ChangeNotifier {
     try {
       final raw = prefs.getString('channel_playlists_v1');
       if (raw != null && raw.isNotEmpty) {
-        // Lista a lista: uma malformada não derruba as outras.
-        for (final e in jsonDecode(raw) as List) {
-          try {
-            playlists.add(
-              ChannelPlaylist.fromJson((e as Map).cast<String, dynamic>()),
-            );
-          } catch (_) {}
-        }
+        // Última lista boa já está no aparelho: decode grande
+        // fora da thread da tela, abertura não espera rede.
+        playlists.addAll(await decodeChannelPlaylists(raw));
       }
     } catch (_) {}
     // Canal salvo antigo pode não ter playlistId: amarra na
@@ -2055,38 +2358,58 @@ class ChannelStore extends ChangeNotifier {
       4,
     );
     epgUrl = prefs.getString('epg_url') ?? '';
+    _playlistFetchedAt.clear();
+    try {
+      final raw = prefs.getString('channel_refresh_meta_v1');
+      if (raw != null && raw.isNotEmpty) {
+        (jsonDecode(raw) as Map).forEach((k, v) {
+          if (v is num) _playlistFetchedAt['$k'] = v.toInt();
+        });
+      }
+    } catch (_) {}
+    // Meta de lista que não existe mais não acumula.
+    final playlistIds = {for (final p in playlists) p.id};
+    _playlistFetchedAt.removeWhere((id, _) => !playlistIds.contains(id));
+    // Canais de extensão da última lista boa entram junto,
+    // na mesma notificação: Canais abre completo, sem piscar
+    // uma segunda vez quando o cache pousa.
+    _extensionCacheRestored = false;
+    await _restoreExtensionCache();
+    extensionChannels = _prunedToEnabledAddons(extensionChannels);
     notifyListeners();
-    if (epgUrl.isNotEmpty) unawaited(refreshEpg());
-    // Lista M3U por URL é rebuscada sozinha: o token dentro
-    // da URL de cada canal (Pluto e afins) vence em ~24 h e a
-    // cópia salva vira 401 — o Arvio abre porque busca de
-    // novo. Falha mantém a cópia salva, sem erro na tela.
-    unawaited(_refreshUrlPlaylists());
+    // Rede só ao abrir Canais ([ensureChannelsFresh]): abrir
+    // o app pra outra aba não rebaixa lista nem EPG à toa.
+    // Token vencido ao tocar continua rebuscando na hora
+    // ([resolveUrl]).
   }
 
-  Future<void> _refreshUrlPlaylists() async {
-    for (final p in List.of(playlists)) {
-      if (p.kind != 'm3u' || (p.sourceUrl ?? '').isEmpty) continue;
-      try {
-        await refreshPlaylist(p);
-      } catch (_) {}
-    }
-  }
-
-  Future<void> _save() async {
+  /// Salva o estado local. [playlistsChanged] falso (favorito,
+  /// número, EPG) não re-codifica todas as listas — milhares
+  /// de canais em JSON a cada toque pesava na TV fraca.
+  Future<void> _save({bool playlistsChanged = true, bool notify = true}) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(
-      'channel_playlists_v1',
-      jsonEncode(playlists.map((p) => p.toJson()).toList()),
-    );
+    if (playlistsChanged) {
+      await prefs.setString(
+        'channel_playlists_v1',
+        jsonEncode(playlists.map((p) => p.toJson()).toList()),
+      );
+    }
     await prefs.setStringList('channel_favorites', favorites.toList());
     await prefs.setString('channel_numbers', jsonEncode(customNumbers));
     await prefs.setString('epg_url', epgUrl);
-    notifyListeners();
+    await prefs.setString(
+      'channel_refresh_meta_v1',
+      jsonEncode(_playlistFetchedAt),
+    );
+    if (notify) notifyListeners();
+  }
+
+  void _markPlaylistFetched(String id) {
+    _playlistFetchedAt[id] = DateTime.now().millisecondsSinceEpoch;
   }
 
   Future<ChannelPlaylist> _add(String name, String body, String? url) async {
-    final channels = parseM3u(body);
+    final channels = await parseM3uMaybeIsolate(body);
     if (channels.isEmpty) {
       throw const FormatException(
         'Nenhum canal encontrado — isso parece uma lista M3U?',
@@ -2100,6 +2423,7 @@ class ChannelStore extends ChangeNotifier {
       sourceUrl: url,
     );
     playlists.add(playlist);
+    _markPlaylistFetched(playlist.id);
     // EPG declarado na lista entra sozinho se o usuário ainda
     // não configurou um (o dele sempre vence).
     final declared = parseM3uEpgUrl(body);
@@ -2215,7 +2539,7 @@ class ChannelStore extends ChangeNotifier {
             }
             body = decodeGzipTextBytes(res.bodyBytes);
         }
-        final channels = parseM3u(body);
+        final channels = await parseM3uMaybeIsolate(body);
         if (channels.isEmpty) {
           throw const FormatException(
             'Nenhum canal encontrado — isso parece uma lista M3U?',
@@ -2234,6 +2558,7 @@ class ChannelStore extends ChangeNotifier {
         }
     }
     playlists[i] = updated;
+    _markPlaylistFetched(updated.id);
     await _save();
     return updated;
   }
@@ -2252,6 +2577,8 @@ class ChannelStore extends ChangeNotifier {
     shortEpg.removeWhere((k, _) => k.startsWith(prefix));
     _shortEpgAt.removeWhere((k, _) => k.startsWith(prefix));
     _stalkerTokens.remove(playlist.id);
+    _playlistFetchedAt.remove(playlist.id);
+    _playlistRefreshAttemptAt.remove(playlist.id);
     await _save();
   }
 
@@ -2289,7 +2616,7 @@ class ChannelStore extends ChangeNotifier {
     } else {
       favorites.add(channel.key);
     }
-    await _save();
+    await _save(playlistsChanged: false);
   }
 
   Future<void> setNumber(Channel channel, int? number) async {
@@ -2298,15 +2625,19 @@ class ChannelStore extends ChangeNotifier {
     } else {
       customNumbers[channel.key] = number;
     }
-    await _save();
+    await _save(playlistsChanged: false);
   }
 
   Future<void> setEpgUrl(String url) async {
     epgUrl = url.trim();
     // Apagar a URL apaga a grade carregada junto (senão o EPG
     // velho continuava aparecendo sem fonte configurada).
-    if (epgUrl.isEmpty) epg = null;
-    await _save();
+    if (epgUrl.isEmpty) {
+      epg = null;
+      _epgFetchedAt = null;
+      _epgFetchedUrl = '';
+    }
+    await _save(playlistsChanged: false);
     if (epgUrl.isNotEmpty) await refreshEpg();
   }
 
@@ -2400,6 +2731,7 @@ class ChannelStore extends ChangeNotifier {
       password: playlist.password,
     );
     playlists.add(full);
+    _markPlaylistFetched(full.id);
     await _save();
     return full;
   }
@@ -2567,6 +2899,7 @@ class ChannelStore extends ChangeNotifier {
       mac: playlist.mac,
     );
     playlists.add(full);
+    _markPlaylistFetched(full.id);
     await _save();
     return full;
   }
@@ -2594,26 +2927,39 @@ class ChannelStore extends ChangeNotifier {
           throw Exception('A lista respondeu ${res.statusCode}.');
         }
         final body = decodeGzipTextBytes(res.bodyBytes);
-        channels = [for (final c in parseM3u(body)) c.withPlaylistId(p.id)];
+        channels = [
+          for (final c in await parseM3uMaybeIsolate(body))
+            c.withPlaylistId(p.id),
+        ];
         final declared = parseM3uEpgUrl(body);
         if (epgUrl.isEmpty && declared != null && declared.isNotEmpty) {
           epgUrl = declared;
           unawaited(refreshEpg().catchError((_) {}));
         }
     }
+    // Resposta vazia não apaga a última lista boa.
     if (channels.isEmpty) return;
     final i = playlists.indexWhere((e) => e.id == p.id);
     if (i < 0) return;
+    _markPlaylistFetched(p.id);
+    if (channelListFingerprint(channels) ==
+        channelListFingerprint(playlists[i].channels)) {
+      // Igual à salva: só renova o prazo (meta pequena), sem
+      // trocar a lista, re-salvar tudo nem reconstruir a tela.
+      await _save(playlistsChanged: false, notify: false);
+      return;
+    }
+    final current = playlists[i];
     playlists[i] = ChannelPlaylist(
-      id: p.id,
-      name: p.name,
+      id: current.id,
+      name: current.name,
       channels: channels,
-      sourceUrl: p.sourceUrl,
-      kind: p.kind,
-      server: p.server,
-      username: p.username,
-      password: p.password,
-      mac: p.mac,
+      sourceUrl: current.sourceUrl,
+      kind: current.kind,
+      server: current.server,
+      username: current.username,
+      password: current.password,
+      mac: current.mac,
     );
     await _save();
   }
@@ -2910,16 +3256,27 @@ class ChannelStore extends ChangeNotifier {
     } catch (_) {}
   }
 
-  Future<void> refreshEpg() async {
-    if (epgUrl.isEmpty) return;
-    final res = await _client
-        .get(Uri.parse(epgUrl), headers: {'User-Agent': appUserAgent})
-        .timeout(const Duration(seconds: 30));
-    if (res.statusCode != 200) {
-      throw Exception('O EPG respondeu ${res.statusCode}.');
-    }
-    epg = Epg.parse(decodeEpgBytes(res.bodyBytes));
-    notifyListeners();
+  Future<void> refreshEpg() {
+    if (epgUrl.isEmpty) return Future.value();
+    // Abertura chama de mais de um ponto: uma busca só.
+    if (_epgLoad != null && _epgLoadUrl == epgUrl) return _epgLoad!;
+    _epgLoadUrl = epgUrl;
+    return _epgLoad = () async {
+      try {
+        final res = await _client
+            .get(Uri.parse(epgUrl), headers: {'User-Agent': appUserAgent})
+            .timeout(const Duration(seconds: 30));
+        if (res.statusCode != 200) {
+          throw Exception('O EPG respondeu ${res.statusCode}.');
+        }
+        epg = Epg.parse(decodeEpgBytes(res.bodyBytes));
+        _epgFetchedAt = DateTime.now();
+        _epgFetchedUrl = epgUrl;
+        notifyListeners();
+      } finally {
+        _epgLoad = null;
+      }
+    }();
   }
 }
 
@@ -3326,13 +3683,15 @@ class _ChannelsPageState extends State<ChannelsPage> {
   void initState() {
     super.initState();
     widget.retapTick?.addListener(_onRetap);
-    widget.store.loadExtensionChannels();
+    // Abre com a última lista boa já restaurada; revalida
+    // por trás só o que venceu o prazo.
+    widget.store.ensureChannelsFresh();
   }
 
   void _onRetap() {
     if (!mounted || widget.retapTick?.value.$1 != 4) return;
     _selectCategory();
-    widget.store.loadExtensionChannels();
+    widget.store.ensureChannelsFresh();
   }
 
   @override

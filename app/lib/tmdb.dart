@@ -186,6 +186,7 @@ class TmdbExtras {
     this.runtime,
     this.status,
     this.year,
+    this.certification,
   });
   final String? overview;
   final List<CastMember> cast;
@@ -221,6 +222,12 @@ class TmdbExtras {
   final int? runtime;
   final String? status;
   final int? year;
+
+  /// Classificação etária crua da fonte (release_dates no
+  /// filme, content_ratings na série), preferindo o país
+  /// pedido e caindo pro US: selo do card/Detalhe sem
+  /// depender do Simkl trazer certification.
+  final String? certification;
 
   bool get hasBottomExtras =>
       providersBr.isNotEmpty ||
@@ -264,13 +271,13 @@ class TmdbApi {
     String tmdbId, {
     String language = 'pt-BR',
     String? animeType,
+    String certificationCountry = 'BR',
   }) async {
-    final data = await _get(
-      kindOf(endpointType, animeType: animeType),
-      tmdbId,
-      language,
-    );
-    return data == null ? null : parse(data);
+    final kind = kindOf(endpointType, animeType: animeType);
+    final data = await _get(kind, tmdbId, language);
+    return data == null
+        ? null
+        : parse(data, kind: kind, certificationCountry: certificationCountry);
   }
 
   /// IDs externos (imdb/tvdb) pra pedir fontes quando o
@@ -344,7 +351,8 @@ class TmdbApi {
       queryParameters: {
         'language': language,
         'append_to_response':
-            'credits,watch/providers,keywords,alternative_titles',
+            'credits,watch/providers,keywords,alternative_titles,'
+            '${kind == 'movie' ? 'release_dates' : 'content_ratings'}',
         if (!isBearer) 'api_key': apiKey,
       },
     );
@@ -395,6 +403,108 @@ class TmdbApi {
     }
     _localizedTitleCache[key] = title;
     return title;
+  }
+
+  /// Classificação etária de um título, consulta leve (só o
+  /// append de release_dates/content_ratings): é o que faz o
+  /// selo aparecer no card da grade/carrossel sem abrir o
+  /// Detalhe, quando a lista do Simkl não trouxe
+  /// certification. Cache em memória por país+tipo+id e
+  /// deduplicação em voo — grade inteira enriquecendo atrás
+  /// não repete chamada do mesmo título. Falha = null, sem
+  /// gravar negativo (rede volta, tenta de novo).
+  static final _certificationCache = <String, String?>{};
+  static final _certificationInFlight = <String, Future<String?>>{};
+
+  static void clearCertificationCacheForTest() {
+    _certificationCache.clear();
+    _certificationInFlight.clear();
+  }
+
+  Future<String?> certification(
+    String endpointType,
+    String tmdbId, {
+    String country = 'BR',
+    String? animeType,
+  }) {
+    final kind = kindOf(endpointType, animeType: animeType);
+    final key = '${country.toUpperCase()}|$kind|$tmdbId';
+    if (_certificationCache.containsKey(key)) {
+      return Future.value(_certificationCache[key]);
+    }
+    return _certificationInFlight.putIfAbsent(key, () async {
+      try {
+        final data = await _getJson(
+          '$kind/$tmdbId',
+          params: {
+            'append_to_response': kind == 'movie'
+                ? 'release_dates'
+                : 'content_ratings',
+          },
+        );
+        if (data == null) return null;
+        final cert = parseCertification(data, kind: kind, country: country);
+        _certificationCache[key] = cert;
+        return cert;
+      } catch (_) {
+        return null;
+      } finally {
+        _certificationInFlight.remove(key);
+      }
+    });
+  }
+
+  /// Lê a classificação do JSON do TMDB: filme em
+  /// `release_dates.results[].release_dates[].certification`,
+  /// série em `content_ratings.results[].rating`. Prefere o
+  /// país pedido, depois US, depois qualquer código
+  /// reconhecível — código vazio/NR/não-classificado não
+  /// entra (guardar "NR" travaria o enriquecimento futuro e
+  /// não vira selo nenhum).
+  static String? parseCertification(
+    Map<String, dynamic> j, {
+    required String kind,
+    String country = 'BR',
+  }) {
+    bool usable(String? raw) {
+      final c = raw?.trim().toUpperCase() ?? '';
+      if (c.isEmpty || c == 'NR' || c == 'NOT RATED' || c == 'UNRATED') {
+        return false;
+      }
+      return c.contains(RegExp(r'[0-9]')) ||
+          const {'L', 'G', 'PG', 'R', 'TV-G', 'TV-PG', 'TV-MA'}.contains(c);
+    }
+
+    final byCountry = <String, String>{};
+    if (kind == 'movie') {
+      final results =
+          ((j['release_dates'] as Map?)?['results'] as List?) ?? const [];
+      for (final e in results.whereType<Map>()) {
+        final cc = e['iso_3166_1']?.toString().toUpperCase();
+        if (cc == null) continue;
+        for (final d
+            in ((e['release_dates'] as List?) ?? const []).whereType<Map>()) {
+          final cert = d['certification']?.toString().trim();
+          if (usable(cert)) {
+            byCountry.putIfAbsent(cc, () => cert!);
+            break;
+          }
+        }
+      }
+    } else {
+      final results =
+          ((j['content_ratings'] as Map?)?['results'] as List?) ?? const [];
+      for (final e in results.whereType<Map>()) {
+        final cc = e['iso_3166_1']?.toString().toUpperCase();
+        final rating = e['rating']?.toString().trim();
+        if (cc != null && usable(rating)) {
+          byCountry.putIfAbsent(cc, () => rating!);
+        }
+      }
+    }
+    return byCountry[country.toUpperCase()] ??
+        byCountry['US'] ??
+        byCountry.values.firstOrNull;
   }
 
   Future<Map<String, dynamic>?> _getJson(
@@ -1243,7 +1353,11 @@ class TmdbApi {
     return out;
   }
 
-  static TmdbExtras parse(Map<String, dynamic> j) {
+  static TmdbExtras parse(
+    Map<String, dynamic> j, {
+    String? kind,
+    String certificationCountry = 'BR',
+  }) {
     final credits = (j['credits'] as Map?)?.cast<String, dynamic>() ?? const {};
     final cast = ((credits['cast'] as List?) ?? const [])
         .whereType<Map>()
@@ -1341,6 +1455,11 @@ class TmdbApi {
         final d = (j['release_date'] ?? j['first_air_date'] ?? '').toString();
         return d.length >= 4 ? int.tryParse(d.substring(0, 4)) : null;
       }(),
+      certification: parseCertification(
+        j,
+        kind: kind ?? (j.containsKey('release_dates') ? 'movie' : 'tv'),
+        country: certificationCountry,
+      ),
     );
   }
 }

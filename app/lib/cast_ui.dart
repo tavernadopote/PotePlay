@@ -19,6 +19,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'cast.dart';
 import 'extensions.dart';
+import 'settings.dart' show ResumeAskMode;
 import 'settings/design_system.dart';
 
 /// Sender Cast só existe no Android (celular/tablet). Quem
@@ -94,6 +95,36 @@ String castConnectFailureMessage({
       'o Cast não responde.';
 }
 
+/// Painel de Fontes embutido (o mesmo SourcesPanel do player,
+/// com a hierarquia configurada): quem chama monta, esta tela
+/// só abre e recebe a fonte escolhida. [current] é a fonte
+/// transmitindo agora, marcada na lista.
+typedef CastSourcesPanelBuilder = Widget Function(
+  BuildContext context,
+  StreamSource? current,
+  void Function(StreamSource source) onChosen,
+  VoidCallback onClose,
+);
+
+/// Pergunta continuar/começar na transmissão: SÓ na primeira
+/// abertura, com marcador real (>= 30 s, mesmo limiar do
+/// player interno — o marcador já é limpo perto do fim ao
+/// salvar) e no modo Perguntar. Troca de fonte nunca pergunta:
+/// é continuação da mesma sessão.
+bool castResumePromptNeeded({
+  required int markerMs,
+  required ResumeAskMode mode,
+}) => mode == ResumeAskMode.ask && markerMs >= 30000;
+
+/// Posição inicial da primeira abertura conforme o modo
+/// configurado (mesma lógica do player interno): começar do
+/// início zera; continuar/perguntar parte do marcador (a
+/// pergunta pode zerar depois, antes de conectar).
+int castInitialPositionMs({
+  required int markerMs,
+  required ResumeAskMode mode,
+}) => mode == ResumeAskMode.alwaysRestart ? 0 : markerMs;
+
 /// Abre a tela de transmissão direta já com a fonte resolvida.
 /// [onProgress] recebe posição/duração do receiver (pra salvar
 /// o continuar e marcar assistido sem player local).
@@ -103,6 +134,10 @@ Future<void> showCastDirectFlow(
   required List<String> warnings,
   int startPositionMs = 0,
   void Function(Duration position, Duration duration)? onProgress,
+  StreamSource? source,
+  CastSourcesPanelBuilder? sourcesPanelBuilder,
+  void Function(StreamSource source)? onSourceChanged,
+  ResumeAskMode resumeAskMode = ResumeAskMode.ask,
 }) {
   return Navigator.of(context).push<void>(
     MaterialPageRoute<void>(
@@ -111,6 +146,10 @@ Future<void> showCastDirectFlow(
         warnings: warnings,
         startPositionMs: startPositionMs,
         onProgress: onProgress,
+        source: source,
+        sourcesPanelBuilder: sourcesPanelBuilder,
+        onSourceChanged: onSourceChanged,
+        resumeAskMode: resumeAskMode,
       ),
     ),
   );
@@ -128,12 +167,27 @@ class CastDirectPage extends StatefulWidget {
     required this.warnings,
     this.startPositionMs = 0,
     this.onProgress,
+    this.source,
+    this.sourcesPanelBuilder,
+    this.onSourceChanged,
+    this.resumeAskMode = ResumeAskMode.ask,
   });
 
   final CastMediaItem item;
   final List<String> warnings;
+
+  /// Marcador de posição salvo (primeira abertura). A pergunta
+  /// continuar/começar segue [resumeAskMode], igual ao player
+  /// interno; troca de fonte depois nunca pergunta.
   final int startPositionMs;
   final void Function(Duration position, Duration duration)? onProgress;
+
+  /// Fonte atual (marcada no painel de Fontes e trocável sem
+  /// desconectar). Sem ela, o botão Fontes não aparece.
+  final StreamSource? source;
+  final CastSourcesPanelBuilder? sourcesPanelBuilder;
+  final void Function(StreamSource source)? onSourceChanged;
+  final ResumeAskMode resumeAskMode;
 
   @override
   State<CastDirectPage> createState() => _CastDirectPageState();
@@ -150,11 +204,75 @@ class _CastDirectPageState extends State<CastDirectPage> {
   StreamSubscription<CastPlaybackState>? _stateSub;
   int _lastProgressSecond = -1;
 
+  // Fonte/item/avisos atuais: trocar em Fontes substitui os
+  // três sem sair da tela nem desconectar.
+  late CastMediaItem _item;
+  late List<String> _warnings;
+  StreamSource? _source;
+
+  /// Posição da primeira abertura (marcador × modo, com a
+  /// pergunta podendo zerar). Depois de conectar, quem manda
+  /// é a posição do receptor/última conhecida.
+  late int _initialPositionMs;
+  int _lastKnownPositionMs = 0;
+  bool _switchingSource = false;
+  String? _switchFailure;
+
   @override
   void initState() {
     super.initState();
+    _item = widget.item;
+    _warnings = widget.warnings;
+    _source = widget.source;
+    _initialPositionMs = castInitialPositionMs(
+      markerMs: widget.startPositionMs,
+      mode: widget.resumeAskMode,
+    );
+    _lastKnownPositionMs = _initialPositionMs;
     _stateSub = CastService.instance.states.listen(_onState);
     unawaited(_checkAvailable());
+    // Pergunta continuar/começar SÓ aqui, na primeira
+    // abertura e com marcador — igual ao player interno.
+    // Troca de fonte é continuação e nunca pergunta.
+    if (castResumePromptNeeded(
+      markerMs: widget.startPositionMs,
+      mode: widget.resumeAskMode,
+    )) {
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => unawaited(_askResume()),
+      );
+    }
+  }
+
+  Future<void> _askResume() async {
+    if (!mounted) return;
+    final at = widget.startPositionMs;
+    final keep = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Continuar de onde parou?'),
+        content: Text('Você parou em ${castClockLabel(at)}.'),
+        actions: [
+          OutlinedButton.icon(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            icon: const Icon(Icons.replay, size: 18),
+            label: const Text('Começar do início'),
+          ),
+          FilledButton.icon(
+            autofocus: true,
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            icon: const Icon(Icons.play_arrow, size: 18),
+            label: Text('Continuar em ${castClockLabel(at)}'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted) return;
+    setState(() {
+      _initialPositionMs = keep == true ? at : 0;
+      _lastKnownPositionMs = _initialPositionMs;
+    });
   }
 
   @override
@@ -171,6 +289,9 @@ class _CastDirectPageState extends State<CastDirectPage> {
     if (!mounted) return;
     setState(() => _state = state);
     if (state.connected && state.positionMs > 0) {
+      // Âncora da troca de fonte: se a fonte cair e o
+      // receptor zerar a posição, a troca continua daqui.
+      _lastKnownPositionMs = state.positionMs;
       final second = state.positionMs ~/ 1000;
       if ((second - _lastProgressSecond).abs() >= 5) {
         _lastProgressSecond = second;
@@ -232,7 +353,7 @@ class _CastDirectPageState extends State<CastDirectPage> {
   }
 
   Future<void> _connect(CastDevice device) async {
-    if (widget.item.url.isEmpty) {
+    if (_item.url.isEmpty) {
       setState(
         () => _failure =
             'Esta fonte não tem endereço HTTP pra TV buscar '
@@ -254,8 +375,8 @@ class _CastDirectPageState extends State<CastDirectPage> {
       ok = await CastService.instance
           .connectAndLoad(
             deviceId: device.id,
-            queue: [widget.item],
-            positionMs: widget.startPositionMs,
+            queue: [_item],
+            positionMs: _initialPositionMs,
           )
           .timeout(const Duration(seconds: 30));
     } on TimeoutException {
@@ -286,6 +407,118 @@ class _CastDirectPageState extends State<CastDirectPage> {
         );
       });
       _startDiscoveryKeepingFailure();
+    }
+  }
+
+  /// Botão Fontes (igual ao do player: list_alt + Fontes):
+  /// abre o mesmo SourcesPanel, com a fonte atual marcada.
+  /// Escolher troca sem desconectar e sem pergunta — continua
+  /// de onde a TV parou, mesmo se a fonte atual errou.
+  Future<void> _openSources() async {
+    final builder = widget.sourcesPanelBuilder;
+    if (builder == null || _switchingSource) return;
+    StreamSource? chosen;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (panelContext) => Scaffold(
+          appBar: AppBar(title: const Text('Fontes')),
+          body: builder(panelContext, _source, (source) {
+            chosen = source;
+            Navigator.of(panelContext).pop();
+          }, () => Navigator.of(panelContext).pop()),
+        ),
+      ),
+    );
+    final source = chosen;
+    if (source == null || !mounted) return;
+    await _switchSource(source);
+  }
+
+  Future<void> _switchSource(StreamSource source) async {
+    final same =
+        _source != null &&
+        source.addonId == _source!.addonId &&
+        source.url == _source!.url &&
+        source.infoHash == _source!.infoHash;
+    if (same) return;
+    if (source.isP2p || (source.url ?? '').isEmpty) {
+      // P2P não transmite direto: avisa sem derrubar a
+      // transmissão atual nem trocar a fonte por baixo.
+      setState(
+        () => _switchFailure =
+            'Essa fonte é P2P/sem endereço HTTP — a TV não '
+            'busca torrent sozinha. A transmissão atual '
+            'continua; escolha uma fonte HTTP em Fontes.',
+      );
+      return;
+    }
+    final item = castItemForSource(
+      source: source,
+      title: _item.title,
+      subtitle: '${source.addonName} · ${source.quality.label}',
+      posterUrl: _item.posterUrl,
+    );
+    final warnings = castWarningsForSource(source);
+    if (!_state.connected) {
+      // Ainda escolhendo aparelho (ou conexão falhou): troca
+      // a fonte pendente; conectar usa a nova, na posição da
+      // primeira abertura já decidida, sem nova pergunta.
+      setState(() {
+        _source = source;
+        _item = item;
+        _warnings = warnings;
+        _switchFailure = null;
+        _failure = null;
+      });
+      widget.onSourceChanged?.call(source);
+      return;
+    }
+    // Conectado: continuação pura — posição do receptor (ou
+    // última conhecida se ele zerou no erro), sem pergunta
+    // continuar/começar e sem encerrar a sessão.
+    final positionMs = castSwitchPositionMs(
+      receiverPositionMs: _state.positionMs,
+      lastKnownPositionMs: _lastKnownPositionMs,
+    );
+    setState(() {
+      _switchingSource = true;
+      _switchFailure = null;
+    });
+    var ok = false;
+    try {
+      ok = await CastService.instance
+          .loadSource(item: item, positionMs: positionMs)
+          .timeout(const Duration(seconds: 30));
+    } on TimeoutException {
+      ok = false;
+    }
+    if (!mounted) return;
+    setState(() => _switchingSource = false);
+    if (ok) {
+      setState(() {
+        _source = source;
+        _item = item;
+        _warnings = warnings;
+        _lastKnownPositionMs = positionMs;
+        _phase = _CastPhase.controls;
+      });
+      widget.onSourceChanged?.call(source);
+    } else {
+      // Recusou de novo: sessão continua de pé, posição
+      // ancorada e Fontes continua a um toque pra pular pra
+      // próxima — nunca precisa desconectar pra tentar outra.
+      setState(() {
+        _source = source;
+        _item = item;
+        _warnings = warnings;
+        _switchFailure =
+            CastService.instance.lastConnectError ??
+            'A TV recusou esta fonte também. Toque em Fontes '
+                'pra pular pra outra — continua de '
+                '${castClockLabel(positionMs)}, sem desconectar.';
+        _phase = _CastPhase.controls;
+      });
+      widget.onSourceChanged?.call(source);
     }
   }
 
@@ -387,7 +620,7 @@ class _CastDirectPageState extends State<CastDirectPage> {
 
   Widget _header(BuildContext context) {
     final theme = Theme.of(context);
-    final posterUrl = widget.item.posterUrl;
+    final posterUrl = _item.posterUrl;
     return PotePanel(
       padding: const EdgeInsets.all(PoteSpace.sm),
       child: Row(
@@ -415,16 +648,16 @@ class _CastDirectPageState extends State<CastDirectPage> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  widget.item.title,
+                  _item.title,
                   style: theme.textTheme.titleLarge,
                   maxLines: 3,
                   overflow: TextOverflow.ellipsis,
                 ),
-                if (widget.item.subtitle != null &&
-                    widget.item.subtitle!.trim().isNotEmpty) ...[
+                if (_item.subtitle != null &&
+                    _item.subtitle!.trim().isNotEmpty) ...[
                   const SizedBox(height: PoteSpace.xxs),
                   Text(
-                    widget.item.subtitle!,
+                    _item.subtitle!,
                     style: theme.textTheme.bodyMedium?.copyWith(
                       color: theme.colorScheme.onSurfaceVariant,
                     ),
@@ -432,10 +665,11 @@ class _CastDirectPageState extends State<CastDirectPage> {
                     overflow: TextOverflow.ellipsis,
                   ),
                 ],
-                if (widget.startPositionMs >= 30000) ...[
+                if (_initialPositionMs >= 30000 &&
+                    _phase != _CastPhase.controls) ...[
                   const SizedBox(height: PoteSpace.xs),
                   Text(
-                    'Continua de ${castClockLabel(widget.startPositionMs)}',
+                    'Continua de ${castClockLabel(_initialPositionMs)}',
                     style: theme.textTheme.bodySmall,
                   ),
                 ],
@@ -491,18 +725,40 @@ class _CastDirectPageState extends State<CastDirectPage> {
     );
   }
 
+  /// Mesmo botão do player interno (list_alt + Fontes).
+  Widget? _sourcesButton() {
+    if (widget.sourcesPanelBuilder == null) return null;
+    return FilledButton.tonalIcon(
+      key: const ValueKey('cast-sources'),
+      style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(48)),
+      onPressed: _switchingSource ? null : () => unawaited(_openSources()),
+      icon: const Icon(Icons.list_alt, size: 18),
+      label: Text(_switchingSource ? 'Trocando de fonte…' : 'Fontes'),
+    );
+  }
+
   Widget _discovering(BuildContext context) {
     final searchingFor = DateTime.now().difference(_searchingSince);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        for (final warning in widget.warnings) ...[
+        for (final warning in _warnings) ...[
           _CastNotice(icon: Icons.info_outline, text: warning),
           const SizedBox(height: PoteSpace.xs),
         ],
         if (_failure != null) ...[
           _CastNotice(icon: Icons.error_outline, text: _failure!),
           const SizedBox(height: PoteSpace.xs),
+        ],
+        if (_switchFailure != null) ...[
+          _CastNotice(icon: Icons.error_outline, text: _switchFailure!),
+          const SizedBox(height: PoteSpace.xs),
+        ],
+        // Fonte ruim antes de conectar também se troca aqui,
+        // sem sair da tela de transmitir.
+        if (_sourcesButton() != null) ...[
+          _sourcesButton()!,
+          const SizedBox(height: PoteSpace.sm),
         ],
         if (_state.connected) ...[
           _CastNotice(
@@ -580,14 +836,26 @@ class _CastDirectPageState extends State<CastDirectPage> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _CastStatus(state: state),
-        if (state.error != null && state.error!.trim().isNotEmpty) ...[
+        if (_switchFailure != null) ...[
+          const SizedBox(height: PoteSpace.xs),
+          _CastNotice(icon: Icons.error_outline, text: _switchFailure!),
+        ] else if (state.error != null && state.error!.trim().isNotEmpty) ...[
           const SizedBox(height: PoteSpace.xs),
           _CastNotice(icon: Icons.error_outline, text: state.error!.trim()),
+        ],
+        if (_switchingSource) ...[
+          const SizedBox(height: PoteSpace.xs),
+          const _CastBusy(
+            'Trocando de fonte na TV… continua de onde parou, '
+            'sem desconectar.',
+          ),
         ],
         const SizedBox(height: PoteSpace.md),
         CastRemoteControls(
           state: state,
-          subtitles: widget.item.acceptedSubtitles,
+          onSources: widget.sourcesPanelBuilder == null || _switchingSource
+              ? null
+              : () => unawaited(_openSources()),
         ),
         const Spacer(),
         const SizedBox(height: PoteSpace.lg),
@@ -696,7 +964,9 @@ class _CastStatus extends StatelessWidget {
 
 /// Controle remoto da transmissão, um molde só pra tela direta
 /// e pro diálogo dentro do player: linha do tempo, transporte
-/// alinhado pelo centro, volume e legenda externa.
+/// alinhado pelo centro, volume, Fontes (igual ao player) e
+/// áudio/legenda SÓ quando o receptor declarou suporte
+/// (capacidades no estado — sem declaração, sem controle).
 ///
 /// Tamanhos explícitos de propósito: o tema aperta IconButton
 /// pra régua da dock (36) e o play de 52 vazava pra cima do
@@ -707,26 +977,31 @@ class CastRemoteControls extends StatefulWidget {
   const CastRemoteControls({
     super.key,
     required this.state,
-    this.subtitles = const [],
     this.onSeek,
     this.onPlayPause,
     this.onVolume,
     this.onMuteToggle,
     this.onSubtitle,
+    this.onAudioTrack,
+    this.onSources,
     this.onQueuePrevious,
     this.onQueueNext,
   });
 
   final CastPlaybackState state;
-  final List<CastSubtitle> subtitles;
 
   /// Sem callback, fala com o sender nativo. Os callbacks
   /// existem pra teste e pra quem já tem o serviço na mão.
+  /// Faixas vão pelo ID que o receptor declarou (-1 = sem
+  /// legenda). [onSources] abre o painel de Fontes de quem
+  /// chama; sem ele, o botão não aparece.
   final ValueChanged<int>? onSeek;
   final VoidCallback? onPlayPause;
   final ValueChanged<double>? onVolume;
   final VoidCallback? onMuteToggle;
   final ValueChanged<int>? onSubtitle;
+  final ValueChanged<int>? onAudioTrack;
+  final VoidCallback? onSources;
   final VoidCallback? onQueuePrevious;
   final VoidCallback? onQueueNext;
 
@@ -774,12 +1049,69 @@ class _CastRemoteControlsState extends State<CastRemoteControls> {
     }
   }
 
-  void _subtitle(int index) {
+  void _subtitle(int trackId) {
     if (widget.onSubtitle != null) {
-      widget.onSubtitle!(index);
+      widget.onSubtitle!(trackId);
     } else {
-      unawaited(CastService.instance.setSubtitle(index));
+      unawaited(CastService.instance.setSubtitle(trackId));
     }
+  }
+
+  void _audioTrack(int trackId) {
+    if (widget.onAudioTrack != null) {
+      widget.onAudioTrack!(trackId);
+    } else {
+      unawaited(CastService.instance.setAudioTrack(trackId));
+    }
+  }
+
+  /// Fileira de faixas declaradas (áudio ou legenda), no
+  /// mesmo molde de chips que a legenda já tinha.
+  Widget _trackRow(
+    BuildContext context, {
+    required String title,
+    required List<CastTrack> tracks,
+    required int? activeTrackId,
+    required ValueChanged<int> onPick,
+    bool allowOff = false,
+  }) {
+    final theme = Theme.of(context);
+    final connected = widget.state.connected;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const SizedBox(height: PoteSpace.sm),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: Text(title, style: theme.textTheme.titleSmall),
+        ),
+        const SizedBox(height: PoteSpace.xs),
+        IgnorePointer(
+          ignoring: !connected,
+          child: Opacity(
+            opacity: connected ? 1 : 0.5,
+            child: Wrap(
+              spacing: PoteSpace.xs,
+              runSpacing: PoteSpace.xs,
+              children: [
+                if (allowOff)
+                  PoteChoiceChip(
+                    label: 'Sem legenda',
+                    selected: activeTrackId == null,
+                    onSelected: (_) => onPick(-1),
+                  ),
+                for (final track in tracks)
+                  PoteChoiceChip(
+                    label: track.displayLabel,
+                    selected: activeTrackId == track.id,
+                    onSelected: (_) => onPick(track.id),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
   }
 
   Widget _transportButton({
@@ -1058,39 +1390,42 @@ class _CastRemoteControlsState extends State<CastRemoteControls> {
               ),
             ],
           ),
-          if (widget.subtitles.isNotEmpty) ...[
+          // Fontes igual ao player interno: pular de fonte
+          // sem desconectar, quando ela erra ou por escolha.
+          if (widget.onSources != null) ...[
             const SizedBox(height: PoteSpace.sm),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: Text('Legenda', style: theme.textTheme.titleSmall),
-            ),
-            const SizedBox(height: PoteSpace.xs),
-            IgnorePointer(
-              ignoring: !connected,
-              child: Opacity(
-                opacity: connected ? 1 : 0.5,
-                child: Wrap(
-                  spacing: PoteSpace.xs,
-                  runSpacing: PoteSpace.xs,
-                  children: [
-                    PoteChoiceChip(
-                      label: 'Sem legenda',
-                      selected: state.activeSubtitleIndex < 0,
-                      onSelected: (_) => _subtitle(-1),
-                    ),
-                    for (var i = 0; i < widget.subtitles.length; i++)
-                      PoteChoiceChip(
-                        label:
-                            widget.subtitles[i].label ??
-                            widget.subtitles[i].lang,
-                        selected: state.activeSubtitleIndex == i,
-                        onSelected: (_) => _subtitle(i),
-                      ),
-                  ],
-                ),
+            FilledButton.tonalIcon(
+              key: const ValueKey('cast-sources'),
+              style: FilledButton.styleFrom(
+                minimumSize: const Size.fromHeight(48),
               ),
+              onPressed: widget.onSources,
+              icon: const Icon(Icons.list_alt, size: 18),
+              label: const Text('Fontes'),
             ),
           ],
+          // Áudio/legenda só com suporte DECLARADO pelo
+          // receptor (EDIT_TRACKS + faixa reportada). Sem
+          // declaração, nenhum dos dois aparece — a fonte
+          // ter legenda externa não promete que a TV aceita
+          // trocar.
+          if (state.capabilities.canControlAudio)
+            _trackRow(
+              context,
+              title: 'Áudio',
+              tracks: state.capabilities.audioTracks,
+              activeTrackId: state.capabilities.activeAudioTrackId,
+              onPick: _audioTrack,
+            ),
+          if (state.capabilities.canControlSubtitles)
+            _trackRow(
+              context,
+              title: 'Legenda',
+              tracks: state.capabilities.subtitleTracks,
+              activeTrackId: state.capabilities.activeSubtitleTrackId,
+              onPick: _subtitle,
+              allowOff: true,
+            ),
         ],
       ),
     );
