@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Debug
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
@@ -122,7 +123,13 @@ private class Media3PlayerPlatformView(
     private var bufferTargetBytes: Int = 0
     private var totalMemoryMb: Long? = null
     private var decoderName: String? = null
+    private var videoDecoderRoute: String? = null
+    private var videoDecoderInitMs: Long? = null
     private var audioDecoderName: String? = null
+    private var audioDecoderInitMs: Long? = null
+    private var openStartedAtMs: Long = 0L
+    private var timeToFirstFrameMs: Long? = null
+    private var lastErrorDetail: String? = null
     // Vídeo preto com áudio (TCL 0.2.7): decoder engajar não
     // prova frame na tela. Primeiro frame renderizado +
     // superfície válida + faixa selecionada separam faixa
@@ -157,6 +164,8 @@ private class Media3PlayerPlatformView(
             initializationDurationMs: Long
         ) {
             this@Media3PlayerPlatformView.decoderName = decoderName
+            videoDecoderInitMs = initializationDurationMs
+            videoDecoderRoute = lookupDecoderRoute(decoderName, isVideo = true)
         }
 
         override fun onRenderedFirstFrame(
@@ -165,7 +174,12 @@ private class Media3PlayerPlatformView(
             renderTimeMs: Long
         ) {
             firstFrameRendered = true
-            sendState()
+            if (openStartedAtMs > 0L && timeToFirstFrameMs == null) {
+                timeToFirstFrameMs =
+                    (SystemClock.elapsedRealtime() - openStartedAtMs)
+                        .coerceAtLeast(0L)
+            }
+            sendState(full = true)
         }
 
         override fun onAudioDecoderInitialized(
@@ -174,6 +188,7 @@ private class Media3PlayerPlatformView(
             initializationDurationMs: Long
         ) {
             this@Media3PlayerPlatformView.audioDecoderName = decoderName
+            audioDecoderInitMs = initializationDurationMs
         }
     }
 
@@ -378,6 +393,7 @@ private class Media3PlayerPlatformView(
         disposed = true
         handler.removeCallbacksAndMessages(null)
         player.removeListener(this)
+        player.removeAnalyticsListener(analyticsListener)
         // Sair limpo: para, solta a mídia e a superfície antes
         // de liberar — decoder/surface pendurados na saída eram
         // suspeitos do reinício da TCL ao fechar o player.
@@ -392,7 +408,12 @@ private class Media3PlayerPlatformView(
         playerView.player = null
         player.release()
         decoderName = null
+        videoDecoderRoute = null
+        videoDecoderInitMs = null
         audioDecoderName = null
+        audioDecoderInitMs = null
+        timeToFirstFrameMs = null
+        lastErrorDetail = null
         eventSink = null
     }
 
@@ -475,10 +496,16 @@ private class Media3PlayerPlatformView(
         }
         currentArgs = args
         lastError = null
+        lastErrorDetail = null
         // Decoder da fonte anterior não vaza pro diagnóstico
         // desta: até engajar, o diagnóstico diz que não engajou.
         decoderName = null
+        videoDecoderRoute = null
+        videoDecoderInitMs = null
         audioDecoderName = null
+        audioDecoderInitMs = null
+        openStartedAtMs = SystemClock.elapsedRealtime()
+        timeToFirstFrameMs = null
         firstFrameRendered = false
         videoSizeChangedReport = "nunca"
         tracksDirty = true
@@ -848,11 +875,51 @@ private class Media3PlayerPlatformView(
         // áudio não conserta extractor; quem desce a fila e
         // marca a assinatura do formato é o Dart.
         if (tryFfmpegAudioRescue(error)) {
-            sendState()
+            sendState(full = false)
             return
         }
         lastError = error
-        sendState()
+        lastErrorDetail = formatErrorCauseChain(error)
+        sendState(full = true)
+    }
+
+    private fun lookupDecoderRoute(name: String, isVideo: Boolean): String {
+        val mimes = if (isVideo) {
+            listOf("video/avc", "video/hevc", "video/x-vnd.on2.vp9", "video/av01")
+        } else {
+            listOf(
+                "audio/mp4a-latm",
+                "audio/mpeg",
+                "audio/ac3",
+                "audio/eac3",
+                "audio/vnd.dts",
+                "audio/true-hd"
+            )
+        }
+        for (mime in mimes) {
+            val match = try {
+                MediaCodecSelector.DEFAULT
+                    .getDecoderInfos(mime, false, false)
+                    .firstOrNull { it.name.equals(name, ignoreCase = true) }
+            } catch (_: Exception) {
+                null
+            }
+            if (match != null) return CodecPolicy.routeLabel(match)
+        }
+        return "rota?"
+    }
+
+    private fun formatErrorCauseChain(error: PlaybackException): String {
+        val parts = generateSequence<Throwable>(error) { it.cause }
+            .take(4)
+            .map { t ->
+                val msg = (t.message ?: "").replace(Regex("""https?://\S+"""), "<url>")
+                    .take(180)
+                if (msg.isEmpty()) t.javaClass.simpleName
+                else "${t.javaClass.simpleName}: $msg"
+            }
+            .toList()
+        return parts.joinToString(" <- ")
     }
 
     // Diagnóstico autossuficiente: FFmpeg do pacote presente?
@@ -1001,7 +1068,12 @@ private class Media3PlayerPlatformView(
         return "sem grupo de vídeo"
     }
 
-    private fun sendState(full: Boolean = true) {
+    // full=false por padrão: Debug.getPss() lê /proc/<pid>/smaps
+    // de forma síncrona na thread principal. Chamar full=true em
+    // toda troca de estado/surface/comando engasgava a abertura
+    // na TV fraca. Coleta completa só no ticker (a cada 5 s),
+    // no primeiro frame e em erro.
+    private fun sendState(full: Boolean = false) {
         val sink = eventSink ?: return
         if (disposed) return
         val duration = player.duration
@@ -1032,6 +1104,7 @@ private class Media3PlayerPlatformView(
                 if (includeTracks) trackMaps(C.TRACK_TYPE_TEXT)
                 else emptyList(),
             "firstFrameRendered" to firstFrameRendered,
+            "timeToFirstFrameMs" to timeToFirstFrameMs,
             "hasVideoTrack" to player.currentTracks.groups.any {
                 it.type == C.TRACK_TYPE_VIDEO && it.length > 0
             },
@@ -1044,7 +1117,7 @@ private class Media3PlayerPlatformView(
                 trackSelector.parameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT),
             "completed" to (player.playbackState == Player.STATE_ENDED),
             "errorCode" to lastError?.errorCodeName,
-            "errorMessage" to lastError?.message
+            "errorMessage" to (lastErrorDetail ?: lastError?.message)
         )
         if (full) {
             val am = playerView.context
@@ -1055,9 +1128,13 @@ private class Media3PlayerPlatformView(
             state.putAll(
                 mapOf(
                     "decoderName" to decoderName,
+                    "videoDecoderRoute" to videoDecoderRoute,
+                    "videoDecoderInitMs" to videoDecoderInitMs,
                     "surfaceReport" to surfaceReport(),
                     "selectedVideoReport" to selectedVideoReport(),
                     "audioDecoderName" to audioDecoderName,
+                    "audioDecoderInitMs" to audioDecoderInitMs,
+                    "ffmpegRescued" to ffmpegAudioRescueForSession,
                     "audioPolicy" to
                         "hardware do fabricante primeiro, depois " +
                         "hardware de plataforma, software do " +
