@@ -171,12 +171,17 @@ class Media3PlayerState {
     this.completed = false,
     this.error,
     this.decoderName,
+    this.videoDecoderRoute,
+    this.videoDecoderInitMs,
     this.firstFrameRendered = false,
+    this.timeToFirstFrameMs,
     this.hasVideoTrack = false,
     this.hasSelectedVideoTrack = false,
     this.surfaceReport,
     this.selectedVideoReport,
     this.audioDecoderName,
+    this.audioDecoderInitMs,
+    this.ffmpegRescued = false,
     this.audioPolicy,
     this.audioCodecs,
     this.bufferBytes,
@@ -216,11 +221,16 @@ class Media3PlayerState {
   /// bytes alocados no buffer, RAM livre/lowMemory do sistema,
   /// heap Java usado e frames descartados pelo decoder.
   final String? decoderName;
+  final String? videoDecoderRoute;
+  final int? videoDecoderInitMs;
 
   /// Frame de verdade na tela (onRenderedFirstFrame), não só
   /// decoder engajado: áudio tocando + isto falso por 10 s =
   /// vídeo preto, falha de fonte/superfície nomeada.
   final bool firstFrameRendered;
+
+  /// Tempo em ms desde `open()` até o primeiro frame renderizado.
+  final int? timeToFirstFrameMs;
 
   /// Presença real de faixa de vídeo no arquivo, vinda do
   /// nativo. Não usar `tracks.video.isNotEmpty`: a lista da
@@ -231,6 +241,8 @@ class Media3PlayerState {
   final String? surfaceReport;
   final String? selectedVideoReport;
   final String? audioDecoderName;
+  final int? audioDecoderInitMs;
+  final bool ffmpegRescued;
 
   /// Política de áudio que o nativo aplicou (ex.: software
   /// primeiro só pra AAC/MP3 na TV, hardware no resto) — o
@@ -315,7 +327,15 @@ class Media3PlayerState {
       ),
       completed: map['completed'] == true,
       decoderName: map['decoderName'] as String? ?? previous?.decoderName,
+      videoDecoderRoute:
+          map['videoDecoderRoute'] as String? ?? previous?.videoDecoderRoute,
+      videoDecoderInitMs:
+          (map['videoDecoderInitMs'] as num?)?.toInt() ??
+          previous?.videoDecoderInitMs,
       firstFrameRendered: map['firstFrameRendered'] == true,
+      timeToFirstFrameMs:
+          (map['timeToFirstFrameMs'] as num?)?.toInt() ??
+          previous?.timeToFirstFrameMs,
       hasVideoTrack: map['hasVideoTrack'] == true,
       hasSelectedVideoTrack: map['hasSelectedVideoTrack'] == true,
       surfaceReport: map['surfaceReport'] as String? ?? previous?.surfaceReport,
@@ -324,6 +344,10 @@ class Media3PlayerState {
           previous?.selectedVideoReport,
       audioDecoderName:
           map['audioDecoderName'] as String? ?? previous?.audioDecoderName,
+      audioDecoderInitMs:
+          (map['audioDecoderInitMs'] as num?)?.toInt() ??
+          previous?.audioDecoderInitMs,
+      ffmpegRescued: map['ffmpegRescued'] == true || previous?.ffmpegRescued == true,
       audioPolicy: map['audioPolicy'] as String? ?? previous?.audioPolicy,
       audioCodecs: map['audioCodecs'] as String? ?? previous?.audioCodecs,
       bufferBytes:

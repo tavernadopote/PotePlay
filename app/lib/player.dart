@@ -5225,18 +5225,33 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       final video = _selected.video;
       String mib(int? bytes) =>
           bytes == null ? '?' : '${(bytes / 1048576).toStringAsFixed(0)}MiB';
+      final decoderMeta = [
+        if (d?.videoDecoderRoute != null) d!.videoDecoderRoute!,
+        if (d?.videoDecoderInitMs != null) 'init ${d!.videoDecoderInitMs}ms',
+      ].join(', ');
+      final firstFrameText = d?.firstFrameRendered == true
+          ? (d?.timeToFirstFrameMs == null
+                ? 'sim'
+                : 'sim (${d!.timeToFirstFrameMs}ms)')
+          : 'NÃO';
+      final audioMeta = [
+        if (d?.audioDecoderInitMs != null) 'init ${d!.audioDecoderInitMs}ms',
+        if (d?.ffmpegRescued == true) 'resgate FFmpeg',
+        if (d?.audioPolicy != null) d!.audioPolicy!,
+      ].join(' · ');
       final text =
           'motor Media3/ExoPlayer · '
           '${d?.nativeActivity == true ? 'Activity separada (desligada)' : 'player do app · SurfaceView'} · '
           'vídeo ${_videoWidth ?? '?'}x${_videoHeight ?? '?'} '
           '${video.codec ?? ''} '
           '${video.bitrate == null ? '' : '${(video.bitrate! / 1000000).toStringAsFixed(1)}Mbps '}'
-          'decoder ${d?.decoderName ?? 'não engajou'} '
-          'primeiro frame ${d?.firstFrameRendered == true ? 'sim' : 'NÃO'} '
+          'decoder ${d?.decoderName ?? 'não engajou'}'
+          '${decoderMeta.isEmpty ? '' : ' ($decoderMeta)'} '
+          'primeiro frame $firstFrameText '
           'faixa ${d?.selectedVideoReport ?? '?'} '
           '${d?.surfaceReport ?? 'superfície?'} '
           'áudio ${d?.audioDecoderName ?? 'não engajou'}'
-          '${d?.audioPolicy == null ? '' : ' (${d!.audioPolicy})'}'
+          '${audioMeta.isEmpty ? '' : ' ($audioMeta)'}'
           '${d?.audioCodecs == null ? '' : ' · ${d!.audioCodecs}'} · '
           // _buffer é a posição absoluta até onde carregou,
           // não quanto há à frente: 214s no log BXStream era
@@ -5255,6 +5270,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
           'PlatformView ${_media3.platformViewId ?? '?'} '
           '(criações ${_media3.platformViewCreations}) · '
           'descartados ${d?.droppedFrames ?? '?'} · '
+          'hierarquia ${appSettings.sourceHierarchy.map((c) => c.name).join(' > ')} · '
+          'plano RAM ${ramBrain.plan?.line ?? 'sem plano'} · '
           'fonte ${_sourceReport()}'
           '${_fallbackRefusedReason == null ? '' : ' · $_fallbackRefusedReason'}';
       _saveDiagnosticThrottled(text, force: force);
