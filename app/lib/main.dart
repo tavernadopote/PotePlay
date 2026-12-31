@@ -2365,7 +2365,45 @@ class PotePlayApp extends StatelessWidget {
                               scale: elementScale == 1
                                   ? appSettings.uiScale
                                   : 1,
-                              child: child!,
+                              // Barra minimizada da transmissão
+                              // (Leandro, 31/12/2026): visível em
+                              // qualquer tela enquanto transmitir,
+                              // acima da dock; toque/seta reabre
+                              // o controle. Sem transmissão, some.
+                              child: Stack(
+                                children: [
+                                  Positioned.fill(child: child!),
+                                  if (castDirectPlatform &&
+                                      !AppSettings.deviceIsTv)
+                                    Positioned(
+                                      left: 12,
+                                      right: 12,
+                                      bottom:
+                                          MediaQuery.paddingOf(
+                                                context,
+                                              ).bottom +
+                                          84,
+                                      child: CastMiniBar(
+                                        onExpand: () {
+                                          final item =
+                                              CastSession
+                                                  .instance
+                                                  .currentItem;
+                                          final nav =
+                                              navigatorKey.currentContext;
+                                          if (item != null &&
+                                              nav != null) {
+                                            showCastDirectFlow(
+                                              nav,
+                                              item: item,
+                                              warnings: const [],
+                                            );
+                                          }
+                                        },
+                                      ),
+                                    ),
+                                ],
+                              ),
                             ),
                           ),
                         ),
@@ -3972,6 +4010,39 @@ class _NavShellState extends State<NavShell> {
 /// comprimir — ícone e tooltip continuam. Reusado no Shell e
 /// na página do título, onde o cabeçalho não some (Leandro,
 /// 16/12/2026).
+/// Botão conectar na TV do topo (Leandro, 31/12/2026):
+/// conectar uma vez e episódio/filme vai direto pra TV;
+/// conectado, toque abre o controle. Só celular/tablet
+/// Android — na TV quem recebe é ela, PC sem sender.
+class _CastTopButton extends StatelessWidget {
+  const _CastTopButton();
+  @override
+  Widget build(BuildContext context) {
+    if (!castDirectPlatform || AppSettings.deviceIsTv) {
+      return const SizedBox.shrink();
+    }
+    return CastConnectButton(
+      onTap: () {
+        final item = CastSession.instance.currentItem;
+        if (item != null &&
+            (CastSession.instance.connected ||
+                CastSession.instance.connecting)) {
+          showCastDirectFlow(context, item: item, warnings: const []);
+        } else {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Abra um filme ou episódio e toque em conectar '
+                'no topo da página dele pra transmitir pra TV.',
+              ),
+            ),
+          );
+        }
+      },
+    );
+  }
+}
+
 class TvTopNavBar extends StatelessWidget {
   const TvTopNavBar({
     super.key,
@@ -4131,6 +4202,7 @@ class TvTopNavBar extends StatelessWidget {
               ),
             ),
           ),
+          const _CastTopButton(),
           FakeGlassSurface(
             key: const ValueKey('settings-nav-island'),
             strong: true,
@@ -6705,7 +6777,7 @@ class _PosterCardState extends State<PosterCard> {
                                   // título legível, imagem borrada.
                                   child:
                                       appSettings.blurAdultCovers &&
-                                          item.looksAdult
+                                          item.explicitAdult
                                       ? adultCoverFallback(
                                           context,
                                           // Decode minúsculo: esticar
@@ -9738,7 +9810,7 @@ class HomeBanner extends StatelessWidget {
           fit: StackFit.expand,
           children: [
             if (blurredSides) blurredBackground(),
-            if (appSettings.blurAdultCovers && item.looksAdult)
+            if (appSettings.blurAdultCovers && item.explicitAdult)
               adultCoverFallback(
                 context,
                 imageProvider != null
@@ -27519,6 +27591,81 @@ class _DetailPageState extends State<DetailPage> {
   /// transmite direto (o receiver busca HTTP sozinho).
   /// Serve episódio e filme (episode null); o botão do filme
   /// espera a fileira de ações fechar o layout pra não colidir.
+  /// Episódio de um item da fila pelo rótulo T#:E# do
+  /// título transmitido — progresso/assistido de cada item
+  /// da fila cai no episódio certo, não no inicial.
+  EpisodeItem? _episodeFromCastTitle(String title) {
+    final m = RegExp(r'T(\d+):E(\d+)').firstMatch(title);
+    if (m == null) return null;
+    final season = int.parse(m.group(1)!);
+    final number = int.parse(m.group(2)!);
+    for (final ep in _episodes) {
+      if ((ep.season ?? 1) == season && ep.number == number) {
+        return ep;
+      }
+    }
+    return null;
+  }
+
+  EpisodeItem? _nextEpisodeAfter(EpisodeItem current) {
+    final aired = _episodes.where((e) => e.aired).toList();
+    final i = aired.indexWhere((e) => e.key == current.key);
+    if (i < 0 || i + 1 >= aired.length) return null;
+    return aired[i + 1];
+  }
+
+  /// Resolve a fonte de um episódio da fila de transmissão
+  /// pela mesma hierarquia do automático. Null sem fonte
+  /// HTTP — a fila para honesta em vez de travar.
+  Future<CastMediaItem?> _resolveCastQueueItem(
+    EpisodeItem episode,
+  ) async {
+    try {
+      await _ensureSourceIds();
+      final result = await addonStore.fetchSources(
+        _item,
+        episode,
+        appSettings.effectiveSourceMode,
+        appSettings.effectiveSourceSearchConcurrency,
+        null,
+      );
+      final http = result.sources
+          .where((src) => src.automaticPlayable && !isSourceDead(src))
+          .toList();
+      if (http.isEmpty) return null;
+      var ordered = filterAndSortSources(
+        http,
+        allowed: appSettings.effectiveAllowedQualities,
+        hierarchy: appSettings.sourceHierarchy,
+        languagePrimary: appSettings.audioPrimary,
+        languageSecondary:
+            appSettings.audioSecondary ?? appSettings.subPrimary,
+      );
+      if (ordered.visible.isEmpty) {
+        ordered = filterAndSortSources(
+          http,
+          allowed: appSettings.effectiveAllowedQualities,
+          hierarchy: appSettings.sourceHierarchy,
+          languagePrimary: appSettings.audioPrimary,
+          languageSecondary:
+              appSettings.audioSecondary ?? appSettings.subPrimary,
+          showHidden: true,
+        );
+      }
+      if (ordered.visible.isEmpty) return null;
+      final source = ordered.visible.first;
+      return castItemForSource(
+        source: source,
+        title:
+            '$_displayTitle — T${episode.season ?? 1}:E${episode.number}',
+        subtitle: '${source.addonName} · ${source.quality.label}',
+        posterUrl: _item.posterUrl,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<void> _castDirect([EpisodeItem? episode]) async {
     if (_busyPlay) {
       _snack('Já estou abrindo — um instante.');
@@ -27681,7 +27828,7 @@ class _DetailPageState extends State<DetailPage> {
         : target.isSpecial || target.season == 0
         ? 'Especial · Episódio ${target.number}'
         : 'T${target.season ?? 1}:E${target.number}';
-    var watchedFired = false;
+    final watchedFiredFor = <String>{};
     await showCastDirectFlow(
       context,
       item: castItemForSource(
@@ -27701,6 +27848,46 @@ class _DetailPageState extends State<DetailPage> {
       // primeira abertura, no modo configurado.
       source: source,
       resumeAskMode: appSettings.resumeAskMode,
+      // Fila da transmissão (Leandro, 31/12/2026): próximo
+      // episódio resolve sozinho quando o atual termina, e
+      // dá pra adicionar episódio manualmente pra tocar em
+      // seguida. Filme não tem próximo: fila só manual.
+      resolveNext: target == null
+          ? null
+          : (current) async {
+              final from =
+                  _episodeFromCastTitle(current.title) ?? target;
+              final next = _nextEpisodeAfter(from);
+              if (next == null) return null;
+              return _resolveCastQueueItem(next);
+            },
+      onAddManualMedia: target == null
+          ? null
+          : () async {
+              final options = _episodes
+                  .where((e) => e.aired && e.key != target.key)
+                  .toList();
+              if (options.isEmpty || !mounted) return null;
+              final chosen = await showDialog<EpisodeItem>(
+                context: context,
+                builder: (dialogContext) => SimpleDialog(
+                  title: const Text('Adicionar à fila'),
+                  children: [
+                    for (final ep in options.take(30))
+                      SimpleDialogOption(
+                        onPressed: () =>
+                            Navigator.of(dialogContext).pop(ep),
+                        child: Text(
+                          'T${ep.season ?? 1}:E${ep.number}'
+                          '${ep.title == null ? '' : ' · ${ep.title}'}',
+                        ),
+                      ),
+                  ],
+                ),
+              );
+              if (chosen == null) return null;
+              return _resolveCastQueueItem(chosen);
+            },
       sourcesPanelBuilder: (ctx, current, onChosen, onClose) => SourcesPanel(
         item: _item,
         episode: target,
@@ -27716,11 +27903,19 @@ class _DetailPageState extends State<DetailPage> {
           );
         }
       },
-      onProgress: (position, duration) {
+      onSessionProgress: (castItem, position, duration) {
         // Progresso/continuar e assistido valem igual ao
-        // player local, alimentados pelo receiver.
-        unawaited(PlaybackProgress.save(_item, target, position, duration));
-        if (!watchedFired &&
+        // player local, alimentados pelo receiver — por
+        // item da fila: próximo episódio marca ele mesmo,
+        // não o episódio inicial. Vale com a tela fechada
+        // (barra minimizada), porque é da sessão.
+        final episode =
+            _episodeFromCastTitle(castItem.title) ?? target;
+        unawaited(
+          PlaybackProgress.save(_item, episode, position, duration),
+        );
+        final key = episode?.key ?? 'filme';
+        if (!watchedFiredFor.contains(key) &&
             PrivacyGuard.canAutoRegister(looksAdult: _item.looksAdult) &&
             reachedWatchedThreshold(
               position: position,
@@ -27728,8 +27923,8 @@ class _DetailPageState extends State<DetailPage> {
               percent: appSettings.watchedPercent,
               remainingMinutes: appSettings.watchedRemainingMinutes,
             )) {
-          watchedFired = true;
-          unawaited(_markCastWatched(target));
+          watchedFiredFor.add(key);
+          unawaited(_markCastWatched(episode));
         }
       },
     );
@@ -27863,6 +28058,15 @@ class _DetailPageState extends State<DetailPage> {
   /// esconder todas, usa a melhor disponível avisando (a pessoa
   /// desligou as qualidades, mas não fica sem assistir).
   Future<void> _play([EpisodeItem? episode]) async {
+    // Conectado na TV (botão conectar, Leandro 31/12/2026):
+    // episódio/filme vai direto pra TV, sem abrir o player
+    // do aparelho. Desconectou, volta ao player local.
+    if (castDirectPlatform &&
+        !AppSettings.deviceIsTv &&
+        CastSession.instance.connected) {
+      await _castDirect(episode);
+      return;
+    }
     // Trava de reentrada: a busca de fontes leva segundos e o
     // toque no episódio não mostrava nada acontecendo — cada
     // clique repetido disparava outro _play e empilhava um
@@ -28489,17 +28693,41 @@ class _DetailPageState extends State<DetailPage> {
                           tooltip: 'Compartilhar',
                           onPressed: _shareDetail,
                         ),
-                        _detailTopButton(
-                          context,
-                          icon: trackingStatusIcon(
-                            _listStatus,
-                            selected: _listStatus != null,
+                        // Conectar na TV no lugar do rastreio
+                        // duplicado (Leandro, 31/12/2026): o
+                        // rastreio já mora embaixo; aqui fica
+                        // transmitir/conectado. Fora do
+                        // celular Android, rastreio fica.
+                        if (castDirectPlatform &&
+                            !AppSettings.deviceIsTv)
+                          CastConnectButton(
+                            onTap: () {
+                              final item =
+                                  CastSession.instance.currentItem;
+                              if (CastSession.instance.connected &&
+                                  item != null) {
+                                showCastDirectFlow(
+                                  context,
+                                  item: item,
+                                  warnings: const [],
+                                );
+                              } else {
+                                _castDirect();
+                              }
+                            },
+                          )
+                        else
+                          _detailTopButton(
+                            context,
+                            icon: trackingStatusIcon(
+                              _listStatus,
+                              selected: _listStatus != null,
+                            ),
+                            tooltip: _listStatus == null
+                                ? 'Salvar na minha lista'
+                                : 'Na minha lista: ${_listLabel(_listStatus!)}',
+                            onPressed: _busyList ? null : _toggleSaved,
                           ),
-                          tooltip: _listStatus == null
-                              ? 'Salvar na minha lista'
-                              : 'Na minha lista: ${_listLabel(_listStatus!)}',
-                          onPressed: _busyList ? null : _toggleSaved,
-                        ),
                         SizedBox(width: navTopIsland ? 80 : PoteSpace.xs),
                       ],
               ),

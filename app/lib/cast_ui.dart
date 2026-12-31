@@ -19,6 +19,11 @@ import 'package:material_ui/material_ui.dart';
 
 import 'cast.dart';
 import 'extensions.dart';
+
+/// Sessão global, fila e tipos do Cast moram em cast.dart;
+/// reexportados aqui pra quem já importa só a UI (main)
+/// montar barra/botão e registrar a fila sem outro import.
+export 'cast.dart';
 import 'settings.dart' show ResumeAskMode;
 import 'settings/design_system.dart';
 
@@ -127,7 +132,13 @@ int castInitialPositionMs({
 
 /// Abre a tela de transmissão direta já com a fonte resolvida.
 /// [onProgress] recebe posição/duração do receiver (pra salvar
-/// o continuar e marcar assistido sem player local).
+/// o continuar e marcar assistido sem player local) — vale
+/// pro item desta tela; com fila ([upcoming]/[resolveNext]),
+/// quem quer progresso de cada item usa [onSessionProgress],
+/// que recebe o item junto e continua valendo com a tela
+/// fechada (a sessão global é quem guarda os callbacks).
+/// Ao conectar, a sessão registra atual + [upcoming] e a
+/// barra minimizada/botão passam a refletir a transmissão.
 Future<void> showCastDirectFlow(
   BuildContext context, {
   required CastMediaItem item,
@@ -138,6 +149,11 @@ Future<void> showCastDirectFlow(
   CastSourcesPanelBuilder? sourcesPanelBuilder,
   void Function(StreamSource source)? onSourceChanged,
   ResumeAskMode resumeAskMode = ResumeAskMode.ask,
+  List<CastMediaItem> upcoming = const [],
+  CastNextResolver? resolveNext,
+  CastManualAddCallback? onAddManualMedia,
+  CastProgressCallback? onSessionProgress,
+  CastItemChangedCallback? onItemChanged,
 }) {
   return Navigator.of(context).push<void>(
     MaterialPageRoute<void>(
@@ -150,6 +166,11 @@ Future<void> showCastDirectFlow(
         sourcesPanelBuilder: sourcesPanelBuilder,
         onSourceChanged: onSourceChanged,
         resumeAskMode: resumeAskMode,
+        upcoming: upcoming,
+        resolveNext: resolveNext,
+        onAddManualMedia: onAddManualMedia,
+        onSessionProgress: onSessionProgress,
+        onItemChanged: onItemChanged,
       ),
     ),
   );
@@ -171,6 +192,11 @@ class CastDirectPage extends StatefulWidget {
     this.sourcesPanelBuilder,
     this.onSourceChanged,
     this.resumeAskMode = ResumeAskMode.ask,
+    this.upcoming = const [],
+    this.resolveNext,
+    this.onAddManualMedia,
+    this.onSessionProgress,
+    this.onItemChanged,
   });
 
   final CastMediaItem item;
@@ -189,6 +215,24 @@ class CastDirectPage extends StatefulWidget {
   final void Function(StreamSource source)? onSourceChanged;
   final ResumeAskMode resumeAskMode;
 
+  /// Próximos já resolvidos (ex.: próximos episódios com
+  /// fonte conhecida): vão pra fila do receiver junto com o
+  /// atual ao conectar. Sem eles, [resolveNext] resolve o
+  /// próximo quando o atual termina.
+  final List<CastMediaItem> upcoming;
+  final CastNextResolver? resolveNext;
+
+  /// Adicionar mídia manualmente à fila (botão nos
+  /// controles). Sem ele, o botão não aparece.
+  final CastManualAddCallback? onAddManualMedia;
+
+  /// Progresso por item da sessão (fila inteira, tela aberta
+  /// ou fechada). Sem ele, [onProgress] recebe só o item
+  /// desta tela — posição de próximo episódio nunca grava
+  /// por cima do episódio que abriu a transmissão.
+  final CastProgressCallback? onSessionProgress;
+  final CastItemChangedCallback? onItemChanged;
+
   @override
   State<CastDirectPage> createState() => _CastDirectPageState();
 }
@@ -202,7 +246,13 @@ class _CastDirectPageState extends State<CastDirectPage> {
   DateTime _searchingSince = DateTime.now();
   Timer? _pollTimer;
   StreamSubscription<CastPlaybackState>? _stateSub;
-  int _lastProgressSecond = -1;
+
+  /// O painel de Fontes foi montado pra fonte/episódio desta
+  /// tela: se a fila avançou pra outro item, Fontes some até
+  /// trocar de fonte aqui de novo (senão marcaria/trocaria a
+  /// fonte do episódio errado).
+  bool _sourcesForCurrentItem = true;
+  int _lastQueueLength = 0;
 
   // Fonte/item/avisos atuais: trocar em Fontes substitui os
   // três sem sair da tela nem desconectar.
@@ -230,6 +280,7 @@ class _CastDirectPageState extends State<CastDirectPage> {
     );
     _lastKnownPositionMs = _initialPositionMs;
     _stateSub = CastService.instance.states.listen(_onState);
+    CastSession.instance.addListener(_onSessionChanged);
     unawaited(_checkAvailable());
     // Pergunta continuar/começar SÓ aqui, na primeira
     // abertura e com marcador — igual ao player interno.
@@ -278,6 +329,7 @@ class _CastDirectPageState extends State<CastDirectPage> {
   @override
   void dispose() {
     _pollTimer?.cancel();
+    CastSession.instance.removeListener(_onSessionChanged);
     unawaited(_stateSub?.cancel());
     // Sair da tela não encerra a transmissão (fechar mantém
     // tocando na TV); só para de procurar aparelho.
@@ -291,21 +343,58 @@ class _CastDirectPageState extends State<CastDirectPage> {
     if (state.connected && state.positionMs > 0) {
       // Âncora da troca de fonte: se a fonte cair e o
       // receptor zerar a posição, a troca continua daqui.
+      // Progresso quem salva é a sessão registrada (vale com
+      // a tela fechada e sabe de qual item é a posição).
       _lastKnownPositionMs = state.positionMs;
-      final second = state.positionMs ~/ 1000;
-      if ((second - _lastProgressSecond).abs() >= 5) {
-        _lastProgressSecond = second;
-        widget.onProgress?.call(
-          Duration(milliseconds: state.positionMs),
-          Duration(milliseconds: state.durationMs),
-        );
-      }
     }
     // Sessão que abriu depois do timeout (ou já existia):
     // cai nos controles em vez de ficar na lista.
     if (state.connected && _phase == _CastPhase.connecting) {
       setState(() => _phase = _CastPhase.controls);
       _stopPolling();
+    }
+  }
+
+  /// Fila avançou (próximo episódio) ou entrou item manual:
+  /// cabeçalho acompanha o item da sessão. A sessão notifica
+  /// a cada segundo de posição também — aqui só reconstrói
+  /// quando item/fila mudam de verdade.
+  void _onSessionChanged() {
+    if (!mounted) return;
+    final session = CastSession.instance;
+    final item = session.currentItem;
+    final itemChanged =
+        item != null &&
+        !session.isStale &&
+        _phase == _CastPhase.controls &&
+        (item.title != _item.title || item.url != _item.url);
+    final queueChanged = session.queue.length != _lastQueueLength;
+    if (!itemChanged && !queueChanged) return;
+    setState(() {
+      _lastQueueLength = session.queue.length;
+      if (itemChanged) {
+        _item = item;
+        _warnings = const [];
+        _sourcesForCurrentItem = false;
+        _lastKnownPositionMs = 0;
+      }
+    });
+  }
+
+  /// Progresso da sessão: com callback por item, ele manda;
+  /// sem, o onProgress desta tela só recebe o item dela
+  /// (mesmo título — troca de fonte mantém o título, próximo
+  /// episódio muda).
+  void _sessionProgress(
+    CastMediaItem item,
+    Duration position,
+    Duration duration,
+  ) {
+    final sessionProgress = widget.onSessionProgress;
+    if (sessionProgress != null) {
+      sessionProgress(item, position, duration);
+    } else if (item.title == _item.title) {
+      widget.onProgress?.call(position, duration);
     }
   }
 
@@ -371,12 +460,21 @@ class _CastDirectPageState extends State<CastDirectPage> {
     try {
       // Sem timeout, receptor desativado pendura a tela pra
       // sempre: 30 s e o erro vira honesto. Se a sessão abrir
-      // depois disso, o estado ao vivo leva pros controles.
-      ok = await CastService.instance
-          .connectAndLoad(
+      // depois disso, o estado ao vivo leva pros controles e
+      // o registro na sessão global acontece do mesmo jeito
+      // (o connect continua por baixo do timeout) — barra
+      // minimizada e fila valem mesmo fechando esta tela.
+      // Fila = atual + próximos já resolvidos, no receiver.
+      ok = await CastSession.instance
+          .connect(
             deviceId: device.id,
-            queue: [_item],
+            item: _item,
+            upcoming: widget.upcoming,
             positionMs: _initialPositionMs,
+            resolveNext: widget.resolveNext,
+            onAddManualMedia: widget.onAddManualMedia,
+            onProgress: _sessionProgress,
+            onItemChanged: widget.onItemChanged,
           )
           .timeout(const Duration(seconds: 30));
     } on TimeoutException {
@@ -499,9 +597,13 @@ class _CastDirectPageState extends State<CastDirectPage> {
         _source = source;
         _item = item;
         _warnings = warnings;
+        _sourcesForCurrentItem = true;
         _lastKnownPositionMs = positionMs;
         _phase = _CastPhase.controls;
       });
+      // Sessão acompanha a troca sem perder a fila: próximos
+      // continuam enfileirados localmente.
+      CastSession.instance.replaceCurrent(item);
       widget.onSourceChanged?.call(source);
     } else {
       // Recusou de novo: sessão continua de pé, posição
@@ -511,6 +613,7 @@ class _CastDirectPageState extends State<CastDirectPage> {
         _source = source;
         _item = item;
         _warnings = warnings;
+        _sourcesForCurrentItem = true;
         _switchFailure =
             CastService.instance.lastConnectError ??
             'A TV recusou esta fonte também. Toque em Fontes '
@@ -518,6 +621,7 @@ class _CastDirectPageState extends State<CastDirectPage> {
                 '${castClockLabel(positionMs)}, sem desconectar.';
         _phase = _CastPhase.controls;
       });
+      CastSession.instance.replaceCurrent(item);
       widget.onSourceChanged?.call(source);
     }
   }
@@ -531,15 +635,21 @@ class _CastDirectPageState extends State<CastDirectPage> {
   }
 
   Future<void> _disconnectAndLeave() async {
-    // Última posição antes de encerrar: o continuar fica onde
-    // a TV parou.
-    if (_state.positionMs > 0) {
-      widget.onProgress?.call(
-        Duration(milliseconds: _state.positionMs),
-        Duration(milliseconds: _state.durationMs),
-      );
+    if (CastSession.instance.currentItem != null) {
+      // Sessão registrada: progresso final pelo callback dela
+      // e fila/barra limpas junto com o encerramento.
+      await CastSession.instance.disconnect();
+    } else {
+      // Transmissão aberta por fora, sem registro: última
+      // posição antes de encerrar, como antes.
+      if (_state.positionMs > 0) {
+        widget.onProgress?.call(
+          Duration(milliseconds: _state.positionMs),
+          Duration(milliseconds: _state.durationMs),
+        );
+      }
+      await CastService.instance.disconnect();
     }
-    await CastService.instance.disconnect();
     if (mounted) Navigator.of(context).pop();
   }
 
@@ -727,7 +837,9 @@ class _CastDirectPageState extends State<CastDirectPage> {
 
   /// Mesmo botão do player interno (list_alt + Fontes).
   Widget? _sourcesButton() {
-    if (widget.sourcesPanelBuilder == null) return null;
+    if (widget.sourcesPanelBuilder == null || !_sourcesForCurrentItem) {
+      return null;
+    }
     return FilledButton.tonalIcon(
       key: const ValueKey('cast-sources'),
       style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(48)),
@@ -853,10 +965,52 @@ class _CastDirectPageState extends State<CastDirectPage> {
         const SizedBox(height: PoteSpace.md),
         CastRemoteControls(
           state: state,
-          onSources: widget.sourcesPanelBuilder == null || _switchingSource
+          onSources:
+              widget.sourcesPanelBuilder == null ||
+                  _switchingSource ||
+                  !_sourcesForCurrentItem
               ? null
               : () => unawaited(_openSources()),
+          // Anterior/próximo da fila da sessão (nativo quando
+          // o item já está no receiver, local/resolvido quando
+          // não está). Sem fila, os botões nem aparecem.
+          onQueuePrevious: CastSession.instance.canPlayPrevious
+              ? () => unawaited(CastSession.instance.playPrevious())
+              : null,
+          onQueueNext: CastSession.instance.canPlayNext
+              ? () => unawaited(CastSession.instance.playNext())
+              : null,
         ),
+        if (state.connected &&
+            (widget.onAddManualMedia != null ||
+                CastSession.instance.upcoming.isNotEmpty)) ...[
+          const SizedBox(height: PoteSpace.sm),
+          if (CastSession.instance.upcoming.isNotEmpty)
+            Text(
+              CastSession.instance.upcoming.length == 1
+                  ? '1 na fila depois deste: '
+                        '${CastSession.instance.upcoming.first.title}'
+                  : '${CastSession.instance.upcoming.length} na fila '
+                        'depois deste',
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          if (widget.onAddManualMedia != null) ...[
+            const SizedBox(height: PoteSpace.xs),
+            FilledButton.tonalIcon(
+              key: const ValueKey('cast-add-to-queue'),
+              style: FilledButton.styleFrom(
+                minimumSize: const Size.fromHeight(48),
+              ),
+              onPressed: () => unawaited(CastSession.instance.addManualMedia()),
+              icon: const Icon(Icons.playlist_add, size: 18),
+              label: const Text('Adicionar à fila'),
+            ),
+          ],
+        ],
         const Spacer(),
         const SizedBox(height: PoteSpace.lg),
         if (state.connected) ...[
@@ -1428,6 +1582,276 @@ class _CastRemoteControlsState extends State<CastRemoteControls> {
             ),
         ],
       ),
+    );
+  }
+}
+
+/// Barra minimizada da transmissão, pra morar embaixo do
+/// app (bottomNavigationBar/Stack) enquanto a TV toca:
+/// capa, título, aparelho/estado, play-pausa e seta pra
+/// cima. Toque na barra ou na seta chama [onExpand] — quem
+/// monta decide o que abre (normalmente a tela de controle
+/// com o item da sessão). Sem transmissão registrada e viva,
+/// some sozinha (SizedBox.shrink): pode ficar montada sempre.
+class CastMiniBar extends StatelessWidget {
+  const CastMiniBar({
+    super.key,
+    required this.onExpand,
+    this.session,
+    this.onPlayPause,
+  });
+
+  final VoidCallback onExpand;
+
+  /// Sessão a refletir; sem passar, a global. Existe pra
+  /// teste não depender do singleton.
+  final CastSession? session;
+
+  /// Sem callback, alterna play/pausa na sessão.
+  final VoidCallback? onPlayPause;
+
+  @override
+  Widget build(BuildContext context) {
+    final session = this.session ?? CastSession.instance;
+    return ListenableBuilder(
+      listenable: session,
+      builder: (context, _) {
+        final item = session.currentItem;
+        if (item == null || !session.visible) {
+          return const SizedBox.shrink();
+        }
+        final theme = Theme.of(context);
+        final device = session.deviceName ?? 'TV';
+        final detail = session.connecting && !session.connected
+            ? 'Conectando em $device…'
+            : session.buffering
+            ? 'Carregando em $device…'
+            : session.playing
+            ? 'Tocando em $device'
+            : session.state.playerState == 'paused'
+            ? 'Pausado em $device'
+            : 'Conectado a $device';
+        final upcomingCount = session.upcoming.length;
+        final posterUrl = item.posterUrl;
+        final durationMs = session.durationMs;
+        return SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(
+              PoteSpace.sm,
+              PoteSpace.xs,
+              PoteSpace.sm,
+              PoteSpace.sm,
+            ),
+            child: PotePanel(
+              padding: const EdgeInsets.fromLTRB(
+                PoteSpace.sm,
+                PoteSpace.xs,
+                PoteSpace.xs,
+                PoteSpace.xs,
+              ),
+              child: Material(
+                type: MaterialType.transparency,
+                child: InkWell(
+                  key: const ValueKey('cast-mini-bar'),
+                  borderRadius: PoteRadius.panel(context.geometry.radii),
+                  onTap: onExpand,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Row(
+                        children: [
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(8),
+                            child: posterUrl != null && posterUrl.isNotEmpty
+                                ? Image.network(
+                                    posterUrl,
+                                    width: 36,
+                                    height: 54,
+                                    fit: BoxFit.cover,
+                                    cacheWidth: 72,
+                                    errorBuilder: (_, _, _) =>
+                                        _miniPosterPlaceholder(context),
+                                  )
+                                : _miniPosterPlaceholder(context),
+                          ),
+                          const SizedBox(width: PoteSpace.sm),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  item.title,
+                                  style: theme.textTheme.titleSmall,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                Text(
+                                  upcomingCount > 0
+                                      ? '$detail · +$upcomingCount na fila'
+                                      : detail,
+                                  style: theme.textTheme.bodySmall?.copyWith(
+                                    color: theme.colorScheme.onSurfaceVariant,
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ],
+                            ),
+                          ),
+                          IconButton.filledTonal(
+                            key: const ValueKey('cast-mini-play-pause'),
+                            style: IconButton.styleFrom(
+                              fixedSize: const Size.square(44),
+                              minimumSize: const Size.square(44),
+                              maximumSize: const Size.square(44),
+                              padding: EdgeInsets.zero,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            icon: session.buffering
+                                ? const SizedBox(
+                                    width: 20,
+                                    height: 20,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2.5,
+                                    ),
+                                  )
+                                : Icon(
+                                    session.playing
+                                        ? Icons.pause
+                                        : Icons.play_arrow,
+                                    size: 24,
+                                  ),
+                            tooltip: session.playing ? 'Pausar' : 'Tocar',
+                            onPressed:
+                                onPlayPause ??
+                                () => unawaited(session.playPause()),
+                          ),
+                          IconButton(
+                            key: const ValueKey('cast-mini-expand'),
+                            style: IconButton.styleFrom(
+                              fixedSize: const Size.square(40),
+                              minimumSize: const Size.square(40),
+                              maximumSize: const Size.square(40),
+                              padding: EdgeInsets.zero,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            icon: const Icon(Icons.keyboard_arrow_up, size: 24),
+                            tooltip: 'Abrir controles da transmissão',
+                            onPressed: onExpand,
+                          ),
+                        ],
+                      ),
+                      if (durationMs > 0) ...[
+                        const SizedBox(height: PoteSpace.xs),
+                        LinearProgressIndicator(
+                          value: (session.positionMs / durationMs).clamp(
+                            0.0,
+                            1.0,
+                          ),
+                          minHeight: 3,
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _miniPosterPlaceholder(BuildContext context) {
+    final theme = Theme.of(context);
+    return Container(
+      width: 36,
+      height: 54,
+      color: theme.colorScheme.surfaceContainerHighest,
+      alignment: Alignment.center,
+      child: Icon(
+        Icons.movie_outlined,
+        size: 18,
+        color: theme.colorScheme.onSurfaceVariant,
+      ),
+    );
+  }
+}
+
+/// Botão de conectar na TV (ícone Cast) pra barra do app:
+/// desconectado é ícone comum; conectado/conectando ganha
+/// fundo tonal, ícone cast_connected em destaque e ponto
+/// indicador. Toque chama [onTap] — quem monta decide: sem
+/// transmissão abre o seletor de aparelho/fluxo de
+/// transmitir, com transmissão abre os controles. Quem monta
+/// também esconde fora do Android/na TV (castDirectPlatform),
+/// igual ao botão do player.
+class CastConnectButton extends StatelessWidget {
+  const CastConnectButton({super.key, required this.onTap, this.session});
+
+  final VoidCallback onTap;
+
+  /// Sessão a refletir; sem passar, a global.
+  final CastSession? session;
+
+  @override
+  Widget build(BuildContext context) {
+    final session = this.session ?? CastSession.instance;
+    return ListenableBuilder(
+      listenable: session,
+      builder: (context, _) {
+        final theme = Theme.of(context);
+        final active = session.connected || session.connecting;
+        final icon = Icon(
+          active ? Icons.cast_connected : Icons.cast,
+          size: 22,
+          color: active ? theme.colorScheme.primary : null,
+        );
+        final tooltip = session.connected
+            ? 'Transmitindo pra ${session.deviceName ?? 'TV'} — '
+                  'abrir controles'
+            : session.connecting
+            ? 'Conectando à TV…'
+            : 'Transmitir pra TV';
+        final button = active
+            ? IconButton.filledTonal(
+                key: const ValueKey('cast-connect-button'),
+                icon: icon,
+                tooltip: tooltip,
+                onPressed: onTap,
+              )
+            : IconButton(
+                key: const ValueKey('cast-connect-button'),
+                icon: icon,
+                tooltip: tooltip,
+                onPressed: onTap,
+              );
+        if (!active) return button;
+        return Stack(
+          clipBehavior: Clip.none,
+          children: [
+            button,
+            Positioned(
+              right: 6,
+              top: 6,
+              child: Container(
+                width: 8,
+                height: 8,
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.primary,
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: theme.colorScheme.surface,
+                    width: 1.5,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
     );
   }
 }

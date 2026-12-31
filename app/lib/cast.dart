@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io' show Platform;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 /// Chromecast (Google Cast) com o **Default Media Receiver** do
@@ -543,5 +544,665 @@ class CastService {
     } on MissingPluginException {
       // Build sem a ponte (outra plataforma): silêncio.
     }
+  }
+}
+
+/// Resolve o próximo item (ex.: próximo episódio) quando a
+/// fila local acaba. Quem chama sabe montar título/fonte;
+/// a sessão só pede, enfileira e toca. Null = não há próximo
+/// (fim da temporada, sem fonte HTTP, pessoa cancelou).
+typedef CastNextResolver = Future<CastMediaItem?> Function(
+  CastMediaItem current,
+);
+
+/// Adicionar mídia manualmente: quem chama abre a escolha
+/// (catálogo, Fontes, busca) e devolve o item escolhido.
+/// Null = pessoa desistiu; nada entra na fila.
+typedef CastManualAddCallback = Future<CastMediaItem?> Function();
+
+/// Progresso do item que está na TV (a cada ~5 s e uma vez
+/// final ao terminar/desconectar). O item viaja junto porque
+/// a fila avança sozinha: salvar progresso sem saber de qual
+/// episódio é gravaria a posição do próximo no anterior.
+typedef CastProgressCallback = void Function(
+  CastMediaItem item,
+  Duration position,
+  Duration duration,
+);
+
+/// Item atual mudou (avanço da fila, troca de fonte, registro
+/// ou encerramento com null).
+typedef CastItemChangedCallback = void Function(CastMediaItem? item);
+
+/// Conectar+carregar fila no receiver (assinatura do
+/// CastService.connectAndLoad; pública pra injeção em teste).
+typedef CastConnectFunction = Future<bool> Function({
+  required String deviceId,
+  required List<CastMediaItem> queue,
+  int startIndex,
+  int positionMs,
+});
+
+/// Carregar item avulso na sessão aberta (assinatura
+/// simplificada do CastService.loadSource; idem).
+typedef CastLoadFunction = Future<bool> Function(
+  CastMediaItem item,
+  int positionMs,
+);
+
+/// Sessão global de transmissão: o que está na TV, a fila
+/// (atual + próximos já resolvidos), o estado do receptor e
+/// os callbacks de quem montou a transmissão — num lugar só,
+/// pra barra minimizada, botão de conectar e tela de controle
+/// lerem o mesmo estado sem cada um assinar o nativo.
+///
+/// Quem conecta registra: [connect] faz conectar+registrar
+/// num passo; quem já conectou pelo [CastService] chama
+/// [register]/[registerQueue] logo depois do sucesso. A tela
+/// direta (cast_ui.dart) já registra ao conectar.
+///
+/// Fila × receptor: ao conectar, a fila inteira (atual +
+/// próximos resolvidos) vai pro receiver, que avança sozinho
+/// entre eles — a sessão sincroniza o item atual pelo
+/// `queueIndex` do estado. Item enfileirado DEPOIS de
+/// conectar ([enqueue]/[addManualMedia]) não tem como entrar
+/// na fila nativa (a ponte não expõe queueAppend): fica na
+/// fila local e a sessão carrega ele quando o atual termina
+/// (ou no [playNext] manual). Sem próximo resolvido, o fim
+/// do item pede o próximo ao [CastNextResolver] registrado.
+///
+/// Segurança de sessão velha: se a conexão cai (ou outra
+/// transmissão começa por fora, ex.: diálogo do player), a
+/// fila registrada vira "velha" ([isStale]): barra some,
+/// progresso e avanço automático param — nunca carregar o
+/// próximo episódio de uma sessão que já acabou por cima de
+/// outra transmissão. Registrar/conectar de novo reativa.
+class CastSession extends ChangeNotifier {
+  CastSession._() : this._internal();
+
+  /// Só pra teste: injeta estado/comandos sem ponte nativa.
+  /// Sem [states], alimente com [debugHandleState].
+  @visibleForTesting
+  CastSession.forTesting({
+    Stream<CastPlaybackState>? states,
+    CastConnectFunction? connectAndLoad,
+    CastLoadFunction? loadItem,
+    Future<void> Function()? queueNext,
+    Future<void> Function()? queuePrevious,
+    Future<void> Function()? play,
+    Future<void> Function()? pause,
+    Future<void> Function()? disconnect,
+  }) : this._internal(
+         states: states,
+         connectAndLoad: connectAndLoad,
+         loadItem: loadItem,
+         queueNext: queueNext,
+         queuePrevious: queuePrevious,
+         play: play,
+         pause: pause,
+         disconnect: disconnect,
+       );
+
+  CastSession._internal({
+    Stream<CastPlaybackState>? states,
+    CastConnectFunction? connectAndLoad,
+    CastLoadFunction? loadItem,
+    Future<void> Function()? queueNext,
+    Future<void> Function()? queuePrevious,
+    Future<void> Function()? play,
+    Future<void> Function()? pause,
+    Future<void> Function()? disconnect,
+  }) : _statesOverride = states,
+       _connectFn =
+           connectAndLoad ??
+           (({
+             required deviceId,
+             required queue,
+             startIndex = 0,
+             positionMs = 0,
+           }) => CastService.instance.connectAndLoad(
+             deviceId: deviceId,
+             queue: queue,
+             startIndex: startIndex,
+             positionMs: positionMs,
+           )),
+       _loadFn =
+           loadItem ??
+           ((item, positionMs) => CastService.instance.loadSource(
+             item: item,
+             positionMs: positionMs,
+           )),
+       _queueNextFn = queueNext ?? CastService.instance.queueNext,
+       _queuePreviousFn = queuePrevious ?? CastService.instance.queuePrevious,
+       _playFn = play ?? CastService.instance.play,
+       _pauseFn = pause ?? CastService.instance.pause,
+       _disconnectFn = disconnect ?? CastService.instance.disconnect;
+
+  static final CastSession instance = CastSession._();
+
+  final Stream<CastPlaybackState>? _statesOverride;
+  final CastConnectFunction _connectFn;
+  final CastLoadFunction _loadFn;
+  final Future<void> Function() _queueNextFn;
+  final Future<void> Function() _queuePreviousFn;
+  final Future<void> Function() _playFn;
+  final Future<void> Function() _pauseFn;
+  final Future<void> Function() _disconnectFn;
+
+  StreamSubscription<CastPlaybackState>? _stateSub;
+  CastPlaybackState _state = const CastPlaybackState();
+  List<CastMediaItem> _queue = const [];
+  int _currentIndex = -1;
+
+  /// Mapeamento fila local × fila do receiver: o item nativo
+  /// `i` é o local `_nativeBaseIndex + i`, e o receiver tem
+  /// `_nativeQueueLength` itens. Enfileirar depois de
+  /// conectar não muda os dois — é assim que a sessão sabe
+  /// se o próximo já está na TV (queueNext nativo) ou só
+  /// aqui (carregar na mão quando o atual terminar).
+  int _nativeBaseIndex = 0;
+  int _nativeQueueLength = 0;
+
+  CastNextResolver? _resolveNext;
+  CastManualAddCallback? _onAddManualMedia;
+  CastProgressCallback? _onProgress;
+  CastItemChangedCallback? _onItemChanged;
+
+  /// Fila de uma conexão que já acabou/foi substituída por
+  /// fora: guardada pra leitura, mas sem barra, sem progresso
+  /// e sem avanço automático até registrar de novo.
+  bool _stale = false;
+
+  /// Registro/conexão esperando o evento de conectado: a
+  /// próxima conexão que abrir é desta sessão (não vira
+  /// velha). Registrar desconectado reivindica a próxima
+  /// conexão — por isso o registro é ao conectar, não antes.
+  bool _awaitingConnection = false;
+
+  bool _advancing = false;
+  bool _resolvingNext = false;
+  int _finishedIndex = -1;
+  int _lastPositionMs = 0;
+  int _lastDurationMs = 0;
+  int _lastProgressMs = -100000;
+  String? _lastError;
+
+  /// Estado bruto do receptor (sessão + player + fila nativa).
+  CastPlaybackState get state => _state;
+  bool get connected => _state.connected;
+  bool get connecting => _state.connecting;
+  bool get playing => _state.playing;
+  bool get buffering => connected && _state.playerState == 'buffering';
+  String? get deviceName => _state.deviceName;
+  int get positionMs => _state.positionMs;
+  int get durationMs => _state.durationMs;
+  String? get lastError => _state.error ?? _lastError;
+  bool get isStale => _stale;
+
+  /// Fila inteira (atual + próximos), só leitura.
+  List<CastMediaItem> get queue => List.unmodifiable(_queue);
+  int get currentIndex => _currentIndex;
+  CastMediaItem? get currentItem =>
+      _currentIndex >= 0 && _currentIndex < _queue.length
+      ? _queue[_currentIndex]
+      : null;
+
+  /// Próximos já resolvidos, depois do atual.
+  List<CastMediaItem> get upcoming => _currentIndex < 0
+      ? const []
+      : List.unmodifiable(_queue.skip(_currentIndex + 1));
+
+  /// Tem pra onde avançar: próximo resolvido ou resolver
+  /// registrado (que pode ainda devolver null no fim).
+  bool get hasNext => upcoming.isNotEmpty || _resolveNext != null;
+  bool get canPlayNext => connected && !_stale && hasNext;
+  bool get canPlayPrevious => connected && !_stale && _currentIndex > 0;
+  bool get hasManualAdd => _onAddManualMedia != null;
+
+  /// Barra minimizada aparece: item registrado, sessão viva
+  /// e receptor conectado/conectando.
+  bool get visible =>
+      currentItem != null && !_stale && (connected || connecting);
+
+  /// Começa a ouvir o estado nativo (uma vez). Registro e
+  /// conexão já chamam; quem monta botão/barra NÃO chama —
+  /// ouvir liga o ticker de 1 s da ponte, e antes da primeira
+  /// transmissão o botão desconectado já é a verdade. Quem
+  /// quiser refletir transmissão aberta antes do app (reabriu
+  /// o app com a TV tocando) chama isto uma vez na abertura,
+  /// sabendo do ticker.
+  void ensureListening() {
+    if (_stateSub != null) return;
+    final stream =
+        _statesOverride ??
+        (CastService.instance.supportedPlatform
+            ? CastService.instance.states
+            : null);
+    if (stream == null) return;
+    _stateSub = stream.listen(_onState);
+  }
+
+  /// Registra a transmissão que acabou de conectar: item
+  /// atual + próximos já resolvidos. Callbacks substituem os
+  /// da transmissão anterior (null limpa — callback de outro
+  /// título nunca vaza pra esta sessão).
+  void register({
+    required CastMediaItem item,
+    List<CastMediaItem> upcoming = const [],
+    CastNextResolver? resolveNext,
+    CastManualAddCallback? onAddManualMedia,
+    CastProgressCallback? onProgress,
+    CastItemChangedCallback? onItemChanged,
+  }) {
+    registerQueue(
+      queue: [item, ...upcoming],
+      resolveNext: resolveNext,
+      onAddManualMedia: onAddManualMedia,
+      onProgress: onProgress,
+      onItemChanged: onItemChanged,
+    );
+  }
+
+  /// Igual ao [register], com a fila já montada e o atual em
+  /// [startIndex]. [nativeQueueLength] é quantos itens a
+  /// partir do atual foram de fato carregados no receiver;
+  /// sem passar, presume a fila inteira a partir do atual
+  /// (o que [connect]/connectAndLoad com a fila fazem).
+  void registerQueue({
+    required List<CastMediaItem> queue,
+    int startIndex = 0,
+    int? nativeQueueLength,
+    CastNextResolver? resolveNext,
+    CastManualAddCallback? onAddManualMedia,
+    CastProgressCallback? onProgress,
+    CastItemChangedCallback? onItemChanged,
+  }) {
+    if (queue.isEmpty) {
+      clear();
+      return;
+    }
+    ensureListening();
+    _queue = List.of(queue);
+    _currentIndex = startIndex.clamp(0, queue.length - 1);
+    _nativeBaseIndex = _currentIndex;
+    _nativeQueueLength = (nativeQueueLength ?? queue.length - _currentIndex)
+        .clamp(0, queue.length - _currentIndex);
+    _resolveNext = resolveNext;
+    _onAddManualMedia = onAddManualMedia;
+    _onProgress = onProgress;
+    _onItemChanged = onItemChanged;
+    _stale = false;
+    _awaitingConnection = !_state.connected;
+    _finishedIndex = -1;
+    _lastError = null;
+    _resetProgressTracking();
+    notifyListeners();
+    _onItemChanged?.call(currentItem);
+  }
+
+  /// Conecta no aparelho já carregando atual + próximos
+  /// resolvidos no receiver e registra a sessão no sucesso.
+  /// Falha não registra (sessão anterior, se houver, fica
+  /// como estava; o motivo fica em [lastError] e no
+  /// CastService.lastConnectError).
+  Future<bool> connect({
+    required String deviceId,
+    required CastMediaItem item,
+    List<CastMediaItem> upcoming = const [],
+    int positionMs = 0,
+    CastNextResolver? resolveNext,
+    CastManualAddCallback? onAddManualMedia,
+    CastProgressCallback? onProgress,
+    CastItemChangedCallback? onItemChanged,
+  }) async {
+    ensureListening();
+    final wasStale = _stale;
+    // A conexão que abrir agora é desta chamada: o evento de
+    // conectado pode chegar antes do resultado do load.
+    _awaitingConnection = true;
+    _stale = false;
+    final queue = [item, ...upcoming];
+    final ok = await _connectFn(
+      deviceId: deviceId,
+      queue: queue,
+      startIndex: 0,
+      positionMs: positionMs,
+    );
+    if (!ok) {
+      _awaitingConnection = false;
+      _stale = wasStale && _queue.isNotEmpty;
+      _lastError = CastService.instance.lastConnectError;
+      notifyListeners();
+      return false;
+    }
+    registerQueue(
+      queue: queue,
+      resolveNext: resolveNext,
+      onAddManualMedia: onAddManualMedia,
+      onProgress: onProgress,
+      onItemChanged: onItemChanged,
+    );
+    return true;
+  }
+
+  /// Enfileira mídia manualmente (depois do último). Se já
+  /// conectado, o item fica só na fila local — a ponte não
+  /// expõe acrescentar na fila do receiver — e toca quando
+  /// os itens que já estão na TV acabarem, ou no [playNext]
+  /// manual. Com [playIfIdle] e o receiver parado no fim do
+  /// item anterior, já começa a tocar este.
+  Future<bool> enqueue(CastMediaItem item, {bool playIfIdle = false}) async {
+    if (item.url.isEmpty) return false;
+    ensureListening();
+    _queue = [..._queue, item];
+    if (_currentIndex < 0) _currentIndex = 0;
+    notifyListeners();
+    if (playIfIdle &&
+        connected &&
+        !_stale &&
+        _state.playerState == 'idle' &&
+        _currentIndex == _queue.length - 2) {
+      return playNext();
+    }
+    return true;
+  }
+
+  /// Pede mídia ao callback de adicionar manual registrado,
+  /// enfileira a escolha e, se a TV estiver parada no fim do
+  /// atual, já toca. Sem callback ou escolha cancelada,
+  /// devolve false sem mexer na fila.
+  Future<bool> addManualMedia() async {
+    final picker = _onAddManualMedia;
+    if (picker == null) return false;
+    final item = await picker();
+    if (item == null) return false;
+    return enqueue(item, playIfIdle: true);
+  }
+
+  /// Resolve e enfileira o próximo (sem tocar), pra fila já
+  /// mostrar o que vem. True se já havia próximo resolvido
+  /// ou o resolver devolveu um item.
+  Future<bool> resolveUpcoming() async {
+    if (_currentIndex + 1 < _queue.length) return true;
+    final resolver = _resolveNext;
+    final current = currentItem;
+    if (resolver == null || current == null || _resolvingNext || _stale) {
+      return false;
+    }
+    _resolvingNext = true;
+    try {
+      final item = await resolver(current);
+      if (item == null || item.url.isEmpty) return false;
+      _queue = [..._queue, item];
+      notifyListeners();
+      return true;
+    } catch (_) {
+      // Resolver é código de quem chama (rede, extensão):
+      // falhar aqui é "sem próximo", nunca derrubar a sessão.
+      return false;
+    } finally {
+      _resolvingNext = false;
+    }
+  }
+
+  bool get _hasNativeNext =>
+      connected &&
+      _currentIndex >= _nativeBaseIndex &&
+      (_currentIndex - _nativeBaseIndex) + 1 < _nativeQueueLength;
+
+  bool get _hasNativePrevious => connected && _currentIndex > _nativeBaseIndex;
+
+  /// Avança pro próximo: queueNext nativo quando o próximo
+  /// já está na fila do receiver; senão carrega o item local
+  /// (enfileirado depois de conectar ou resolvido agora pelo
+  /// resolver) na sessão aberta. Também é o caminho do
+  /// avanço automático quando o atual termina.
+  Future<bool> playNext() async {
+    if (_stale || _advancing || _currentIndex < 0 || !connected) {
+      return false;
+    }
+    if (_currentIndex + 1 >= _queue.length && !await resolveUpcoming()) {
+      return false;
+    }
+    final nextIndex = _currentIndex + 1;
+    if (_hasNativeNext) {
+      _advancing = true;
+      try {
+        await _queueNextFn();
+        _setCurrentIndex(nextIndex);
+        return true;
+      } finally {
+        _advancing = false;
+      }
+    }
+    return _loadAt(nextIndex);
+  }
+
+  /// Volta pro anterior da fila (nativo se ele ainda está no
+  /// receiver, senão carrega o item local do começo).
+  Future<bool> playPrevious() async {
+    if (_stale || _advancing || _currentIndex <= 0 || !connected) {
+      return false;
+    }
+    final previousIndex = _currentIndex - 1;
+    if (_hasNativePrevious) {
+      _advancing = true;
+      try {
+        await _queuePreviousFn();
+        _setCurrentIndex(previousIndex);
+        return true;
+      } finally {
+        _advancing = false;
+      }
+    }
+    return _loadAt(previousIndex);
+  }
+
+  Future<bool> _loadAt(int index) async {
+    if (!connected || index < 0 || index >= _queue.length) return false;
+    _advancing = true;
+    try {
+      final ok = await _loadFn(_queue[index], 0);
+      if (!ok) {
+        _lastError = CastService.instance.lastConnectError;
+        notifyListeners();
+        return false;
+      }
+      // Load avulso substitui a fila do receiver por este
+      // item; os seguintes voltam a ser só locais.
+      _nativeBaseIndex = index;
+      _nativeQueueLength = 1;
+      _setCurrentIndex(index);
+      return true;
+    } finally {
+      _advancing = false;
+    }
+  }
+
+  /// Troca o item atual no lugar (troca de fonte do mesmo
+  /// título): fila e próximos ficam, e o receiver passa a
+  /// ter só este item — os próximos tocam pelo avanço local.
+  /// Também reivindica a sessão (reativa fila velha), porque
+  /// quem chama acabou de carregar este item na TV.
+  void replaceCurrent(CastMediaItem item) {
+    ensureListening();
+    if (_currentIndex < 0 || _queue.isEmpty) {
+      _queue = [item];
+      _currentIndex = 0;
+    } else {
+      _queue = [..._queue]..[_currentIndex] = item;
+    }
+    _nativeBaseIndex = _currentIndex;
+    _nativeQueueLength = 1;
+    _stale = false;
+    _awaitingConnection = !_state.connected;
+    _finishedIndex = -1;
+    _resetProgressTracking();
+    notifyListeners();
+    _onItemChanged?.call(item);
+  }
+
+  /// Carrega [item] na sessão já conectada e o torna o atual
+  /// (mesma troca sem desconectar da tela de Fontes).
+  Future<bool> loadItem(CastMediaItem item, {int positionMs = 0}) async {
+    if (!connected || item.url.isEmpty) return false;
+    final ok = await _loadFn(item, positionMs);
+    if (!ok) {
+      _lastError = CastService.instance.lastConnectError;
+      notifyListeners();
+      return false;
+    }
+    replaceCurrent(item);
+    return true;
+  }
+
+  Future<void> play() => _playFn();
+  Future<void> pause() => _pauseFn();
+  Future<void> playPause() => playing ? _pauseFn() : _playFn();
+
+  /// Encerra a transmissão e limpa a sessão (fila, item e
+  /// callbacks). O progresso final sai antes, pelo callback
+  /// registrado — fechar a tela de controle não encerra;
+  /// isto aqui é o "Encerrar transmissão".
+  Future<void> disconnect() async {
+    _emitFinalProgress();
+    await _disconnectFn();
+    _clear(disconnected: true);
+  }
+
+  /// Limpa fila/item/callbacks sem falar com o receiver (pra
+  /// quem encerrou por fora, ex.: CastService.disconnect
+  /// direto). O estado conectado continua vindo do nativo.
+  void clear() => _clear(disconnected: false);
+
+  void _clear({required bool disconnected}) {
+    final hadItem = currentItem != null;
+    final itemChanged = _onItemChanged;
+    _queue = const [];
+    _currentIndex = -1;
+    _nativeBaseIndex = 0;
+    _nativeQueueLength = 0;
+    _resolveNext = null;
+    _onAddManualMedia = null;
+    _onProgress = null;
+    _onItemChanged = null;
+    _stale = false;
+    _awaitingConnection = false;
+    _finishedIndex = -1;
+    _resetProgressTracking();
+    if (disconnected) {
+      _state = CastPlaybackState(available: _state.available);
+    }
+    notifyListeners();
+    if (hadItem) itemChanged?.call(null);
+  }
+
+  void _setCurrentIndex(int index) {
+    _currentIndex = index;
+    _finishedIndex = -1;
+    _resetProgressTracking();
+    notifyListeners();
+    _onItemChanged?.call(currentItem);
+  }
+
+  void _resetProgressTracking() {
+    _lastPositionMs = 0;
+    _lastDurationMs = 0;
+    _lastProgressMs = -100000;
+  }
+
+  void _emitFinalProgress() {
+    final item = currentItem;
+    if (_stale || item == null || _lastPositionMs <= 0) return;
+    _onProgress?.call(
+      item,
+      Duration(milliseconds: _lastPositionMs),
+      Duration(milliseconds: _lastDurationMs),
+    );
+    _lastProgressMs = _lastPositionMs;
+  }
+
+  /// Alimenta a sessão com um estado (teste sem nativo).
+  @visibleForTesting
+  void debugHandleState(CastPlaybackState state) => _onState(state);
+
+  void _onState(CastPlaybackState state) {
+    final previous = _state;
+    _state = state;
+    if (state.connected && !previous.connected) {
+      if (_awaitingConnection) {
+        _awaitingConnection = false;
+        _stale = false;
+      } else if (_queue.isNotEmpty) {
+        // Conexão que não foi registrada aqui (outra tela,
+        // outro título): a fila guardada não é desta TV agora.
+        _stale = true;
+      }
+    }
+    if (!state.connected && previous.connected) {
+      _emitFinalProgress();
+      if (_queue.isNotEmpty) _stale = true;
+      _awaitingConnection = false;
+    }
+    if (state.connected && !_stale && currentItem != null) {
+      if (state.queueLength > 0) _nativeQueueLength = state.queueLength;
+      // Receiver avançou sozinho na fila nativa (fim do item
+      // ou próximo pelo controle da TV): sincroniza o atual.
+      // Só pra frente — evento atrasado depois de um playNext
+      // nosso não pode puxar o índice de volta.
+      final queueIndex = state.queueIndex;
+      if (queueIndex >= 0 && _nativeQueueLength > 1) {
+        final local = _nativeBaseIndex + queueIndex;
+        if (local > _currentIndex && local < _queue.length) {
+          _emitFinalProgress();
+          _setCurrentIndex(local);
+        }
+      }
+      if (state.positionMs > 0) {
+        _lastPositionMs = state.positionMs;
+        if (state.durationMs > 0) _lastDurationMs = state.durationMs;
+        if ((state.positionMs - _lastProgressMs).abs() >= 5000) {
+          _lastProgressMs = state.positionMs;
+          _onProgress?.call(
+            currentItem!,
+            Duration(milliseconds: state.positionMs),
+            Duration(milliseconds: state.durationMs),
+          );
+        }
+      }
+      // Fim do item: tocando/carregando -> idle, sem erro e
+      // perto do fim. Com próximo já no receiver ele avança
+      // sozinho (sincroniza acima) — aqui só entra o próximo
+      // local/resolvido. Erro também vira idle, mas traz
+      // erro e posição longe do fim: não avança por cima de
+      // fonte recusada. Ao vivo não "termina" assim.
+      final wasActive =
+          previous.playerState == 'playing' ||
+          previous.playerState == 'buffering';
+      final error = state.error?.trim();
+      if (wasActive &&
+          state.playerState == 'idle' &&
+          (error == null || error.isEmpty) &&
+          !(currentItem?.live ?? false) &&
+          !_hasNativeNext &&
+          _finishedIndex != _currentIndex &&
+          _nearEnd(previous)) {
+        _finishedIndex = _currentIndex;
+        _emitFinalProgress();
+        unawaited(playNext());
+      }
+    }
+    notifyListeners();
+  }
+
+  bool _nearEnd(CastPlaybackState previous) {
+    final durationMs = previous.durationMs > 0
+        ? previous.durationMs
+        : _lastDurationMs;
+    final positionMs = previous.positionMs > _lastPositionMs
+        ? previous.positionMs
+        : _lastPositionMs;
+    if (durationMs <= 0) return positionMs > 0;
+    return positionMs >= durationMs - 15000;
   }
 }

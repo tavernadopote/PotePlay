@@ -648,6 +648,40 @@ class MediaItem {
     return labels.any(isAdultContentLabel);
   }
 
+  /// Adulto EXPLÍCITO, só pro borrão de capa: hentai,
+  /// "18 restricted", label de conteúdo adulto (ecchi,
+  /// erótico, adult...) ou código de classificação que por
+  /// si só denota pornografia (Rx/R18 do MAL/AniList).
+  ///
+  /// Idade 18 sozinha NÃO borra: 18 comum (BR 18, TV-MA,
+  /// NC-17, R+) é obra adulta comum — Nosso Destino,
+  /// Fallout — e a capa fica visível (Leandro, 31/12/2026).
+  /// Pra esconder do perfil/infantil e pra trava de
+  /// registro continua valendo [looksAdult], que inclui o
+  /// 18. Como lá, classificação conhecida abaixo de 18
+  /// vence label fraco (ecchi PG-13 não borra); hentai e
+  /// "18 restricted" borram mesmo com classificação errada.
+  bool get explicitAdult {
+    final labels = [...genres, ...tags];
+    if (labels.any((g) {
+      final x = g.toLowerCase();
+      return x.contains('hentai') || x.contains('18 restricted');
+    })) {
+      return true;
+    }
+    final cert = certification
+        ?.toUpperCase()
+        .trim()
+        .replaceAll('_', '-')
+        .split(' - ')
+        .first
+        .trim();
+    if (cert == 'RX' || cert == 'R18') return true;
+    final age = certificationAge;
+    if (age != null && age < 18) return false;
+    return labels.any(isAdultContentLabel);
+  }
+
   /// Outdoor do Simkl (fanart ~16:9) no tamanho pedido.
   String? simklFanartUrl({int width = 960, int quality = 75}) =>
       fanartPath == null
@@ -2338,6 +2372,45 @@ bool isResumableProgress(int seconds, int? durationSeconds) {
     return seconds <= durationSeconds * 0.95;
   }
   return true;
+}
+
+/// Chave (com prefixo do perfil na frente) do mapa JSON de
+/// progresso do player: uma escrita só por save, em vez das
+/// 3 chaves legadas (`progress_...`, `_dur`, `_at`) que
+/// reescreviam o XML inteiro + fsync 3× a cada save
+/// periódico na TCL fraca (31/12/2026). Dentro do mapa, a
+/// chave de cada entrada continua sendo a chave legada
+/// completa, pra fundir com o legado sem traduzir nada.
+const playbackProgressMapSuffix = 'playback_progress_v1';
+
+/// Decodifica o mapa JSON de progresso:
+/// `{chaveLegada: {"p": segundos, "d": duraçãoSeg, "at": ms}}`
+/// (`d`/`at` opcionais). Defensivo: lixo volta mapa vazio,
+/// entrada quebrada é pulada — progresso nunca derruba tela.
+Map<String, ({int secs, int? dur, int? at})> decodePlaybackProgressMap(
+  String? raw,
+) {
+  if (raw == null || raw.isEmpty) return {};
+  Object? decoded;
+  try {
+    decoded = jsonDecode(raw);
+  } catch (_) {
+    return {};
+  }
+  if (decoded is! Map) return {};
+  final out = <String, ({int secs, int? dur, int? at})>{};
+  for (final e in decoded.entries) {
+    final v = e.value;
+    if (v is! Map) continue;
+    final secs = (v['p'] as num?)?.toInt();
+    if (secs == null) continue;
+    out[e.key.toString()] = (
+      secs: secs,
+      dur: (v['d'] as num?)?.toInt(),
+      at: (v['at'] as num?)?.toInt(),
+    );
+  }
+  return out;
 }
 
 /// Ordem Continuar assistindo/Atualizado recentemente:
@@ -4973,10 +5046,34 @@ class SimklApi {
     // perfil não põe título nesta fileira nem carimba horário.
     final prefs = await SharedPreferences.getInstance();
     final prefix = auth?.keyPrefix ?? '';
-    final keys = prefs
-        .getKeys()
-        .where((k) => k.startsWith('${prefix}progress_'))
-        .toList();
+    // Progresso fundido: chaves legadas (progress_/_dur/_at)
+    // + mapa JSON novo (uma escrita por save). Na mesma
+    // chave, vence o carimbo mais recente — legado de antes
+    // da migração não ressuscita por cima do mapa, nem o
+    // contrário num downgrade.
+    final progress = <String, ({int secs, int? dur, int? at})>{};
+    for (final k in prefs.getKeys()) {
+      if (!k.startsWith('${prefix}progress_') ||
+          k.endsWith('_at') ||
+          k.endsWith('_dur')) {
+        continue;
+      }
+      final secs = prefs.getInt(k);
+      if (secs == null) continue;
+      progress[k] = (
+        secs: secs,
+        dur: prefs.getInt('${k}_dur'),
+        at: prefs.getInt('${k}_at'),
+      );
+    }
+    for (final entry in decodePlaybackProgressMap(
+      prefs.getString('$prefix$playbackProgressMapSuffix'),
+    ).entries) {
+      final old = progress[entry.key];
+      if (old == null || (entry.value.at ?? 0) >= (old.at ?? 0)) {
+        progress[entry.key] = entry.value;
+      }
+    }
     // Episódios já marcados assistidos no aparelho: progresso
     // velho de episódio concluído não é retomável (era o que
     // ressuscitava série terminada na fileira) e a contagem
@@ -5003,23 +5100,21 @@ class SimklApi {
       var hasResumable = false;
       DateTime? progressAt;
       DateTime? latest = item.lastWatchedAt;
-      for (final k in keys) {
-        if (!k.startsWith(marker) || k.endsWith('_at') || k.endsWith('_dur')) {
-          continue;
-        }
+      for (final entry in progress.entries) {
+        final k = entry.key;
+        if (!k.startsWith(marker)) continue;
         // Episódio já assistido: posição salva é resto, não
         // retomada.
         if (localWatched.contains(k.substring(marker.length))) continue;
-        final secs = prefs.getInt(k);
-        if (secs == null) continue;
+        final secs = entry.value.secs;
         final dur =
-            prefs.getInt('${k}_dur') ??
+            entry.value.dur ??
             (item.runtime != null ? item.runtime! * 60 : null);
         if (!isResumableProgress(secs, dur)) continue;
         hasResumable = true;
         // Progresso também é assistir de verdade: carimba o
         // horário salvo junto da posição pra ordem da fileira.
-        final ms = prefs.getInt('${k}_at');
+        final ms = entry.value.at;
         if (ms != null) {
           final at = DateTime.fromMillisecondsSinceEpoch(ms);
           if (progressAt == null || at.isAfter(progressAt)) {

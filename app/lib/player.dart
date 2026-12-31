@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io' show Platform;
 
 import 'package:flutter/gestures.dart';
@@ -28,11 +29,22 @@ import 'torrent.dart';
 export 'skip_segments.dart' show SkipSegment, SkipSegmentKind;
 
 /// Progresso local de reprodução (continuar de onde parou).
-/// Chave: perfil ativo + título/episódio; valor: segundos.
-/// O perfil vem do prefixo das configurações (appSettings já
-/// carregado pro perfil ativo — sem importar o main): perfil
-/// padrão mantém a chave legada sem prefixo, os outros ganham
-/// 'profile_ID_' e não misturam "continuar assistindo".
+/// Chave de cada entrada: perfil ativo + título/episódio
+/// (a mesma chave legada de sempre); valor: segundos +
+/// duração + carimbo, tudo num mapa JSON numa chave só
+/// ([playbackProgressMapSuffix], com o prefixo do perfil).
+///
+/// Antes eram 3 escritas SharedPreferences por save
+/// (posição, `_dur`, `_at`), e cada escrita reescreve o
+/// XML inteiro com fsync — na TCL fraca, 3 fsyncs a cada
+/// 15 s de reprodução (31/12/2026). Agora: 1 escrita por
+/// flush, e o save periódico é coalescido (throttle de
+/// 60 s: o primeiro grava, os seguintes só atualizam a
+/// memória e um timer grava o mais recente no fim da
+/// janela). Save de saída/pausa/troca de fonte grava na
+/// hora. Leitura funde mapa novo + chaves legadas, vencendo
+/// o carimbo mais recente, então progresso antigo continua
+/// valendo sem migração forçada.
 class PlaybackProgress {
   static String keyFor(MediaItem item, EpisodeItem? episode) {
     final id = item.simklId?.toString() ?? item.title;
@@ -40,15 +52,73 @@ class PlaybackProgress {
         '${id}_${episode?.key ?? 'filme'}';
   }
 
+  static String get _mapKey =>
+      '${appSettings.keyPrefix}$playbackProgressMapSuffix';
+
+  /// Janela mínima entre escritas do save periódico.
+  static const _periodicMinInterval = Duration(seconds: 60);
+
+  static Map<String, ({int secs, int? dur, int? at})> _entries = {};
+  static String? _entriesKey;
+  static String? _flushedRaw;
+  static bool _dirty = false;
+  static Timer? _flushTimer;
+  static DateTime? _lastFlushAt;
+
+  /// Chaves legadas a remover no próximo flush (limpeza
+  /// perto do fim) e chaves limpas ainda não gravadas —
+  /// sem isto a leitura ressuscitaria o legado entre o
+  /// clear coalescido e o flush.
+  static final Set<String> _pendingLegacyRemovals = {};
+  static final Set<String> _clearedKeys = {};
+
+  static Future<void> _ensureLoaded(SharedPreferences p) async {
+    final key = _mapKey;
+    if (_entriesKey == key) {
+      // Mudança externa (importar configuração, outro
+      // processo): recarrega. Com dirty, a memória é a
+      // verdade — somos donos da chave.
+      if (!_dirty && p.getString(key) != _flushedRaw) {
+        _flushedRaw = p.getString(key);
+        _entries = decodePlaybackProgressMap(_flushedRaw);
+      }
+      return;
+    }
+    // Troca de perfil com save pendente: grava o do perfil
+    // anterior antes de trocar o cache.
+    if (_dirty) await _flush(p);
+    _entriesKey = key;
+    _flushedRaw = p.getString(key);
+    _entries = decodePlaybackProgressMap(_flushedRaw);
+  }
+
+  /// Entrada fundida mapa+legado pra [item]/[episode].
+  static Future<({int secs, int? dur, int? at})?> _read(
+    SharedPreferences p,
+    MediaItem item,
+    EpisodeItem? episode,
+  ) async {
+    await _ensureLoaded(p);
+    final key = keyFor(item, episode);
+    final fromMap = _entries[key];
+    if (fromMap == null && _clearedKeys.contains(key)) return null;
+    final legacySecs = p.getInt(key);
+    if (legacySecs == null) return fromMap;
+    final legacy = (
+      secs: legacySecs,
+      dur: p.getInt('${key}_dur'),
+      at: p.getInt('${key}_at'),
+    );
+    if (fromMap == null) return legacy;
+    return (fromMap.at ?? 0) >= (legacy.at ?? 0) ? fromMap : legacy;
+  }
+
   static Future<Duration?> load(MediaItem item, EpisodeItem? episode) async {
     final p = await SharedPreferences.getInstance();
-    final secs = p.getInt(keyFor(item, episode));
+    final secs = (await _read(p, item, episode))?.secs;
     if (secs == null || secs < 30) return null;
     return Duration(seconds: secs);
   }
-
-  static String _durationKeyFor(MediaItem item, EpisodeItem? episode) =>
-      '${keyFor(item, episode)}_dur';
 
   /// Fração assistida (0..1) pra barrinha do card do episódio:
   /// posição local ÷ duração salva junto. Sem duração salva
@@ -59,9 +129,10 @@ class PlaybackProgress {
     EpisodeItem? episode,
   ) async {
     final p = await SharedPreferences.getInstance();
-    final secs = p.getInt(keyFor(item, episode));
+    final entry = await _read(p, item, episode);
+    final secs = entry?.secs;
     if (secs == null || secs < 30) return null;
-    var total = p.getInt(_durationKeyFor(item, episode)) ?? 0;
+    var total = entry?.dur ?? 0;
     if (total <= 0 && episode?.runtime != null) {
       total = episode!.runtime! * 60;
     }
@@ -94,12 +165,16 @@ class PlaybackProgress {
     return out;
   }
 
+  /// [periodic] = save do timer de reprodução: coalescido
+  /// (no máximo 1 escrita por [_periodicMinInterval]).
+  /// Sem ele (saída, pausa, troca de fonte) grava na hora.
   static Future<void> save(
     MediaItem item,
     EpisodeItem? episode,
     Duration position,
-    Duration duration,
-  ) async {
+    Duration duration, {
+    bool periodic = false,
+  }) async {
     // Modo privado / nunca registrar adulto: progresso não
     // salva (nem limpa o que já existia de antes).
     if (!PrivacyGuard.canAutoRegister(looksAdult: item.looksAdult)) return;
@@ -108,22 +183,90 @@ class PlaybackProgress {
     // o do dispose) apagava o progresso bom de antes.
     if (position < const Duration(seconds: 30)) return;
     final p = await SharedPreferences.getInstance();
+    await _ensureLoaded(p);
+    final key = keyFor(item, episode);
     // Perto do fim: limpa, pra próxima vez começar do zero.
     if (duration > Duration.zero &&
         position.inSeconds > duration.inSeconds * 0.95) {
-      await p.remove(keyFor(item, episode));
-      await p.remove(_durationKeyFor(item, episode));
-    } else {
-      await p.setInt(keyFor(item, episode), position.inSeconds);
-      // Último assistido de verdade (Continuar assistindo).
-      await p.setInt(
-        '${keyFor(item, episode)}_at',
-        DateTime.now().millisecondsSinceEpoch,
-      );
-      if (duration > Duration.zero) {
-        await p.setInt(_durationKeyFor(item, episode), duration.inSeconds);
+      _entries.remove(key);
+      _clearedKeys.add(key);
+      for (final legacyKey in [key, '${key}_dur', '${key}_at']) {
+        if (p.containsKey(legacyKey)) _pendingLegacyRemovals.add(legacyKey);
       }
+    } else {
+      _clearedKeys.remove(key);
+      _entries[key] = (
+        secs: position.inSeconds,
+        // Duração desconhecida não apaga a conhecida (o
+        // legado também mantinha o `_dur` anterior).
+        dur: duration > Duration.zero
+            ? duration.inSeconds
+            : _entries[key]?.dur ?? p.getInt('${key}_dur'),
+        // Último assistido de verdade (Continuar assistindo).
+        at: DateTime.now().millisecondsSinceEpoch,
+      );
     }
+    _dirty = true;
+    if (!periodic) {
+      await _flush(p);
+      return;
+    }
+    final last = _lastFlushAt;
+    final elapsed = last == null
+        ? _periodicMinInterval
+        : DateTime.now().difference(last);
+    if (elapsed >= _periodicMinInterval) {
+      await _flush(p);
+    } else {
+      // Coalescing: um timer só, grava o estado mais
+      // recente da memória no fim da janela.
+      _flushTimer ??= Timer(_periodicMinInterval - elapsed, () async {
+        _flushTimer = null;
+        await _flush(await SharedPreferences.getInstance());
+      });
+    }
+  }
+
+  static Future<void> _flush(SharedPreferences p) async {
+    _flushTimer?.cancel();
+    _flushTimer = null;
+    if (!_dirty && _pendingLegacyRemovals.isEmpty) return;
+    final key = _entriesKey ?? _mapKey;
+    final raw = jsonEncode({
+      for (final e in _entries.entries)
+        e.key: {
+          'p': e.value.secs,
+          if (e.value.dur != null) 'd': e.value.dur,
+          if (e.value.at != null) 'at': e.value.at,
+        },
+    });
+    final removals = {..._pendingLegacyRemovals};
+    final cleared = {..._clearedKeys};
+    _pendingLegacyRemovals.clear();
+    _dirty = false;
+    _flushedRaw = raw;
+    _lastFlushAt = DateTime.now();
+    // Uma escrita só pro mapa inteiro.
+    await p.setString(key, raw);
+    // Remoção legada é rara (só limpeza perto do fim com
+    // chave antiga presente), fora do caminho periódico.
+    for (final legacyKey in removals) {
+      await p.remove(legacyKey);
+    }
+    _clearedKeys.removeAll(cleared);
+  }
+
+  /// Só pra teste: zera cache/timer entre casos.
+  static void clearForTest() {
+    _flushTimer?.cancel();
+    _flushTimer = null;
+    _entries = {};
+    _entriesKey = null;
+    _flushedRaw = null;
+    _dirty = false;
+    _lastFlushAt = null;
+    _pendingLegacyRemovals.clear();
+    _clearedKeys.clear();
   }
 }
 
@@ -3221,7 +3364,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       (_) => _hudStallTick(),
     );
     if (!widget.item.isLive) {
-      _saveTimer = Timer.periodic(const Duration(seconds: 15), (_) => _save());
+      _saveTimer = Timer.periodic(
+        const Duration(seconds: 15),
+        (_) => _save(periodic: true),
+      );
     }
     _scheduleHide();
   }
@@ -4998,7 +5144,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _save({bool report = false}) async {
+  Future<void> _save({bool report = false, bool periodic = false}) async {
     if (widget.ephemeral) return;
     // Não abriu (lento/falhou) ou posição curta: salvar aqui
     // apagava o progresso bom com ~0. PlaybackProgress.save
@@ -5009,6 +5155,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       widget.episode,
       _position,
       _duration,
+      periodic: periodic,
     );
     if (report && !widget.item.isLive) {
       unawaited(
