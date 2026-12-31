@@ -439,6 +439,5 @@ void main() {
       expect(item.posterUrl, 'https://img.exemplo.com/logo.png');
       expect(item.contentType, 'application/x-mpegURL');
     });
-
   });
 }

@@ -2365,7 +2365,8 @@ class PotePlayApp extends StatelessWidget {
                               scale: elementScale == 1
                                   ? appSettings.uiScale
                                   : 1,
-child: child,
+                              child: child!,
+                            ),
                           ),
                         ),
                       ),
@@ -3477,8 +3478,7 @@ class _ShellState extends State<Shell> {
 void _openCastFromDock(BuildContext context) {
   final item = CastSession.instance.currentItem;
   if (item != null &&
-      (CastSession.instance.connected ||
-          CastSession.instance.connecting)) {
+      (CastSession.instance.connected || CastSession.instance.connecting)) {
     showCastDirectFlow(context, item: item, warnings: const []);
   } else {
     ScaffoldMessenger.of(context).showSnackBar(
@@ -3564,37 +3564,37 @@ class _PhoneNavIsland extends StatelessWidget {
                 children: [
                   FrostedSurface(
                     key: const ValueKey('phone-nav-island'),
-                blurPriority: 10,
-                strong: true,
-                shadow: true,
-                radius: BorderRadius.circular(appSettings.geoRadius(32)),
-                child: Padding(
-                  padding: EdgeInsets.all(padding),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      for (final (pos, i) in indices.indexed) ...[
-                        if (pos > 0) SizedBox(width: gap),
-                        KeyedSubtree(
-                          key: ValueKey('top-nav-$i'),
-                          child: _SideNavButton(
-                            focusNode: focusNodes?[i],
-                            tooltip: shellDestinations[i].$3,
-                            legendAbove: true,
-                            size: button,
-                            selected: selected == i,
-                            onTap: () => onSelect(i),
-                            child: Icon(
-                              selected == i
-                                  ? shellDestinations[i].$2
-                                  : shellDestinations[i].$1,
-                              size: icon,
+                    blurPriority: 10,
+                    strong: true,
+                    shadow: true,
+                    radius: BorderRadius.circular(appSettings.geoRadius(32)),
+                    child: Padding(
+                      padding: EdgeInsets.all(padding),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          for (final (pos, i) in indices.indexed) ...[
+                            if (pos > 0) SizedBox(width: gap),
+                            KeyedSubtree(
+                              key: ValueKey('top-nav-$i'),
+                              child: _SideNavButton(
+                                focusNode: focusNodes?[i],
+                                tooltip: shellDestinations[i].$3,
+                                legendAbove: true,
+                                size: button,
+                                selected: selected == i,
+                                onTap: () => onSelect(i),
+                                child: Icon(
+                                  selected == i
+                                      ? shellDestinations[i].$2
+                                      : shellDestinations[i].$1,
+                                  size: icon,
+                                ),
+                              ),
                             ),
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
+                          ],
+                        ],
+                      ),
                     ),
                   ),
                   if (showCast) ...[
@@ -3646,18 +3646,17 @@ class _PhoneNavFixed extends StatelessWidget {
         children: [
           Expanded(
             child: NavigationBar(
-        labelBehavior: NavigationDestinationLabelBehavior.alwaysHide,
-        height: PoteDock.phoneFixedHeight * es,
-        selectedIndex: indices.indexOf(selected).clamp(0, indices.length - 1),
-        onDestinationSelected: (pos) => onSelect(indices[pos]),
+              labelBehavior: NavigationDestinationLabelBehavior.alwaysHide,
+              height: PoteDock.phoneFixedHeight * es,
+              selectedIndex: indices
+                  .indexOf(selected)
+                  .clamp(0, indices.length - 1),
+              onDestinationSelected: (pos) => onSelect(indices[pos]),
               destinations: [
                 for (final i in indices)
                   NavigationDestination(
                     icon: Icon(shellDestinations[i].$1, size: iconSize),
-                    selectedIcon: Icon(
-                      shellDestinations[i].$2,
-                      size: iconSize,
-                    ),
+                    selectedIcon: Icon(shellDestinations[i].$2, size: iconSize),
                     label: shellDestinations[i].$3,
                   ),
               ],
@@ -27639,9 +27638,7 @@ class _DetailPageState extends State<DetailPage> {
   /// Resolve a fonte de um episódio da fila de transmissão
   /// pela mesma hierarquia do automático. Null sem fonte
   /// HTTP — a fila para honesta em vez de travar.
-  Future<CastMediaItem?> _resolveCastQueueItem(
-    EpisodeItem episode,
-  ) async {
+  Future<CastMediaItem?> _resolveCastQueueItem(EpisodeItem episode) async {
     try {
       await _ensureSourceIds();
       final result = await addonStore.fetchSources(
@@ -27660,8 +27657,7 @@ class _DetailPageState extends State<DetailPage> {
         allowed: appSettings.effectiveAllowedQualities,
         hierarchy: appSettings.sourceHierarchy,
         languagePrimary: appSettings.audioPrimary,
-        languageSecondary:
-            appSettings.audioSecondary ?? appSettings.subPrimary,
+        languageSecondary: appSettings.audioSecondary ?? appSettings.subPrimary,
       );
       if (ordered.visible.isEmpty) {
         ordered = filterAndSortSources(
@@ -27678,8 +27674,7 @@ class _DetailPageState extends State<DetailPage> {
       final source = ordered.visible.first;
       return castItemForSource(
         source: source,
-        title:
-            '$_displayTitle — T${episode.season ?? 1}:E${episode.number}',
+        title: '$_displayTitle — T${episode.season ?? 1}:E${episode.number}',
         subtitle: '${source.addonName} · ${source.quality.label}',
         posterUrl: _item.posterUrl,
       );
@@ -27877,8 +27872,7 @@ class _DetailPageState extends State<DetailPage> {
       resolveNext: target == null
           ? null
           : (current) async {
-              final from =
-                  _episodeFromCastTitle(current.title) ?? target;
+              final from = _episodeFromCastTitle(current.title) ?? target;
               final next = _nextEpisodeAfter(from);
               if (next == null) return null;
               return _resolveCastQueueItem(next);
@@ -27897,8 +27891,7 @@ class _DetailPageState extends State<DetailPage> {
                   children: [
                     for (final ep in options.take(30))
                       SimpleDialogOption(
-                        onPressed: () =>
-                            Navigator.of(dialogContext).pop(ep),
+                        onPressed: () => Navigator.of(dialogContext).pop(ep),
                         child: Text(
                           'T${ep.season ?? 1}:E${ep.number}'
                           '${ep.title == null ? '' : ' · ${ep.title}'}',
@@ -27931,11 +27924,8 @@ class _DetailPageState extends State<DetailPage> {
         // item da fila: próximo episódio marca ele mesmo,
         // não o episódio inicial. Vale com a tela fechada
         // (barra minimizada), porque é da sessão.
-        final episode =
-            _episodeFromCastTitle(castItem.title) ?? target;
-        unawaited(
-          PlaybackProgress.save(_item, episode, position, duration),
-        );
+        final episode = _episodeFromCastTitle(castItem.title) ?? target;
+        unawaited(PlaybackProgress.save(_item, episode, position, duration));
         final key = episode?.key ?? 'filme';
         if (!watchedFiredFor.contains(key) &&
             PrivacyGuard.canAutoRegister(looksAdult: _item.looksAdult) &&
@@ -28720,12 +28710,10 @@ class _DetailPageState extends State<DetailPage> {
                         // rastreio já mora embaixo; aqui fica
                         // transmitir/conectado. Fora do
                         // celular Android, rastreio fica.
-                        if (castDirectPlatform &&
-                            !AppSettings.deviceIsTv)
+                        if (castDirectPlatform && !AppSettings.deviceIsTv)
                           CastConnectButton(
                             onTap: () {
-                              final item =
-                                  CastSession.instance.currentItem;
+                              final item = CastSession.instance.currentItem;
                               if (CastSession.instance.connected &&
                                   item != null) {
                                 showCastDirectFlow(

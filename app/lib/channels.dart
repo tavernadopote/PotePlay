@@ -5883,7 +5883,6 @@ resolveChannelSourcesWithLoading(
   }
 }
 
-
 /// Canal ao vivo como item de transmissão: live de verdade
 /// (sem progresso/rastreio), logo vira capa do botão da
 /// dock e do controle. Headers do canal não atravessam pro
