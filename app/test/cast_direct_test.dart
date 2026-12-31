@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:poteplay/settings/design_system.dart';
 import 'package:poteplay/cast_ui.dart';
+import 'package:poteplay/channels.dart';
 import 'package:poteplay/extensions.dart';
 import 'package:poteplay/settings.dart' show ResumeAskMode;
 
@@ -418,6 +419,25 @@ void main() {
       expect(find.byIcon(Icons.pause), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('cast-dock-button')));
       expect(taps, 1);
+    });
+
+    test('canal ao vivo vira item live de transmissão', () {
+      const channel = Channel(
+        name: 'Esporte 1',
+        url: 'https://cdn.exemplo.com/esporte.m3u8',
+        logo: 'https://img.exemplo.com/logo.png',
+        group: 'Esportes',
+      );
+      const source = StreamSource(
+        addonId: 'canais',
+        addonName: 'Esportes',
+        url: 'https://cdn.exemplo.com/esporte.m3u8',
+      );
+      final item = castItemForChannel(channel, source);
+      expect(item.live, isTrue);
+      expect(item.title, 'Esporte 1');
+      expect(item.posterUrl, 'https://img.exemplo.com/logo.png');
+      expect(item.contentType, 'application/x-mpegURL');
     });
 
   });

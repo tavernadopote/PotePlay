@@ -3484,7 +3484,7 @@ void _openCastFromDock(BuildContext context) {
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
         content: Text(
-          'Abra um filme ou episódio e toque em conectar '
+          'Abra um filme, episódio ou canal e toque em conectar '
           'no topo da página dele pra transmitir pra TV.',
         ),
       ),
@@ -4054,7 +4054,7 @@ class _CastTopButton extends StatelessWidget {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
               content: Text(
-                'Abra um filme ou episódio e toque em conectar '
+                'Abra um filme, episódio ou canal e toque em conectar '
                 'no topo da página dele pra transmitir pra TV.',
               ),
             ),

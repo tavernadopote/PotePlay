@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_version.dart';
+import 'cast_ui.dart';
 import 'extensions.dart';
 import 'floating.dart';
 import 'external_player.dart';
@@ -5882,6 +5883,25 @@ resolveChannelSourcesWithLoading(
   }
 }
 
+
+/// Canal ao vivo como item de transmissão: live de verdade
+/// (sem progresso/rastreio), logo vira capa do botão da
+/// dock e do controle. Headers do canal não atravessam pro
+/// receiver — o aviso honesto sai de castWarningsForSource.
+CastMediaItem castItemForChannel(Channel channel, StreamSource source) {
+  return CastMediaItem(
+    url: source.url ?? channel.url,
+    title: channel.name,
+    subtitle: channel.group ?? 'Ao vivo',
+    posterUrl: channel.logo,
+    contentType: castContentType(
+      source.url ?? channel.url,
+      filename: source.filename,
+    ),
+    live: true,
+  );
+}
+
 Future<void> openChannelPlayer(
   BuildContext context,
   Channel channel, {
@@ -5955,6 +5975,20 @@ Future<void> _openChannelPlayerInner(
           url: channel.url,
           httpHeaders: playbackHeaders(channel.httpHeaders, isLive: true),
         );
+  // Conectado na TV, canal vai direto pra ela (mesma regra
+  // de episódio/filme, Leandro 31/12/2026): sem abrir o
+  // player do celular. Desconectado, toca aqui como sempre.
+  if (castDirectPlatform &&
+      !AppSettings.deviceIsTv &&
+      CastSession.instance.connected) {
+    await showCastDirectFlow(
+      context,
+      item: castItemForChannel(channel, source),
+      warnings: castWarningsForSource(source),
+      source: source,
+    );
+    return;
+  }
   // Player externo também vale pra live (sem progresso pra salvar).
   if (appSettings.playerEngine != PlayerEngine.internal) {
     final session = await launchExternalPlayer(
