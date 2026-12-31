@@ -745,6 +745,23 @@ class PoteCatalogTopMetrics {
   double get iconSize => compactHeader ? PoteDock.icon : 24;
 }
 
+/// Altura máxima do painel de filtros (Leandro,
+/// 31/12/2026): nasce colado embaixo da barra de
+/// pesquisa+botão e desce no máximo até um pouco acima
+/// da dock — nunca encaixado embaixo como bottom sheet
+/// nem atrás da ilha. [available] é o espaço do topo do
+/// painel até o fim da área; [bottomInset] é o respiro
+/// que a dock publica no MediaQuery. Vale pra toda
+/// página de catálogo (peça única do kit).
+double poteFilterPanelMaxHeight({
+  required double available,
+  required double bottomInset,
+}) {
+  final usable = available - bottomInset - PoteSpace.sm;
+  if (usable < 200) return available > 200 ? 200 : available;
+  return usable;
+}
+
 /// Opção de tipo do topo de catálogo (Todos/Filmes/Séries/
 /// Anime). Dado, não widget: o chip nasce da peça única.
 class PoteCatalogTypeOption {
@@ -1060,7 +1077,34 @@ class PoteCatalogTopBar extends StatelessWidget {
                   ),
                   child: Tooltip(
                     message: 'Mais filtros',
-                    child: filtersOpen
+                    // Estreito: só o ícone, centrado de
+                    // verdade. FilledButton.icon com rótulo
+                    // vazio mantinha o vão ícone-rótulo e o
+                    // ícone nascia fora do centro (print do
+                    // Leandro, 31/12/2026).
+                    child: metrics.narrow
+                        ? (filtersOpen
+                              ? FilledButton.tonal(
+                                  key: filtersKey,
+                                  focusNode: filtersFocusNode,
+                                  onPressed: onFilters,
+                                  style: _narrowFiltersStyle(metrics),
+                                  child: const Icon(
+                                    Icons.expand_less,
+                                    size: PoteDock.icon,
+                                  ),
+                                )
+                              : FilledButton(
+                                  key: filtersKey,
+                                  focusNode: filtersFocusNode,
+                                  onPressed: onFilters,
+                                  style: _narrowFiltersStyle(metrics),
+                                  child: const Icon(
+                                    Icons.tune,
+                                    size: PoteDock.icon,
+                                  ),
+                                ))
+                        : filtersOpen
                         ? FilledButton.tonalIcon(
                             key: filtersKey,
                             focusNode: filtersFocusNode,
@@ -1070,9 +1114,7 @@ class PoteCatalogTopBar extends StatelessWidget {
                               Icons.expand_less,
                               size: PoteDock.icon,
                             ),
-                            label: metrics.narrow
-                                ? const SizedBox.shrink()
-                                : const Text('Mais filtros'),
+                            label: const Text('Mais filtros'),
                           )
                         : FilledButton.icon(
                             key: filtersKey,
@@ -1080,9 +1122,7 @@ class PoteCatalogTopBar extends StatelessWidget {
                             onPressed: onFilters,
                             style: _filtersStyle(metrics),
                             icon: const Icon(Icons.tune, size: PoteDock.icon),
-                            label: metrics.narrow
-                                ? const SizedBox.shrink()
-                                : const Text('Mais filtros'),
+                            label: const Text('Mais filtros'),
                           ),
                   ),
                 );
@@ -1273,6 +1313,16 @@ class PoteCatalogTopBar extends StatelessWidget {
       ),
     );
   }
+
+  /// Botão de filtros só-ícone do estreito: padding
+  /// simétrico e largura de alvo de dedo, ícone no centro
+  /// exato do botão.
+  ButtonStyle _narrowFiltersStyle(PoteCatalogTopMetrics metrics) =>
+      FilledButton.styleFrom(
+        minimumSize: const Size(56, 48),
+        padding: EdgeInsets.zero,
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      );
 
   ButtonStyle? _filtersStyle(PoteCatalogTopMetrics metrics) =>
       metrics.compactHeader

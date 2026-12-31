@@ -77,6 +77,22 @@ void main() {
       expect(castClockLabel(-500), '0:00');
     });
 
+    test('reabrir controle não recarrega a mídia', () {
+      // Bug 31/12/2026: reabrir pela dock reiniciava do zero.
+      expect(
+        castReopenSkipsLoad(reopenExisting: true, connected: true),
+        isTrue,
+      );
+      expect(
+        castReopenSkipsLoad(reopenExisting: true, connected: false),
+        isFalse,
+      );
+      expect(
+        castReopenSkipsLoad(reopenExisting: false, connected: true),
+        isFalse,
+      );
+    });
+
     test('checklist do receptor só depois de procurar um tempo', () {
       expect(
         castShowDiscoveryChecklist(

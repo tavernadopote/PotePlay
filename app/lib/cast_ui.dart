@@ -125,6 +125,14 @@ bool castResumePromptNeeded({
 /// configurado (mesma lógica do player interno): começar do
 /// início zera; continuar/perguntar parte do marcador (a
 /// pergunta pode zerar depois, antes de conectar).
+/// Reabrir o controle pula qualquer carga: só vale com
+/// sessão viva; sem conexão, o fluxo normal de conectar
+/// continua (nunca finge controle de transmissão morta).
+bool castReopenSkipsLoad({
+  required bool reopenExisting,
+  required bool connected,
+}) => reopenExisting && connected;
+
 int castInitialPositionMs({
   required int markerMs,
   required ResumeAskMode mode,
@@ -154,6 +162,13 @@ Future<void> showCastDirectFlow(
   CastManualAddCallback? onAddManualMedia,
   CastProgressCallback? onSessionProgress,
   CastItemChangedCallback? onItemChanged,
+
+  /// Reabrir o controle do que JÁ está transmitindo: só
+  /// olhar/controlar, sem carregar a mídia de novo — recarregar
+  /// reiniciava do zero e perdia o progresso (bug do Leandro,
+  /// 31/12/2026). Quem chama é botão da dock/topo com mídia
+  /// na TV; reproduzir mídia nova continua sem esta trava.
+  bool reopenExisting = false,
 }) {
   return Navigator.of(context).push<void>(
     MaterialPageRoute<void>(
@@ -171,6 +186,7 @@ Future<void> showCastDirectFlow(
         onAddManualMedia: onAddManualMedia,
         onSessionProgress: onSessionProgress,
         onItemChanged: onItemChanged,
+        reopenExisting: reopenExisting,
       ),
     ),
   );
@@ -197,6 +213,7 @@ class CastDirectPage extends StatefulWidget {
     this.onAddManualMedia,
     this.onSessionProgress,
     this.onItemChanged,
+    this.reopenExisting = false,
   });
 
   final CastMediaItem item;
@@ -232,6 +249,10 @@ class CastDirectPage extends StatefulWidget {
   /// por cima do episódio que abriu a transmissão.
   final CastProgressCallback? onSessionProgress;
   final CastItemChangedCallback? onItemChanged;
+
+  /// Só reabrir o controle da transmissão viva: nenhum
+  /// load, nenhuma pergunta, nenhuma interrupção.
+  final bool reopenExisting;
 
   @override
   State<CastDirectPage> createState() => _CastDirectPageState();
@@ -284,6 +305,22 @@ class _CastDirectPageState extends State<CastDirectPage> {
     _lastKnownPositionMs = _initialPositionMs;
     _stateSub = CastService.instance.states.listen(_onState);
     CastSession.instance.addListener(_onSessionChanged);
+    // Reabrir controle (dock/topo com mídia tocando): nasce
+    // nos controles com o estado vivo da sessão e NÃO
+    // carrega nada — abrir pra olhar não pode reiniciar a
+    // reprodução nem zerar o progresso (Leandro, 31/12/2026).
+    if (castReopenSkipsLoad(
+      reopenExisting: widget.reopenExisting,
+      connected: CastSession.instance.connected,
+    )) {
+      _alreadyConnected = true;
+      _phase = _CastPhase.controls;
+      _connectingName = CastSession.instance.deviceName;
+      _state = CastSession.instance.state;
+      _lastKnownPositionMs = CastSession.instance.positionMs;
+      _lastQueueLength = CastSession.instance.queue.length;
+      return;
+    }
     // Já conectado na TV (pareou antes, sem mídia ou com
     // outra): reproduzir carrega direto na sessão aberta,
     // sem escolher aparelho de novo (Leandro, 31/12/2026).

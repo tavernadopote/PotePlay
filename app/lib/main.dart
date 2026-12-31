@@ -3479,7 +3479,12 @@ void _openCastFromDock(BuildContext context) {
   final item = CastSession.instance.currentItem;
   if (item != null &&
       (CastSession.instance.connected || CastSession.instance.connecting)) {
-    showCastDirectFlow(context, item: item, warnings: const []);
+    showCastDirectFlow(
+      context,
+      item: item,
+      warnings: const [],
+      reopenExisting: true,
+    );
   } else {
     showCastConnectFlow(context);
   }
@@ -4041,7 +4046,12 @@ class _CastTopButton extends StatelessWidget {
         if (item != null &&
             (CastSession.instance.connected ||
                 CastSession.instance.connecting)) {
-          showCastDirectFlow(context, item: item, warnings: const []);
+          showCastDirectFlow(
+            context,
+            item: item,
+            warnings: const [],
+            reopenExisting: true,
+          );
         } else {
           // Sem mídia: conecta primeiro (Leandro,
           // 31/12/2026); reproduzir depois já vai pra TV.
@@ -11463,37 +11473,13 @@ class _TitleListFiltersBarState extends State<TitleListFiltersBar> {
       _closePanel();
       return;
     }
-    // Celular: bottom sheet com as mesmas seções; largo/TV:
-    // gaveta sobre o catálogo alinhada ao topo/grade, igual
-    // ao Descobrir (provider/person sem Fonte/Escopo — essa
-    // coluna só existe no global).
-    final mobile =
-        MediaQuery.sizeOf(context).width < 600 &&
-        appSettings.effectiveLayout != LayoutMode.tv;
-    if (mobile) {
-      final applied = await showModalBottomSheet<TitleListFilters>(
-        context: context,
-        isScrollControlled: true,
-        showDragHandle: true,
-        builder: (sheetContext) => SafeArea(
-          child: ConstrainedBox(
-            constraints: BoxConstraints(
-              maxHeight: MediaQuery.sizeOf(context).height * 0.88,
-            ),
-            child: _TitleListFiltersPanel(
-              initial: widget.filters,
-              genreOptions: widget.genreOptions,
-              countryOptions: widget.countryOptions,
-              mode: widget.mode,
-              onApply: (f) => Navigator.of(sheetContext).pop(f),
-              onClose: () => Navigator.of(sheetContext).pop(),
-            ),
-          ),
-        ),
-      );
-      if (applied != null) widget.onChanged(applied);
-      return;
-    }
+    // Toda página de catálogo, celular incluso: gaveta
+    // sobre o catálogo colada embaixo do topo (busca+botão),
+    // descendo no máximo até um pouco acima da dock —
+    // nunca bottom sheet encaixado embaixo (Leandro,
+    // 31/12/2026). Provider/person sem Fonte/Escopo.
+    final bottomInset = MediaQuery.paddingOf(context).bottom;
+    final phone = MediaQuery.sizeOf(context).width < 600;
     final box = context.findRenderObject() as RenderBox?;
     if (box == null || !box.hasSize) return;
     _panelAnchorSize = box.size;
@@ -11501,8 +11487,13 @@ class _TitleListFiltersBarState extends State<TitleListFiltersBar> {
       builder: (overlayContext) {
         final screen = MediaQuery.sizeOf(overlayContext);
         final top = box.localToGlobal(Offset.zero).dy;
-        final maxHeight = (screen.height - top - _panelAnchorSize.height - 20)
-            .clamp(240.0, 640.0);
+        final available =
+            screen.height - top - _panelAnchorSize.height - PoteSpace.xs;
+        final fitted = poteFilterPanelMaxHeight(
+          available: available,
+          bottomInset: bottomInset,
+        );
+        final maxHeight = phone ? fitted : fitted.clamp(240.0, 640.0);
         return Stack(
           children: [
             Positioned.fill(
@@ -16848,35 +16839,33 @@ class _DiscoverPageState extends State<DiscoverPage> {
                             ),
                           ),
                           // Gaveta alinhada às margens da grade
-                          // (UI kit): largo/TV desce do topo em
-                          // largura inteira; celular sobe como
-                          // bottom sheet com as mesmas seções.
-                          if (width < 600 &&
-                              appSettings.effectiveLayout != LayoutMode.tv)
-                            Positioned(
-                              left: 0,
-                              right: 0,
-                              bottom: 0,
-                              child: _filtersPanel(
-                                context,
-                                _panelMode,
-                                years,
-                                maxHeight: stackConstraints.maxHeight * 0.88,
-                              ),
-                            )
-                          else
-                            Positioned(
-                              top: 8,
-                              left: pad,
-                              right: pad,
-                              child: _filtersPanel(
-                                context,
-                                _panelMode,
-                                years,
-                                maxHeight: (stackConstraints.maxHeight * 0.78)
-                                    .clamp(0, 640),
-                              ),
+                          // (UI kit), em todo aparelho: topo
+                          // colado embaixo da barra de
+                          // pesquisa+botão, descendo no máximo
+                          // até um pouco acima da dock — nunca
+                          // bottom sheet embaixo (Leandro,
+                          // 31/12/2026).
+                          Positioned(
+                            top: PoteSpace.xs,
+                            left: pad,
+                            right: pad,
+                            child: _filtersPanel(
+                              context,
+                              _panelMode,
+                              years,
+                              maxHeight: () {
+                                final fitted = poteFilterPanelMaxHeight(
+                                  available:
+                                      stackConstraints.maxHeight - PoteSpace.xs,
+                                  bottomInset: MediaQuery.paddingOf(context)
+                                      .bottom,
+                                );
+                                return width < 600
+                                    ? fitted
+                                    : fitted.clamp(0.0, 640.0);
+                              }(),
                             ),
+                          ),
                         ],
                       ],
                     ),
@@ -28708,6 +28697,7 @@ class _DetailPageState extends State<DetailPage> {
                                   context,
                                   item: item,
                                   warnings: const [],
+                                  reopenExisting: true,
                                 );
                               } else {
                                 _castDirect();
