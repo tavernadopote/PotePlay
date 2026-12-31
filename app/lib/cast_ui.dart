@@ -138,7 +138,7 @@ int castInitialPositionMs({
 /// que recebe o item junto e continua valendo com a tela
 /// fechada (a sessão global é quem guarda os callbacks).
 /// Ao conectar, a sessão registra atual + [upcoming] e a
-/// barra minimizada/botão passam a refletir a transmissão.
+/// botão da dock passa a refletir a transmissão.
 Future<void> showCastDirectFlow(
   BuildContext context, {
   required CastMediaItem item,
@@ -1586,29 +1586,28 @@ class _CastRemoteControlsState extends State<CastRemoteControls> {
   }
 }
 
-/// Barra minimizada da transmissão, pra morar embaixo do
-/// app (bottomNavigationBar/Stack) enquanto a TV toca:
-/// capa, título, aparelho/estado, play-pausa e seta pra
-/// cima. Toque na barra ou na seta chama [onExpand] — quem
-/// monta decide o que abre (normalmente a tela de controle
-/// com o item da sessão). Sem transmissão registrada e viva,
-/// some sozinha (SizedBox.shrink): pode ficar montada sempre.
-class CastMiniBar extends StatelessWidget {
-  const CastMiniBar({
+/// Botão redondo da transmissão ao lado da dock do celular
+/// (Leandro, 31/12/2026): separado da dock, depois de
+/// Configurações — sem mídia é só o ícone de transmitir;
+/// com mídia na TV (tocando ou pausada) vira a capa dela,
+/// com anel de progresso. Toque abre a tela de controle.
+/// Substitui a barra minimizada: uma barra só na tela.
+class CastDockButton extends StatelessWidget {
+  const CastDockButton({
     super.key,
-    required this.onExpand,
+    required this.onTap,
+    this.size = 60,
     this.session,
-    this.onPlayPause,
   });
 
-  final VoidCallback onExpand;
+  final VoidCallback onTap;
 
-  /// Sessão a refletir; sem passar, a global. Existe pra
-  /// teste não depender do singleton.
+  /// Diâmetro: quem monta passa a altura da dock (ilha =
+  /// botão + padding), pra alinhar na mesma linha.
+  final double size;
+
+  /// Sessão a refletir; sem passar, a global (teste).
   final CastSession? session;
-
-  /// Sem callback, alterna play/pausa na sessão.
-  final VoidCallback? onPlayPause;
 
   @override
   Widget build(BuildContext context) {
@@ -1616,143 +1615,86 @@ class CastMiniBar extends StatelessWidget {
     return ListenableBuilder(
       listenable: session,
       builder: (context, _) {
-        final item = session.currentItem;
-        if (item == null || !session.visible) {
-          return const SizedBox.shrink();
-        }
         final theme = Theme.of(context);
-        final device = session.deviceName ?? 'TV';
-        final detail = session.connecting && !session.connected
-            ? 'Conectando em $device…'
+        final item = session.visible ? session.currentItem : null;
+        final posterUrl = item?.posterUrl;
+        final hasPoster = posterUrl != null && posterUrl.isNotEmpty;
+        final progress = session.durationMs > 0
+            ? (session.positionMs / session.durationMs).clamp(0.0, 1.0)
+            : null;
+        final tooltip = item == null
+            ? 'Transmitir pra TV'
             : session.buffering
-            ? 'Carregando em $device…'
+            ? '${item.title} — carregando na TV, abrir controles'
             : session.playing
-            ? 'Tocando em $device'
-            : session.state.playerState == 'paused'
-            ? 'Pausado em $device'
-            : 'Conectado a $device';
-        final upcomingCount = session.upcoming.length;
-        final posterUrl = item.posterUrl;
-        final durationMs = session.durationMs;
-        return SafeArea(
-          top: false,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(
-              PoteSpace.sm,
-              PoteSpace.xs,
-              PoteSpace.sm,
-              PoteSpace.sm,
-            ),
-            child: PotePanel(
-              padding: const EdgeInsets.fromLTRB(
-                PoteSpace.sm,
-                PoteSpace.xs,
-                PoteSpace.xs,
-                PoteSpace.xs,
+            ? '${item.title} — tocando na TV, abrir controles'
+            : '${item.title} — pausado na TV, abrir controles';
+        return Tooltip(
+          message: tooltip,
+          child: Semantics(
+            button: true,
+            label: tooltip,
+            child: Material(
+              key: const ValueKey('cast-dock-button'),
+              color: theme.colorScheme.surfaceContainer,
+              shape: CircleBorder(
+                side: BorderSide(color: theme.colorScheme.outlineVariant),
               ),
-              child: Material(
-                type: MaterialType.transparency,
-                child: InkWell(
-                  key: const ValueKey('cast-mini-bar'),
-                  borderRadius: PoteRadius.panel(context.geometry.radii),
-                  onTap: onExpand,
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
+              elevation: 6,
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                customBorder: const CircleBorder(),
+                onTap: onTap,
+                child: SizedBox.square(
+                  dimension: size,
+                  child: Stack(
+                    fit: StackFit.expand,
                     children: [
-                      Row(
-                        children: [
-                          ClipRRect(
-                            borderRadius: BorderRadius.circular(8),
-                            child: posterUrl != null && posterUrl.isNotEmpty
-                                ? Image.network(
-                                    posterUrl,
-                                    width: 36,
-                                    height: 54,
-                                    fit: BoxFit.cover,
-                                    cacheWidth: 72,
-                                    errorBuilder: (_, _, _) =>
-                                        _miniPosterPlaceholder(context),
-                                  )
-                                : _miniPosterPlaceholder(context),
-                          ),
-                          const SizedBox(width: PoteSpace.sm),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Text(
-                                  item.title,
-                                  style: theme.textTheme.titleSmall,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                                Text(
-                                  upcomingCount > 0
-                                      ? '$detail · +$upcomingCount na fila'
-                                      : detail,
-                                  style: theme.textTheme.bodySmall?.copyWith(
-                                    color: theme.colorScheme.onSurfaceVariant,
-                                  ),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ],
+                      if (hasPoster)
+                        Image.network(
+                          posterUrl,
+                          fit: BoxFit.cover,
+                          cacheWidth: 144,
+                          errorBuilder: (_, _, _) =>
+                              _dockFallback(context, item != null),
+                        )
+                      else
+                        _dockFallback(context, item != null),
+                      if (item != null && progress != null)
+                        CircularProgressIndicator(
+                          value: progress,
+                          strokeWidth: 3,
+                          color: theme.colorScheme.primary,
+                          backgroundColor: Colors.transparent,
+                        ),
+                      if (item != null)
+                        Align(
+                          alignment: Alignment.bottomRight,
+                          child: Container(
+                            margin: const EdgeInsets.all(3),
+                            padding: const EdgeInsets.all(2),
+                            decoration: BoxDecoration(
+                              color: theme.colorScheme.surface.withValues(
+                                alpha: 0.85,
+                              ),
+                              shape: BoxShape.circle,
                             ),
-                          ),
-                          IconButton.filledTonal(
-                            key: const ValueKey('cast-mini-play-pause'),
-                            style: IconButton.styleFrom(
-                              fixedSize: const Size.square(44),
-                              minimumSize: const Size.square(44),
-                              maximumSize: const Size.square(44),
-                              padding: EdgeInsets.zero,
-                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                            ),
-                            icon: session.buffering
-                                ? const SizedBox(
-                                    width: 20,
-                                    height: 20,
+                            child: session.buffering
+                                ? const SizedBox.square(
+                                    dimension: 12,
                                     child: CircularProgressIndicator(
-                                      strokeWidth: 2.5,
+                                      strokeWidth: 2,
                                     ),
                                   )
                                 : Icon(
                                     session.playing
                                         ? Icons.pause
                                         : Icons.play_arrow,
-                                    size: 24,
+                                    size: 12,
+                                    color: theme.colorScheme.primary,
                                   ),
-                            tooltip: session.playing ? 'Pausar' : 'Tocar',
-                            onPressed:
-                                onPlayPause ??
-                                () => unawaited(session.playPause()),
                           ),
-                          IconButton(
-                            key: const ValueKey('cast-mini-expand'),
-                            style: IconButton.styleFrom(
-                              fixedSize: const Size.square(40),
-                              minimumSize: const Size.square(40),
-                              maximumSize: const Size.square(40),
-                              padding: EdgeInsets.zero,
-                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                            ),
-                            icon: const Icon(Icons.keyboard_arrow_up, size: 24),
-                            tooltip: 'Abrir controles da transmissão',
-                            onPressed: onExpand,
-                          ),
-                        ],
-                      ),
-                      if (durationMs > 0) ...[
-                        const SizedBox(height: PoteSpace.xs),
-                        LinearProgressIndicator(
-                          value: (session.positionMs / durationMs).clamp(
-                            0.0,
-                            1.0,
-                          ),
-                          minHeight: 3,
                         ),
-                      ],
                     ],
                   ),
                 ),
@@ -1764,17 +1706,15 @@ class CastMiniBar extends StatelessWidget {
     );
   }
 
-  Widget _miniPosterPlaceholder(BuildContext context) {
+  Widget _dockFallback(BuildContext context, bool hasItem) {
     final theme = Theme.of(context);
     return Container(
-      width: 36,
-      height: 54,
-      color: theme.colorScheme.surfaceContainerHighest,
+      color: theme.colorScheme.surfaceContainer,
       alignment: Alignment.center,
       child: Icon(
-        Icons.movie_outlined,
-        size: 18,
-        color: theme.colorScheme.onSurfaceVariant,
+        hasItem ? Icons.movie_outlined : Icons.cast,
+        size: size * 0.38,
+        color: hasItem ? theme.colorScheme.primary : null,
       ),
     );
   }

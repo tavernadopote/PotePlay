@@ -376,5 +376,49 @@ void main() {
       expect(find.text('Nosso Destino — T1:E3'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
+    testWidgets('botão da dock: ícone parado, capa transmitindo', (
+      tester,
+    ) async {
+      final session = CastSession.forTesting();
+      var taps = 0;
+      Widget app() => MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: CastDockButton(
+              session: session,
+              size: 60,
+              onTap: () => taps++,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpWidget(app());
+      expect(find.byIcon(Icons.cast), findsOneWidget);
+      expect(find.byType(Image), findsNothing);
+
+      session.register(
+        item: const CastMediaItem(
+          url: 'https://cdn.exemplo.com/ep1.mp4',
+          title: 'Nosso Destino — T1:E9',
+          posterUrl: 'https://img.exemplo.com/capa.jpg',
+        ),
+      );
+      session.debugHandleState(
+        const CastPlaybackState(
+          available: true,
+          connected: true,
+          deviceName: 'Android TV',
+          playerState: 'playing',
+          positionMs: 60000,
+          durationMs: 3600000,
+        ),
+      );
+      await tester.pump();
+      expect(find.byType(Image), findsOneWidget);
+      expect(find.byIcon(Icons.pause), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('cast-dock-button')));
+      expect(taps, 1);
+    });
+
   });
 }

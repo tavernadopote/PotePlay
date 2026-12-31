@@ -2365,46 +2365,7 @@ class PotePlayApp extends StatelessWidget {
                               scale: elementScale == 1
                                   ? appSettings.uiScale
                                   : 1,
-                              // Barra minimizada da transmissão
-                              // (Leandro, 31/12/2026): visível em
-                              // qualquer tela enquanto transmitir,
-                              // acima da dock; toque/seta reabre
-                              // o controle. Sem transmissão, some.
-                              child: Stack(
-                                children: [
-                                  Positioned.fill(child: child!),
-                                  if (castDirectPlatform &&
-                                      !AppSettings.deviceIsTv)
-                                    Positioned(
-                                      left: 12,
-                                      right: 12,
-                                      bottom:
-                                          MediaQuery.paddingOf(
-                                                context,
-                                              ).bottom +
-                                          84,
-                                      child: CastMiniBar(
-                                        onExpand: () {
-                                          final item =
-                                              CastSession
-                                                  .instance
-                                                  .currentItem;
-                                          final nav =
-                                              navigatorKey.currentContext;
-                                          if (item != null &&
-                                              nav != null) {
-                                            showCastDirectFlow(
-                                              nav,
-                                              item: item,
-                                              warnings: const [],
-                                            );
-                                          }
-                                        },
-                                      ),
-                                    ),
-                                ],
-                              ),
-                            ),
+child: child,
                           ),
                         ),
                       ),
@@ -3510,6 +3471,27 @@ class _ShellState extends State<Shell> {
   }
 }
 
+/// Toque no botão redondo da dock: com mídia na TV abre o
+/// controle dela; sem mídia, orienta onde começar (o botão
+/// não inventa transmissão sem obra escolhida).
+void _openCastFromDock(BuildContext context) {
+  final item = CastSession.instance.currentItem;
+  if (item != null &&
+      (CastSession.instance.connected ||
+          CastSession.instance.connecting)) {
+    showCastDirectFlow(context, item: item, warnings: const []);
+  } else {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text(
+          'Abra um filme ou episódio e toque em conectar '
+          'no topo da página dele pra transmitir pra TV.',
+        ),
+      ),
+    );
+  }
+}
+
 /// Navegação inferior do celular compartilhada entre Shell
 /// e Detalhe (Leandro, 25/12/2026): a página da mídia
 /// inventava a própria barra fixa e a ilha escolhida virava
@@ -3543,12 +3525,22 @@ class _PhoneNavIsland extends StatelessWidget {
     );
     final padding = PoteDock.phonePadding * es;
     final gap = PoteDock.phoneGap * es;
-    final maxButton =
-        (MediaQuery.sizeOf(context).width -
-            24 -
-            padding * 2 -
-            gap * (indices.length - 1)) /
-        indices.length;
+    // Botão redondo da transmissão separado, depois de
+    // Configurações (Leandro, 31/12/2026): a dock afasta
+    // pro lado e ele mora fora dela, na mesma altura.
+    final showCast = castDirectPlatform && !AppSettings.deviceIsTv;
+    final maxButton = showCast
+        ? (MediaQuery.sizeOf(context).width -
+                  24 -
+                  8 -
+                  padding * 4 -
+                  gap * (indices.length - 1)) /
+              (indices.length + 1)
+        : (MediaQuery.sizeOf(context).width -
+                  24 -
+                  padding * 2 -
+                  gap * (indices.length - 1)) /
+              indices.length;
     final button = (PoteDock.phoneButton * es).clamp(
       40.0,
       maxButton.clamp(40.0, 72.0),
@@ -3567,8 +3559,11 @@ class _PhoneNavIsland extends StatelessWidget {
           child: ExcludeSemantics(
             excluding: !shown,
             child: Center(
-              child: FrostedSurface(
-                key: const ValueKey('phone-nav-island'),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  FrostedSurface(
+                    key: const ValueKey('phone-nav-island'),
                 blurPriority: 10,
                 strong: true,
                 shadow: true,
@@ -3600,7 +3595,16 @@ class _PhoneNavIsland extends StatelessWidget {
                       ],
                     ],
                   ),
-                ),
+                    ),
+                  ),
+                  if (showCast) ...[
+                    const SizedBox(width: 8),
+                    CastDockButton(
+                      size: button + padding * 2,
+                      onTap: () => _openCastFromDock(context),
+                    ),
+                  ],
+                ],
               ),
             ),
           ),
@@ -3632,22 +3636,40 @@ class _PhoneNavFixed extends StatelessWidget {
       MediaQuery.sizeOf(context).width,
     );
     final iconSize = PoteDock.phoneIcon * es;
+    final showCast = castDirectPlatform && !AppSettings.deviceIsTv;
     return FrostedSurface(
       key: const ValueKey('phone-nav-fixed'),
       blurPriority: 10,
       strong: true,
       radius: BorderRadius.zero,
-      child: NavigationBar(
+      child: Row(
+        children: [
+          Expanded(
+            child: NavigationBar(
         labelBehavior: NavigationDestinationLabelBehavior.alwaysHide,
         height: PoteDock.phoneFixedHeight * es,
         selectedIndex: indices.indexOf(selected).clamp(0, indices.length - 1),
         onDestinationSelected: (pos) => onSelect(indices[pos]),
-        destinations: [
-          for (final i in indices)
-            NavigationDestination(
-              icon: Icon(shellDestinations[i].$1, size: iconSize),
-              selectedIcon: Icon(shellDestinations[i].$2, size: iconSize),
-              label: shellDestinations[i].$3,
+              destinations: [
+                for (final i in indices)
+                  NavigationDestination(
+                    icon: Icon(shellDestinations[i].$1, size: iconSize),
+                    selectedIcon: Icon(
+                      shellDestinations[i].$2,
+                      size: iconSize,
+                    ),
+                    label: shellDestinations[i].$3,
+                  ),
+              ],
+            ),
+          ),
+          if (showCast)
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: CastDockButton(
+                size: PoteDock.phoneFixedHeight * es - 8,
+                onTap: () => _openCastFromDock(context),
+              ),
             ),
         ],
       ),

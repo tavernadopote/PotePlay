@@ -759,7 +759,7 @@ class CastSession extends ChangeNotifier {
   bool get canPlayPrevious => connected && !_stale && _currentIndex > 0;
   bool get hasManualAdd => _onAddManualMedia != null;
 
-  /// Barra minimizada aparece: item registrado, sessão viva
+  /// Botão da dock mostra a capa: item registrado, sessão viva
   /// e receptor conectado/conectando.
   bool get visible =>
       currentItem != null && !_stale && (connected || connecting);
