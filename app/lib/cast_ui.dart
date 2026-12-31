@@ -1652,7 +1652,7 @@ class CastDockButton extends StatelessWidget {
                     children: [
                       if (hasPoster)
                         Image.network(
-                          posterUrl,
+                          posterUrl!,
                           fit: BoxFit.cover,
                           cacheWidth: 144,
                           errorBuilder: (_, _, _) =>
