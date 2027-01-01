@@ -762,6 +762,29 @@ double poteFilterPanelMaxHeight({
   return usable;
 }
 
+/// Respiro que o painel de filtros reserva embaixo pra
+/// terminar acima da dock (Leandro, 01/01/2027): no
+/// celular a ilha flutua embaixo independente da posição
+/// configurada pra PC/TV (o padrão é topo) — exigir
+/// posição inferior aqui fazia o painel passar atrás da
+/// dock do celular. Barra fixada reserva espaço no fluxo,
+/// então só o respiro do sistema conta. No largo, só a
+/// ilha inferior flutua sobre o catálogo.
+double poteFilterBottomReserve({
+  required bool phone,
+  required bool island,
+  required bool bottomPlacement,
+  required double systemBottom,
+  required double phoneIslandHeight,
+}) {
+  if (phone) {
+    return island ? systemBottom + 8 + phoneIslandHeight : systemBottom;
+  }
+  if (!island || !bottomPlacement) return systemBottom;
+  final needed = systemBottom + PoteDock.horizontalInset;
+  return needed > systemBottom ? needed : systemBottom;
+}
+
 /// Opção de tipo do topo de catálogo (Todos/Filmes/Séries/
 /// Anime). Dado, não widget: o chip nasce da peça única.
 class PoteCatalogTypeOption {

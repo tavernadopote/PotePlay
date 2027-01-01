@@ -3490,28 +3490,49 @@ void _openCastFromDock(BuildContext context) {
   }
 }
 
+/// Geometria real da ilha do celular (botão já limitado
+/// pela largura com o botão de transmissão ao lado):
+/// uma conta só pra ilha e pra reserva do painel de
+/// filtros, pra nunca divergirem.
+({double button, double padding, double gap, double height})
+_phoneIslandGeometry(double width) {
+  final es = appSettings.elementScaleForWidth(width);
+  final padding = PoteDock.phonePadding * es;
+  final gap = PoteDock.phoneGap * es;
+  final count = phoneNavDestinationIndices().length;
+  final showCast = castDirectPlatform && !AppSettings.deviceIsTv;
+  final maxButton = showCast
+      ? (width - 24 - 8 - padding * 4 - gap * (count - 1)) / (count + 1)
+      : (width - 24 - padding * 2 - gap * (count - 1)) / count;
+  final button = (PoteDock.phoneButton * es).clamp(
+    40.0,
+    maxButton.clamp(40.0, 72.0),
+  );
+  return (
+    button: button,
+    padding: padding,
+    gap: gap,
+    height: button + padding * 2,
+  );
+}
+
 /// Respiro real da dock embaixo pro painel de filtros
-/// terminar acima dela (Leandro, 31/12/2026): o inset que
-/// a ilha publica no MediaQuery (52) é menor que a ilha do
-/// celular (60 escalado + 8 de margem), então o painel
-/// topava na parte de baixo da dock. Aqui a conta usa a
-/// altura de verdade da dock do aparelho.
+/// terminar acima dela (Leandro, 31/12/2026 e
+/// 01/01/2027): no celular a ilha flutua embaixo
+/// independente da posição de PC/TV — a conta anterior
+/// exigia posição inferior e o painel passava atrás da
+/// dock. Altura é a real da ilha, não a teórica.
 double _dockBottomReserve(BuildContext context) {
   final mq = MediaQuery.of(context);
-  if (appSettings.navPlacement != NavPlacement.bottom ||
-      appSettings.navStyle != NavStyle.island) {
-    return mq.padding.bottom;
-  }
   final width = mq.size.width;
   final phone = width < 720 && !appSettings.isTvLayout;
-  final needed =
-      mq.viewPadding.bottom +
-      (phone
-          ? 8 +
-                PoteDock.phoneIslandHeight *
-                    appSettings.elementScaleForWidth(width)
-          : PoteDock.horizontalInset);
-  return needed > mq.padding.bottom ? needed : mq.padding.bottom;
+  return poteFilterBottomReserve(
+    phone: phone,
+    island: appSettings.navStyle == NavStyle.island,
+    bottomPlacement: appSettings.navPlacement == NavPlacement.bottom,
+    systemBottom: mq.viewPadding.bottom,
+    phoneIslandHeight: phone ? _phoneIslandGeometry(width).height : 0,
+  );
 }
 
 /// Navegação inferior do celular compartilhada entre Shell
@@ -3545,28 +3566,14 @@ class _PhoneNavIsland extends StatelessWidget {
     final es = appSettings.elementScaleForWidth(
       MediaQuery.sizeOf(context).width,
     );
-    final padding = PoteDock.phonePadding * es;
-    final gap = PoteDock.phoneGap * es;
     // Botão redondo da transmissão separado, depois de
     // Configurações (Leandro, 31/12/2026): a dock afasta
     // pro lado e ele mora fora dela, na mesma altura.
     final showCast = castDirectPlatform && !AppSettings.deviceIsTv;
-    final maxButton = showCast
-        ? (MediaQuery.sizeOf(context).width -
-                  24 -
-                  8 -
-                  padding * 4 -
-                  gap * (indices.length - 1)) /
-              (indices.length + 1)
-        : (MediaQuery.sizeOf(context).width -
-                  24 -
-                  padding * 2 -
-                  gap * (indices.length - 1)) /
-              indices.length;
-    final button = (PoteDock.phoneButton * es).clamp(
-      40.0,
-      maxButton.clamp(40.0, 72.0),
-    );
+    final geometry = _phoneIslandGeometry(MediaQuery.sizeOf(context).width);
+    final padding = geometry.padding;
+    final gap = geometry.gap;
+    final button = geometry.button;
     final icon = PoteDock.phoneIcon * es;
     return Positioned(
       left: 0,
@@ -29130,22 +29137,18 @@ class _DetailPageState extends State<DetailPage> {
                   opacity: posterOnlyBackdrop ? 0.55 : 1,
                   child: Image.network(
                     url,
-                    // PC/TV: cover sempre — faixa AniList
-                    // (~1900x400) em fitWidth terminava
-                    // antes do fim do degradê e a borda
-                    // inferior da arte cortava seca sobre
-                    // o fundo (foto Leandro TCL e print PC
-                    // JoJo 25/12/2026: outdoor correto no
-                    // carregamento, substituído pela faixa
-                    // cortada ao enriquecer). Cobrindo a
-                    // caixa inteira, o degradê sempre fecha
-                    // a arte no fundo do tema, qualquer
-                    // formato (fanart 16:9 ou faixa AniList).
-                    // Celular mantém fitWidth: caixa curta
-                    // de 328px, faixa inteira sem zoom.
-                    fit: phone && url.contains('anilist.co')
-                        ? BoxFit.fitWidth
-                        : BoxFit.cover,
+                    // Cover sempre, celular incluso — faixa
+                    // AniList (~1900x400) em fitWidth
+                    // terminava antes do fim do degradê e
+                    // virava listrinha no topo quando o
+                    // enriquecimento trocava o outdoor
+                    // (foto Leandro TCL, print PC JoJo
+                    // 25/12/2026 e prints celular
+                    // 01/01/2027). Cobrindo a caixa inteira,
+                    // a geometria não muda na troca e o
+                    // degradê sempre fecha a arte no fundo
+                    // do tema, qualquer formato.
+                    fit: BoxFit.cover,
                     alignment: Alignment.topCenter,
                     // Decode acompanha a largura real da caixa
                     // (x dpr, com teto por aparelho): 960 num

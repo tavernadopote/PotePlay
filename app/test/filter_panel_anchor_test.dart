@@ -18,6 +18,55 @@ void main() {
     expect(poteFilterPanelMaxHeight(available: 150, bottomInset: 76), 150);
   });
 
+  test('celular reserva a dock mesmo com posição de PC/TV no topo', () {
+    // Regressão 01/01/2027: posição padrão é topo, mas a
+    // ilha do celular flutua embaixo — painel passava
+    // atrás dela porque a reserva exigia posição inferior.
+    expect(
+      poteFilterBottomReserve(
+        phone: true,
+        island: true,
+        bottomPlacement: false,
+        systemBottom: 24,
+        phoneIslandHeight: 56,
+      ),
+      24 + 8 + 56,
+    );
+    // Fixada reserva no fluxo: só sistema.
+    expect(
+      poteFilterBottomReserve(
+        phone: true,
+        island: false,
+        bottomPlacement: false,
+        systemBottom: 24,
+        phoneIslandHeight: 56,
+      ),
+      24,
+    );
+    // Largo: ilha inferior reserva o inset publicado;
+    // topo/lateral não.
+    expect(
+      poteFilterBottomReserve(
+        phone: false,
+        island: true,
+        bottomPlacement: true,
+        systemBottom: 0,
+        phoneIslandHeight: 0,
+      ),
+      PoteDock.horizontalInset,
+    );
+    expect(
+      poteFilterBottomReserve(
+        phone: false,
+        island: true,
+        bottomPlacement: false,
+        systemBottom: 0,
+        phoneIslandHeight: 0,
+      ),
+      0,
+    );
+  });
+
   testWidgets('ícone de filtros centrado no estreito', (tester) async {
     tester.view.physicalSize = const Size(400, 800);
     tester.view.devicePixelRatio = 1;

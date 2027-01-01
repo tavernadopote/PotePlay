@@ -180,6 +180,47 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
   });
 
+  testWidgets('faixa AniList cobre a caixa inteira no celular', (tester) async {
+    appSettings.layout = LayoutMode.phone;
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    const item = MediaItem(
+      title: 'Anime da Faixa Celular',
+      year: 2026,
+      endpointType: 'anime',
+      externalFanartUrl: 'https://s4.anilist.co/file/banner.jpg',
+      overview: 'Sinopse.',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: appSettings.theme(Brightness.dark),
+        home: const DetailPage(item: item),
+      ),
+    );
+    await tester.pump();
+    final image = tester.widget<Image>(
+      find.descendant(
+        of: find.byKey(const ValueKey('detail-backdrop-image')),
+        matching: find.byType(Image),
+      ),
+    );
+    // Regressão 01/01/2027: fitWidth no celular fazia a
+    // faixa AniList virar listrinha no topo ao trocar o
+    // outdoor no enriquecimento, sem degradê fechando.
+    expect(image.fit, BoxFit.cover);
+    expect(image.alignment, Alignment.topCenter);
+    final imageRect = tester.getRect(
+      find.byKey(const ValueKey('detail-backdrop-image')),
+    );
+    final fadeRect = tester.getRect(
+      find.byKey(const ValueKey('detail-backdrop-fade')),
+    );
+    expect(imageRect.height, closeTo(328, 2));
+    expect(fadeRect.bottom, closeTo(imageRect.bottom, 2));
+    await tester.pump(const Duration(milliseconds: 500));
+  });
+
   testWidgets('seções de texto PC em superfície de leitura', (tester) async {
     appSettings.layout = LayoutMode.pc;
     appSettings.alwaysShowSourceButtons = true;
