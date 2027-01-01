@@ -153,3 +153,13 @@ antes de cada push com `[publicar ...]`.
   local antes do push quando houver Flutter na VM
   (`.tmp/flutter`), e mock com acento nasce
   `Response.bytes(utf8.encode(...))`.
+
+- Correção visual declarada sem prova no tamanho do aparelho
+  (01/01/2027, painel atrás da dock e outdoor sem fundo
+  voltaram no print do Leandro depois da 0.2.18a): conta de
+  maxHeight e teste puro não provam geometria. Prevenção:
+  teste de widget no tamanho do aparelho dele (411x914)
+  medindo painel.bottom contra o topo da dock e Aplicar
+  visível, imagem renderizada olhada contra o print, e
+  outdoor com URL quebrada caindo pra reserva — antes de
+  declarar consertado.

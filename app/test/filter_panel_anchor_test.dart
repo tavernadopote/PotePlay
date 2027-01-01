@@ -1,8 +1,13 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:poteplay/main.dart';
+import 'package:poteplay/settings.dart';
 import 'package:poteplay/settings/design_system.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(() => SharedPreferences.setMockInitialValues({}));
   test('painel de filtros desce até um pouco acima da dock', () {
     // Área abaixo da busca: 700; dock publica 76 de respiro.
     expect(
@@ -91,4 +96,65 @@ void main() {
     expect((icon.center.dx - button.center.dx).abs(), lessThan(0.6));
     expect((icon.center.dy - button.center.dy).abs(), lessThan(0.6));
   });
+
+  testWidgets('celular 411x914: painel Descobrir acima da dock', (
+    tester,
+  ) async {
+    appSettings.layout = LayoutMode.phone;
+    appSettings.navPlacement = NavPlacement.top;
+    appSettings.navStyle = NavStyle.island;
+    tester.view.physicalSize = const Size(411, 914);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      const MaterialApp(home: Scaffold(body: DiscoverPage())),
+    );
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.byTooltip('Mais filtros'));
+    await tester.pump(const Duration(milliseconds: 300));
+    final panel = tester.getRect(
+      find.byKey(const ValueKey('discover-filters-panel')),
+    );
+    final aplicar = tester.getRect(
+      find.ancestor(
+        of: find.text('Aplicar'),
+        matching: find.byType(FilledButton),
+      ),
+    );
+    // Dock do celular: ilha ~60 + margem 8 no fim da tela.
+    expect(panel.bottom, lessThanOrEqualTo(914 - 68));
+    expect(aplicar.bottom, lessThanOrEqualTo(panel.bottom));
+    expect(aplicar.bottom, lessThanOrEqualTo(914 - 68));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('celular 411x914: painel da grade acima da dock', (tester) async {
+    appSettings.layout = LayoutMode.phone;
+    appSettings.navPlacement = NavPlacement.top;
+    appSettings.navStyle = NavStyle.island;
+    tester.view.physicalSize = const Size(411, 914);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: TitleListFiltersBar(
+            filters: const TitleListFilters(),
+            onChanged: (_) {},
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.byKey(const ValueKey('content-page-filters')));
+    await tester.pumpAndSettle();
+    final panel = tester.getRect(
+      find.byKey(const ValueKey('content-filters-panel')),
+    );
+    expect(panel.bottom, lessThanOrEqualTo(914 - 68));
+    expect(tester.takeException(), isNull);
+  });
 }
+
+// Regressão visual 01/01/2027 (prints do Leandro, Moto
+// G84 ~411x914): painel do Descobrir e das grades termina
+// acima da dock, com Aplicar inteiro visível acima dela.

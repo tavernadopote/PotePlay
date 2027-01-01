@@ -3530,7 +3530,9 @@ double _dockBottomReserve(BuildContext context) {
     phone: phone,
     island: appSettings.navStyle == NavStyle.island,
     bottomPlacement: appSettings.navPlacement == NavPlacement.bottom,
-    systemBottom: mq.viewPadding.bottom,
+    systemBottom: mq.viewPadding.bottom > mq.padding.bottom
+        ? mq.viewPadding.bottom
+        : mq.padding.bottom,
     phoneIslandHeight: phone ? _phoneIslandGeometry(width).height : 0,
   );
 }
@@ -11505,6 +11507,10 @@ class _TitleListFiltersBarState extends State<TitleListFiltersBar> {
               offset: Offset(0, _panelAnchorSize.height + PoteSpace.xs),
               child: SizedBox(
                 width: _panelAnchorSize.width,
+                // Altura explícita, não só maxHeight interno:
+                // o painel termina acima da dock por
+                // construção (print Leandro 01/01/2027).
+                height: maxHeight,
                 child: _TitleListFiltersPanel(
                   initial: widget.filters,
                   genreOptions: widget.genreOptions,
@@ -16850,20 +16856,30 @@ class _DiscoverPageState extends State<DiscoverPage> {
                             top: PoteSpace.xs,
                             left: pad,
                             right: pad,
-                            child: _filtersPanel(
-                              context,
-                              _panelMode,
-                              years,
-                              maxHeight: () {
-                                final fitted = poteFilterPanelMaxHeight(
-                                  available:
-                                      stackConstraints.maxHeight - PoteSpace.xs,
-                                  bottomInset: _dockBottomReserve(context),
-                                );
-                                return width < 600
-                                    ? fitted
-                                    : fitted.clamp(0.0, 640.0);
-                              }(),
+                            // Ancorado também embaixo: termina
+                            // acima da dock por construção,
+                            // não só pela conta de maxHeight
+                            // (print Leandro 01/01/2027, painel
+                            // atrás da dock na 0.2.18a).
+                            bottom: _dockBottomReserve(context) + PoteSpace.sm,
+                            child: Align(
+                              alignment: Alignment.topCenter,
+                              child: _filtersPanel(
+                                context,
+                                _panelMode,
+                                years,
+                                maxHeight: () {
+                                  final fitted = poteFilterPanelMaxHeight(
+                                    available:
+                                        stackConstraints.maxHeight -
+                                        PoteSpace.xs,
+                                    bottomInset: _dockBottomReserve(context),
+                                  );
+                                  return width < 600
+                                      ? fitted
+                                      : fitted.clamp(0.0, 640.0);
+                                }(),
+                              ),
                             ),
                           ),
                         ],
@@ -25771,6 +25787,65 @@ class _DetailTextScrimPainter extends CustomPainter {
   bool shouldRepaint(_DetailTextScrimPainter old) => old.color != color;
 }
 
+/// Outdoor do Detalhe com cadeia de reserva (print
+/// Leandro 01/01/2027, Demon Slayer sem fundo nenhum):
+/// a URL escolhida pode falhar (fonte trocou no
+/// enriquecimento, variante quebrada) e o errorBuilder
+/// antigo pintava a cor da página — outdoor sumia sem
+/// degradê. Agora tenta a próxima candidata (outra
+/// fonte, por fim o pôster apagado) antes de desistir.
+class _BackdropImage extends StatefulWidget {
+  const _BackdropImage({
+    required this.candidates,
+    required this.posterUrl,
+    required this.cacheWidth,
+  });
+  final List<String> candidates;
+  final String? posterUrl;
+  final int cacheWidth;
+  @override
+  State<_BackdropImage> createState() => _BackdropImageState();
+}
+
+class _BackdropImageState extends State<_BackdropImage> {
+  int _index = 0;
+  @override
+  void didUpdateWidget(_BackdropImage old) {
+    super.didUpdateWidget(old);
+    if (old.candidates.join('|') != widget.candidates.join('|')) {
+      _index = 0;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_index >= widget.candidates.length) {
+      return ColoredBox(color: context.tokens.page);
+    }
+    final url = widget.candidates[_index];
+    final isPoster = url == widget.posterUrl;
+    return Opacity(
+      opacity: isPoster ? 0.55 : 1,
+      child: Image.network(
+        url,
+        fit: BoxFit.cover,
+        alignment: Alignment.topCenter,
+        gaplessPlayback: true,
+        cacheWidth: isPoster ? 96 : widget.cacheWidth,
+        filterQuality: FilterQuality.medium,
+        errorBuilder: (_, _, _) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && _index < widget.candidates.length - 1) {
+              setState(() => _index++);
+            }
+          });
+          return ColoredBox(color: context.tokens.page);
+        },
+      ),
+    );
+  }
+}
+
 class DetailPage extends StatefulWidget {
   const DetailPage({
     super.key,
@@ -29073,11 +29148,23 @@ class _DetailPageState extends State<DetailPage> {
     }
 
     final fanart = atmospheric || tv ? _item.fanartUrl : _item.fanartThumbUrl;
-    // Sem fanart de fonte nenhuma, o pôster vira fundo
-    // atmosférico borrado/apagado — último recurso
-    // nomeado, nunca disfarçado de outdoor nítido.
-    final posterOnlyBackdrop = fanart == null;
-    final url = fanart != null ? upgradeBackdrop(fanart) : _item.posterUrl;
+    // Candidatas em ordem: escolhida, outra fonte de
+    // fanart e, por fim, o pôster apagado — URL quebrada
+    // na troca do enriquecimento não apaga o outdoor
+    // (print Leandro 01/01/2027).
+    final seenBackdrop = <String>{};
+    final backdropCandidates = [
+      for (final u in [
+        fanart,
+        _item.fanartUrl,
+        _item.simklFanartUrl(),
+        _item.externalFanartUrl,
+        _item.posterUrl,
+      ])
+        if (u != null && u.isNotEmpty && seenBackdrop.add(upgradeBackdrop(u)))
+          upgradeBackdrop(u),
+    ];
+    final url = backdropCandidates.isEmpty ? null : backdropCandidates.first;
     // Prazo de validade do outdoor no PC (decisão
     // 24/12/2026, opinião profissional aceita pelo
     // Leandro): arte forte atrás de pôster/título/botões
@@ -29133,43 +29220,15 @@ class _DetailPageState extends State<DetailPage> {
               // degradê suave pra arte não pular de uma
               // vez pro fundo (pedido 24/12/2026, depois
               // do banner encaixar).
-              : Opacity(
-                  opacity: posterOnlyBackdrop ? 0.55 : 1,
-                  child: Image.network(
-                    url,
-                    // Cover sempre, celular incluso — faixa
-                    // AniList (~1900x400) em fitWidth
-                    // terminava antes do fim do degradê e
-                    // virava listrinha no topo quando o
-                    // enriquecimento trocava o outdoor
-                    // (foto Leandro TCL, print PC JoJo
-                    // 25/12/2026 e prints celular
-                    // 01/01/2027). Cobrindo a caixa inteira,
-                    // a geometria não muda na troca e o
-                    // degradê sempre fecha a arte no fundo
-                    // do tema, qualquer formato.
-                    fit: BoxFit.cover,
-                    alignment: Alignment.topCenter,
-                    // Decode acompanha a largura real da caixa
-                    // (x dpr, com teto por aparelho): 960 num
-                    // outdoor de 1400px no PC e 256 no celular
-                    // de 1080 eram o borrão. TV teto 960 (RAM
-                    // de 1 GB, liberado pela casa do player);
-                    // pôster-sem-fanart decodifica minúsculo
-                    // de propósito: borrado é o desenho dele.
-                    cacheWidth: posterOnlyBackdrop
-                        ? 96
-                        : (backdropWidth *
-                                  MediaQuery.devicePixelRatioOf(context))
-                              .round()
-                              .clamp(
-                                320,
-                                atmospheric ? 1600 : (tv ? 960 : 720),
-                              ),
-                    filterQuality: FilterQuality.medium,
-                    errorBuilder: (_, _, _) =>
-                        ColoredBox(color: context.tokens.page),
-                  ),
+              : _BackdropImage(
+                  candidates: backdropCandidates,
+                  posterUrl: _item.posterUrl == null
+                      ? null
+                      : upgradeBackdrop(_item.posterUrl!),
+                  cacheWidth:
+                      (backdropWidth * MediaQuery.devicePixelRatioOf(context))
+                          .round()
+                          .clamp(320, atmospheric ? 1600 : (tv ? 960 : 720)),
                 ),
         ),
         // Dissolução do outdoor: degradê longo

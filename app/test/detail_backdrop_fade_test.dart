@@ -540,4 +540,53 @@ void main() {
     expect(tester.takeException(), isNull);
     await tester.pump(const Duration(milliseconds: 500));
   });
+
+  testWidgets('celular: outdoor quebrado cai pro pôster, não some', (
+    tester,
+  ) async {
+    appSettings.layout = LayoutMode.phone;
+    tester.view.physicalSize = const Size(411, 914);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    const item = MediaItem(
+      title: 'Anime Sem Fundo',
+      year: 2019,
+      endpointType: 'anime',
+      posterPath: 'abc123',
+      externalFanartUrl: 'https://exemplo.invalido/banner.jpg',
+      overview: 'Sinopse.',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: appSettings.theme(Brightness.dark),
+        home: const DetailPage(item: item),
+      ),
+    );
+    // HTTP de teste falha: a cadeia anda até o pôster.
+    for (var i = 0; i < 6; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    final images = tester
+        .widgetList<Image>(
+          find.descendant(
+            of: find.byKey(const ValueKey('detail-backdrop-image')),
+            matching: find.byType(Image),
+          ),
+        )
+        .toList();
+    expect(images, isNotEmpty);
+    final raw = images.first.image;
+    final provider =
+        (raw is ResizeImage ? raw.imageProvider : raw) as NetworkImage;
+    expect(provider.url, contains('simkl.in/posters'));
+    expect(images.first.fit, BoxFit.cover);
+    final fadeRect = tester.getRect(
+      find.byKey(const ValueKey('detail-backdrop-fade')),
+    );
+    final imageRect = tester.getRect(
+      find.byKey(const ValueKey('detail-backdrop-image')),
+    );
+    expect(fadeRect.bottom, closeTo(imageRect.bottom, 2));
+    await tester.pump(const Duration(milliseconds: 500));
+  });
 }
