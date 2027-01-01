@@ -41,6 +41,7 @@ CastMediaItem castItemForSource({
   required String title,
   String? subtitle,
   String? posterUrl,
+  bool live = false,
 }) {
   final seen = <String>{};
   final subs = <CastSubtitle>[];
@@ -56,6 +57,7 @@ CastMediaItem castItemForSource({
     posterUrl: posterUrl,
     contentType: castContentType(source.url ?? '', filename: source.filename),
     subtitles: subs,
+    live: live,
   );
 }
 

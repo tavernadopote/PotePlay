@@ -3490,6 +3490,30 @@ void _openCastFromDock(BuildContext context) {
   }
 }
 
+/// Respiro real da dock embaixo pro painel de filtros
+/// terminar acima dela (Leandro, 31/12/2026): o inset que
+/// a ilha publica no MediaQuery (52) é menor que a ilha do
+/// celular (60 escalado + 8 de margem), então o painel
+/// topava na parte de baixo da dock. Aqui a conta usa a
+/// altura de verdade da dock do aparelho.
+double _dockBottomReserve(BuildContext context) {
+  final mq = MediaQuery.of(context);
+  if (appSettings.navPlacement != NavPlacement.bottom ||
+      appSettings.navStyle != NavStyle.island) {
+    return mq.padding.bottom;
+  }
+  final width = mq.size.width;
+  final phone = width < 720 && !appSettings.isTvLayout;
+  final needed =
+      mq.viewPadding.bottom +
+      (phone
+          ? 8 +
+                PoteDock.phoneIslandHeight *
+                    appSettings.elementScaleForWidth(width)
+          : PoteDock.horizontalInset);
+  return needed > mq.padding.bottom ? needed : mq.padding.bottom;
+}
+
 /// Navegação inferior do celular compartilhada entre Shell
 /// e Detalhe (Leandro, 25/12/2026): a página da mídia
 /// inventava a própria barra fixa e a ilha escolhida virava
@@ -4029,39 +4053,6 @@ class _NavShellState extends State<NavShell> {
 /// comprimir — ícone e tooltip continuam. Reusado no Shell e
 /// na página do título, onde o cabeçalho não some (Leandro,
 /// 16/12/2026).
-/// Botão conectar na TV do topo (Leandro, 31/12/2026):
-/// conectar uma vez e episódio/filme vai direto pra TV;
-/// conectado, toque abre o controle. Só celular/tablet
-/// Android — na TV quem recebe é ela, PC sem sender.
-class _CastTopButton extends StatelessWidget {
-  const _CastTopButton();
-  @override
-  Widget build(BuildContext context) {
-    if (!castDirectPlatform || AppSettings.deviceIsTv) {
-      return const SizedBox.shrink();
-    }
-    return CastConnectButton(
-      onTap: () {
-        final item = CastSession.instance.currentItem;
-        if (item != null &&
-            (CastSession.instance.connected ||
-                CastSession.instance.connecting)) {
-          showCastDirectFlow(
-            context,
-            item: item,
-            warnings: const [],
-            reopenExisting: true,
-          );
-        } else {
-          // Sem mídia: conecta primeiro (Leandro,
-          // 31/12/2026); reproduzir depois já vai pra TV.
-          showCastConnectFlow(context);
-        }
-      },
-    );
-  }
-}
-
 class TvTopNavBar extends StatelessWidget {
   const TvTopNavBar({
     super.key,
@@ -4221,7 +4212,6 @@ class TvTopNavBar extends StatelessWidget {
               ),
             ),
           ),
-          const _CastTopButton(),
           FakeGlassSurface(
             key: const ValueKey('settings-nav-island'),
             strong: true,
@@ -11478,7 +11468,7 @@ class _TitleListFiltersBarState extends State<TitleListFiltersBar> {
     // descendo no máximo até um pouco acima da dock —
     // nunca bottom sheet encaixado embaixo (Leandro,
     // 31/12/2026). Provider/person sem Fonte/Escopo.
-    final bottomInset = MediaQuery.paddingOf(context).bottom;
+    final bottomInset = _dockBottomReserve(context);
     final phone = MediaQuery.sizeOf(context).width < 600;
     final box = context.findRenderObject() as RenderBox?;
     if (box == null || !box.hasSize) return;
@@ -11654,12 +11644,16 @@ class _TitleListFiltersBarState extends State<TitleListFiltersBar> {
               onPressed: () => widget.onChanged(f.cleared()),
             ),
         ],
-        activeFilters: pills,
+        // Painel aberto: contagem/pílulas/ações somem pra
+        // âncora terminar na borda de baixo dos chips
+        // Todos/Filmes/Séries/Anime e o painel encostar
+        // nela (Leandro, 31/12/2026, Minha Lista).
+        activeFilters: _panelOpen ? const [] : pills,
         onClearActiveFilters: pills.isEmpty
             ? null
             : () => widget.onChanged(f.cleared()),
-        counterText: widget.counterText,
-        actions: widget.actions,
+        counterText: _panelOpen ? null : widget.counterText,
+        actions: _panelOpen ? const [] : widget.actions,
       ),
     );
   }
@@ -16857,8 +16851,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
                                 final fitted = poteFilterPanelMaxHeight(
                                   available:
                                       stackConstraints.maxHeight - PoteSpace.xs,
-                                  bottomInset: MediaQuery.paddingOf(context)
-                                      .bottom,
+                                  bottomInset: _dockBottomReserve(context),
                                 );
                                 return width < 600
                                     ? fitted
@@ -25870,6 +25863,12 @@ class _DetailPageState extends State<DetailPage> {
   late MediaItem _item = widget.item;
   bool _loading = false;
 
+  /// Sinopse expandida no celular (Leandro, 31/12/2026):
+  /// recolhida ela ocupa só o espaço que sobra pra capa/
+  /// título/ações e o carrossel de episódios já aparecer
+  /// sem rolar; expandida mostra inteira no fluxo.
+  bool _synopsisExpanded = false;
+
   /// Detalhe completo do Simkl não veio (cota/rede): relacionados/
   /// recomendados/similares moram nele — sem este aviso a seção
   /// sumia em silêncio e parecia removida (Leandro, 16/12/2026).
@@ -28682,29 +28681,12 @@ class _DetailPageState extends State<DetailPage> {
                           tooltip: 'Compartilhar',
                           onPressed: _shareDetail,
                         ),
-                        // Conectar na TV no lugar do rastreio
-                        // duplicado (Leandro, 31/12/2026): o
-                        // rastreio já mora embaixo; aqui fica
-                        // transmitir/conectado. Fora do
-                        // celular Android, rastreio fica.
-                        if (castDirectPlatform && !AppSettings.deviceIsTv)
-                          CastConnectButton(
-                            onTap: () {
-                              final item = CastSession.instance.currentItem;
-                              if (CastSession.instance.connected &&
-                                  item != null) {
-                                showCastDirectFlow(
-                                  context,
-                                  item: item,
-                                  warnings: const [],
-                                  reopenExisting: true,
-                                );
-                              } else {
-                                _castDirect();
-                              }
-                            },
-                          )
-                        else
+                        // Sem botão de cast no topo (Leandro,
+                        // 31/12/2026): o redondo da dock já
+                        // conecta e abre o controle; aqui era
+                        // duplicado. Fora do celular Android,
+                        // o rastreio fica no topo.
+                        if (!castDirectPlatform || AppSettings.deviceIsTv)
                           _detailTopButton(
                             context,
                             icon: trackingStatusIcon(
@@ -30544,39 +30526,95 @@ class _DetailPageState extends State<DetailPage> {
   }
 
   Widget _synopsis(BuildContext context, bool wide, {int? maxLines}) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        if (_loading) const LinearProgressIndicator(minHeight: 2),
-        // Sinopse selecionável com Copiar (PC/celular); na
-        // TV segue texto comum pro D-pad não cair nela.
-        poteSelectableText(
-          cleanSynopsisText(
-            // Mais completa no idioma da pessoa vence:
-            // localizada curta do TMDB não rebaixa a completa
-            // já mesclada, e vazia não bloqueia a reserva.
-            betterOverview(
-                  _item.overview,
-                  tmdbFeaturesNotifier.value.overview
-                      ? _extras?.overview
-                      : null,
-                  preferredLanguage: tmdbLanguage,
-                  candidateLanguage: tmdbLanguage,
-                ) ??
-                'Sem sinopse por aqui ainda.',
+    final text = cleanSynopsisText(
+      // Mais completa no idioma da pessoa vence:
+      // localizada curta do TMDB não rebaixa a completa
+      // já mesclada, e vazia não bloqueia a reserva.
+      betterOverview(
+            _item.overview,
+            tmdbFeaturesNotifier.value.overview ? _extras?.overview : null,
+            preferredLanguage: tmdbLanguage,
+            candidateLanguage: tmdbLanguage,
+          ) ??
+          'Sem sinopse por aqui ainda.',
+    );
+    final style =
+        (wide
+                ? Theme.of(context).textTheme.bodyLarge
+                : Theme.of(context).textTheme.bodyMedium)
+            ?.copyWith(
+              color: Theme.of(context).colorScheme.onSurface,
+              height: 1.45,
+            );
+    // Celular: sinopse adaptável (Leandro, 31/12/2026). O
+    // espaço da tela desconta nela — capa, título, dados e
+    // ações são fixos, o carrossel de episódios tem que já
+    // aparecer embaixo sem rolar a página, e a sinopse fica
+    // com as linhas que sobram (mínimo 3). Grande demais,
+    // encurta com botão pra mostrar inteira; nunca rolável
+    // por dentro roubando a navegação.
+    final phone =
+        !wide &&
+        maxLines == null &&
+        appSettings.effectiveLayout != LayoutMode.tv;
+    if (!phone) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (_loading) const LinearProgressIndicator(minHeight: 2),
+          poteSelectableText(
+            text,
+            maxLines: maxLines,
+            selectable: appSettings.effectiveLayout != LayoutMode.tv,
+            style: style,
           ),
-          maxLines: maxLines,
-          selectable: appSettings.effectiveLayout != LayoutMode.tv,
-          style:
-              (wide
-                      ? Theme.of(context).textTheme.bodyLarge
-                      : Theme.of(context).textTheme.bodyMedium)
-                  ?.copyWith(
-                    color: Theme.of(context).colorScheme.onSurface,
-                    height: 1.45,
-                  ),
-        ),
-      ],
+        ],
+      );
+    }
+    final height = MediaQuery.sizeOf(context).height;
+    final lineHeight = (style?.fontSize ?? 14) * 1.45;
+    final allowedLines =
+        ((height - _dockBottomReserve(context) - 678) / lineHeight)
+            .floor()
+            .clamp(3, 8);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final painter = TextPainter(
+          text: TextSpan(text: text, style: style),
+          textDirection: Directionality.of(context),
+          textScaler: MediaQuery.textScalerOf(context),
+        )..layout(maxWidth: constraints.maxWidth);
+        final totalLines = painter.computeLineMetrics().length;
+        final collapsible = totalLines > allowedLines;
+        final shownLines = _synopsisExpanded || !collapsible
+            ? null
+            : allowedLines;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (_loading) const LinearProgressIndicator(minHeight: 2),
+            poteSelectableText(text, maxLines: shownLines, style: style),
+            if (collapsible)
+              TextButton.icon(
+                key: const ValueKey('synopsis-expand'),
+                onPressed: () =>
+                    setState(() => _synopsisExpanded = !_synopsisExpanded),
+                style: TextButton.styleFrom(
+                  padding: EdgeInsets.zero,
+                  minimumSize: const Size(0, 36),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                icon: Icon(
+                  _synopsisExpanded ? Icons.expand_less : Icons.expand_more,
+                  size: PoteDock.icon,
+                ),
+                label: Text(
+                  _synopsisExpanded ? 'Mostrar menos' : 'Mostrar tudo',
+                ),
+              ),
+          ],
+        );
+      },
     );
   }
 
@@ -37432,6 +37470,26 @@ Future<void> openLiveExtensionItem(BuildContext context, MediaItem item) async {
         const SnackBar(
           content: Text('A extensão não entregou fonte pra este canal agora.'),
         ),
+      );
+      return;
+    }
+    // Conectado na TV, canal/esporte da Home vai direto pra
+    // transmissão (Leandro, 31/12/2026), igual episódio/
+    // filme/canal da aba Canais — nada de player do aparelho.
+    if (castDirectPlatform &&
+        !AppSettings.deviceIsTv &&
+        CastSession.instance.connected) {
+      await showCastDirectFlow(
+        context,
+        item: castItemForSource(
+          source: chosen,
+          title: displayTitleOf(item),
+          subtitle: '${chosen.addonName} · Ao vivo',
+          posterUrl: item.fanartUrl ?? item.posterUrl,
+          live: true,
+        ),
+        warnings: castWarningsForSource(chosen),
+        source: chosen,
       );
       return;
     }

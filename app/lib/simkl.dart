@@ -649,9 +649,16 @@ class MediaItem {
   }
 
   /// Adulto EXPLÍCITO, só pro borrão de capa: hentai,
-  /// "18 restricted", label de conteúdo adulto (ecchi,
-  /// erótico, adult...) ou código de classificação que por
-  /// si só denota pornografia (Rx/R18 do MAL/AniList).
+  /// "18 restricted", label adulto forte (adult, temas
+  /// sexuais explícitos) ou código de classificação que por
+  /// si só denota pornografia (Rx/R18 do MAL/AniList —
+  /// é o isAdult da AniList virando Rx).
+  ///
+  /// Ecchi/erótico sozinho NÃO borra (Leandro, 31/12/2026):
+  /// ecchi leve (Even the Student Council...) não é anime
+  /// adulto; o adulto de verdade (I'm Dating a Dark
+  /// Summoner) chega com Rx/isAdult e borra por esse sinal.
+  /// Pra esconder do perfil, ecchi continua em [looksAdult].
   ///
   /// Idade 18 sozinha NÃO borra: 18 comum (BR 18, TV-MA,
   /// NC-17, R+) é obra adulta comum — Nosso Destino,
@@ -679,7 +686,17 @@ class MediaItem {
     if (cert == 'RX' || cert == 'R18') return true;
     final age = certificationAge;
     if (age != null && age < 18) return false;
-    return labels.any(isAdultContentLabel);
+    return labels.any((g) {
+      final x = g.trim().toLowerCase();
+      if (x.contains('adult cast') || x.contains('adult protagonist')) {
+        return false;
+      }
+      return RegExp(
+        r'hentai|18 restricted|adult|nudity|hypersexual|sexual|'
+        r'fetish|bondage|masturbation|prostitution|striptease|'
+        r'incest|rape',
+      ).hasMatch(x);
+    });
   }
 
   /// Outdoor do Simkl (fanart ~16:9) no tamanho pedido.

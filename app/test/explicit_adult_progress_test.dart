@@ -54,14 +54,13 @@ void main() {
         MediaItem(title: 'T', endpointType: 'anime', tags: ['18 restricted']),
         MediaItem(title: 'Rx', endpointType: 'anime', certification: 'Rx'),
         MediaItem(title: 'R18', endpointType: 'anime', certification: 'R18'),
-        MediaItem(title: 'Ecchi', endpointType: 'anime', genres: ['Ecchi']),
+        MediaItem(title: 'Adulto', endpointType: 'anime', tags: ['Adult']),
         MediaItem(
-          title: 'Ecchi 18',
+          title: 'Ecchi sexual',
           endpointType: 'anime',
           genres: ['Ecchi'],
-          certification: '18',
+          tags: ['Sexual Content'],
         ),
-        MediaItem(title: 'Erótico', tags: ['Erotic']),
       ];
       for (final item in casos) {
         expect(item.explicitAdult, isTrue, reason: item.title);
@@ -85,6 +84,18 @@ void main() {
       expect(mumu.explicitAdult, isFalse);
       const drama = MediaItem(title: 'Drama', genres: ['Drama']);
       expect(drama.explicitAdult, isFalse);
+      // Ecchi leve não borra (Even the Student Council,
+      // Leandro 31/12/2026); o adulto de verdade chega com
+      // Rx/isAdult e borra pelo caso acima. Ecchi continua
+      // adulto pro perfil/infantil.
+      const ecchiLeve = MediaItem(
+        title: 'Even the Student Council Has Its Holes!',
+        endpointType: 'anime',
+        genres: ['Comedy', 'Ecchi'],
+        certification: '18',
+      );
+      expect(ecchiLeve.explicitAdult, isFalse);
+      expect(ecchiLeve.looksAdult, isTrue);
     });
   });
 

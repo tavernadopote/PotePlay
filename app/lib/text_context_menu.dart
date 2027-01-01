@@ -36,38 +36,19 @@ Widget poteSelectableText(
       overflow: maxLines == null ? null : TextOverflow.ellipsis,
     );
   }
-  return SelectableText(
-    text,
-    style: style,
-    textAlign: textAlign,
-    maxLines: maxLines,
-    contextMenuBuilder: (context, state) {
-      // Copiar sempre oferecido, mesmo se o menu padrão
-      // nascer sem ele (sem seleção ainda): copiar sem
-      // seleção simplesmente não muda a área de transferência.
-      final items = [
-        for (final item in state.contextMenuButtonItems)
-          if (item.type == ContextMenuButtonType.copy ||
-              item.type == ContextMenuButtonType.selectAll)
-            item,
-      ];
-      if (!items.any((i) => i.type == ContextMenuButtonType.copy)) {
-        items.insert(
-          0,
-          ContextMenuButtonItem(
-            type: ContextMenuButtonType.copy,
-            onPressed: () {
-              state.copySelection(SelectionChangedCause.toolbar);
-              state.hideToolbar();
-            },
-          ),
-        );
-      }
-      return AdaptiveTextSelectionToolbar.buttonItems(
-        anchors: state.contextMenuAnchors,
-        buttonItems: items,
-      );
-    },
+  // SelectionArea + Text, nunca SelectableText (Leandro,
+  // 31/12/2026): o SelectableText tinha rolagem própria e
+  // roubava o arrasto da página no título/sinopse, mesmo com
+  // o texto todo visível. Aqui segurar seleciona e o menu
+  // oferece Copiar; arrastar rola a página normalmente.
+  return SelectionArea(
+    child: Text(
+      text,
+      style: style,
+      textAlign: textAlign,
+      maxLines: maxLines,
+      overflow: maxLines == null ? null : TextOverflow.ellipsis,
+    ),
   );
 }
 
