@@ -207,10 +207,10 @@ void main() {
         home: Scaffold(body: poteSelectableText('Sinopse de teste pra copiar')),
       ),
     );
-    expect(find.byType(SelectableText), findsOneWidget);
+    expect(find.byType(SelectionArea), findsOneWidget);
     // Clique direito abre o menu de contexto.
     await tester.tap(
-      find.byType(SelectableText),
+      find.byType(SelectionArea),
       buttons: kSecondaryMouseButton,
     );
     await tester.pumpAndSettle();
@@ -225,7 +225,7 @@ void main() {
         ),
       ),
     );
-    expect(find.byType(SelectableText), findsNothing);
+    expect(find.byType(SelectionArea), findsNothing);
     expect(find.text('Título TV'), findsOneWidget);
   });
 
@@ -267,7 +267,7 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 300));
     // Título e sinopse selecionáveis na tela do Detalhe.
-    expect(find.byType(SelectableText), findsWidgets);
+    expect(find.byType(SelectionArea), findsWidgets);
     await tester.tap(find.byTooltip('Compartilhar').first);
     await tester.pumpAndSettle();
     expect(find.text('Copiar link do AniList'), findsOneWidget);

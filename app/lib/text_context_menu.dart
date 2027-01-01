@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:material_ui/material_ui.dart';
 
 /// Menu de contexto único dos campos de texto do app.
@@ -42,6 +43,33 @@ Widget poteSelectableText(
   // o texto todo visível. Aqui segurar seleciona e o menu
   // oferece Copiar; arrastar rola a página normalmente.
   return SelectionArea(
+    // Clique direito/segurar sem seleção ainda oferece
+    // Copiar (copia o texto inteiro), como o menu antigo;
+    // com seleção, Copiar copia o trecho selecionado.
+    contextMenuBuilder: (context, state) {
+      final items = [
+        for (final item in state.contextMenuButtonItems)
+          if (item.type == ContextMenuButtonType.copy ||
+              item.type == ContextMenuButtonType.selectAll)
+            item,
+      ];
+      if (!items.any((i) => i.type == ContextMenuButtonType.copy)) {
+        items.insert(
+          0,
+          ContextMenuButtonItem(
+            type: ContextMenuButtonType.copy,
+            onPressed: () {
+              Clipboard.setData(ClipboardData(text: text));
+              state.hideToolbar();
+            },
+          ),
+        );
+      }
+      return AdaptiveTextSelectionToolbar.buttonItems(
+        anchors: state.contextMenuAnchors,
+        buttonItems: items,
+      );
+    },
     child: Text(
       text,
       style: style,

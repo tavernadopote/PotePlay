@@ -83,13 +83,16 @@ void main() {
       item('Futuro 2027', d: DateTime(now.year + 1, 6)),
       item('Anime 2019', d: DateTime(2019, 4), type: 'anime'),
       item('Atual', d: now.subtract(const Duration(days: 3))),
-      item('Sem data ano atual', y: now.year, type: 'anime'),
+      // Ano passado sem data: na virada do ano, 'ano atual'
+      // sem data (1º de janeiro) passava na frente do item
+      // de 3 dias atrás (dezembro) e o teste quebrava.
+      item('Sem data ano passado', y: now.year - 1, type: 'anime'),
       item('Mês passado', d: now.subtract(const Duration(days: 40))),
     ];
     expect(organizeItems(items, 'release-date').map((i) => i.title), [
       'Atual',
       'Mês passado',
-      'Sem data ano atual',
+      'Sem data ano passado',
       'Anime 2019',
       'Futuro 2027',
     ]);

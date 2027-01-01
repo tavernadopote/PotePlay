@@ -89,12 +89,7 @@ void main() {
       // 25/12/2026, tema claro): contraste só do
       // degradê + mancha uniforme, sem manchinhas
       // concentradas nas palavras; título não desce.
-      final title = tester.widget<SelectableText>(
-        find.ancestor(
-          of: find.text('Série do Fundo'),
-          matching: find.byType(SelectableText),
-        ),
-      );
+      final title = tester.widget<Text>(find.text('Série do Fundo'));
       expect(title.style?.shadows, anyOf(isNull, isEmpty));
       expect(tester.getRect(find.text('Série do Fundo')).top, closeTo(120, 2));
       // Mancha única larga atrás de título, meta e
@@ -139,12 +134,7 @@ void main() {
       ),
     );
     await tester.pump();
-    final title = tester.widget<SelectableText>(
-      find.ancestor(
-        of: find.text('Série do Fundo'),
-        matching: find.byType(SelectableText),
-      ),
-    );
+    final title = tester.widget<Text>(find.text('Série do Fundo'));
     expect(title.style?.shadows, anyOf(isNull, isEmpty));
     expect(find.byKey(const ValueKey('detail-text-scrim')), findsOneWidget);
     await tester.pump(const Duration(milliseconds: 500));
