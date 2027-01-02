@@ -55,8 +55,7 @@ bool isWatchableMedia(MediaItem item) {
 /// TMDB lidera metadado, anime é AniList; Simkl é rastreio e
 /// reserva; Trakt completa filme/série; extensão é último
 /// recurso de metadado (mas pode ser a única com episódios).
-List<String> bestServiceOrder(String endpointType) =>
-    endpointType == 'anime'
+List<String> bestServiceOrder(String endpointType) => endpointType == 'anime'
     ? const ['anilist', 'tmdb', 'simkl', 'trakt', 'extension']
     : const ['tmdb', 'simkl', 'trakt', 'anilist', 'extension'];
 
@@ -89,12 +88,30 @@ List<String> mergePriority(String endpointType, String? origin) =>
 /// "parecido" — parear errado é pior que não parear.
 String normalizedTitle(String value) {
   const accents = {
-    'á': 'a', 'à': 'a', 'â': 'a', 'ã': 'a', 'ä': 'a',
-    'é': 'e', 'è': 'e', 'ê': 'e', 'ë': 'e',
-    'í': 'i', 'ì': 'i', 'î': 'i', 'ï': 'i',
-    'ó': 'o', 'ò': 'o', 'ô': 'o', 'õ': 'o', 'ö': 'o',
-    'ú': 'u', 'ù': 'u', 'û': 'u', 'ü': 'u',
-    'ç': 'c', 'ñ': 'n',
+    'á': 'a',
+    'à': 'a',
+    'â': 'a',
+    'ã': 'a',
+    'ä': 'a',
+    'é': 'e',
+    'è': 'e',
+    'ê': 'e',
+    'ë': 'e',
+    'í': 'i',
+    'ì': 'i',
+    'î': 'i',
+    'ï': 'i',
+    'ó': 'o',
+    'ò': 'o',
+    'ô': 'o',
+    'õ': 'o',
+    'ö': 'o',
+    'ú': 'u',
+    'ù': 'u',
+    'û': 'u',
+    'ü': 'u',
+    'ç': 'c',
+    'ñ': 'n',
   };
   final lower = value.toLowerCase();
   final plain = lower.split('').map((c) => accents[c] ?? c).join();
@@ -174,8 +191,7 @@ MediaItem mergeMediaSources(
   // a de cada fonte, na ordem de prioridade — vence a mais
   // completa no idioma da pessoa, sem rebaixar a que já
   // estava na tela quando a próxima fonte chega.
-  String? best =
-      _hasText(localizedOverview) ? localizedOverview!.trim() : null;
+  String? best = _hasText(localizedOverview) ? localizedOverview!.trim() : null;
   String? bestLang = best == null ? null : (overviewLanguage ?? 'pt-BR');
   for (final source in priority) {
     final candidate = present[source]?.overview;
@@ -324,11 +340,7 @@ List<EpisodeItem> completeEpisodesFromCount(
   final count = item.epCount;
   if (count == null || count <= 0) return episodes;
   final status = (item.status ?? '').toLowerCase().replaceAll(' ', '_');
-  if (const {
-    'not_yet_released',
-    'upcoming',
-    'unreleased',
-  }.contains(status)) {
+  if (const {'not_yet_released', 'upcoming', 'unreleased'}.contains(status)) {
     return episodes;
   }
   final today = now ?? DateTime.now();
@@ -391,6 +403,182 @@ List<CastMember> mergeCast(List<CastMember> primary, List<CastMember> extra) {
     for (final c in extra)
       if (seen.add(c.name.trim().toLowerCase())) c,
   ];
+}
+
+/// Um grupo da hierarquia de créditos do Detalhe
+/// (Direção, Elenco, Roteiro...), já com teto aplicado.
+class DetailCreditGroup {
+  const DetailCreditGroup(this.label, this.members);
+  final String label;
+  final List<CastMember> members;
+}
+
+/// Grupo de uma função de equipe (TMDB job / AniList
+/// staff role), ou null pra função fora da hierarquia
+/// (assistente, diretor de episódio/animação/arte/
+/// elenco, som...): a seção é dos nomes principais,
+/// não da ficha técnica inteira.
+String? creditGroupOfJob(String? job) {
+  final j = (job ?? '').trim().toLowerCase();
+  if (j.isEmpty) return null;
+  // Fotografia primeiro: "Director of Photography"
+  // contém director, mas não é direção.
+  if (j.contains('photography') || j.contains('cinematography')) {
+    return 'Fotografia';
+  }
+  if (j.contains('composer') || j == 'music' || j.endsWith(' music')) {
+    return 'Trilha sonora';
+  }
+  if (j.contains('editor') || j.contains('editing')) return 'Montagem';
+  if (j.contains('screenplay') ||
+      j.contains('writer') ||
+      j.contains('teleplay') ||
+      j.contains('script') ||
+      j.contains('series composition') ||
+      j == 'story' ||
+      j == 'novel') {
+    return 'Roteiro';
+  }
+  if (j.contains('producer') || j.contains('production')) {
+    return 'Produção';
+  }
+  // Criação (created_by do TMDB, Original Creator da
+  // AniList) mora na Direção: sem grupo "Criação"
+  // duplicado embaixo quando os créditos já cobrem.
+  if (j.contains('creator') || j == 'criação') return 'Direção';
+  if (j.contains('director') &&
+      !j.contains('assistant') &&
+      !j.contains('episode') &&
+      !j.contains('animation') &&
+      !j.contains('art') &&
+      !j.contains('casting') &&
+      !j.contains('sound')) {
+    return 'Direção';
+  }
+  return null;
+}
+
+/// Créditos hierárquicos do Detalhe (Leandro,
+/// 01/01/2027): Direção 1–3, Elenco até 20, Roteiro
+/// 1–4, Produção 2–5, Fotografia/Montagem/Trilha 1–2
+/// cada — teto é máximo, nunca inventa nome pra
+/// fechar o mínimo. [cast] é elenco (sem job), [crew]
+/// equipe (com job) e [creators] a criação do TMDB,
+/// que entra na Direção se ainda não estiver lá.
+/// A mesma pessoa pode estar em dois grupos (dirigiu
+/// e escreveu); dentro do grupo, uma vez só.
+List<DetailCreditGroup> hierarchicalCredits({
+  required List<CastMember> cast,
+  List<CastMember> crew = const [],
+  List<CastMember> creators = const [],
+}) {
+  const caps = {
+    'Direção': 3,
+    'Elenco': 20,
+    'Roteiro': 4,
+    'Produção': 5,
+    'Fotografia': 2,
+    'Montagem': 2,
+    'Trilha sonora': 2,
+  };
+  final byGroup = <String, List<CastMember>>{
+    for (final label in caps.keys) label: [],
+  };
+  final seenInGroup = <String, Set<String>>{
+    for (final label in caps.keys) label: {},
+  };
+  void add(String label, CastMember member) {
+    if (member.name.trim().isEmpty) return;
+    if (byGroup[label]!.length >= caps[label]!) return;
+    if (!seenInGroup[label]!.add(member.name.trim().toLowerCase())) return;
+    byGroup[label]!.add(member);
+  }
+
+  for (final member in crew) {
+    final label = creditGroupOfJob(member.job);
+    if (label != null) add(label, member);
+  }
+  for (final creator in creators) {
+    add(
+      'Direção',
+      CastMember(
+        name: creator.name,
+        id: creator.id,
+        job: creator.job ?? 'Criação',
+        profilePath: creator.profilePath,
+        photoUrlOverride: creator.photoUrlOverride,
+      ),
+    );
+  }
+  for (final member in cast) {
+    // Item com job que caiu na lista de elenco (fonte
+    // misturada) vai pro grupo da função, não pro Elenco.
+    final label = creditGroupOfJob(member.job);
+    add(label ?? 'Elenco', member);
+  }
+  return [
+    for (final label in caps.keys)
+      if (byGroup[label]!.isNotEmpty) DetailCreditGroup(label, byGroup[label]!),
+  ];
+}
+
+/// Um item da galeria da capa do Detalhe: arte ou
+/// trailer (miniatura do YouTube + tocar no popup).
+class DetailGalleryEntry {
+  const DetailGalleryEntry({
+    required this.url,
+    this.trailer,
+    this.isCover = false,
+  });
+  final String url;
+  final TrailerInfo? trailer;
+  final bool isCover;
+  bool get isTrailer => trailer != null;
+  String get thumbUrl => trailer?.thumbUrl ?? url;
+  String get label =>
+      trailer != null ? trailer!.name : (isCover ? 'Capa' : 'Arte');
+}
+
+/// Galeria da capa (Leandro, 01/01/2027): capa
+/// primeira, trailer logo em seguida (sem botão de
+/// trailer separado), depois as artes que as fontes
+/// já entregam — fanart Simkl/AniList, galeria TMDB
+/// e capas alternativas. Mesma arte em tamanhos
+/// diferentes (w342/w500, wsrv w=) entra uma vez só.
+List<DetailGalleryEntry> detailGalleryEntries({
+  String? coverUrl,
+  List<TrailerInfo> trailers = const [],
+  List<String?> fanartUrls = const [],
+  List<String> tmdbGallery = const [],
+  List<String> posterAlternatives = const [],
+}) {
+  String artKey(String url) => url
+      .replaceFirst(RegExp(r'image\.tmdb\.org/t/p/[^/]+/'), 'image.tmdb.org/')
+      .replaceFirstMapped(RegExp(r'([?&])w=\d+'), (m) => '${m[1]}w=')
+      .replaceFirstMapped(RegExp(r'([?&])q=\d+'), (m) => '${m[1]}q=');
+  final seen = <String>{};
+  final out = <DetailGalleryEntry>[];
+  void addArt(String? url, {bool isCover = false}) {
+    if (url == null || url.isEmpty || out.length >= 16) return;
+    if (!seen.add(artKey(url))) return;
+    out.add(DetailGalleryEntry(url: url, isCover: isCover));
+  }
+
+  addArt(coverUrl, isCover: true);
+  for (final trailer in trailers.take(3)) {
+    if (out.length >= 16) break;
+    out.add(DetailGalleryEntry(url: trailer.thumbUrl, trailer: trailer));
+  }
+  for (final url in fanartUrls) {
+    addArt(url);
+  }
+  for (final url in tmdbGallery) {
+    addArt(url);
+  }
+  for (final url in posterAlternatives) {
+    addArt(url);
+  }
+  return out;
 }
 
 /// Ordem padronizada das seções da página de conteúdo,

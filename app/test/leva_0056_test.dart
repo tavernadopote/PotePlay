@@ -75,7 +75,13 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.text('Assistir'), findsNothing);
       expect(find.text('Fontes'), findsNothing);
-      expect(find.byTooltip('Trailer'), findsOneWidget);
+      // Trailer fica, agora na galeria da capa (01/01/2027),
+      // sem botão separado na fileira de ações.
+      expect(find.byTooltip('Trailer'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('detail-gallery-trailer')),
+        findsOneWidget,
+      );
       // Rastreio no popup (0.2.3), sem card fixo bloqueando.
       await tester.tap(find.byKey(const ValueKey('detail-pc-action-list')));
       await tester.pump();

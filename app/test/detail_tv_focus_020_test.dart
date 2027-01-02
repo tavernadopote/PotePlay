@@ -1,7 +1,8 @@
 // Detalhe TV + foco perceptível (Leandro, 24/12/2026):
-// capa à esquerda, descrição à direita, Continuar/Fontes/
-// Trailer e card de rastreio na mesma linha; ↓ uma vez cai
-// nos episódios; temporada única não é parada de foco;
+// capa à esquerda, descrição à direita, Continuar/Fontes
+// e card de rastreio na mesma linha; trailer mora na
+// galeria embaixo da capa e ↓ passa por ela antes dos
+// episódios; temporada única não é parada de foco;
 // voltar do player com HUD visível só esconde a interface.
 import 'dart:io';
 
@@ -88,7 +89,7 @@ void main() {
     expect(epRow.bottom, lessThanOrEqualTo(1080));
   });
 
-  testWidgets('TV: ↓ das ações cai direto no episódio, sem temporada', (
+  testWidgets('TV: ↓ das ações passa pela galeria e cai no episódio', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(1920, 1080);
@@ -107,7 +108,15 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
 
-    // Foco inicial no Continuar (autofocus TV).
+    // Foco inicial no Continuar (autofocus TV). Galeria
+    // embaixo da capa é a primeira parada da descida;
+    // o ↓ seguinte cai no episódio, sem temporada.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pump();
+    expect(
+      FocusManager.instance.primaryFocus?.debugLabel,
+      'detail-gallery-first',
+    );
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
     await tester.pump();
     final primary = FocusManager.instance.primaryFocus;
@@ -148,13 +157,17 @@ void main() {
     // outras são bolinhas de 36 só com ícone.
     expect(pill('play').width, greaterThanOrEqualTo(100));
     expect(labelOpacity('Continuar'), 1);
-    for (final name in ['sources', 'trailer', 'list']) {
+    for (final name in ['sources', 'list']) {
       expect(pill(name).width, 36, reason: name);
       expect(pill(name).height, 36, reason: name);
       expect(pill(name).top, pill('play').top, reason: name);
     }
     expect(labelOpacity('Fontes'), 0);
-    expect(labelOpacity('Trailer'), 0);
+    // Trailer sem pílula: miniatura na galeria da capa.
+    expect(
+      find.byKey(const ValueKey('detail-gallery-trailer')),
+      findsOneWidget,
+    );
     // Nome sempre no Semantics, mesmo recolhido.
     expect(
       find.bySemanticsLabel('Ver fontes de Série de Teste'),
@@ -172,28 +185,23 @@ void main() {
     expect(labelOpacity('Fontes'), 1);
     expect(pill('play').width, 36);
     expect(labelOpacity('Continuar'), 0);
-    expect(pill('trailer').left, greaterThan(pill('sources').right));
-    expect(pill('trailer').top, pill('sources').top);
+    expect(pill('list').left, greaterThan(pill('sources').right));
+    expect(pill('list').top, pill('sources').top);
 
-    // → Trailer, → Assistindo: mesmo comportamento, sem
-    // quebra de linha em nenhuma parada.
-    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
-    await tester.pumpAndSettle();
-    expect(pill('trailer').width, greaterThanOrEqualTo(100));
-    expect(labelOpacity('Trailer'), 1);
-    expect(pill('sources').width, 36);
+    // → Assistindo: mesmo comportamento, sem quebra de
+    // linha em nenhuma parada.
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
     await tester.pumpAndSettle();
     expect(pill('list').width, greaterThanOrEqualTo(100));
-    expect(pill('trailer').width, 36);
-    for (final name in ['play', 'sources', 'trailer']) {
+    expect(pill('sources').width, 36);
+    for (final name in ['play', 'sources']) {
       expect(pill(name).top, pill('list').top, reason: name);
     }
 
-    // ← volta expandindo o Trailer de novo.
+    // ← volta expandindo Fontes de novo.
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
     await tester.pumpAndSettle();
-    expect(pill('trailer').width, greaterThanOrEqualTo(100));
+    expect(pill('sources').width, greaterThanOrEqualTo(100));
     expect(pill('list').width, 36);
   });
 

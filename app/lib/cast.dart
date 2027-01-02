@@ -294,6 +294,102 @@ int castSwitchPositionMs({
   required int lastKnownPositionMs,
 }) => receiverPositionMs > 0 ? receiverPositionMs : lastKnownPositionMs;
 
+/// Por que a TV não tocou a fonte, pra troca automática
+/// decidir sem repetir o erro errado (Leandro, 01/01/2027):
+/// formato/codec troca na hora pra próxima da hierarquia e
+/// nunca repete a recusada; timeout/lentidão ganha 2ª e 3ª
+/// tentativa na MESMA fonte antes de trocar; falha de
+/// sessão/aparelho não é culpa da fonte — trocar não resolve
+/// e só queimaria a lista.
+enum CastFailureKind { format, timeout, session, other }
+
+/// Classifica o erro (texto do nativo ou timeout nosso).
+/// Timeout é conferido antes de formato porque a mensagem
+/// de recusa do nativo cita formato/codec mesmo quando o
+/// detalhe foi "sem resposta da TV".
+CastFailureKind castFailureKind(String? error, {bool timedOut = false}) {
+  if (timedOut) return CastFailureKind.timeout;
+  final e = (error ?? '').toLowerCase();
+  if (e.isEmpty) return CastFailureKind.other;
+  if (e.contains('sem resposta') ||
+      e.contains('não respondeu') ||
+      e.contains('nao respondeu') ||
+      e.contains('timeout') ||
+      e.contains('timed out') ||
+      e.contains('demorou')) {
+    return CastFailureKind.timeout;
+  }
+  if (e.contains('não consegui conectar') ||
+      e.contains('aparelho não encontrado') ||
+      e.contains('indisponível neste aparelho') ||
+      e.contains('sessão com a tv caiu') ||
+      e.contains('sessão com o aparelho encerrou') ||
+      e.contains('sem transmissão ativa') ||
+      e.contains('conexão cancelada') ||
+      e.contains('google cast indisponível')) {
+    return CastFailureKind.session;
+  }
+  if (e.contains('formato') ||
+      e.contains('codec') ||
+      e.contains('recusou esta fonte') ||
+      e.contains('recusou carregar') ||
+      e.contains('não conseguiu carregar') ||
+      e.contains('não aceitou tocar')) {
+    return CastFailureKind.format;
+  }
+  return CastFailureKind.other;
+}
+
+/// O que fazer depois de uma falha de cast.
+enum CastFallbackAction { retrySame, switchNext, giveUp }
+
+/// Tentativas da mesma fonte em timeout/lentidão (1ª + 2ª +
+/// 3ª) antes de descer a hierarquia.
+const int castTimeoutMaxAttempts = 3;
+
+/// Decisão da troca automática: [attempt] é quantas vezes a
+/// fonte atual já foi tentada (1 = primeira falha).
+CastFallbackAction castFallbackAction({
+  required CastFailureKind kind,
+  required int attempt,
+  required bool hasNext,
+}) {
+  switch (kind) {
+    case CastFailureKind.session:
+      return CastFallbackAction.giveUp;
+    case CastFailureKind.timeout:
+      if (attempt < castTimeoutMaxAttempts) {
+        return CastFallbackAction.retrySame;
+      }
+      return hasNext
+          ? CastFallbackAction.switchNext
+          : CastFallbackAction.giveUp;
+    case CastFailureKind.format:
+    case CastFailureKind.other:
+      // Recusa de formato/codec nunca repete a mesma fonte.
+      return hasNext
+          ? CastFallbackAction.switchNext
+          : CastFallbackAction.giveUp;
+  }
+}
+
+/// Aviso honesto da troca automática (a tela mostra isto —
+/// trocar em silêncio fingiria que a primeira fonte tocou).
+String castAutoSwitchNotice({
+  required CastFailureKind kind,
+  required String nextLabel,
+}) => switch (kind) {
+  CastFailureKind.timeout =>
+    'A TV não respondeu nesta fonte nem na 3ª tentativa — '
+        'trocando pra próxima da hierarquia: $nextLabel.',
+  CastFailureKind.format =>
+    'A TV recusou esta fonte (formato/codec) — trocando pra '
+        'próxima da hierarquia: $nextLabel.',
+  _ =>
+    'A TV recusou esta fonte — trocando pra próxima da '
+        'hierarquia: $nextLabel.',
+};
+
 class CastDevice {
   const CastDevice({
     required this.id,
@@ -756,6 +852,10 @@ class CastSession extends ChangeNotifier {
   /// conexão — por isso o registro é ao conectar, não antes.
   bool _awaitingConnection = false;
 
+  /// Geração do conectar: tentativa que volta depois de
+  /// outra já ter começado (timeout da tela + 2ª tentativa/
+  /// troca de fonte) não registra a fila velha por cima.
+  int _connectGeneration = 0;
   bool _advancing = false;
   bool _resolvingNext = false;
   int _finishedIndex = -1;
@@ -899,6 +999,7 @@ class CastSession extends ChangeNotifier {
   }) async {
     ensureListening();
     final wasStale = _stale;
+    final generation = ++_connectGeneration;
     // A conexão que abrir agora é desta chamada: o evento de
     // conectado pode chegar antes do resultado do load.
     _awaitingConnection = true;
@@ -910,6 +1011,7 @@ class CastSession extends ChangeNotifier {
       startIndex: 0,
       positionMs: positionMs,
     );
+    if (generation != _connectGeneration) return false;
     if (!ok) {
       _awaitingConnection = false;
       _stale = wasStale && _queue.isNotEmpty;
@@ -936,9 +1038,11 @@ class CastSession extends ChangeNotifier {
   Future<bool> connectToDevice({required String deviceId}) async {
     ensureListening();
     final wasStale = _stale;
+    final generation = ++_connectGeneration;
     _awaitingConnection = true;
     _stale = false;
     final ok = await _connectOnlyFn(deviceId: deviceId);
+    if (generation != _connectGeneration) return false;
     if (!ok) {
       _awaitingConnection = false;
       _stale = wasStale && _queue.isNotEmpty;

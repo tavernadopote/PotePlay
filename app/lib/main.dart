@@ -5170,34 +5170,36 @@ class EpisodeProgressBar extends StatelessWidget {
   }
 }
 
-/// Selo de lançamento/episódio novo (Leandro, 19/12/2026):
-/// só pra título salvo na biblioteca cuja estreia/episódio
-/// saiu nos últimos 30 dias — salvou antes de sair, acabou
-/// de lançar. Sem data exata conhecida, nenhum selo inventado.
+/// Selo de lançamento/episódio novo (Leandro, 19/12/2026;
+/// regra fechada em 01/01/2027): "Episódio novo" só pra
+/// episódio já lançado, ainda não assistido, de série/
+/// anime que ainda está lançando ([hasNewEpisodeBadge]) —
+/// série antiga completa/encerrada nunca ganha o selo.
+/// Estreia recente da obra inteira é "Lançamento". Sem
+/// data/estado conhecidos, nenhum selo inventado.
 String? releaseBadgeLabel(
   MediaItem item, {
   required bool inLibrary,
   DateTime? now,
 }) {
   if (!inLibrary || item.isLive) return null;
+  if (item.status == 'completed' || item.status == 'dropped') {
+    return null;
+  }
   final today = now ?? DateTime.now();
   bool recent(DateTime? d) =>
-      d != null &&
-      !d.isAfter(today.add(const Duration(days: 1))) &&
-      today.difference(d).inDays <= 30;
+      d != null && !d.isAfter(today) && today.difference(d).inDays <= 30;
   if (item.endpointType == 'movies') {
     return recent(item.released) ? 'Lançamento' : null;
   }
-  if (recent(item.lastAired) || recent(item.airDate)) {
-    // Estreia da série inteira também é lançamento, não
-    // episódio novo solto.
-    if (recent(item.firstAired) &&
-        (item.lastAired == null ||
-            item.firstAired!.difference(item.lastAired!).inDays.abs() <= 1)) {
-      return 'Lançamento';
-    }
-    return 'Episódio novo';
+  // Estreia da série inteira também é lançamento, não
+  // episódio novo solto.
+  if (recent(item.firstAired) &&
+      (item.lastAired == null ||
+          item.firstAired!.difference(item.lastAired!).inDays.abs() <= 1)) {
+    return 'Lançamento';
   }
+  if (hasNewEpisodeBadge(item, now: today)) return 'Episódio novo';
   return recent(item.firstAired) ? 'Lançamento' : null;
 }
 
@@ -12531,9 +12533,9 @@ class _PersonPageState extends State<PersonPage> {
                         overflow: TextOverflow.ellipsis,
                         style: Theme.of(context).textTheme.titleLarge,
                       ),
-                      if (m.character != null)
+                      if (m.roleLabel != null)
                         Text(
-                          'como ${m.character}',
+                          m.roleLabel!,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: Theme.of(context).textTheme.bodyMedium,
@@ -12731,9 +12733,12 @@ class _DiscoverPageState extends State<DiscoverPage> {
       'movie',
       'tv',
       'anime',
+      'titles',
       'people',
       'companies',
       'collections',
+      'streaming',
+      'lists',
       'keywords',
     ])
       key: FocusNode(debugLabel: 'discover-filter-$key'),
@@ -12915,14 +12920,24 @@ class _DiscoverPageState extends State<DiscoverPage> {
   int _searchTotalPages = 1;
   bool _searchHasMore = false;
 
+  /// Modos de busca ("Buscar por"): Títulos é o padrão e
+  /// mora com Todos/Filmes/Séries/Anime na barra; os
+  /// outros são as antigas "Outras buscas". Palavras-chave
+  /// só nasce de clique do Detalhe (no painel ela mora
+  /// mesclada aos gêneros/tags) — fica na lista pro rótulo
+  /// do modo ativo nunca quebrar.
   static const _modes = [
-    ('titles', 'Títulos'),
-    ('people', 'Pessoas'),
-    ('companies', 'Estúdios'),
-    ('collections', 'Coleções'),
-    ('streaming', 'Streaming'),
-    ('lists', 'Listas'),
+    ('titles', 'Títulos', Icons.movie_outlined),
+    ('people', 'Pessoas', Icons.person_outline),
+    ('companies', 'Estúdios', Icons.business_outlined),
+    ('collections', 'Coleções', Icons.collections_bookmark_outlined),
+    ('streaming', 'Streaming', Icons.live_tv_outlined),
+    ('lists', 'Listas', Icons.playlist_play_outlined),
+    ('keywords', 'Palavras-chave', Icons.label_outline),
   ];
+
+  static (String, String, IconData) modeOf(String mode) =>
+      _modes.firstWhere((m) => m.$1 == mode, orElse: () => _modes.first);
 
   static const _genres = <String, List<(String, String)>>{
     'movie': [
@@ -13443,6 +13458,71 @@ class _DiscoverPageState extends State<DiscoverPage> {
 
   void _draftSelectMode(String m) => setState(() => _draftMode = m);
 
+  /// Troca de modo aplicada na hora (pílula do modo ativo):
+  /// mesmo caminho do painel, sem abrir o Mais filtros só
+  /// pra voltar pra Títulos — Todos/Filmes/Séries/Anime
+  /// voltam como estavam, nada do escopo de títulos muda.
+  void _applySearchMode(String m) {
+    _draft = _f;
+    _draftSearchAll = _searchAll;
+    _draftMode = m;
+    _draftSource = discoverSourceNotifier.value;
+    _draftExtExtra = {..._appliedExtExtra};
+    _draftExtCategory = _appliedExtCategory;
+    _confirmFilters();
+  }
+
+  /// Botão "Outros/Outras opções" (decisão do Leandro,
+  /// 01/01/2027): abre as cinco outras buscas num menu
+  /// ancorado nele; escolhida uma, o botão toma o nome
+  /// dela (Pessoas, Estúdios...); selecionar Todos volta
+  /// pros títulos e o botão reseta pra "Outras opções"
+  /// ("Outros" no estreito, onde a barra é curta).
+  /// Modos TMDB sem chave/busca ampliada aparecem
+  /// desabilitados — as cinco sempre visíveis, sem fingir
+  /// que funcionam sem a chave.
+  Future<void> _showOtherSearchOptions(BuildContext anchorContext) async {
+    final choice = await showAnchoredOptions<String>(
+      context,
+      anchor: anchorRectOf(anchorContext),
+      options: [
+        for (final m in _modes)
+          if (m.$1 != 'titles' && m.$1 != 'keywords')
+            AnchoredOption(
+              value: m.$1,
+              label: m.$2,
+              icon: m.$3,
+              enabled: _tmdbSearch || m.$1 == 'streaming' || m.$1 == 'lists',
+            ),
+      ],
+    );
+    if (!mounted || choice == null) return;
+    _applySearchMode(choice);
+  }
+
+  Widget _otherSearchButton({required bool narrow, required bool compact}) {
+    final mode = _effectiveMode;
+    final selected = mode != 'titles';
+    return Builder(
+      builder: (buttonContext) => PoteChoiceChip(
+        key: const ValueKey('other-search-button'),
+        tv: appSettings.isTvLayout,
+        compact: compact,
+        showFocusListenable: focusRingKeyboardNotifier,
+        label: selected
+            ? modeOf(mode).$2
+            : narrow
+            ? 'Outros'
+            : 'Outras opções',
+        icon: selected ? modeOf(mode).$3 : Icons.expand_more,
+        selected: selected,
+        onSelected: _filtersOpen
+            ? null
+            : (_) => unawaited(_showOtherSearchOptions(buttonContext)),
+      ),
+    );
+  }
+
   /// Chip de tipo da barra (conceito Explorar 23/12/2026):
   /// atalho aplicado na hora, mesmo caminho do painel.
   void _applyTypeChip(String t) {
@@ -13549,7 +13629,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
   List<String> _hiddenFilterParts({required bool quickVisible}) {
     final mode = _effectiveMode;
     if (mode != 'titles') {
-      return [_modes.firstWhere((m) => m.$1 == mode).$2];
+      return [modeOf(mode).$2];
     }
     final parts = <String>[];
     if (!quickVisible) {
@@ -13633,6 +13713,8 @@ class _DiscoverPageState extends State<DiscoverPage> {
   /// vira pílula removível; sem filtro, linha oculta. Tipo
   /// não entra (chip visível na barra de comando).
   List<PoteCatalogActiveFilter> _activePills() {
+    // Modo outro não vira pílula: o botão Outras opções já
+    // toma o nome dele na barra, e Todos reseta.
     if (_effectiveMode != 'titles') return const [];
     void apply(DiscoverFilters f) => _applyQuickFilter(f);
     final genreLabels = {
@@ -13934,6 +14016,48 @@ class _DiscoverPageState extends State<DiscoverPage> {
         warning: base.warning,
       );
     }
+    // Faixa 18 em anime: Simkl não filtra faixa e a lista fina
+    // nem traz classificação; AniList tem isAdult de verdade.
+    // Só perfil adulto (opt-in da faixa escolhida) e TODOS os
+    // outros filtros combinados vão na mesma consulta — ano,
+    // gênero/tag, formato, nota e país não são descartados
+    // pela faixa (Leandro, 01/01/2027). Antes da página de
+    // tag: tag + 18 também combina aqui, não no corte local.
+    if (filters.ageRating == 18 &&
+        !all &&
+        filters.type == 'anime' &&
+        (_sourceIsAuto || _forcedSource == 'anilist') &&
+        !profileStore.active.kid) {
+      final r = await AniListApi().adultPage(
+        page: page,
+        sort: filters.sort,
+        genre: filters.genre,
+        extraGenres: filters.extraGenres,
+        tag: filters.hasTag ? filters.tag : null,
+        format: filters.animeType,
+        year: filters.year,
+        yearIsDecade: filters.yearIsDecade,
+        minRating: filters.minRating,
+        country: filters.country,
+        extraCountries: filters.extraCountries,
+      );
+      // Emissora e país que a AniList não conhece não têm
+      // parâmetro na consulta: corte local honesto, sem
+      // fingir que a fonte filtrou.
+      final items = r.items
+          .where(
+            (i) =>
+                (filters.network == 'all' ||
+                    (i.network ?? '').toLowerCase() ==
+                        filters.network.toLowerCase()) &&
+                (filters.allCountries.isEmpty ||
+                    filters.allCountries.any(
+                      (c) => countryMatchesCode(i.country, c),
+                    )),
+          )
+          .toList();
+      return (items: items, hasMore: r.hasMore, total: r.total, warning: null);
+    }
     // Tag do Detalhe (ou gênero fora do vocabulário do Simkl,
     // ex.: hentai vindo de filtro antigo) nunca vai pro
     // endpoint de gêneros: slug desconhecido volta `null`.
@@ -13991,22 +14115,6 @@ class _DiscoverPageState extends State<DiscoverPage> {
         warning: null,
       );
     }
-    // Faixa 18 em anime: Simkl não filtra faixa e a lista fina
-    // nem traz classificação; AniList tem isAdult de verdade.
-    // Só perfil adulto (opt-in da faixa escolhida).
-    if (filters.ageRating == 18 &&
-        !all &&
-        filters.type == 'anime' &&
-        (_sourceIsAuto || _forcedSource == 'anilist') &&
-        !profileStore.active.kid) {
-      final r = await AniListApi().adultPage(page: page, sort: filters.sort);
-      return (
-        items: r.items,
-        hasMore: r.hasMore,
-        total: r.total,
-        warning: null,
-      );
-    }
     final types = switch (_forcedSource) {
       'anilist' => const ['anime'],
       'trakt' => all ? const ['movie', 'tv'] : [filters.type],
@@ -14047,6 +14155,10 @@ class _DiscoverPageState extends State<DiscoverPage> {
               adultOptIn:
                   !profileStore.active.kid &&
                   (filters.ageRating == 18 || filters.genre == 'hentai'),
+              // Em Todos a faixa 18 também é só adulto na
+              // perna anime (antes o opt-in misturava).
+              adultOnly: !profileStore.active.kid && filters.ageRating == 18,
+              tag: filters.hasTag ? filters.tag : null,
             );
             if (r.items.isNotEmpty || page > 1) {
               items = r.items;
@@ -15269,6 +15381,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
     bool selected,
     VoidCallback onPick, {
     FocusNode? focusNode,
+    IconData? icon,
   }) {
     // Chip do tema não tem borda de foco: moldura exata no
     // chip (PoteChoiceChip), senão o controle anda invisível
@@ -15277,6 +15390,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
       tv: appSettings.isTvLayout,
       showFocusListenable: focusRingKeyboardNotifier,
       label: label,
+      icon: icon,
       selected: selected,
       focusNode: focusNode,
       onSelected: (_) => onPick(),
@@ -16438,27 +16552,53 @@ class _DiscoverPageState extends State<DiscoverPage> {
                           ]),
                         ],
                         _panelGroup([
-                          _panelLabel(context, 'Escopo de busca'),
-                          const SizedBox(height: PoteSpace.xs),
-                          _panelLabel(context, 'Outras buscas'),
+                          // "Buscar por" num grupo só (antes
+                          // Escopo + Outras buscas empilhados,
+                          // sem caminho de volta): Títulos
+                          // primeiro, depois as outras buscas
+                          // com ícone, na mesma régua de chip
+                          // do resto do painel. Todos/Filmes/
+                          // Séries/Anime são o escopo DE
+                          // Títulos e continuam na barra —
+                          // trocar de modo não mexe neles.
+                          _panelLabel(context, 'Buscar por'),
                           wrap([
                             // Modos TMDB (pessoas/estúdios/
-                            // coleções/palavras-chave) só com
-                            // chave + busca ampliada ligada:
-                            // desligada, nem aparecem (o toggle
-                            // promete isso). Streaming/Listas
-                            // não dependem do TMDB e ficam.
-                            for (final m in _modes.skip(1))
-                              if (_tmdbSearch ||
-                                  m.$1 == 'streaming' ||
-                                  m.$1 == 'lists')
+                            // coleções) só com chave + busca
+                            // ampliada ligada: desligada, nem
+                            // aparecem (o toggle promete isso).
+                            // Títulos/Streaming/Listas não
+                            // dependem do TMDB e ficam.
+                            // Palavras-chave mora mesclada aos
+                            // gêneros/tags, não vira chip aqui.
+                            for (final m in _modes)
+                              if (m.$1 != 'keywords' &&
+                                  (_tmdbSearch ||
+                                      m.$1 == 'titles' ||
+                                      m.$1 == 'streaming' ||
+                                      m.$1 == 'lists'))
                                 _choice(
                                   m.$2,
                                   mode == m.$1,
                                   () => _draftSelectMode(m.$1),
                                   focusNode: _typeFocusNodes[m.$1],
+                                  icon: m.$3,
                                 ),
                           ]),
+                          const SizedBox(height: PoteSpace.xs),
+                          Text(
+                            mode == 'titles'
+                                ? 'Todos, Filmes, Séries e Anime '
+                                      'filtram os títulos na barra.'
+                                : 'Voltar pra Títulos restaura '
+                                      'Todos, Filmes, Séries e Anime.',
+                            style: Theme.of(context).textTheme.bodySmall
+                                ?.copyWith(
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .onSurfaceVariant,
+                                ),
+                          ),
                         ]),
                       ],
                     ]),
@@ -16707,25 +16847,38 @@ class _DiscoverPageState extends State<DiscoverPage> {
                   // Painel aberto edita rascunho: tipo inline
                   // fica visível sem aplicar por fora dele; no
                   // estreito a fileira some atrás do painel.
-                  typeOptions:
-                      mode == 'titles' && (!_filtersOpen || width >= 1100)
-                      ? [
-                          for (final t in const [
-                            ('all', 'Todos'),
-                            ('movie', 'Filmes'),
-                            ('tv', 'Séries'),
-                            ('anime', 'Anime'),
-                          ])
-                            PoteCatalogTypeOption(
-                              label: t.$2,
-                              selected: t.$1 == 'all'
-                                  ? _searchAll
-                                  : !_searchAll && _f.type == t.$1,
-                              onSelected: _filtersOpen
-                                  ? null
-                                  : () => _applyTypeChip(t.$1),
-                            ),
-                        ]
+                  typeOptions: (!_filtersOpen || width >= 1100)
+                      ? mode == 'titles'
+                            ? [
+                                for (final t in const [
+                                  ('all', 'Todos'),
+                                  ('movie', 'Filmes'),
+                                  ('tv', 'Séries'),
+                                  ('anime', 'Anime'),
+                                ])
+                                  PoteCatalogTypeOption(
+                                    label: t.$2,
+                                    selected: t.$1 == 'all'
+                                        ? _searchAll
+                                        : !_searchAll && _f.type == t.$1,
+                                    onSelected: _filtersOpen
+                                        ? null
+                                        : () => _applyTypeChip(t.$1),
+                                  ),
+                              ]
+                            // Em outra busca, Todos continua
+                            // visível: selecionar reseta pros
+                            // títulos e o botão volta a
+                            // "Outras opções".
+                            : [
+                                PoteCatalogTypeOption(
+                                  label: 'Todos',
+                                  selected: false,
+                                  onSelected: _filtersOpen
+                                      ? null
+                                      : () => _applyTypeChip('all'),
+                                ),
+                              ]
                       : const [],
                   onFilters: _toggleFilters,
                   filtersOpen: _filtersOpen,
@@ -16734,6 +16887,11 @@ class _DiscoverPageState extends State<DiscoverPage> {
                       ? _hiddenFilterCount(quickVisible: false)
                       : _activePills().length,
                   afterFiltersBuilder: (context, metrics) => [
+                    const SizedBox(width: PoteSpace.xs),
+                    _otherSearchButton(
+                      narrow: metrics.narrow,
+                      compact: metrics.compactHeader,
+                    ),
                     _statusButton(context, wide: metrics.width >= 900),
                     if (metrics.width >= 900 &&
                         (!_f.isDefault || !_searchAll) &&
@@ -17560,11 +17718,42 @@ class _HistoryPageState extends State<HistoryPage> {
     } catch (_) {}
   }
 
+  /// Data simples e legível (01/01/2027): hoje/ontem com
+  /// hora, resto com data cheia. O registro mostra o que
+  /// mudou (episódio/filme/atualização) e quando — sem
+  /// afirmar se foi assistido ou só marcado, que o dado
+  /// não distingue.
   String _when(DateTime at) {
     String two(int n) => n.toString().padLeft(2, '0');
-    return '${two(at.day)}/${two(at.month)}/${at.year} '
-        '${two(at.hour)}:${two(at.minute)}';
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final day = DateTime(at.year, at.month, at.day);
+    final time = '${two(at.hour)}:${two(at.minute)}';
+    if (day == today) return 'hoje $time';
+    if (day == today.subtract(const Duration(days: 1))) {
+      return 'ontem $time';
+    }
+    return '${two(at.day)}/${two(at.month)}/${at.year} $time';
   }
+
+  String _dayLabel(DateTime at) {
+    String two(int n) => n.toString().padLeft(2, '0');
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final day = DateTime(at.year, at.month, at.day);
+    if (day == today) return 'Hoje';
+    if (day == today.subtract(const Duration(days: 1))) return 'Ontem';
+    return '${two(at.day)}/${two(at.month)}/${at.year}';
+  }
+
+  Widget _dayHeader(DateTime at) => Padding(
+    padding: const EdgeInsets.only(top: PoteSpace.xs, bottom: PoteSpace.sm),
+    child: Text(
+      _dayLabel(at),
+      style: Theme.of(context).textTheme.labelLarge
+          ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
+    ),
+  );
 
   Future<void> _confirm(String title, String body, VoidCallback action) async {
     final ok = await showDialog<bool>(
@@ -17749,8 +17938,10 @@ class _HistoryPageState extends State<HistoryPage> {
       'Apagar do histórico?',
       many
           ? 'Remove os ${entries.length} registros locais '
-                'desta mídia. Não desmarca o assistido.'
-          : 'Remove este registro local. Não desmarca o assistido.',
+                'desta mídia. Não desmarca nada nem apaga '
+                'nos serviços.'
+          : 'Remove este registro local. Não desmarca nada '
+                'nem apaga nos serviços.',
       () async {
         for (final e in entries) {
           await api.removeHistoryEntry(e);
@@ -17796,16 +17987,31 @@ class _HistoryPageState extends State<HistoryPage> {
       return const PoteStateView.empty(
         icon: Icons.history,
         message:
-            'Nada assistido por aqui ainda. '
-            'Episódios e filmes que você assistir aparecem aqui.',
+            'Nada por aqui ainda. '
+            'Registros de episódios e filmes aparecem aqui, '
+            'com o que mudou e a data.',
       );
     }
     if (!_grouped) {
+      final rows = <Object>[];
+      String? lastDay;
+      for (final e in entries) {
+        final day = _dayLabel(e.at);
+        if (day != lastDay) {
+          rows.add(day);
+          lastDay = day;
+        }
+        rows.add(e);
+      }
       return ListView.builder(
         padding: const EdgeInsets.only(bottom: 96),
-        itemCount: entries.length,
+        itemCount: rows.length,
         itemBuilder: (context, i) {
-          final e = entries[i];
+          final row = rows[i];
+          if (row is String) {
+            return _dayHeader((rows[i + 1] as WatchHistoryEntry).at);
+          }
+          final e = row as WatchHistoryEntry;
           return _activityShell(
             key: ValueKey('history-${e.item.title}-${e.episodeKey}'),
             onTap: () => _open(e.item),
@@ -17820,16 +18026,34 @@ class _HistoryPageState extends State<HistoryPage> {
       );
     }
     final groups = groupWatchHistory(entries);
+    final rows = <Object>[];
+    String? lastDay;
+    for (final g in groups) {
+      final day = _dayLabel(g.latest);
+      if (day != lastDay) {
+        rows.add(day);
+        lastDay = day;
+      }
+      rows.add(g);
+    }
     return ListView.builder(
       padding: const EdgeInsets.only(bottom: 96),
-      itemCount: groups.length,
+      itemCount: rows.length,
       itemBuilder: (context, i) {
-        final g = groups[i];
+        final row = rows[i];
+        if (row is String) {
+          return _dayHeader((rows[i + 1] as WatchHistoryGroup).latest);
+        }
+        final g = row as WatchHistoryGroup;
         final key = SimklApi.libraryKeyOf(g.item);
         final many = g.entries.length > 1;
         final expanded = _expanded.contains(key);
+        // O que mudou por último + quando + quantos registros
+        // o grupo guarda: dado simples, sem inventar se foi
+        // assistido ou só marcado.
         final subtitle = many
-            ? '${g.entries.length} registros · último ${_when(g.latest)}'
+            ? 'Último: ${g.entries.first.episodeLabel} · '
+                  '${_when(g.latest)} · ${g.entries.length} registros'
             : '${g.entries.first.episodeLabel} · ${_when(g.latest)}';
         return _activityShell(
           key: ValueKey('history-group-$key'),
@@ -17960,7 +18184,7 @@ class _HistoryPageState extends State<HistoryPage> {
             item: item,
             subtitle:
                 '${label == null || label.isEmpty ? 'Lançamento' : label}'
-                ' · ${_when(item.airDate!)}',
+                ' · saiu ${_when(item.airDate!)}',
           ),
         );
       },
@@ -18004,11 +18228,11 @@ class _HistoryPageState extends State<HistoryPage> {
               const Spacer(),
               IconButton(
                 icon: const Icon(Icons.delete_sweep_outlined),
-                tooltip: 'Limpar histórico',
+                tooltip: 'Limpar registros',
                 onPressed: () => _confirm(
                   'Limpar histórico?',
-                  'Apaga os registros locais de assistidos. '
-                      'Não desmarca episódios nem apaga nos serviços.',
+                  'Apaga os registros locais da Atividade. '
+                      'Não desmarca nada nem apaga nos serviços.',
                   () async {
                     await api.clearHistory();
                     _reload();
@@ -25549,7 +25773,6 @@ class _TvPillSurface extends StatelessWidget {
     required this.label,
     required this.background,
     required this.foreground,
-    this.borderColor,
     this.trailingIcon,
     this.busy = false,
     this.progress,
@@ -25560,7 +25783,6 @@ class _TvPillSurface extends StatelessWidget {
   final String label;
   final Color background;
   final Color foreground;
-  final Color? borderColor;
   final IconData? trailingIcon;
   final bool busy;
   final double? progress;
@@ -25595,7 +25817,6 @@ class _TvPillSurface extends StatelessWidget {
       decoration: BoxDecoration(
         color: background,
         borderRadius: BorderRadius.circular(radius),
-        border: borderColor == null ? null : Border.all(color: borderColor!),
       ),
       child: CustomPaint(
         foregroundPainter: focused && appSettings.showFocusRing
@@ -25693,7 +25914,7 @@ class _TvExpandingPill extends StatefulWidget {
     required this.background,
     required this.foreground,
     required this.onPressed,
-    this.borderColor,
+
     this.autofocus = false,
     this.busy = false,
     this.progress,
@@ -25704,7 +25925,6 @@ class _TvExpandingPill extends StatefulWidget {
   final String semanticLabel;
   final Color background;
   final Color foreground;
-  final Color? borderColor;
   final VoidCallback? onPressed;
   final bool autofocus;
   final bool busy;
@@ -25749,7 +25969,6 @@ class _TvExpandingPillState extends State<_TvExpandingPill> {
                 label: widget.label,
                 background: widget.background,
                 foreground: widget.foreground,
-                borderColor: widget.borderColor,
                 busy: widget.busy,
                 progress: widget.progress,
               ),
@@ -25809,22 +26028,75 @@ class _BackdropImage extends StatefulWidget {
 
 class _BackdropImageState extends State<_BackdropImage> {
   int _index = 0;
+
+  /// Arte já na tela: quando o enriquecimento troca a
+  /// candidata (Simkl → TMDB/AniList), a primeira arte
+  /// SEGURA até a nova carregar e a troca dissolve
+  /// (AnimatedSwitcher) — sem salto seco nem piscada
+  /// pra cor da página (Leandro, 01/01/2027).
+  String? _shownUrl;
+  String? _loadingUrl;
+
   @override
   void didUpdateWidget(_BackdropImage old) {
     super.didUpdateWidget(old);
     if (old.candidates.join('|') != widget.candidates.join('|')) {
       _index = 0;
+      _loadingUrl = null;
     }
+  }
+
+  /// Mesma arte em outro tamanho não é troca: segura a
+  /// que já está na tela (sem recarregar nem dissolver).
+  static String _artKey(String url) => url
+      .replaceFirst(RegExp(r'image\.tmdb\.org/t/p/[^/]+/'), 'image.tmdb.org/')
+      .replaceFirstMapped(RegExp(r'([?&])w=\d+'), (m) => '${m[1]}w=')
+      .replaceFirstMapped(RegExp(r'([?&])q=\d+'), (m) => '${m[1]}q=');
+
+  void _holdUntilLoaded(String url, int cacheWidth) {
+    if (_loadingUrl == url || _shownUrl == url) return;
+    _loadingUrl = url;
+    precacheImage(
+      ResizeImage(NetworkImage(url), width: cacheWidth),
+      context,
+      onError: (_, _) {
+        if (!mounted || _loadingUrl != url) return;
+        _loadingUrl = null;
+        if (_index < widget.candidates.length - 1) {
+          setState(() => _index++);
+        }
+      },
+    ).then((_) {
+      if (!mounted || _loadingUrl != url) return;
+      setState(() {
+        _shownUrl = url;
+        _loadingUrl = null;
+      });
+    });
   }
 
   @override
   Widget build(BuildContext context) {
-    if (_index >= widget.candidates.length) {
+    if (_index >= widget.candidates.length && _shownUrl == null) {
       return ColoredBox(color: context.tokens.page);
     }
-    final url = widget.candidates[_index];
+    final wanted = _index < widget.candidates.length
+        ? widget.candidates[_index]
+        : _shownUrl!;
+    final shown = _shownUrl;
+    final sameArt = shown != null && _artKey(shown) == _artKey(wanted);
+    final url = sameArt ? shown : (shown ?? wanted);
+    if (!sameArt && shown != null) {
+      final isPoster = wanted == widget.posterUrl;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          _holdUntilLoaded(wanted, isPoster ? 96 : widget.cacheWidth);
+        }
+      });
+    }
     final isPoster = url == widget.posterUrl;
-    return Opacity(
+    final image = Opacity(
+      key: ValueKey(url),
       opacity: isPoster ? 0.55 : 1,
       child: Image.network(
         url,
@@ -25833,14 +26105,224 @@ class _BackdropImageState extends State<_BackdropImage> {
         gaplessPlayback: true,
         cacheWidth: isPoster ? 96 : widget.cacheWidth,
         filterQuality: FilterQuality.medium,
+        frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
+          if (frame != null && _shownUrl != url) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted && _shownUrl != url) {
+                setState(() => _shownUrl = url);
+              }
+            });
+          }
+          return child;
+        },
         errorBuilder: (_, _, _) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
             if (mounted && _index < widget.candidates.length - 1) {
-              setState(() => _index++);
+              setState(() {
+                _index++;
+                if (_shownUrl == url) _shownUrl = null;
+              });
             }
           });
           return ColoredBox(color: context.tokens.page);
         },
+      ),
+    );
+    // Sem arte na tela ainda (primeira carga ou cadeia
+    // de reserva andando), troca direta: dissolver do
+    // nada só segurava a candidata quebrada na tela.
+    if (shown == null) return image;
+    return AnimatedSwitcher(
+      duration: appSettings.effectiveSmoothScroll
+          ? const Duration(milliseconds: 450)
+          : Duration.zero,
+      child: image,
+    );
+  }
+}
+
+/// Popup grande da galeria da capa: PageView (arrastar
+/// no dedo/mouse), setas clicáveis/focáveis dos lados e
+/// ←/→ do teclado/controle. Devolve o trailer escolhido
+/// pra tocar dentro do app; arte só fecha no X/voltar.
+class _DetailGalleryDialog extends StatefulWidget {
+  const _DetailGalleryDialog({
+    required this.entries,
+    required this.initialIndex,
+  });
+  final List<DetailGalleryEntry> entries;
+  final int initialIndex;
+  @override
+  State<_DetailGalleryDialog> createState() => _DetailGalleryDialogState();
+}
+
+class _DetailGalleryDialogState extends State<_DetailGalleryDialog> {
+  late final _controller = PageController(initialPage: widget.initialIndex);
+  late int _index = widget.initialIndex;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _go(int delta) {
+    final target = (_index + delta).clamp(0, widget.entries.length - 1);
+    if (target == _index) return;
+    _controller.animateToPage(
+      target,
+      duration: appSettings.effectiveSmoothScroll
+          ? const Duration(milliseconds: 280)
+          : Duration.zero,
+      curve: Curves.easeOut,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final size = MediaQuery.sizeOf(context);
+    final entry = widget.entries[_index];
+    return Dialog(
+      key: const ValueKey('detail-gallery-dialog'),
+      insetPadding: const EdgeInsets.all(PoteSpace.md),
+      child: Focus(
+        autofocus: true,
+        onKeyEvent: (node, event) {
+          if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+            return KeyEventResult.ignored;
+          }
+          // OK do controle/Enter toca o trailer da página
+          // atual: sem isto o botão do popup era inalcançável
+          // no controle (setas só trocam de arte).
+          if (entry.isTrailer &&
+              (event.logicalKey == LogicalKeyboardKey.enter ||
+                  event.logicalKey == LogicalKeyboardKey.numpadEnter ||
+                  event.logicalKey == LogicalKeyboardKey.select ||
+                  event.logicalKey == LogicalKeyboardKey.gameButtonA)) {
+            Navigator.of(context).pop(entry.trailer);
+            return KeyEventResult.handled;
+          }
+          if (event.logicalKey == LogicalKeyboardKey.arrowLeft) {
+            _go(-1);
+            return KeyEventResult.handled;
+          }
+          if (event.logicalKey == LogicalKeyboardKey.arrowRight) {
+            _go(1);
+            return KeyEventResult.handled;
+          }
+          return KeyEventResult.ignored;
+        },
+        child: SizedBox(
+          width: (size.width - 32).clamp(280.0, 1100.0),
+          height: (size.height - 32).clamp(280.0, 760.0),
+          child: Column(
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      entry.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                  ),
+                  Text(
+                    '${_index + 1} de ${widget.entries.length}',
+                    style: Theme.of(context).textTheme.bodyMedium,
+                  ),
+                  IconButton(
+                    key: const ValueKey('detail-gallery-close'),
+                    tooltip: 'Fechar galeria',
+                    onPressed: () => Navigator.of(context).pop(),
+                    icon: const Icon(Icons.close),
+                  ),
+                ],
+              ),
+              Expanded(
+                child: Stack(
+                  children: [
+                    PageView.builder(
+                      key: const ValueKey('detail-gallery-pageview'),
+                      controller: _controller,
+                      itemCount: widget.entries.length,
+                      onPageChanged: (i) => setState(() => _index = i),
+                      itemBuilder: (context, i) {
+                        final e = widget.entries[i];
+                        return Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: PoteSpace.xl,
+                          ),
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              Image.network(
+                                e.url,
+                                fit: BoxFit.contain,
+                                cacheWidth: 1280,
+                                gaplessPlayback: true,
+                                errorBuilder: (_, _, _) => const Center(
+                                  child: Icon(
+                                    Icons.image_not_supported_outlined,
+                                    size: 48,
+                                  ),
+                                ),
+                              ),
+                              if (e.isTrailer)
+                                Center(
+                                  child: FilledButton.icon(
+                                    // TV/controle: foco aqui ou
+                                    // Enter tratado no dialog —
+                                    // o OK tem que tocar o trailer.
+                                    autofocus: true,
+                                    key: const ValueKey(
+                                      'detail-gallery-play-trailer',
+                                    ),
+                                    onPressed: () =>
+                                        Navigator.of(context).pop(e.trailer),
+                                    icon: const Icon(Icons.play_arrow),
+                                    label: const Text('Assistir trailer'),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+                    if (_index > 0)
+                      Positioned(
+                        left: 0,
+                        top: 0,
+                        bottom: 0,
+                        child: Center(
+                          child: IconButton.filledTonal(
+                            key: const ValueKey('detail-gallery-prev'),
+                            tooltip: 'Anterior',
+                            onPressed: () => _go(-1),
+                            icon: const Icon(Icons.chevron_left),
+                          ),
+                        ),
+                      ),
+                    if (_index < widget.entries.length - 1)
+                      Positioned(
+                        right: 0,
+                        top: 0,
+                        bottom: 0,
+                        child: Center(
+                          child: IconButton.filledTonal(
+                            key: const ValueKey('detail-gallery-next'),
+                            tooltip: 'Próxima',
+                            onPressed: () => _go(1),
+                            icon: const Icon(Icons.chevron_right),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -25963,6 +26445,11 @@ class _DetailPageState extends State<DetailPage> {
   final Set<String> _busyEps = {};
   bool _busyList = false;
   final _trackingRevision = ValueNotifier<int>(0);
+
+  /// Primeira miniatura da galeria: na TV, ↓ das ações
+  /// pousa nela antes dos episódios (galeria mora
+  /// embaixo da capa, acima da fileira de episódios).
+  final _galleryFirstNode = FocusNode(debugLabel: 'detail-gallery-first');
   void _bumpTracking() => _trackingRevision.value++;
   late TmdbExtras? _extras = widget.initialExtras;
 
@@ -26230,6 +26717,7 @@ class _DetailPageState extends State<DetailPage> {
     _phoneNavTimer?.cancel();
     _countController.dispose();
     _countFocusNode.dispose();
+    _galleryFirstNode.dispose();
     _firstEpisodeNode.dispose();
     _detailScrollController.dispose();
     for (final nodes in _belowCarouselNodes.values) {
@@ -27785,6 +28273,9 @@ class _DetailPageState extends State<DetailPage> {
 
     StreamSource? chosen;
     String? manualReason;
+    // Reserva da troca automática: a lista já ordenada pela
+    // hierarquia; TV recusou, desce nela avisando.
+    var castFallbacks = <StreamSource>[];
     try {
       await lastSourceCache.load().timeout(
         const Duration(milliseconds: 300),
@@ -27854,6 +28345,7 @@ class _DetailPageState extends State<DetailPage> {
               'transmitindo a melhor disponível.',
             );
           }
+          castFallbacks = ordered.visible;
           chosen =
               pickNextEpisodeSource(
                 ordered.visible,
@@ -27922,6 +28414,46 @@ class _DetailPageState extends State<DetailPage> {
       // e sem pergunta. Pergunta continuar/começar só na
       // primeira abertura, no modo configurado.
       source: source,
+      fallbackSources: castFallbacks,
+      // Escolha manual/lista curta: busca de novo na mesma
+      // hierarquia quando a reserva acabar.
+      fallbackLoader: () async {
+        final result = await addonStore.fetchSources(
+          _item,
+          target,
+          appSettings.effectiveSourceMode,
+          appSettings.effectiveSourceSearchConcurrency,
+          AppSettings.weakDevice ? const Duration(seconds: 25) : null,
+        );
+        final http = result.sources
+            .where(
+              (src) =>
+                  src.automaticPlayable &&
+                  !isSourceDead(src) &&
+                  !sourceHostCoolingDown(src),
+            )
+            .toList();
+        var ordered = filterAndSortSources(
+          http,
+          allowed: appSettings.effectiveAllowedQualities,
+          hierarchy: appSettings.sourceHierarchy,
+          languagePrimary: appSettings.audioPrimary,
+          languageSecondary:
+              appSettings.audioSecondary ?? appSettings.subPrimary,
+        );
+        if (ordered.visible.isEmpty) {
+          ordered = filterAndSortSources(
+            http,
+            allowed: appSettings.effectiveAllowedQualities,
+            hierarchy: appSettings.sourceHierarchy,
+            languagePrimary: appSettings.audioPrimary,
+            languageSecondary:
+                appSettings.audioSecondary ?? appSettings.subPrimary,
+            showHidden: true,
+          );
+        }
+        return ordered.visible;
+      },
       resumeAskMode: appSettings.resumeAskMode,
       // Fila da transmissão (Leandro, 31/12/2026): próximo
       // episódio resolve sozinho quando o atual termina, e
@@ -28027,12 +28559,12 @@ class _DetailPageState extends State<DetailPage> {
     }
   }
 
-  /// Botão Trailer: popup estilo Fontes com o carrossel de
-  /// trailers/vídeos (a linha própria no Detalhe saiu — Leandro,
-  /// 16/12/2026). Tocar num trailer toca DENTRO do app.
-  Future<void> _showTrailers() async {
-    final trailer = await showTrailersSheet(context, _item);
-    if (trailer == null || !mounted) return;
+  /// Trailer mora na galeria da capa (Leandro,
+  /// 01/01/2027): sem botão separado, o popup grande da
+  /// galeria tem o trailer como item e tocar nele toca
+  /// DENTRO do app, pelo mesmo caminho de sempre.
+  Future<void> _playTrailer(TrailerInfo trailer) async {
+    if (!mounted) return;
     if (!PlayerGate.tryEnter()) return;
     final navigator = Navigator.of(context);
     final loadingRoute = fadeSlideRoute<void>(
@@ -29225,10 +29757,13 @@ class _DetailPageState extends State<DetailPage> {
                   posterUrl: _item.posterUrl == null
                       ? null
                       : upgradeBackdrop(_item.posterUrl!),
-                  cacheWidth:
-                      (backdropWidth * MediaQuery.devicePixelRatioOf(context))
-                          .round()
-                          .clamp(320, atmospheric ? 1600 : (tv ? 960 : 720)),
+                  // TV fraca/desempenho: decode leve de 256px
+                  // (arte com fade, sem segurar RAM do vídeo).
+                  cacheWidth: AppSettings.weakTv || appSettings.performanceMode
+                      ? 256
+                      : (backdropWidth * MediaQuery.devicePixelRatioOf(context))
+                            .round()
+                            .clamp(320, atmospheric ? 1600 : (tv ? 960 : 720)),
                 ),
         ),
         // Dissolução do outdoor: degradê longo
@@ -29499,9 +30034,158 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
+  /// Galeria da capa (Leandro, 01/01/2027): capa
+  /// primeira, trailer junto (sem botão separado) e as
+  /// artes TMDB/AniList/Simkl que já existem. Só aparece
+  /// com mais de um item ou com trailer — capa sozinha
+  /// já está na tela, mini-carrossel de um item é enfeite.
+  List<DetailGalleryEntry> get _galleryEntries => detailGalleryEntries(
+    coverUrl:
+        choosePosterCandidate(
+          _item.posterCandidates,
+          LocalPoster.aspectOf,
+        ).url ??
+        _item.posterUrl,
+    trailers: _item.trailers,
+    fanartUrls: [
+      _item.fanartUrl,
+      _item.externalFanartUrl,
+      _item.simklFanartUrl(),
+    ],
+    tmdbGallery: tmdbFeaturesNotifier.value.extras
+        ? (_extras?.galleryUrls ?? const [])
+        : const [],
+    posterAlternatives: _item.posterAlternatives,
+  );
+
+  bool get _showGallery {
+    final entries = _galleryEntries;
+    return entries.length > 1 || entries.any((e) => e.isTrailer);
+  }
+
+  /// Mini-carrossel embaixo da capa: miniaturas
+  /// focáveis/clicáveis, trailer com play por cima;
+  /// tocar abre o popup grande naquele item.
+  Widget _galleryStrip(BuildContext context, double width) {
+    final entries = _galleryEntries;
+    if (!_showGallery) return const SizedBox.shrink();
+    const thumbH = 48.0;
+    double thumbWidth(DetailGalleryEntry e) =>
+        e.isCover ? thumbH * 2 / 3 : thumbH * 16 / 9;
+    final totalWidth =
+        entries.fold<double>(0, (sum, e) => sum + thumbWidth(e)) +
+        PoteSpace.xs * (entries.length - 1);
+    Widget thumb(int i) {
+      final entry = entries[i];
+      final thumbW = thumbWidth(entry);
+      return CarouselEndStop(
+        isFirst: i == 0,
+        isLast: i == entries.length - 1,
+        child: TvFocusFrame(
+          radius: 10,
+          child: Semantics(
+            button: true,
+            label: entry.isTrailer
+                ? 'Trailer: ${entry.label}'
+                : 'Ver ${entry.label.toLowerCase()} na galeria',
+            child: InkWell(
+              key: ValueKey(
+                entry.isTrailer
+                    ? 'detail-gallery-trailer'
+                    : 'detail-gallery-item-$i',
+              ),
+              focusNode: i == 0 ? _galleryFirstNode : null,
+              focusColor: Colors.transparent,
+              onTap: () => _openGallery(i),
+              borderRadius: BorderRadius.circular(appSettings.geoRadius(10)),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(appSettings.geoRadius(10)),
+                child: SizedBox(
+                  width: thumbW,
+                  height: thumbH,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      Image.network(
+                        entry.thumbUrl,
+                        fit: BoxFit.cover,
+                        cacheWidth: 240,
+                        errorBuilder: (_, _, _) => ColoredBox(
+                          color: context.tokens.raised,
+                          child: const Icon(
+                            Icons.image_not_supported_outlined,
+                            size: 18,
+                          ),
+                        ),
+                      ),
+                      if (entry.isTrailer)
+                        const Center(
+                          child: Icon(
+                            Icons.play_circle_fill,
+                            size: 26,
+                            color: Colors.white,
+                            shadows: [
+                              Shadow(color: Colors.black54, blurRadius: 6),
+                            ],
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return SizedBox(
+      key: const ValueKey('detail-gallery'),
+      width: width,
+      child: ArrowCarousel(
+        height: thumbH,
+        // Poucos itens: centralizados sob a capa, sem
+        // colar na esquerda; muitos: carrossel rolável.
+        child: (controller) => totalWidth <= width
+            ? Center(
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    for (var i = 0; i < entries.length; i++) ...[
+                      if (i > 0) const SizedBox(width: PoteSpace.xs),
+                      thumb(i),
+                    ],
+                  ],
+                ),
+              )
+            : ListView.separated(
+                controller: controller,
+                scrollDirection: Axis.horizontal,
+                itemCount: entries.length,
+                separatorBuilder: (_, _) => const SizedBox(width: PoteSpace.xs),
+                itemBuilder: (context, i) => thumb(i),
+              ),
+      ),
+    );
+  }
+
+  /// Popup grande da galeria: arrastar (PageView),
+  /// setas dos lados e ←/→ do controle/teclado; item
+  /// trailer tem botão pra tocar dentro do app.
+  Future<void> _openGallery(int initialIndex) async {
+    final entries = _galleryEntries;
+    if (entries.isEmpty) return;
+    final trailer = await showDialog<TrailerInfo>(
+      context: context,
+      builder: (_) =>
+          _DetailGalleryDialog(entries: entries, initialIndex: initialIndex),
+    );
+    if (trailer != null && mounted) await _playTrailer(trailer);
+  }
+
   /// Ações do Detalhe PC na coluna esquerda fixa, sob o
   /// pôster (pedido 24/12/2026): Continuar em destaque na
-  /// largura toda e Fontes/Trailer/Assistindo numa fileira
+  /// largura toda e Fontes/Assistindo numa fileira
   /// de ícones com legenda no tooltip — a coluna central
   /// fica só com título/meta respirando sobre o outdoor.
   Widget _pcLeftActions(BuildContext context) {
@@ -29661,15 +30345,6 @@ class _DetailPageState extends State<DetailPage> {
               ),
               const SizedBox(width: PoteSpace.xs),
             ],
-            if (_item.trailers.isNotEmpty) ...[
-              iconAction(
-                key: 'detail-pc-action-trailer',
-                icon: Icons.smart_display_outlined,
-                tooltip: 'Trailer',
-                onPressed: () => _showTrailers(),
-              ),
-              const SizedBox(width: PoteSpace.xs),
-            ],
             iconAction(
               key: 'detail-pc-action-list',
               // Ícone do status atual, não marcador genérico
@@ -29712,9 +30387,10 @@ class _DetailPageState extends State<DetailPage> {
     // nunca estourar (sem rolagem nela, por desenho).
     // Reserva do rastreio: sem login ele ganha o aviso +
     // botão de entrar e fica bem mais alto.
-    // Reserva sob o pôster: Continuar (48) + fileira de
-    // ícones (48) + pill do próximo episódio.
-    const actionsReserve = 176.0;
+    // Reserva sob o pôster: galeria (48 + respiros, quando
+    // existe) + Continuar (48) + fileira de ícones (48) +
+    // pill do próximo episódio.
+    final actionsReserve = _showGallery ? 176.0 + 48 + 16 : 176.0;
     // Ilha no topo: voltar embaixo do perfil (base 94) e
     // o bloco esquerdo inteiro (pôster, botões e pill do
     // próximo) colado embaixo dele, com o topo da capa
@@ -29804,7 +30480,7 @@ class _DetailPageState extends State<DetailPage> {
                         id: 'generos',
                         children: _detailChips(context, solid: true),
                       ),
-                      if (_mergedCast.isNotEmpty) ...[
+                      if (_creditGroups.isNotEmpty) ...[
                         const SizedBox(height: PoteSpace.lg),
                         _castSection(context),
                       ],
@@ -29852,6 +30528,13 @@ class _DetailPageState extends State<DetailPage> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 _detailPoster(context, posterW),
+                if (_showGallery) ...[
+                  const SizedBox(height: PoteSpace.sm),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: _galleryStrip(context, posterW),
+                  ),
+                ],
                 const SizedBox(height: PoteSpace.md),
                 _pcLeftActions(context),
                 if (_continueDetail != null) ...[
@@ -29930,111 +30613,159 @@ class _DetailPageState extends State<DetailPage> {
       // no focado), diferente do conceito. ↓ dos botões ou
       // do card cai direto no primeiro episódio.
       final posterH = posterW * 1.5;
-      return SizedBox(
-        key: const ValueKey('detail-tv-hero'),
-        height: posterH,
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            poster,
-            const SizedBox(width: PoteSpace.lg),
-            Expanded(
-              child: Focus(
-                canRequestFocus: false,
-                onFocusChange: (f) {
-                  if (f && _detailScrollController.hasClients) {
-                    _detailScrollController.jumpTo(0);
-                  }
-                },
-                onKeyEvent: (node, event) {
-                  if ((event is KeyDownEvent || event is KeyRepeatEvent) &&
-                      event.logicalKey == LogicalKeyboardKey.arrowDown &&
-                      _isSeries &&
-                      _episodes.isNotEmpty &&
-                      _firstEpisodeNode.context != null) {
-                    _firstEpisodeNode.requestFocus();
-                    Scrollable.ensureVisible(
-                      _firstEpisodeNode.context!,
-                      alignment: 0.5,
-                      duration: Duration.zero,
-                    );
-                    return KeyEventResult.handled;
-                  }
-                  return KeyEventResult.ignored;
-                },
-                child: Row(
-                  key: const ValueKey('detail-tv-actions-tracking'),
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          // Mancha única larga atrás de
-                          // título, meta e sinopse (Leandro,
-                          // 25/12/2026): contraste espalhado
-                          // e suave, sem sombra na letra.
-                          Flexible(
-                            child: _detailTextScrim(
-                              context,
-                              Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  poteSelectableText(
-                                    _displayTitle,
-                                    maxLines: 2,
-                                    selectable: false,
-                                    style: Theme.of(context)
-                                        .textTheme
-                                        .headlineMedium
-                                        ?.copyWith(
-                                          color: Theme.of(context)
-                                              .colorScheme
-                                              .onSurface,
-                                          fontWeight: FontWeight.w700,
-                                        ),
-                                  ),
-                                  const SizedBox(height: PoteSpace.xs),
-                                  _detailMetaRow(
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            key: const ValueKey('detail-tv-hero'),
+            height: posterH,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                poster,
+                const SizedBox(width: PoteSpace.lg),
+                Expanded(
+                  child: Focus(
+                    canRequestFocus: false,
+                    onFocusChange: (f) {
+                      if (f && _detailScrollController.hasClients) {
+                        _detailScrollController.jumpTo(0);
+                      }
+                    },
+                    onKeyEvent: (node, event) {
+                      // Galeria embaixo da capa vem antes dos
+                      // episódios na descida do controle.
+                      if ((event is KeyDownEvent || event is KeyRepeatEvent) &&
+                          event.logicalKey == LogicalKeyboardKey.arrowDown &&
+                          _showGallery &&
+                          _galleryFirstNode.context != null &&
+                          !_galleryFirstNode.hasFocus) {
+                        _galleryFirstNode.requestFocus();
+                        return KeyEventResult.handled;
+                      }
+                      if ((event is KeyDownEvent || event is KeyRepeatEvent) &&
+                          event.logicalKey == LogicalKeyboardKey.arrowDown &&
+                          _isSeries &&
+                          _episodes.isNotEmpty &&
+                          _firstEpisodeNode.context != null) {
+                        _firstEpisodeNode.requestFocus();
+                        Scrollable.ensureVisible(
+                          _firstEpisodeNode.context!,
+                          alignment: 0.5,
+                          duration: Duration.zero,
+                        );
+                        return KeyEventResult.handled;
+                      }
+                      return KeyEventResult.ignored;
+                    },
+                    child: Row(
+                      key: const ValueKey('detail-tv-actions-tracking'),
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              // Mancha única larga atrás de
+                              // título, meta e sinopse (Leandro,
+                              // 25/12/2026): contraste espalhado
+                              // e suave, sem sombra na letra.
+                              // Expanded (não Flexible+Spacer):
+                              // o Spacer dividia o espaço livre
+                              // com a sinopse e ela estourava
+                              // a altura do hero em 1280x720
+                              // (prova visual 0.2.19).
+                              Expanded(
+                                child: Align(
+                                  alignment: Alignment.topLeft,
+                                  child: _detailTextScrim(
                                     context,
-                                    maxLines: 1,
-                                    style: TextStyle(
-                                      color: Theme.of(context)
-                                          .colorScheme
-                                          .onSurface
-                                          .withValues(alpha: 0.88),
-                                      fontSize: 14,
-                                      fontWeight: FontWeight.w600,
+                                    Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        poteSelectableText(
+                                          _displayTitle,
+                                          maxLines: 2,
+                                          selectable: false,
+                                          style: Theme.of(context)
+                                              .textTheme
+                                              .headlineMedium
+                                              ?.copyWith(
+                                                color: Theme.of(context)
+                                                    .colorScheme
+                                                    .onSurface,
+                                                fontWeight: FontWeight.w700,
+                                              ),
+                                        ),
+                                        const SizedBox(height: PoteSpace.xs),
+                                        _detailMetaRow(
+                                          context,
+                                          maxLines: 1,
+                                          style: TextStyle(
+                                            color: Theme.of(context)
+                                                .colorScheme
+                                                .onSurface
+                                                .withValues(alpha: 0.88),
+                                            fontSize: 14,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                        const SizedBox(height: PoteSpace.sm),
+                                        Flexible(
+                                          child: ConstrainedBox(
+                                            constraints: const BoxConstraints(
+                                              maxWidth: 920,
+                                            ),
+                                            child: _synopsis(
+                                              context,
+                                              wide,
+                                              maxLines: 4,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
                                     ),
                                   ),
-                                  const SizedBox(height: PoteSpace.sm),
-                                  Flexible(
-                                    child: ConstrainedBox(
-                                      constraints: const BoxConstraints(
-                                        maxWidth: 920,
-                                      ),
-                                      child: _synopsis(
-                                        context,
-                                        wide,
-                                        maxLines: 4,
-                                      ),
-                                    ),
-                                  ),
-                                ],
+                                ),
                               ),
-                            ),
+                              _actionsRow(context),
+                            ],
                           ),
-                          const Spacer(),
-                          _actionsRow(context),
-                        ],
-                      ),
+                        ),
+                      ],
                     ),
-                  ],
+                  ),
                 ),
-              ),
+              ],
+            ),
+          ),
+          if (_showGallery) ...[
+            const SizedBox(height: PoteSpace.sm),
+            // ↓ da galeria cai direto no primeiro episódio
+            // (temporada não é parada), igual ao hero.
+            Focus(
+              canRequestFocus: false,
+              onKeyEvent: (node, event) {
+                if ((event is KeyDownEvent || event is KeyRepeatEvent) &&
+                    event.logicalKey == LogicalKeyboardKey.arrowDown &&
+                    _isSeries &&
+                    _episodes.isNotEmpty &&
+                    _firstEpisodeNode.context != null) {
+                  _firstEpisodeNode.requestFocus();
+                  Scrollable.ensureVisible(
+                    _firstEpisodeNode.context!,
+                    alignment: 0.5,
+                    duration: Duration.zero,
+                  );
+                  return KeyEventResult.handled;
+                }
+                return KeyEventResult.ignored;
+              },
+              child: _galleryStrip(context, posterW),
             ),
           ],
-        ),
+        ],
       );
     }
     if (pc) {
@@ -30042,7 +30773,16 @@ class _DetailPageState extends State<DetailPage> {
         key: const ValueKey('detail-pc-hero'),
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          poster,
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              poster,
+              if (_showGallery) ...[
+                const SizedBox(height: PoteSpace.sm),
+                _galleryStrip(context, posterW),
+              ],
+            ],
+          ),
           const SizedBox(width: PoteSpace.lg),
           Expanded(
             child: Column(
@@ -30132,6 +30872,10 @@ class _DetailPageState extends State<DetailPage> {
               crossAxisAlignment: CrossAxisAlignment.center,
               children: [
                 poster,
+                if (_showGallery) ...[
+                  const SizedBox(height: PoteSpace.sm),
+                  _galleryStrip(context, (avail - 32).clamp(160.0, 340.0)),
+                ],
                 const SizedBox(height: 20),
                 // Mancha única atrás de título/meta/sinopse
                 // também no celular: outdoor termina abaixo
@@ -30320,18 +31064,6 @@ class _DetailPageState extends State<DetailPage> {
           onPressed: () => _showSources(_targetEpisode),
         ),
       ],
-      if (_item.trailers.isNotEmpty)
-        _TvExpandingPill(
-          key: const ValueKey('detail-tv-action-trailer'),
-          icon: Icons.smart_display_outlined,
-          label: 'Trailer',
-          semanticLabel: 'Ver trailer de $_displayTitle',
-          background: Colors.transparent,
-          foreground: tokens.accent,
-          borderColor: tokens.accent,
-          autofocus: !showSourceButtons,
-          onPressed: () => _showTrailers(),
-        ),
       _listSplitButton(context, tvExpanding: true),
     ];
     return Row(
@@ -30480,29 +31212,6 @@ class _DetailPageState extends State<DetailPage> {
           ),
         ),
       ],
-      if (_item.trailers.isNotEmpty)
-        OutlinedButton.icon(
-          key: const ValueKey('detail-action-trailer'),
-          style: OutlinedButton.styleFrom(
-            foregroundColor: context.tokens.accent,
-            side: BorderSide(color: context.tokens.accent),
-            minimumSize: const Size(0, actionH),
-            visualDensity: VisualDensity.standard,
-            maximumSize: const Size(double.infinity, actionH),
-            padding: const EdgeInsets.symmetric(horizontal: PoteSpace.xs),
-            textStyle: compact
-                ? const TextStyle(fontFamily: 'Roboto', fontSize: 13)
-                : null,
-          ),
-          onPressed: () => _showTrailers(),
-          icon: const Icon(Icons.smart_display_outlined, size: 18),
-          label: const Text(
-            'Trailer',
-            maxLines: 1,
-            softWrap: false,
-            overflow: TextOverflow.ellipsis,
-          ),
-        ),
       // Celular: o dividido ocupa o espaço inteiro que o
       // Expanded entrega (fullWidth) — sem isso a metade do
       // status fica no tamanho do texto, a seta não encosta
@@ -30738,7 +31447,7 @@ class _DetailPageState extends State<DetailPage> {
               ),
           ],
           if (tv) ..._detailChips(context),
-          if (_mergedCast.isNotEmpty) ...[
+          if (_creditGroups.isNotEmpty) ...[
             const SizedBox(height: PoteSpace.lg),
             _castSection(context),
           ],
@@ -33092,7 +33801,12 @@ class _DetailPageState extends State<DetailPage> {
       );
     }
     out.addAll(infoOnly);
-    if (ex != null && ex.creators.isNotEmpty) {
+    // Criação já mora na Direção dos créditos
+    // hierárquicos; aqui só quando aquela seção está
+    // desligada, pra não duplicar (Leandro, 01/01/2027).
+    if (ex != null &&
+        ex.creators.isNotEmpty &&
+        !tmdbFeaturesNotifier.value.cast) {
       out.add(const SizedBox(height: PoteSpace.xs));
       out.add(Text('Criação', style: theme.textTheme.titleSmall));
       out.add(const SizedBox(height: PoteSpace.xs));
@@ -33177,19 +33891,52 @@ class _DetailPageState extends State<DetailPage> {
     return out;
   }
 
-  /// Elenco, sobre o fundo do tema.
-  /// Elenco unificado: TMDB (foto/personagem) primeiro,
-  /// nomes que só a extensão conhece completam.
-  List<CastMember> get _mergedCast => mergeCast(
-    mergeCast(
-      tmdbFeaturesNotifier.value.cast ? (_extras?.cast ?? const []) : const [],
-      _anilistCast,
-    ),
-    _extensionCast,
-  );
+  /// Créditos hierárquicos (Leandro, 01/01/2027):
+  /// Direção, Elenco, Roteiro, Produção, Fotografia,
+  /// Montagem e Trilha — TMDB primeiro (foto/id da
+  /// pessoa), AniList completa anime, extensão só nome
+  /// no fim do Elenco. Criação do TMDB entra na Direção
+  /// (sem seção duplicada embaixo). Tetos por grupo em
+  /// media_merge.dart (`hierarchicalCredits`).
+  List<DetailCreditGroup> get _creditGroups {
+    final castOn = tmdbFeaturesNotifier.value.cast;
+    final anilistCast = [
+      for (final c in _anilistCast)
+        if (c.job == null) c,
+    ];
+    final anilistCrew = [
+      for (final c in _anilistCast)
+        if (c.job != null) c,
+    ];
+    return hierarchicalCredits(
+      cast: mergeCast(
+        mergeCast(castOn ? (_extras?.cast ?? const []) : const [], anilistCast),
+        _extensionCast,
+      ),
+      crew: [if (castOn) ...(_extras?.crew ?? const []), ...anilistCrew],
+      creators: castOn
+          ? [
+              // Ref sem id cai no parse; o nome da criação
+              // não pode sumir junto (a seção duplicada em
+              // Informações já está desligada com elenco on).
+              if ((_extras?.creatorRefs ?? const <TmdbRef>[]).isNotEmpty)
+                for (final ref in _extras!.creatorRefs)
+                  CastMember(
+                    name: ref.name,
+                    id: ref.id,
+                    job: 'Criação',
+                    profilePath: ref.imagePath,
+                  )
+              else
+                for (final name in _extras?.creators ?? const <String>[])
+                  CastMember(name: name, job: 'Criação'),
+            ]
+          : const [],
+    );
+  }
 
   Widget _castSection(BuildContext context) {
-    final cast = _mergedCast;
+    final groups = _creditGroups;
     // PC 3 colunas: card 118 com foto 3:4 (referência);
     // demais layouts mantêm o tamanho de sempre.
     final pcColumns =
@@ -33200,119 +33947,127 @@ class _DetailPageState extends State<DetailPage> {
         ? 124.0
         : 96.0;
     final photoW = cardW - 12;
+    Widget personCard(
+      CastMember c, {
+      required bool isFirst,
+      required bool isLast,
+    }) {
+      return CarouselEndStop(
+        isFirst: isFirst,
+        isLast: isLast,
+        child: TvFocusFrame(
+          radius: 12,
+          child: InkWell(
+            focusColor: Colors.transparent,
+            hoverColor: Theme.of(context).colorScheme.primary
+                .withValues(alpha: 0.12),
+            onTap: () => Navigator.of(context)
+                .push(fadeSlideRoute(builder: (_) => PersonPage(member: c))),
+            borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
+            child: Container(
+              width: cardW,
+              padding: const EdgeInsets.all(6),
+              decoration: BoxDecoration(
+                color: Theme.of(context).colorScheme.surfaceContainerLow
+                    .withValues(alpha: 0.7),
+                borderRadius: BorderRadius.circular(appSettings.geoRadius(12)),
+                border: Border.all(
+                  color: Theme.of(context).colorScheme.outlineVariant
+                      .withValues(alpha: 0.45),
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(
+                      appSettings.geoRadius(8),
+                    ),
+                    child: Container(
+                      width: photoW,
+                      height: pcColumns ? photoW * 4 / 3 : photoW,
+                      color: Theme.of(context)
+                          .colorScheme
+                          .surfaceContainerHighest,
+                      child: c.photoUrl == null
+                          ? const Center(
+                              child: Icon(Icons.person_outline, size: 36),
+                            )
+                          : Image.network(
+                              c.photoUrl!,
+                              fit: BoxFit.cover,
+                              cacheWidth: 185,
+                              errorBuilder: (_, _, _) => const Center(
+                                child: Icon(Icons.person_outline, size: 36),
+                              ),
+                            ),
+                    ),
+                  ),
+                  const SizedBox(height: PoteSpace.xs),
+                  Text(
+                    c.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                  if (c.roleLabel != null)
+                    Text(
+                      c.roleLabel!,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: Theme.of(context).colorScheme.onSurface
+                            .withValues(alpha: PoteAlpha.muted),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
     return Column(
+      key: const ValueKey('detail-credits'),
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (pcColumns)
-          _detailSectionPill(context, 'Elenco')
+          _detailSectionPill(context, 'Elenco e equipe')
         else
           const Text(
-            'Elenco',
+            'Elenco e equipe',
             style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
           ),
-        const SizedBox(height: PoteSpace.sm),
-        ArrowCarousel(
-          height: pcColumns
-              ? 216
-              : MediaQuery.sizeOf(context).width >= 1200
-              ? 196
-              : 148,
-          child: (controller) => ListView.separated(
-            controller: controller,
-            scrollDirection: Axis.horizontal,
-            itemCount: cast.length,
-            separatorBuilder: (_, _) => const SizedBox(width: PoteSpace.sm),
-            itemBuilder: (context, i) {
-              final c = cast[i];
-              return CarouselEndStop(
-                isFirst: i == 0,
-                isLast: i == cast.length - 1,
-                child: TvFocusFrame(
-                  radius: 12,
-                  child: InkWell(
-                    focusColor: Colors.transparent,
-                    hoverColor: Theme.of(context).colorScheme.primary
-                        .withValues(alpha: 0.12),
-                    onTap: () => Navigator.of(context).push(
-                      fadeSlideRoute(builder: (_) => PersonPage(member: c)),
-                    ),
-                    borderRadius: BorderRadius.circular(
-                      appSettings.geoRadius(12),
-                    ),
-                    child: Container(
-                      width: cardW,
-                      padding: const EdgeInsets.all(6),
-                      decoration: BoxDecoration(
-                        color: Theme.of(context).colorScheme.surfaceContainerLow
-                            .withValues(alpha: 0.7),
-                        borderRadius: BorderRadius.circular(
-                          appSettings.geoRadius(12),
-                        ),
-                        border: Border.all(
-                          color: Theme.of(context).colorScheme.outlineVariant
-                              .withValues(alpha: 0.45),
-                        ),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          ClipRRect(
-                            borderRadius: BorderRadius.circular(
-                              appSettings.geoRadius(8),
-                            ),
-                            child: Container(
-                              width: photoW,
-                              height: pcColumns ? photoW * 4 / 3 : photoW,
-                              color: Theme.of(context)
-                                  .colorScheme
-                                  .surfaceContainerHighest,
-                              child: c.photoUrl == null
-                                  ? const Center(
-                                      child: Icon(
-                                        Icons.person_outline,
-                                        size: 36,
-                                      ),
-                                    )
-                                  : Image.network(
-                                      c.photoUrl!,
-                                      fit: BoxFit.cover,
-                                      cacheWidth: 185,
-                                      errorBuilder: (_, _, _) => const Center(
-                                        child: Icon(
-                                          Icons.person_outline,
-                                          size: 36,
-                                        ),
-                                      ),
-                                    ),
-                            ),
-                          ),
-                          const SizedBox(height: PoteSpace.xs),
-                          Text(
-                            c.name,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontSize: 12),
-                          ),
-                          if (c.character != null)
-                            Text(
-                              c.character!,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: Theme.of(context).colorScheme.onSurface
-                                    .withValues(alpha: PoteAlpha.muted),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              );
-            },
+        for (final group in groups) ...[
+          const SizedBox(height: PoteSpace.sm),
+          Text(
+            group.label,
+            style: Theme.of(context).textTheme.titleSmall?.copyWith(
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
           ),
-        ),
+          const SizedBox(height: PoteSpace.xs),
+          ArrowCarousel(
+            height: pcColumns
+                ? 216
+                : MediaQuery.sizeOf(context).width >= 1200
+                ? 196
+                : 148,
+            child: (controller) => ListView.separated(
+              controller: controller,
+              scrollDirection: Axis.horizontal,
+              itemCount: group.members.length,
+              separatorBuilder: (_, _) => const SizedBox(width: PoteSpace.sm),
+              itemBuilder: (context, i) => personCard(
+                group.members[i],
+                isFirst: i == 0,
+                isLast: i == group.members.length - 1,
+              ),
+            ),
+          ),
+        ],
       ],
     );
   }
@@ -37552,6 +38307,7 @@ Future<void> openLiveExtensionItem(BuildContext context, MediaItem item) async {
         ),
         warnings: castWarningsForSource(chosen),
         source: chosen,
+        fallbackSources: autoOrdered,
       );
       return;
     }

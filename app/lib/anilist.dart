@@ -36,10 +36,46 @@ class AniListUserList {
 /// Leandro 22/12/2026). Sem conta/chave; falha cai no Simkl.
 /// Estado de rastreio de um anime na conta AniList.
 class AniListEntry {
-  const AniListEntry({this.status, this.progress = 0, this.score});
+  const AniListEntry({
+    this.status,
+    this.progress = 0,
+    this.score,
+    this.updatedAt,
+    this.createdAt,
+  });
   final String? status; // CURRENT|PLANNING|COMPLETED|PAUSED|DROPPED|REPEATING
   final int progress;
   final int? score; // 0–100
+
+  /// Última atualização / entrada na lista (epoch da
+  /// AniList): é a atualização real do título pra ordem
+  /// do Continuar/Minha Lista (01/01/2027) — sem ela,
+  /// anime mexido na AniList não subia em lugar nenhum.
+  final DateTime? updatedAt;
+  final DateTime? createdAt;
+
+  /// Carimbo de biblioteca: o mais recente dos dois.
+  DateTime? get libraryAt {
+    final a = updatedAt;
+    final b = createdAt;
+    if (a == null) return b;
+    if (b == null) return a;
+    return a.isAfter(b) ? a : b;
+  }
+
+  static DateTime? dateOfEpoch(dynamic v) {
+    final n = v is num ? v.toInt() : int.tryParse('${v ?? ''}');
+    if (n == null || n <= 0) return null;
+    return DateTime.fromMillisecondsSinceEpoch(n * 1000);
+  }
+
+  static AniListEntry fromJson(Map<String, dynamic> entry) => AniListEntry(
+    status: entry['status']?.toString(),
+    progress: (entry['progress'] as num?)?.toInt() ?? 0,
+    score: (entry['score'] as num?)?.round(),
+    updatedAt: dateOfEpoch(entry['updatedAt']),
+    createdAt: dateOfEpoch(entry['createdAt']),
+  );
 }
 
 /// Status do app (vocabulário Simkl) → AniList.
@@ -242,19 +278,17 @@ query ($page: Int, $perPage: Int, $sort: [MediaSort], $genres: [String], $tags: 
   Future<List<AniListTagRef>> tagCollection() {
     final cached = _tagCache;
     if (cached != null) return Future.value(cached);
-    return _tagFuture ??= _post(
-      'query { MediaTagCollection { name isAdult } }',
-      const {},
-    ).then((data) {
-      final tags = parseTagCollection(data);
-      _tagCache = tags;
-      return tags;
-    }).whenComplete(() => _tagFuture = null);
+    return _tagFuture ??=
+        _post('query { MediaTagCollection { name isAdult } }', const {})
+            .then((data) {
+              final tags = parseTagCollection(data);
+              _tagCache = tags;
+              return tags;
+            })
+            .whenComplete(() => _tagFuture = null);
   }
 
-  static List<AniListTagRef> parseTagCollection(
-    Map<String, dynamic> data,
-  ) {
+  static List<AniListTagRef> parseTagCollection(Map<String, dynamic> data) {
     final seen = <String>{};
     final out = <AniListTagRef>[];
     for (final raw in (data['MediaTagCollection'] as List?) ?? const []) {
@@ -267,63 +301,40 @@ query ($page: Int, $perPage: Int, $sort: [MediaSort], $genres: [String], $tags: 
     return out;
   }
 
+  /// Página só de anime adulto (faixa 18): isAdult=true na
+  /// fonte, sem login/chave, COM os outros filtros combinados
+  /// (gênero/tag, formato, ano/década, nota, país) na mesma
+  /// consulta — faixa 18 não descarta o resto do painel
+  /// (Leandro, 01/01/2027: 2026 + 18 trazia outros anos).
+  /// Teto da AniList: profundidade de 5000 entradas
+  /// (page × perPage).
   Future<({List<MediaItem> items, bool hasMore, int? total})> adultPage({
     int page = 1,
     String sort = 'popular-this-month',
-  }) async {
-    final res = await _client
-        .post(
-          Uri.parse(_endpoint),
-          headers: {
-            'Content-Type': 'application/json',
-            'Accept': 'application/json',
-            'User-Agent': 'PotePlay/$appVersion',
-          },
-          body: jsonEncode({
-            'query': _query,
-            'variables': {
-              'page': page,
-              'perPage': 50,
-              'sort': [
-                switch (sort) {
-                  'voted' || 'rank' => 'SCORE_DESC',
-                  'release-date' || 'release-date-asc' => 'START_DATE_DESC',
-                  _ => 'POPULARITY_DESC',
-                },
-              ],
-              'isAdult': true,
-            },
-          }),
-        )
-        .timeout(const Duration(seconds: 20));
-    if (res.statusCode != 200) {
-      throw StateError('AniList respondeu ${res.statusCode}');
-    }
-    final data = jsonDecode(utf8.decode(res.bodyBytes));
-    if (data is! Map) throw const FormatException('AniList sem dados');
-    final errors = data['errors'];
-    if (errors is List && errors.isNotEmpty) {
-      throw StateError('AniList recusou a consulta adulta');
-    }
-    final pageJson = ((data['data'] as Map?)?['Page'] as Map?)
-        ?.cast<String, dynamic>();
-    if (pageJson == null) throw const FormatException('AniList sem página');
-    final info = (pageJson['pageInfo'] as Map?)?.cast<String, dynamic>();
-    final items = <MediaItem>[];
-    for (final raw in (pageJson['media'] as List?) ?? const []) {
-      if (raw is! Map) continue;
-      final item = mediaItemOfAniList(
-        raw.cast<String, dynamic>(),
-        tag: 'Hentai',
-      );
-      if (item != null) items.add(item);
-    }
-    return (
-      items: items,
-      hasMore: info?['hasNextPage'] == true,
-      total: (info?['total'] as num?)?.toInt(),
-    );
-  }
+    String? genre,
+    List<String> extraGenres = const [],
+    String? tag,
+    String? format,
+    int? year,
+    bool yearIsDecade = false,
+    double? minRating,
+    String? country,
+    List<String> extraCountries = const [],
+  }) => browsePage(
+    page: page,
+    sort: sort,
+    genre: genre,
+    extraGenres: extraGenres,
+    tag: tag,
+    format: format,
+    year: year,
+    yearIsDecade: yearIsDecade,
+    minRating: minRating,
+    country: country,
+    extraCountries: extraCountries,
+    adultOptIn: true,
+    adultOnly: true,
+  );
 
   /// Pareamento em lote MAL → AniList (selo de fontes do
   /// card, Leandro 22/12/2026): uma consulta por página da
@@ -494,6 +505,10 @@ query (\$userName: String) {
       name
       isCustomList
       entries {
+        status
+        progress
+        updatedAt
+        createdAt
         media {
 $_mediaFields
         }
@@ -522,15 +537,38 @@ $_mediaFields
         final media = (entry['media'] as Map?)?.cast<String, dynamic>();
         if (media == null) continue;
         final item = mediaItemOfAniList(media, tag: name);
-        if (item != null) items.add(item);
+        if (item == null) continue;
+        // Dados da ENTRADA (status/progresso/carimbos)
+        // moram fora da mídia: sem ler, a lista perdia a
+        // última atualização real de cada título.
+        final personal = AniListEntry.fromJson(entry.cast<String, dynamic>());
+        items.add(
+          item.mergedWith(
+            MediaItem(
+              title: item.title,
+              endpointType: 'anime',
+              status: appStatusOfAniList(personal.status),
+              watchedEpisodeCount: personal.progress,
+              libraryAt: personal.libraryAt,
+            ),
+          ),
+        );
       }
-      out.add(
-        AniListUserList(
-          name: name,
-          isCustom: raw['isCustomList'] == true,
-          items: items,
-        ),
-      );
+      final isCustom = raw['isCustomList'] == true;
+      if (!isCustom) {
+        // Lista de status: última atualização primeiro
+        // (updatedAt/createdAt da entrada). Personalizada
+        // mantém a ordem que o dono montou.
+        items.sort((a, b) {
+          final at = a.libraryAt;
+          final bt = b.libraryAt;
+          if (at == null && bt == null) return 0;
+          if (at == null) return 1;
+          if (bt == null) return -1;
+          return bt.compareTo(at);
+        });
+      }
+      out.add(AniListUserList(name: name, isCustom: isCustom, items: items));
     }
     out.sort((a, b) {
       if (a.isCustom == b.isCustom) return 0;
@@ -567,6 +605,15 @@ $_mediaFields
     String? country,
     List<String> extraCountries = const [],
     bool adultOptIn = false,
+
+    /// Faixa 18: só adulto (isAdult=true), combinando com
+    /// todos os outros filtros — diferente do opt-in, que
+    /// só libera adulto misturado no catálogo comum.
+    bool adultOnly = false,
+
+    /// Tag/tema do painel somada aos gêneros (E): vai em
+    /// tag_in junto do genre_in, nunca substitui o gênero.
+    String? tag,
   }) async {
     // Países somados = OU, mas countryOfOrigin da AniList
     // é um só por consulta: com vários que ela conhece,
@@ -597,6 +644,8 @@ $_mediaFields
             minRating: minRating,
             country: c,
             adultOptIn: adultOptIn,
+            adultOnly: adultOnly,
+            tag: tag,
           ),
         );
       }
@@ -610,8 +659,7 @@ $_mediaFields
           if (i >= r.items.length) continue;
           added = true;
           final item = r.items[i];
-          final key =
-              item.ids['anilist'] ?? '${item.title}|${item.year}';
+          final key = item.ids['anilist'] ?? '${item.title}|${item.year}';
           if (seen.add(key)) merged.add(item);
         }
         i++;
@@ -629,17 +677,34 @@ $_mediaFields
         : null;
     // Vocabulário comum do Descobrir chama de
     // science-fiction; na AniList o gênero é Sci-Fi.
-    String canonical(String slug) =>
-        slug == 'science-fiction' ? 'Sci-Fi' : _titleCase(slug.replaceAll('-', ' '));
+    String canonical(String slug) => slug == 'science-fiction'
+        ? 'Sci-Fi'
+        : _titleCase(slug.replaceAll('-', ' '));
     final label = genre == null || genre == 'all' ? null : canonical(genre);
     final isGenre = label != null && _genres.contains(label.toLowerCase());
     // Gêneros somados que a AniList reconhece vão todos em
     // genre_in (a obra precisa ter todos); o que é tema/tag
-    // não entra aqui e corta localmente na exibição.
+    // vai em tag_in na mesma consulta (E também) — antes
+    // caía fora e o filtro combinado vazava resultado sem
+    // o tema pedido.
     final extraLabels = [
       for (final g in extraGenres)
         if (_genres.contains(canonical(g).toLowerCase())) canonical(g),
     ];
+    final extraTags = [
+      for (final g in extraGenres)
+        if (!_genres.contains(canonical(g).toLowerCase())) canonical(g),
+    ];
+    final tagLabel = tag == null || tag.trim().isEmpty
+        ? null
+        : (tag.trim() == tag.trim().toLowerCase()
+              ? _titleCase(tag.trim().replaceAll('-', ' '))
+              : tag.trim());
+    final tagLabels = <String>{
+      if (label != null && !isGenre) label,
+      ...extraTags,
+      ?tagLabel,
+    }.toList();
     final data = await _post(
       '''
 query (\$page: Int, \$perPage: Int, \$sort: [MediaSort], \$genres: [String], \$tags: [String], \$format: MediaFormat, \$year: Int, \$from: FuzzyDateInt, \$to: FuzzyDateInt, \$minScore: Int, \$country: CountryCode, \$isAdult: Boolean) {
@@ -657,7 +722,7 @@ $_mediaFields
         'sort': _sortOf(sort),
         if (isGenre || extraLabels.isNotEmpty)
           'genres': [if (isGenre) label, ...extraLabels],
-        if (label != null && !isGenre) 'tags': [label],
+        if (tagLabels.isNotEmpty) 'tags': tagLabels,
         if (format != null && format != 'all')
           'format': switch (format) {
             'tv' => 'TV',
@@ -687,10 +752,14 @@ $_mediaFields
             knownCountries.contains(effectiveCountry))
           'country': effectiveCountry.toUpperCase(),
         // Sem opt-in, adulto fica fora do catálogo comum;
-        // gênero Hentai com opt-in pede adulto explicitamente.
-        'isAdult': !adultOptIn
-            ? false
-            : (label?.toLowerCase() == 'hentai' ? true : null),
+        // gênero Hentai com opt-in pede adulto explicitamente;
+        // faixa 18 (adultOnly) é só adulto, com o resto dos
+        // filtros valendo junto na mesma consulta.
+        'isAdult': adultOnly
+            ? true
+            : (!adultOptIn
+                  ? false
+                  : (label?.toLowerCase() == 'hentai' ? true : null)),
       }..removeWhere((_, v) => v == null),
     );
     return _pageOf(data);
@@ -744,8 +813,9 @@ $_mediaFields
   /// Animes em alta agora (TRENDING_DESC), público sem
   /// login; adulto fora. Diferente da temporada: pega
   /// também antigo que voltou a bombar.
-  Future<({List<MediaItem> items, bool hasMore, int? total})>
-  trendingPage({int page = 1}) async {
+  Future<({List<MediaItem> items, bool hasMore, int? total})> trendingPage({
+    int page = 1,
+  }) async {
     final data = await _post(
       '''
 query (\$page: Int, \$perPage: Int) {
@@ -817,7 +887,13 @@ $_mediaFields
       '''
 query (\$id: Int) {
   Media(id: \$id, type: ANIME) {
-    mediaListEntry { status progress score(format: POINT_100) }
+    mediaListEntry {
+      status
+      progress
+      score(format: POINT_100)
+      updatedAt
+      createdAt
+    }
   }
 }
 ''',
@@ -826,11 +902,7 @@ query (\$id: Int) {
     final entry = ((data['Media'] as Map?)?['mediaListEntry'] as Map?)
         ?.cast<String, dynamic>();
     if (entry == null) return null;
-    return AniListEntry(
-      status: entry['status']?.toString(),
-      progress: (entry['progress'] as num?)?.toInt() ?? 0,
-      score: (entry['score'] as num?)?.round(),
-    );
+    return AniListEntry.fromJson(entry);
   }
 
   /// Grava rastreio na AniList (SaveMediaListEntry): status,
@@ -849,6 +921,8 @@ mutation ($mediaId: Int, $status: MediaListStatus, $progress: Int, $scoreRaw: In
     status
     progress
     score(format: POINT_100)
+    updatedAt
+    createdAt
   }
 }
 ''',
@@ -860,10 +934,13 @@ mutation ($mediaId: Int, $status: MediaListStatus, $progress: Int, $scoreRaw: In
       },
     );
     final entry = (data['SaveMediaListEntry'] as Map?)?.cast<String, dynamic>();
+    final parsed = entry == null ? null : AniListEntry.fromJson(entry);
     return AniListEntry(
-      status: entry?['status']?.toString() ?? status,
-      progress: (entry?['progress'] as num?)?.toInt() ?? progress ?? 0,
-      score: (entry?['score'] as num?)?.round() ?? score,
+      status: parsed?.status ?? status,
+      progress: parsed?.progress ?? progress ?? 0,
+      score: parsed?.score ?? score,
+      updatedAt: parsed?.updatedAt,
+      createdAt: parsed?.createdAt,
     );
   }
 
@@ -943,7 +1020,7 @@ query ($id: Int, $idMal: Int) {
         }
       }
     }
-    staff(sort: [RELEVANCE], perPage: 15) {
+    staff(sort: [RELEVANCE], perPage: 25) {
       edges {
         role
         node { name { full } image { medium } }
@@ -961,7 +1038,11 @@ query ($id: Int, $idMal: Int) {
 
   /// Parse puro de [castOf]: dublador vira o nome do card e
   /// personagem o papel; sem dublador, personagem entra;
-  /// equipe completa com a função dela. Sem duplicar nome.
+  /// equipe entra com a função em [CastMember.job] (é o
+  /// que separa elenco de equipe na hierarquia do
+  /// Detalhe). A mesma pessoa pode aparecer uma vez como
+  /// elenco e uma como equipe (dublou e dirigiu), nunca
+  /// duas vezes no mesmo lado.
   static List<CastMember> castFromAniListMedia(Map<String, dynamic> j) {
     String? text(dynamic v) {
       final t = v?.toString().trim() ?? '';
@@ -974,12 +1055,15 @@ query ($id: Int, $idMal: Int) {
         node is Map ? text((node['image'] as Map?)?['medium']) : null;
     final seen = <String>{};
     final out = <CastMember>[];
-    void add(String? name, String? character, String? photo) {
-      if (name == null || !seen.add(name.toLowerCase())) return;
+    void add(String? name, String? character, String? photo, {String? job}) {
+      if (name == null) return;
+      final key = '${name.toLowerCase()}|${job == null ? 'cast' : 'crew'}';
+      if (!seen.add(key)) return;
       out.add(
         CastMember(
           name: name,
           character: character,
+          job: job,
           photoUrlOverride: photo,
         ),
       );
@@ -999,7 +1083,7 @@ query ($id: Int, $idMal: Int) {
     }
     for (final e in (((j['staff'] as Map?)?['edges']) as List?) ?? const []) {
       if (e is! Map) continue;
-      add(nameOf(e['node']), text(e['role']), imageOf(e['node']));
+      add(nameOf(e['node']), null, imageOf(e['node']), job: text(e['role']));
     }
     return out;
   }
@@ -1129,18 +1213,13 @@ query ($id: Int, $idMal: Int) {
   /// episódios numerados; OVA/ONA/especial em lançamento ou
   /// concluído sem contagem ganha o episódio 1. Série de TV
   /// sem contagem não inventa episódio.
-  static List<EpisodeItem> fallbackEpisodesOf(
-    MediaItem item, {
-    DateTime? now,
-  }) {
+  static List<EpisodeItem> fallbackEpisodesOf(MediaItem item, {DateTime? now}) {
     if (item.endpointType != 'anime') return const [];
     final status = (item.status ?? '').toLowerCase().replaceAll(' ', '_');
     final today = now ?? DateTime.now();
     // Ainda não lançado (ou ano futuro): contagem não vira
     // episódio, igual à trava de completeEpisodesFromCount.
-    if (const {'not_yet_released', 'upcoming', 'unreleased'}.contains(
-          status,
-        ) ||
+    if (const {'not_yet_released', 'upcoming', 'unreleased'}.contains(status) ||
         (item.year != null && item.year! > today.year)) {
       return const [];
     }
@@ -1155,8 +1234,7 @@ query ($id: Int, $idMal: Int) {
     if (count != null && count > 0 && finished) {
       final capped = count > 3000 ? 3000 : count;
       return [
-        for (var n = 1; n <= capped; n++)
-          EpisodeItem(number: n, season: 1),
+        for (var n = 1; n <= capped; n++) EpisodeItem(number: n, season: 1),
       ];
     }
     final format = (item.animeType ?? '').toLowerCase();
@@ -1260,6 +1338,9 @@ query ($id: Int, $idMal: Int) {
       tags: tags,
       epCount: intOf(j['episodes']),
       status: text(j['status'])?.toLowerCase(),
+      // Estado da obra separado: status pessoal da lista
+      // (quando entrar) não apaga se ainda está lançando.
+      releaseStatus: text(j['status'])?.toLowerCase(),
       runtime: intOf(j['duration']),
       certification: adult ? 'Rx' : null,
       country: text(j['countryOfOrigin'])?.toLowerCase(),

@@ -2250,6 +2250,15 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   /// receiver alimenta progresso/continuar.
   CastPlaybackState _castState = const CastPlaybackState();
   bool _castAvailable = false;
+
+  /// Troca automática de fonte no cast deste player: só
+  /// armada quando foi ELE que transmitiu (sessão de outra
+  /// tela não troca a fonte daqui), com trava de laço e
+  /// vigia de buffering/recusa que chega pelo estado.
+  bool _castRecoverArmed = false;
+  bool _castAutoSwitching = false;
+  String? _castHandledErrorKey;
+  Timer? _castBufferingWatchdog;
   StreamSubscription<CastPlaybackState>? _castSub;
   bool get _castButtonVisible =>
       Platform.isAndroid &&
@@ -3323,8 +3332,12 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         });
         // Sessão caiu/encerrou: retoma aqui de onde a TV parou.
         if (wasConnected && !state.connected && !state.connecting) {
+          _castRecoverArmed = false;
+          _castBufferingWatchdog?.cancel();
+          _castBufferingWatchdog = null;
           unawaited(_resumeAfterCast());
         }
+        _watchCastHealth(state);
       });
     }
     _engine = chooseInternalPlayerEngine(
@@ -5510,6 +5523,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     ramLighterSourceSuggestion.removeListener(_onRamSuggestion);
     _castSub?.cancel();
+    _castBufferingWatchdog?.cancel();
     unawaited(CastService.instance.stopDiscovery());
     _systemVolumeTimer?.cancel();
     if (Platform.isAndroid && !widget.embedded) {
@@ -7371,6 +7385,198 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     _poke();
   }
 
+  /// Próxima fonte HTTP da fila de tentativas (hierarquia já
+  /// ordenada); fila vazia busca uma vez pelo loader, igual
+  /// à falha do player local.
+  Future<StreamSource?> _castNextFallback() async {
+    StreamSource? pop() {
+      while (_attemptQueue.isNotEmpty) {
+        final next = _attemptQueue.removeAt(0);
+        if (sameSourceIdentity(next, _source)) continue;
+        if (!next.automaticPlayable || isSourceDead(next)) continue;
+        if (sourceHostCoolingDown(next)) continue;
+        return next;
+      }
+      return null;
+    }
+
+    final queued = pop();
+    if (queued != null) return queued;
+    final loader = widget.fallbackLoader;
+    if (loader == null || _fallbackLoadTried) return null;
+    _fallbackLoadTried = true;
+    try {
+      final loaded = await loader().timeout(const Duration(seconds: 30));
+      _attemptQueue.addAll(
+        loaded.where(
+          (src) =>
+              src.automaticPlayable &&
+              !sameSourceIdentity(src, _source) &&
+              !isSourceDead(src) &&
+              !sourceHostCoolingDown(src),
+        ),
+      );
+    } catch (_) {
+      return null;
+    }
+    return mounted ? pop() : null;
+  }
+
+  /// Laço da troca automática no cast: formato/codec desce a
+  /// hierarquia sem repetir a recusada, timeout/lentidão
+  /// tenta a mesma até a 3ª vez, falha de sessão para.
+  /// [attempt] carrega a fonte atual ([_source]) na TV.
+  Future<bool> _castAttemptWithFallback(
+    Future<({bool ok, bool timedOut, String? error})> Function() attempt,
+  ) async {
+    if (_castAutoSwitching) return false;
+    _castAutoSwitching = true;
+    try {
+      var attemptCount = 0;
+      while (true) {
+        attemptCount++;
+        final result = await attempt();
+        if (!mounted) return result.ok;
+        if (result.ok) return true;
+        final kind = castFailureKind(
+          result.error ??
+              CastService.instance.lastConnectError ??
+              _castState.error,
+          timedOut: result.timedOut,
+        );
+        final hasNext =
+            _attemptQueue.isNotEmpty ||
+            (widget.fallbackLoader != null && !_fallbackLoadTried);
+        final action = castFallbackAction(
+          kind: kind,
+          attempt: attemptCount,
+          hasNext: hasNext,
+        );
+        if (action == CastFallbackAction.retrySame) {
+          _showFeedback(
+            Icons.cast,
+            'A TV demorou pra responder nesta fonte — tentativa '
+            '${attemptCount + 1} de $castTimeoutMaxAttempts na '
+            'mesma fonte…',
+          );
+          continue;
+        }
+        if (action == CastFallbackAction.giveUp) return false;
+        markSourceDead(_source);
+        final next = await _castNextFallback();
+        if (!mounted) return false;
+        if (next == null) {
+          _showFeedback(
+            Icons.cast,
+            'A TV recusou esta fonte e não há outra na '
+            'hierarquia pra tentar — toque em Fontes pra '
+            'escolher manualmente, sem desconectar.',
+          );
+          return false;
+        }
+        _showFeedback(
+          Icons.cast,
+          castAutoSwitchNotice(
+            kind: kind,
+            nextLabel: '${next.addonName} · ${next.quality.label}',
+          ),
+        );
+        widget.onSourceChanged?.call(next);
+        setState(() {
+          _source = next;
+          _error = null;
+        });
+        _castHandledErrorKey = null;
+        attemptCount = 0;
+      }
+    } finally {
+      _castAutoSwitching = false;
+    }
+  }
+
+  /// Recusa/lentidão depois do load "ok" (estado idle com
+  /// erro, ou buffering sem fim): mesma troca automática,
+  /// continuando da posição conhecida.
+  void _watchCastHealth(CastPlaybackState state) {
+    if (state.playerState == 'playing') {
+      _castHandledErrorKey = null;
+      _castBufferingWatchdog?.cancel();
+      _castBufferingWatchdog = null;
+      return;
+    }
+    final canRecover =
+        _castRecoverArmed &&
+        state.connected &&
+        !_castAutoSwitching &&
+        (_source.url ?? '').isNotEmpty &&
+        !_source.isP2p;
+    if (!canRecover) {
+      if (state.playerState != 'buffering') {
+        _castBufferingWatchdog?.cancel();
+        _castBufferingWatchdog = null;
+      }
+      return;
+    }
+    if (state.playerState == 'buffering') {
+      _castBufferingWatchdog ??= Timer(const Duration(seconds: 30), () {
+        _castBufferingWatchdog = null;
+        if (!mounted ||
+            _castState.playerState != 'buffering' ||
+            !_castState.connected) {
+          return;
+        }
+        unawaited(_recoverCastFailure(timedOut: true));
+      });
+      return;
+    }
+    _castBufferingWatchdog?.cancel();
+    _castBufferingWatchdog = null;
+    final error = state.error?.trim() ?? '';
+    if (state.playerState == 'idle' && error.isNotEmpty) {
+      final key = '${_source.addonId}|${_source.url}|$error';
+      if (_castHandledErrorKey == key) return;
+      _castHandledErrorKey = key;
+      unawaited(_recoverCastFailure(error: error));
+    }
+  }
+
+  Future<void> _recoverCastFailure({
+    String? error,
+    bool timedOut = false,
+  }) async {
+    if (_castAutoSwitching) return;
+    final at = widget.item.isLive
+        ? 0
+        : castSwitchPositionMs(
+            receiverPositionMs: _castState.positionMs,
+            lastKnownPositionMs: _position.inMilliseconds,
+          );
+    var first = true;
+    final ok = await _castAttemptWithFallback(() async {
+      if (first) {
+        first = false;
+        return (ok: false, timedOut: timedOut, error: error);
+      }
+      try {
+        final loaded = await CastService.instance
+            .loadSource(item: _castItem(), positionMs: at)
+            .timeout(const Duration(seconds: 30));
+        return (ok: loaded, timedOut: false, error: null);
+      } on TimeoutException {
+        return (ok: false, timedOut: true, error: null);
+      }
+    });
+    if (!mounted) return;
+    if (ok) {
+      _showFeedback(
+        Icons.cast_connected,
+        'Fonte trocada na TV, continuando de '
+        '${formatResumeTime(Duration(milliseconds: at))}',
+      );
+    }
+    _poke();
+  }
+
   /// Botão Cast: lista aparelhos da rede (descoberta leva um
   /// instante), avisa os riscos da fonte e conecta já
   /// carregando na posição atual. Player local pausa.
@@ -7479,13 +7685,28 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       return;
     }
     await _enginePause();
-    final ok = await CastService.instance.connectAndLoad(
-      deviceId: chosen.id,
-      queue: [_castItem()],
-      positionMs: widget.item.isLive ? 0 : _position.inMilliseconds,
-    );
+    _castRecoverArmed = true;
+    final ok = await _castAttemptWithFallback(() async {
+      try {
+        final loaded = await CastService.instance
+            .connectAndLoad(
+              deviceId: chosen.id,
+              queue: [_castItem()],
+              positionMs: widget.item.isLive ? 0 : _position.inMilliseconds,
+            )
+            .timeout(const Duration(seconds: 30));
+        return (ok: loaded, timedOut: false, error: null);
+      } on TimeoutException {
+        return (
+          ok: _castState.connected,
+          timedOut: !_castState.connected,
+          error: null,
+        );
+      }
+    });
     if (!mounted) return;
     if (!ok) {
+      _castRecoverArmed = false;
       _showFeedback(
         Icons.cast,
         _castState.error ??
@@ -9177,6 +9398,9 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
           lastKnownPositionMs: _position.inMilliseconds,
         ),
       );
+      if (manual) _fallbackLoadTried = false;
+      _attemptQueue.removeWhere((s) => sameSourceIdentity(s, chosen));
+      _castRecoverArmed = true;
       widget.onSourceChanged?.call(chosen);
       setState(() {
         _source = chosen;
@@ -9185,10 +9409,19 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         _continuationAt = at;
         _error = null;
       });
-      final ok = await CastService.instance.loadSource(
-        item: _castItem(),
-        positionMs: widget.item.isLive ? 0 : at.inMilliseconds,
-      );
+      final ok = await _castAttemptWithFallback(() async {
+        try {
+          final loaded = await CastService.instance
+              .loadSource(
+                item: _castItem(),
+                positionMs: widget.item.isLive ? 0 : at.inMilliseconds,
+              )
+              .timeout(const Duration(seconds: 30));
+          return (ok: loaded, timedOut: false, error: null);
+        } on TimeoutException {
+          return (ok: false, timedOut: true, error: null);
+        }
+      });
       if (!mounted) return;
       _showFeedback(
         ok ? Icons.cast_connected : Icons.cast,

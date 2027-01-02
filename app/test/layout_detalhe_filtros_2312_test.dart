@@ -138,7 +138,8 @@ void main() {
         ),
       );
       // PC 3 colunas: ações sob o pôster — Assistir
-      // nomeado, Fontes/Trailer ícones com legenda.
+      // nomeado, Fontes ícone com legenda. Trailer sem
+      // botão separado: mora na galeria da capa.
       // Celular: botões nomeados de sempre.
       final assistir = buttonOf('Assistir');
       final fontes = w >= 1100
@@ -146,30 +147,25 @@ void main() {
               find.byKey(const ValueKey('detail-pc-action-sources')),
             )
           : buttonOf('Fontes');
-      final trailer = w >= 1100
-          ? tester.getRect(
-              find.byKey(const ValueKey('detail-pc-action-trailer')),
-            )
-          : buttonOf('Trailer');
-      for (final rect in [assistir, fontes, trailer]) {
+      expect(
+        find.byKey(const ValueKey('detail-gallery-trailer')),
+        findsOneWidget,
+      );
+      for (final rect in [assistir, fontes]) {
         expect(rect.height, closeTo(40, 0.5)); // fora da TV, botão compacto
       }
       if (w < 600) {
         // Mobile redesenho: Continuar/Assistir em destaque e
         // secundários horizontais na linha de baixo.
         expect(fontes.top, greaterThan(assistir.bottom));
-        expect(trailer.top, closeTo(fontes.top, 0.5));
-        expect(trailer.left, greaterThan(fontes.right));
         expect(find.text('Adicionar'), findsOneWidget);
         // Ilha escolhida continua ilha no Detalhe: nada de
         // barra fixa inventada pela página (25/12/2026).
         expect(find.byKey(const ValueKey('phone-nav-island')), findsOneWidget);
         expect(find.byType(NavigationBar), findsNothing);
       } else {
-        // PC: Fontes/Trailer na fileira de ícones sob o
-        // Assistir, mesma linha entre si.
+        // PC: Fontes na fileira de ícones sob o Assistir.
         expect(fontes.top, greaterThan(assistir.bottom));
-        expect(trailer.top, closeTo(fontes.top, 0.5));
         // Sem card fixo de rastreio: virou popup pelo status.
         expect(
           find.byKey(const ValueKey('detail-tracking-card')),
@@ -263,7 +259,7 @@ void main() {
         'Ordenação e preferências',
         'Refinar atributos',
         'Fontes e escopo da busca',
-        'Escopo de busca',
+        'Buscar por',
         'Filtrar',
       ]) {
         expect(find.text(label), findsOneWidget, reason: label);

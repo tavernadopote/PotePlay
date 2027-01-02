@@ -1106,8 +1106,7 @@ bool sourcePassesMinSeeders(StreamSource s, int minSeeders) {
 /// (sem seeders) por último. Empate: arquivo menor primeiro
 /// (começa antes), depois qualidade maior.
 int compareSourcesBySeeders(StreamSource a, StreamSource b) {
-  int group(StreamSource s) =>
-      !s.isP2p ? 2 : (s.seeders == null ? 1 : 0);
+  int group(StreamSource s) => !s.isP2p ? 2 : (s.seeders == null ? 1 : 0);
   final byGroup = group(a).compareTo(group(b));
   if (byGroup != 0) return byGroup;
   final bySeeders = (b.seeders ?? -1).compareTo(a.seeders ?? -1);
@@ -2602,6 +2601,10 @@ List<String> streamIdCandidates(MediaItem item, [EpisodeItem? episode]) {
   if (episode == null || stremioType(item) == 'movie') {
     add(imdb);
     if (item.kitsuId != null) add('kitsu:${item.kitsuId}');
+    // Anime só AniList (sem imdb/kitsu): extensão que declara
+    // prefixo anilist/anidb é perguntada direto pelo id dela.
+    if (item.ids['anilist'] != null) add('anilist:${item.ids['anilist']}');
+    if (item.anidbId != null) add('anidb:${item.anidbId}');
     if (item.malId != null) add('mal:${item.malId}');
     return ids;
   }
@@ -2613,6 +2616,10 @@ List<String> streamIdCandidates(MediaItem item, [EpisodeItem? episode]) {
       );
     }
     if (imdb != null) add('$imdb:1:${episode.number}');
+    if (item.ids['anilist'] != null) {
+      add('anilist:${item.ids['anilist']}:${episode.number}');
+    }
+    if (item.anidbId != null) add('anidb:${item.anidbId}:${episode.number}');
     if (item.malId != null) add('mal:${item.malId}:${episode.number}');
   } else {
     if (imdb != null) {
@@ -2623,6 +2630,168 @@ List<String> streamIdCandidates(MediaItem item, [EpisodeItem? episode]) {
         );
       }
     }
+  }
+  return ids;
+}
+
+/// Anime que só existe na AniList (sem imdb/kitsu e sem id de
+/// extensão): nenhuma extensão comum sabe pedir fonte por
+/// ele — a ponte é procurar o título nos catálogos das
+/// extensões instaladas e casar título+ano pra descobrir o
+/// id que elas entendem (Leandro, 01/01/2027).
+bool needsExtensionBridge(MediaItem item) =>
+    item.endpointType == 'anime' &&
+    (item.imdbId ?? '').isEmpty &&
+    (item.kitsuId ?? '').isEmpty &&
+    (item.sourceId ?? '').isEmpty;
+
+/// Título normalizado pra casar AniList × catálogo de
+/// extensão: minúsculo, sem acento/pontuação e sem o ano ou
+/// "(TV)" que catálogo costuma pendurar no nome.
+String normalizeBridgeTitle(String value) {
+  const accents = {
+    'à': 'a',
+    'á': 'a',
+    'â': 'a',
+    'ã': 'a',
+    'ä': 'a',
+    'è': 'e',
+    'é': 'e',
+    'ê': 'e',
+    'ë': 'e',
+    'ì': 'i',
+    'í': 'i',
+    'î': 'i',
+    'ï': 'i',
+    'ò': 'o',
+    'ó': 'o',
+    'ô': 'o',
+    'õ': 'o',
+    'ö': 'o',
+    'ù': 'u',
+    'ú': 'u',
+    'û': 'u',
+    'ü': 'u',
+    'ç': 'c',
+    'ñ': 'n',
+  };
+  var out = value.toLowerCase().trim();
+  out = out.replaceAll(RegExp(r'\(\s*(19|20)\d{2}\s*\)$'), '');
+  out = out.replaceAll(RegExp(r'\(\s*tv\s*\)$'), '');
+  final buffer = StringBuffer();
+  for (final ch in out.split('')) {
+    final plain = accents[ch] ?? ch;
+    buffer.write(RegExp(r'[a-z0-9]').hasMatch(plain) ? plain : ' ');
+  }
+  return buffer.toString().replaceAll(RegExp(r'\s+'), ' ').trim();
+}
+
+/// Variantes de título do item pra ponte (romaji, inglês e
+/// sinônimos da AniList), sem repetir normalizado.
+List<String> bridgeTitleVariants(MediaItem item) {
+  final seen = <String>{};
+  final out = <String>[];
+  for (final title in [
+    item.title,
+    item.enTitle,
+    for (final alt in item.altTitles) alt.name,
+  ]) {
+    final t = title?.trim() ?? '';
+    if (t.isEmpty) continue;
+    if (seen.add(normalizeBridgeTitle(t))) out.add(t);
+  }
+  return out;
+}
+
+/// Nota do casamento item × candidato do catálogo, ou null
+/// se não casa: título normalizado IGUAL a alguma variante
+/// (contém/parecido não basta — fonte do título errado é
+/// pior que nenhuma) e ano compatível quando os dois lados
+/// conhecem (diferença de 1 ano é fuso/estreia; mais que
+/// isso é outra obra/temporada). Filme não casa com série
+/// nem série com filme.
+int? extensionBridgeScore(MediaItem item, MediaItem candidate) {
+  if ((candidate.sourceId ?? '').isEmpty || candidate.isLive) return null;
+  final itemIsMovie = stremioType(item) == 'movie';
+  final candidateIsMovie =
+      candidate.sourceType == 'movie' || candidate.endpointType == 'movies';
+  if (itemIsMovie != candidateIsMovie) return null;
+  final candidateTitle = normalizeBridgeTitle(candidate.title);
+  if (candidateTitle.isEmpty) return null;
+  final exact = bridgeTitleVariants(item)
+      .any((t) => normalizeBridgeTitle(t) == candidateTitle);
+  if (!exact) return null;
+  var score = 100;
+  if (item.year != null && candidate.year != null) {
+    final diff = (item.year! - candidate.year!).abs();
+    if (diff > 1) return null;
+    score += diff == 0 ? 20 : 10;
+  }
+  // Id conhecido descoberto na ponte vale pra outras
+  // extensões também, não só pra dona do catálogo.
+  if ((candidate.imdbId ?? '').isNotEmpty ||
+      (candidate.kitsuId ?? '').isNotEmpty) {
+    score += 5;
+  }
+  return score;
+}
+
+/// Melhor candidato da ponte numa lista, ou null sem casamento.
+MediaItem? bestExtensionBridgeMatch(
+  MediaItem item,
+  Iterable<MediaItem> candidates,
+) {
+  MediaItem? best;
+  var bestScore = -1;
+  for (final candidate in candidates) {
+    final score = extensionBridgeScore(item, candidate);
+    if (score != null && score > bestScore) {
+      best = candidate;
+      bestScore = score;
+    }
+  }
+  return best;
+}
+
+/// IDs de stream a partir do item casado na ponte: o id do
+/// catálogo (com episódio, no formato do prefixo) e os ids
+/// conhecidos que ele declarou (imdb/kitsu/mal/anilist).
+List<String> bridgeStreamIds(
+  MediaItem item,
+  MediaItem matched, [
+  EpisodeItem? episode,
+]) {
+  final ids = <String>[];
+  void add(String? id) {
+    if (id != null && id.isNotEmpty && !ids.contains(id)) ids.add(id);
+  }
+
+  final sourceId = matched.sourceId;
+  if (episode == null || stremioType(item) == 'movie') {
+    add(sourceId);
+  } else if (sourceId != null && sourceId.isNotEmpty) {
+    if (sourceId.startsWith('tt')) {
+      if (episode.tvdbSeason != null) {
+        add(
+          '$sourceId:${episode.tvdbSeason}:${episode.tvdbEpisode ?? episode.number}',
+        );
+      }
+      add('$sourceId:1:${episode.number}');
+    } else {
+      add('$sourceId:${episode.number}');
+    }
+  }
+  // Ids declarados pelo casado entram no formato corrido de
+  // anime, reusando a mesma ordem dos candidatos diretos.
+  final declared = MediaItem(
+    title: matched.title,
+    year: matched.year,
+    endpointType: 'anime',
+    animeType: item.animeType,
+    ids: {...item.ids, ...matched.ids},
+  );
+  for (final id in streamIdCandidates(declared, episode)) {
+    add(id);
   }
   return ids;
 }
@@ -2769,6 +2938,14 @@ Future<List<T>> runLimitedTasks<T>(
 
 /// Extensões instaladas, guardadas neste aparelho (global, não por
 /// perfil: quem administra instala uma vez pra família toda).
+/// Alvo de pergunta de fontes: uma extensão e os pares
+/// (tipo, id) a tentar nela, em ordem.
+class _BridgeTarget {
+  _BridgeTarget(this.addon, this.pairs);
+  final InstalledAddon addon;
+  final List<(String, String)> pairs;
+}
+
 class AddonStore extends ChangeNotifier {
   AddonStore([StremioClient? client]) : client = client ?? StremioClient();
   final StremioClient client;
@@ -2990,6 +3167,90 @@ class AddonStore extends ChangeNotifier {
   /// aparelho forte — quem chama passa o teto efetivo das
   /// configurações/RAM); vaga que libera chama a próxima da
   /// fila, na ordem da hierarquia.
+  /// Ponte título+ano já resolvida nesta sessão (item ->
+  /// alvos), pra não repagar busca de catálogo a cada
+  /// abertura de Fontes do mesmo anime só-AniList. A chave
+  /// inclui as extensões ligadas: instalou/desligou, refaz.
+  final Map<String, List<_BridgeTarget>> _bridgeCache = {};
+
+  /// Alvos da ponte: procura título (+ variantes) nos
+  /// catálogos pesquisáveis das extensões ligadas, casa
+  /// título+ano e monta (extensão, pares tipo/id) — a dona
+  /// do catálogo pelo id dela e as outras pelos ids
+  /// conhecidos descobertos (imdb/kitsu/...). Sem casamento,
+  /// lista vazia honesta.
+  Future<List<_BridgeTarget>> _extensionBridgeTargets(
+    MediaItem item,
+    EpisodeItem? episode,
+    Duration? Function() remaining,
+  ) async {
+    // Episódio entra na chave: os pares guardados já levam o
+    // número dele no id — cache sem episódio servia a fonte
+    // do episódio anterior na abertura seguinte.
+    final cacheKey =
+        '${item.ids['anilist'] ?? item.title}|${item.year}|'
+        '${episode?.season}:${episode?.number}:'
+        '${episode?.tvdbSeason}:${episode?.tvdbEpisode}|'
+        '${enabled.map((a) => a.manifest.id).join(',')}';
+    final cached = _bridgeCache[cacheKey];
+    if (cached != null) return cached;
+    final byAddon = <String, _BridgeTarget>{};
+    void addTarget(InstalledAddon addon, List<(String, String)> pairs) {
+      if (pairs.isEmpty) return;
+      final existing = byAddon[addon.manifest.id];
+      if (existing == null) {
+        byAddon[addon.manifest.id] = _BridgeTarget(addon, [...pairs]);
+      } else {
+        for (final pair in pairs) {
+          if (!existing.pairs.contains(pair)) existing.pairs.add(pair);
+        }
+      }
+    }
+
+    // Título principal primeiro; variante só se ele não casar
+    // em nenhuma extensão (catálogo costuma indexar romaji ou
+    // inglês, nem sempre os dois).
+    var hadCatalogError = false;
+    for (final term in bridgeTitleVariants(item).take(3)) {
+      if (remaining() == Duration.zero) break;
+      final result = await searchCatalogs(term, limitPerCatalog: 30);
+      if (result.errors.isNotEmpty) hadCatalogError = true;
+      for (final group in result.groups) {
+        final addon = group.addon;
+        final matched = bestExtensionBridgeMatch(item, group.items);
+        if (matched == null) continue;
+        final ids = bridgeStreamIds(item, matched, episode);
+        final matchedType = matched.sourceType ?? stremioType(item);
+        // Dona do catálogo: pergunta pelo id dela mesmo se o
+        // manifesto não declarar o prefixo (catálogo dela,
+        // id dela); as outras só pelo que declaram suportar.
+        addTarget(addon, [
+          for (final id in ids)
+            if (id.startsWith('${matched.sourceId}') ||
+                addon.manifest.supports('stream', matchedType, id))
+              (matchedType, id),
+        ]);
+        for (final other in enabled) {
+          if (other.manifest.id == addon.manifest.id) continue;
+          addTarget(other, [
+            for (final id in ids)
+              for (final type in const ['series', 'anime', 'movie'])
+                if (other.manifest.supports('stream', type, id)) (type, id),
+          ]);
+        }
+      }
+      if (byAddon.isNotEmpty) break;
+    }
+    // Hierarquia das extensões manda na ordem dos alvos.
+    final targets = [for (final addon in enabled) ?byAddon[addon.manifest.id]];
+    // Vazio com erro de catálogo não cacheia: falha de rede
+    // passageira não pode fechar a ponte pela sessão inteira.
+    if (targets.isNotEmpty || !hadCatalogError) {
+      _bridgeCache[cacheKey] = targets;
+    }
+    return targets;
+  }
+
   Stream<SourceBatch> fetchSourcesStream(
     MediaItem item, [
     EpisodeItem? episode,
@@ -2997,14 +3258,31 @@ class AddonStore extends ChangeNotifier {
     int concurrency = 4,
     Duration? deadline,
   ]) async* {
-    final type = stremioType(item);
+    // Anime também é perguntado como tipo `anime`: extensão
+    // de anime declara esse tipo, não `series` — só com
+    // series ela nunca era perguntada.
+    final types = {
+      stremioType(item),
+      if (item.endpointType == 'anime') ...['anime', 'series'],
+    }.toList();
     final candidates = streamIdCandidates(item, episode);
-    final targets = enabled
-        .where(
-          (a) =>
-              candidates.any((id) => a.manifest.supports('stream', type, id)),
-        )
-        .toList();
+    List<(String, String)> pairsFor(InstalledAddon addon) {
+      final pairs = <(String, String)>[];
+      for (final id in candidates) {
+        for (final type in types) {
+          if (addon.manifest.supports('stream', type, id)) {
+            pairs.add((type, id));
+            break; // um tipo por id nesta extensão
+          }
+        }
+      }
+      return pairs;
+    }
+
+    final targets = [
+      for (final addon in enabled)
+        if (pairsFor(addon).isNotEmpty) _BridgeTarget(addon, pairsFor(addon)),
+    ];
     var done = 0;
     final startedAt = DateTime.now();
     Duration? remaining() {
@@ -3013,18 +3291,19 @@ class AddonStore extends ChangeNotifier {
       return left <= Duration.zero ? Duration.zero : left;
     }
 
-    Future<SourceBatch> ask(InstalledAddon addon, int addonIndex) async {
-      final usable = candidates
-          .where((id) => addon.manifest.supports('stream', type, id))
-          .toList();
+    Future<SourceBatch> ask(
+      _BridgeTarget target,
+      int addonIndex,
+      int total,
+    ) async {
       Object? lastError;
       final collected = <StreamSource>[];
-      for (final id in usable) {
+      for (final (type, id) in target.pairs) {
         final left = remaining();
         if (left == Duration.zero) break;
         try {
           final found = await client.streams(
-            addon,
+            target.addon,
             type,
             id,
             timeout: left == null || left > const Duration(seconds: 12)
@@ -3044,10 +3323,10 @@ class AddonStore extends ChangeNotifier {
         }
       }
       return SourceBatch(
-        addon: addon,
+        addon: target.addon,
         sources: collected,
         done: ++done,
-        total: targets.length,
+        total: total,
         error: collected.isEmpty ? lastError?.toString() : null,
         addonIndex: addonIndex,
       );
@@ -3056,49 +3335,87 @@ class AddonStore extends ChangeNotifier {
     final limit = mode == SourceSearchMode.sequential
         ? 1
         : concurrency.clamp(1, 8);
-    var next = 0;
-    final pending = <Future<SourceBatch>>[];
-    void fill() {
-      while (pending.length < limit && next < targets.length) {
-        if (remaining() == Duration.zero) return;
-        final index = next++;
-        pending.add(ask(targets[index], index));
+    Stream<SourceBatch> runTargets(List<_BridgeTarget> list, int total) async* {
+      var next = 0;
+      final pending = <Future<SourceBatch>>[];
+      void fill() {
+        while (pending.length < limit && next < list.length) {
+          if (remaining() == Duration.zero) return;
+          final index = next++;
+          pending.add(
+            ask(
+              list[index],
+              enabled.indexWhere(
+                (a) => a.manifest.id == list[index].addon.manifest.id,
+              ),
+              total,
+            ),
+          );
+        }
+      }
+
+      fill();
+      while (pending.isNotEmpty) {
+        final left = remaining();
+        if (left == Duration.zero) break;
+        final batchFuture = Future.any(
+          pending.map((f) => f.then((b) => (future: f, batch: b))),
+        );
+        final batch = left == null
+            ? await batchFuture
+            : await batchFuture
+                  .timeout(
+                    left,
+                    onTimeout: () => throw TimeoutException('prazo da busca'),
+                  )
+                  .catchError((Object e) {
+                    if (e is TimeoutException) {
+                      return (
+                        future: pending.first,
+                        batch: SourceBatch(
+                          addon: list.first.addon,
+                          sources: const [],
+                          done: done,
+                          total: total,
+                          error: 'prazo da busca de fontes',
+                        ),
+                      );
+                    }
+                    throw e;
+                  });
+        if (batch.batch.error == 'prazo da busca de fontes') break;
+        pending.remove(batch.future);
+        fill();
+        yield batch.batch;
       }
     }
 
-    fill();
-    while (pending.isNotEmpty) {
-      final left = remaining();
-      if (left == Duration.zero) break;
-      final batchFuture = Future.any(
-        pending.map((f) => f.then((b) => (future: f, batch: b))),
-      );
-      final batch = left == null
-          ? await batchFuture
-          : await batchFuture
-                .timeout(
-                  left,
-                  onTimeout: () => throw TimeoutException('prazo da busca'),
-                )
-                .catchError((Object e) {
-                  if (e is TimeoutException) {
-                    return (
-                      future: pending.first,
-                      batch: SourceBatch(
-                        addon: targets.first,
-                        sources: const [],
-                        done: done,
-                        total: targets.length,
-                        error: 'prazo da busca de fontes',
-                      ),
-                    );
-                  }
-                  throw e;
-                });
-      if (batch.batch.error == 'prazo da busca de fontes') break;
-      pending.remove(batch.future);
-      fill();
-      yield batch.batch;
+    var foundPlayable = false;
+    await for (final batch in runTargets(targets, targets.length)) {
+      if (batch.sources.any((s) => s.automaticPlayable)) {
+        foundPlayable = true;
+      }
+      yield batch;
+    }
+    // Anime só AniList sem imdb/kitsu e o caminho direto
+    // (mal/anilist) não rendeu fonte tocável: ponte
+    // título+ano nos catálogos das extensões. Pares já
+    // perguntados não repetem.
+    if (needsExtensionBridge(item) &&
+        !foundPlayable &&
+        remaining() != Duration.zero) {
+      final asked = {
+        for (final t in targets)
+          for (final pair in t.pairs) '${t.addon.manifest.id}|$pair',
+      };
+      final bridge = [
+        for (final t in await _extensionBridgeTargets(item, episode, remaining))
+          _BridgeTarget(t.addon, [
+            for (final pair in t.pairs)
+              if (!asked.contains('${t.addon.manifest.id}|$pair')) pair,
+          ]),
+      ].where((t) => t.pairs.isNotEmpty).toList();
+      yield* runTargets(bridge, targets.length + bridge.length);
     }
   }
 
@@ -3111,12 +3428,13 @@ class AddonStore extends ChangeNotifier {
     int concurrency = 4,
     Duration? deadline,
   ]) async {
-    if (streamIdCandidates(item, episode).isEmpty) {
+    if (streamIdCandidates(item, episode).isEmpty &&
+        !needsExtensionBridge(item)) {
       return const SourcesResult(
         sources: [],
         errors: {
           'PotePlay':
-              'Este título não tem ID imdb/kitsu no Simkl, '
+              'Este título não tem ID imdb/kitsu, '
               'então não dá pra pedir fontes às extensões.',
         },
       );
@@ -3130,13 +3448,24 @@ class AddonStore extends ChangeNotifier {
       concurrency,
       deadline,
     )) {
-      byAddon[batch.addon.manifest.id] = batch.sources;
+      // Direto + ponte podem trazer lote da mesma extensão:
+      // soma, nunca substitui o que já veio.
+      byAddon
+          .putIfAbsent(batch.addon.manifest.id, () => [])
+          .addAll(batch.sources);
       if (batch.error != null) errors[batch.addon.manifest.name] = batch.error!;
     }
-    return SourcesResult(
-      sources: [for (final addon in enabled) ...?byAddon[addon.manifest.id]],
-      errors: errors,
-    );
+    final sources = [
+      for (final addon in enabled) ...?byAddon[addon.manifest.id],
+    ];
+    if (sources.isEmpty && errors.isEmpty) {
+      errors['PotePlay'] = needsExtensionBridge(item)
+          ? 'Nenhuma extensão instalada reconheceu este anime '
+                'pelo título+ano (ele só existe na AniList, sem '
+                'ID imdb/kitsu).'
+          : 'Nenhuma extensão instalada atende este título.';
+    }
+    return SourcesResult(sources: sources, errors: errors);
   }
 
   /// Legendas de um título/episódio em todas as extensões

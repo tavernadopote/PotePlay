@@ -28,7 +28,7 @@ void main() {
         episodeKey: 'filme',
         at: DateTime(2026),
       ).episodeLabel,
-      'Filme assistido',
+      'Filme',
     );
   });
 
@@ -146,10 +146,19 @@ void main() {
     );
     expect(tester.getSize(poster), const Size(72, 108));
     expect(find.text('Cyberpunk: Edgerunners'), findsOneWidget);
-    expect(find.text('3 registros · último 27/12/2026 20:12'), findsOneWidget);
+    expect(
+      find.text(
+        'Último: Temporada 1 · Episódio 3 · 27/12/2026 20:12 · 3 registros',
+      ),
+      findsOneWidget,
+    );
+    // Cabeçalho do dia organiza a lista.
+    expect(find.text('27/12/2026'), findsOneWidget);
 
-    // Recolhido: episódios não aparecem.
+    // Recolhido: episódios não aparecem (o último mora no
+    // subtítulo do grupo, não como linha própria).
     expect(find.text('Temporada 1 · Episódio 3'), findsNothing);
+    expect(find.text('Temporada 1 · Episódio 2'), findsNothing);
     expect(find.byType(Divider), findsNothing);
 
     await tester.tap(find.text('Ver os 3 episódios'));
@@ -174,7 +183,7 @@ void main() {
     // Recolher volta à linha única.
     await tester.tap(find.text('Esconder episódios'));
     await tester.pump();
-    expect(find.text('Temporada 1 · Episódio 3'), findsNothing);
+    expect(find.text('Temporada 1 · Episódio 2'), findsNothing);
   });
 
   testWidgets('embutida, título e chips descem pelo inset da dock '

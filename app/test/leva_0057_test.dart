@@ -145,6 +145,8 @@ void main() {
       final ep = MediaItem(
         title: 'Série',
         endpointType: 'tv',
+        status: 'watching',
+        releaseStatus: 'airing',
         firstAired: DateTime(2020),
         lastAired: DateTime(2026, 12, 17),
       );

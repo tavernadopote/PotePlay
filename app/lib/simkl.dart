@@ -366,6 +366,7 @@ class MediaItem {
     this.unairedEpisodeCount,
     this.hasNextEpisode,
     this.libraryAt,
+    this.releaseStatus,
   });
 
   final String title;
@@ -506,6 +507,14 @@ class MediaItem {
   /// recém-adicionado/editado sobe (Leandro, 27/12/2026).
   /// Dado pessoal: [withoutStatus] descarta.
   final DateTime? libraryAt;
+
+  /// Estado da OBRA (airing/releasing/ended/finished...),
+  /// separado do [status] pessoal da biblioteca
+  /// (watching/completed/...): os dois moravam no mesmo
+  /// campo e o da biblioteca apagava o da obra — sem ele
+  /// não dá pra saber se a série ainda está lançando
+  /// (selo Episódio novo, 01/01/2027). Null = desconhecido.
+  final String? releaseStatus;
 
   List<String> get effectiveSources {
     if (sources.isNotEmpty) return sources.take(3).toList();
@@ -836,6 +845,7 @@ class MediaItem {
       sources: const ['simkl'],
       epCount: asInt(j['ep_count']) ?? asInt(j['total_episodes']),
       status: j['status']?.toString(),
+      releaseStatus: j['status']?.toString(),
       ids: {
         for (final e in ids.entries)
           if (e.value != null && e.value.toString().isNotEmpty)
@@ -942,6 +952,7 @@ class MediaItem {
     usersPercent: usersPercent ?? this.usersPercent,
     usersCount: usersCount ?? this.usersCount,
     userRating: userRating,
+    releaseStatus: releaseStatus,
   );
 
   static List<AltTitle> _unionAltTitles(MediaItem a, MediaItem b) {
@@ -1051,6 +1062,12 @@ class MediaItem {
       usersPercent: usersPercent,
       usersCount: usersCount,
       userRating: userRating,
+      lastWatchedAt: lastWatchedAt,
+      watchedEpisodeCount: watchedEpisodeCount,
+      unairedEpisodeCount: unairedEpisodeCount,
+      hasNextEpisode: hasNextEpisode,
+      libraryAt: libraryAt,
+      releaseStatus: releaseStatus,
     );
   }
 
@@ -1131,6 +1148,12 @@ class MediaItem {
       usersPercent: base.usersPercent,
       usersCount: base.usersCount,
       userRating: base.userRating,
+      lastWatchedAt: base.lastWatchedAt,
+      watchedEpisodeCount: base.watchedEpisodeCount,
+      unairedEpisodeCount: base.unairedEpisodeCount,
+      hasNextEpisode: base.hasNextEpisode,
+      libraryAt: base.libraryAt,
+      releaseStatus: base.releaseStatus,
     );
   }
 
@@ -1279,6 +1302,7 @@ class MediaItem {
         : watchedEpisodeCount,
     unairedEpisodeCount: other.unairedEpisodeCount ?? unairedEpisodeCount,
     hasNextEpisode: other.hasNextEpisode ?? hasNextEpisode,
+    releaseStatus: other.releaseStatus ?? releaseStatus,
   );
 
   /// Cópia sem o status pessoal da lista (assistindo/quero
@@ -1351,6 +1375,7 @@ class MediaItem {
           tags: tags,
           sources: sources,
           extensionIconUrl: extensionIconUrl,
+          releaseStatus: releaseStatus,
         );
 
   /// Cópia com outro status pessoal (biblioteca local por cima
@@ -1472,6 +1497,7 @@ class MediaItem {
     'unairedEpisodeCount': unairedEpisodeCount,
     'hasNextEpisode': hasNextEpisode,
     'libraryAt': libraryAt?.toIso8601String(),
+    'releaseStatus': releaseStatus,
     'localizedSignalLanguages': localizedSignalLanguages.toList(),
     if (full) ...{
       'relations': [for (final m in relations) m.toCacheJson()],
@@ -1594,6 +1620,7 @@ class MediaItem {
       unairedEpisodeCount: (j['unairedEpisodeCount'] as num?)?.toInt(),
       hasNextEpisode: j['hasNextEpisode'] as bool?,
       libraryAt: date('libraryAt'),
+      releaseStatus: j['releaseStatus']?.toString(),
     );
   }
 }
@@ -2304,9 +2331,15 @@ class WatchHistoryEntry {
   final MediaItem item;
   final String episodeKey; // 'temporada:episódio', 'filme' ou ''
   final DateTime at;
+
+  /// Rótulo neutro do que mudou (01/01/2027): o registro
+  /// não distingue assistir de verdade de só marcar como
+  /// assistido — os dois gravam o mesmo carimbo — então a
+  /// Atividade nomeia o episódio/filme e a data, sem
+  /// afirmar como ele foi parar ali.
   String get episodeLabel {
-    if (episodeKey.isEmpty) return 'Assistido';
-    if (episodeKey == 'filme') return 'Filme assistido';
+    if (episodeKey.isEmpty) return 'Atualização registrada';
+    if (episodeKey == 'filme') return 'Filme';
     final parts = episodeKey.split(':');
     return parts.length == 2
         ? 'Temporada ${parts[0]} · Episódio ${parts[1]}'
@@ -2329,9 +2362,10 @@ class WatchHistoryGroup {
 /// do registro mais novo da mídia e os episódios ficam do
 /// mais novo pro mais velho dentro dele.
 List<WatchHistoryGroup> groupWatchHistory(List<WatchHistoryEntry> entries) {
+  final sorted = [...entries]..sort((a, b) => b.at.compareTo(a.at));
   final groups = <String, List<WatchHistoryEntry>>{};
   final order = <String>[];
-  for (final e in entries) {
+  for (final e in sorted) {
     final key = SimklApi.libraryKeyOf(e.item);
     if (!groups.containsKey(key)) order.add(key);
     groups.putIfAbsent(key, () => []).add(e);
@@ -2340,6 +2374,139 @@ List<WatchHistoryGroup> groupWatchHistory(List<WatchHistoryEntry> entries) {
     for (final key in order)
       WatchHistoryGroup(item: groups[key]!.first.item, entries: groups[key]!),
   ];
+}
+
+/// Estado da obra normalizado: [MediaItem.releaseStatus]
+/// manda; sem ele, o [MediaItem.status] só vale quando é
+/// vocabulário de obra (catálogo AniList/Simkl sem
+/// biblioteca) — status pessoal (watching/completed...)
+/// nunca vira estado da obra.
+String? normalizedReleaseStatus(MediaItem item) {
+  String? norm(String? v) {
+    final x = v?.trim().toLowerCase().replaceAll(' ', '_');
+    return (x == null || x.isEmpty) ? null : x;
+  }
+
+  final own = norm(item.releaseStatus);
+  if (own != null) return own;
+  const workStates = {
+    'airing',
+    'releasing',
+    'returning_series',
+    'ongoing',
+    'in_production',
+    'ended',
+    'finished',
+    'cancelled',
+    'canceled',
+    'not_yet_released',
+    'upcoming',
+    'unreleased',
+  };
+  final fallback = norm(item.status);
+  return workStates.contains(fallback) ? fallback : null;
+}
+
+/// A obra ainda está lançando episódio? Só com evidência:
+/// estado de obra em exibição, próximo episódio esperando
+/// conhecido, episódio ainda não lançado na contagem ou
+/// data futura agendada. Desconhecido não afirma — série
+/// antiga completa sem estado conhecido não ganha selo.
+bool isStillReleasing(MediaItem item, {DateTime? now}) {
+  final state = normalizedReleaseStatus(item);
+  if (const {
+    'ended',
+    'finished',
+    'cancelled',
+    'canceled',
+    'not_yet_released',
+    'upcoming',
+    'unreleased',
+  }.contains(state)) {
+    return false;
+  }
+  if (const {
+    'airing',
+    'releasing',
+    'returning_series',
+    'ongoing',
+    'in_production',
+  }.contains(state)) {
+    return true;
+  }
+  if (item.hasNextEpisode == true) return true;
+  if ((item.unairedEpisodeCount ?? 0) > 0) return true;
+  final at = item.airDate;
+  return at != null && at.isAfter(now ?? DateTime.now());
+}
+
+/// Obra encerrada conhecida (ended/finished/cancelada).
+bool isEndedRelease(MediaItem item) => const {
+  'ended',
+  'finished',
+  'cancelled',
+  'canceled',
+}.contains(normalizedReleaseStatus(item));
+
+/// Episódios já lançados conhecidos: total menos os ainda
+/// não lançados. Null = contagem desconhecida.
+int? airedEpisodeCountOf(MediaItem item) {
+  final total = item.epCount;
+  if (total == null || total <= 0) return null;
+  return total - (item.unairedEpisodeCount ?? 0);
+}
+
+/// Existe episódio lançado esperando pra ver? Falso só
+/// com prova de em-dia/terminado (sem próximo, assistiu
+/// tudo que saiu, ou nada saiu ainda); desconhecido não
+/// condena quem está em Assistindo.
+bool hasUnwatchedAiredEpisode(MediaItem item, {int? localWatchedCount}) {
+  if (item.endpointType == 'movies') return false;
+  if (item.hasNextEpisode == false) return false;
+  final aired = airedEpisodeCountOf(item);
+  if (aired != null) {
+    if (aired <= 0) return false;
+    final watched = [
+      item.watchedEpisodeCount ?? 0,
+      localWatchedCount ?? 0,
+    ].reduce((a, b) => a > b ? a : b);
+    if (watched >= aired) return false;
+  }
+  return true;
+}
+
+/// Selo "Episódio novo" (Leandro, 01/01/2027): só episódio
+/// JÁ lançado (últimos 30 dias), ainda não assistido, de
+/// série/anime que AINDA está lançando. Série antiga
+/// completa/encerrada nunca ganha o selo, nem episódio já
+/// assistido/em dia, nem estreia futura.
+bool hasNewEpisodeBadge(MediaItem item, {DateTime? now}) {
+  if (item.endpointType == 'movies' || item.isLive) return false;
+  if (item.status == 'completed' || item.status == 'dropped') {
+    return false;
+  }
+  if (!isStillReleasing(item, now: now)) return false;
+  if (!hasUnwatchedAiredEpisode(item)) return false;
+  final today = now ?? DateTime.now();
+  // Lançado de verdade: data passada/recente. airDate só
+  // conta quando já passou (calendário de episódio que
+  // saiu); airDate futura é agendamento, não lançamento.
+  DateTime? releasedAt;
+  for (final d in [item.lastAired, item.airDate]) {
+    if (d != null &&
+        !d.isAfter(today) &&
+        (releasedAt == null || d.isAfter(releasedAt))) {
+      releasedAt = d;
+    }
+  }
+  if (releasedAt == null) return false;
+  if (today.difference(releasedAt).inDays > 30) return false;
+  // Assistiu depois que ele saiu: não é novo pra pessoa.
+  final watchedAt = item.lastWatchedAt;
+  if (watchedAt != null && !watchedAt.isBefore(releasedAt)) {
+    return false;
+  }
+  return true;
 }
 
 /// Quem mora no Continuar assistindo (Leandro, 26-27/12/2026):
@@ -2352,27 +2519,21 @@ List<WatchHistoryGroup> groupWatchHistory(List<WatchHistoryEntry> entries) {
 /// também sai: não há o que continuar agora; episódio novo
 /// aparece pelo calendário/alerta. Sem contagem conhecida,
 /// Assistindo continua entrando (desconhecido não condena).
+/// Filme completo (progresso no finzinho/marcado) sai mesmo
+/// em Assistindo; série só fica com episódio lançado
+/// esperando — nada lançado ainda também sai (01/01/2027).
 bool belongsInContinueWatching(
   MediaItem item, {
   required bool hasResumableProgress,
   int? localWatchedCount,
+  bool completedPlayback = false,
 }) {
-  if (item.status == 'completed') return false;
+  if (item.status == 'completed' || completedPlayback) return false;
   // Terminado/em dia sai antes do progresso: posição salva em
   // episódio já assistido é resto, não retomada.
-  if (item.endpointType != 'movies') {
-    final watched = [
-      item.watchedEpisodeCount ?? 0,
-      localWatchedCount ?? 0,
-    ].reduce((a, b) => a > b ? a : b);
-    if (watched > 0) {
-      if (item.hasNextEpisode == false) return false;
-      final total = item.epCount;
-      if (total != null && total > 0) {
-        final aired = total - (item.unairedEpisodeCount ?? 0);
-        if (aired > 0 && watched >= aired) return false;
-      }
-    }
+  if (item.endpointType != 'movies' &&
+      !hasUnwatchedAiredEpisode(item, localWatchedCount: localWatchedCount)) {
+    return false;
   }
   if (hasResumableProgress) return true;
   return item.status == 'watching';
@@ -2441,14 +2602,15 @@ int compareLastWatched(MediaItem a, MediaItem b) {
   return bw.compareTo(aw);
 }
 
-/// Atividade que manda na ordem do Continuar assistindo
-/// (Leandro, 27/12/2026): o instante mais recente entre
-/// assistir/progredir de verdade e um episódio novo ter
-/// ficado disponível depois disso. Série assistida há dias
-/// volta ao destaque quando sai episódio; lançamento antigo
-/// ou futuro não inventa atividade. Só adicionar/editar
-/// continua sem atropelar quem foi assistido — [libraryAt]
-/// é só desempate/fallback no comparador.
+/// Atividade que manda na ordem do Continuar assistindo:
+/// a ÚLTIMA ATUALIZAÇÃO REAL do título (Leandro,
+/// 01/01/2027) — o instante mais recente entre assistir/
+/// progredir, entrar/ser editado na biblioteca
+/// ([MediaItem.libraryAt]: added_at do Simkl, updatedAt/
+/// createdAt da AniList, edição local) e um episódio novo
+/// ter ficado disponível depois disso. Lançamento futuro,
+/// de obra encerrada ou já assistido/em dia não inventa
+/// atividade.
 DateTime? continueWatchingActivityAt(
   MediaItem item, {
   DateTime? progressAt,
@@ -2466,20 +2628,33 @@ DateTime? continueWatchingActivityAt(
     return latest;
   }
 
-  final watchedAt = latestOf([item.lastWatchedAt, progressAt, localHistoryAt]);
   final limit = now ?? DateTime.now();
-  final releasedAt = latestOf(
+  bool real(DateTime? d) => d != null && !d.isAfter(limit);
+  final updatedAt = latestOf(
     [
-      item.lastAired,
-      item.airDate,
-      latestReleaseAt,
-    ].where((date) => date == null || !date.isAfter(limit)),
+      item.lastWatchedAt,
+      progressAt,
+      localHistoryAt,
+      item.libraryAt,
+    ].where(real),
   );
+  // Episódio lançado só é atualização se ainda espera pra
+  // ver: encerrada/em dia/já assistido não destaca.
+  final releaseCounts =
+      item.endpointType != 'movies' &&
+      item.status != 'completed' &&
+      !isEndedRelease(item) &&
+      hasUnwatchedAiredEpisode(item);
+  final releasedAt = releaseCounts
+      ? latestOf([item.lastAired, item.airDate, latestReleaseAt].where(real))
+      : null;
   if (releasedAt != null &&
-      (watchedAt == null || releasedAt.isAfter(watchedAt))) {
+      (updatedAt == null || releasedAt.isAfter(updatedAt))) {
+    // Assistiu depois do lançamento: o carimbo de assistir
+    // (já em updatedAt) é o mais recente e manda.
     return releasedAt;
   }
-  return watchedAt;
+  return updatedAt;
 }
 
 /// Um título do Continuar com sua atividade já resolvida
@@ -4088,6 +4263,14 @@ class SimklApi {
                   airDate: item.airDate,
                   episodeLabel: item.episodeLabel,
                   userRating: lib.userRating ?? item.userRating,
+                  releaseStatus: lib.releaseStatus ?? item.releaseStatus,
+                  lastWatchedAt: lib.lastWatchedAt,
+                  watchedEpisodeCount: lib.watchedEpisodeCount,
+                  unairedEpisodeCount: lib.unairedEpisodeCount,
+                  hasNextEpisode: lib.hasNextEpisode,
+                  libraryAt: lib.libraryAt,
+                  firstAired: item.firstAired ?? lib.firstAired,
+                  lastAired: item.lastAired ?? lib.lastAired,
                 ),
         );
       }
@@ -4298,6 +4481,10 @@ class SimklApi {
           genres: item.genres,
           epCount: item.epCount ?? asInt(entry['total_episodes_count']),
           status: entry['status']?.toString() ?? item.status,
+          // Estado da obra vem do bloco do título; o status
+          // da entrada é o pessoal e não pode apagá-lo.
+          releaseStatus: item.releaseStatus,
+          firstAired: item.firstAired,
           lastWatchedAt: lastWatched,
           // Se o bloco trouxer o último episódio lançado, ele
           // alimenta a atividade do Continuar assistindo.
@@ -4522,6 +4709,14 @@ class SimklApi {
     }
     final entry =
         existing ?? LocalLibraryEntry(item: item, updatedAt: _clock());
+    // Foto do estado pessoal antes: updatedAt é a última
+    // ATUALIZAÇÃO REAL (ordem do Continuar/Minha Lista) e
+    // só anda quando algo muda — reler o estado ao abrir o
+    // Detalhe gravava carimbo novo e o título pulava pro
+    // topo sem a pessoa ter mexido em nada (01/01/2027).
+    final beforeStatus = entry.status;
+    final beforeWatched = {...entry.watched};
+    final beforeRating = entry.userRating;
     // Funde IDs das origens (TMDB+extensão+Simkl) sem perder
     // nenhum: é o que faz a mesma obra ser uma entrada só.
     entry.item = entry.item.mergedWith(item);
@@ -4548,7 +4743,14 @@ class SimklApi {
     if (watchedRemove != null) entry.watched.removeAll(watchedRemove);
     // Episódio marcado sem status: está assistindo.
     entry.status ??= entry.watched.isNotEmpty ? 'watching' : null;
-    entry.updatedAt = _clock();
+    final changed =
+        existing == null ||
+        watchedNow ||
+        entry.status != beforeStatus ||
+        entry.watched.length != beforeWatched.length ||
+        !entry.watched.containsAll(beforeWatched) ||
+        (updateUserRating && entry.userRating != beforeRating);
+    if (changed) entry.updatedAt = _clock();
     if (watchedNow) {
       entry.lastWatchedAt = _clock();
       final eps = (watchedAdd?.isNotEmpty ?? false)
@@ -5115,6 +5317,11 @@ class SimklApi {
       final id = item.simklId?.toString() ?? item.title;
       final marker = '${prefix}progress_${item.endpointType}_${id}_';
       var hasResumable = false;
+      // Filme completo sai do Continuar mesmo em Assistindo:
+      // marcado localmente ou progresso salvo no finzinho
+      // (>95% da duração conhecida) é conclusão, não retomada.
+      var completedPlayback =
+          item.endpointType == 'movies' && localWatched.contains('filme');
       DateTime? progressAt;
       DateTime? latest = item.lastWatchedAt;
       for (final entry in progress.entries) {
@@ -5127,6 +5334,12 @@ class SimklApi {
         final dur =
             entry.value.dur ??
             (item.runtime != null ? item.runtime! * 60 : null);
+        if (item.endpointType == 'movies' &&
+            dur != null &&
+            dur > 0 &&
+            secs > dur * 0.95) {
+          completedPlayback = true;
+        }
         if (!isResumableProgress(secs, dur)) continue;
         hasResumable = true;
         // Progresso também é assistir de verdade: carimba o
@@ -5148,6 +5361,7 @@ class SimklApi {
         localWatchedCount: localWatched
             .where((k) => !k.startsWith('0:'))
             .length,
+        completedPlayback: completedPlayback,
       )) {
         continue;
       }
@@ -5183,17 +5397,18 @@ class SimklApi {
         ),
       ));
     }
-    // Atividade mais recente primeiro: assistido/progresso
-    // ou episódio novo disponível depois disso. Só adicionado
-    // continua abaixo de quem tem atividade; entre os sem
-    // atividade, adicionado/editado recente primeiro.
+    // Última atualização real primeiro: assistir/progredir,
+    // entrar/editar na biblioteca ou episódio novo lançado
+    // esperando — o carimbo mais recente de cada título.
     out.sort(compareContinueWatchingActivity);
     return [for (final e in out) e.item];
   }
 
-  /// Histórico de assistidos (Leandro, 23/12/2026): episódios/
+  /// Registros da Atividade (Leandro, 23/12/2026): episódios/
   /// filmes em ordem recente, local primeiro; remoto entra
-  /// pelo last_watched_at quando não há registro local.
+  /// pelo last_watched_at quando não há registro local. O
+  /// registro não distingue assistir de só marcar — a tela
+  /// mostra o que mudou e quando, sem afirmar como.
   Future<List<WatchHistoryEntry>> historyEntries() async {
     final local = await _loadLocal();
     final out = <WatchHistoryEntry>[];

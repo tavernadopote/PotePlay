@@ -47,9 +47,18 @@ void main() {
         ],
       },
     });
-    expect(cast.map((c) => c.name), ['Dubladora Um', 'Sem Voz', 'Diretor Um']);
+    // Mesma pessoa como elenco e equipe aparece dos dois
+    // lados (dublou e dirigiu); equipe traz job, não papel.
+    expect(cast.map((c) => c.name), [
+      'Dubladora Um',
+      'Sem Voz',
+      'Diretor Um',
+      'Dubladora Um',
+    ]);
     expect(cast.first.character, 'Ayaha');
     expect(cast.first.photoUrl, 'https://x/va.jpg');
-    expect(cast.last.character, 'Director');
+    expect(cast[2].job, 'Director');
+    expect(cast[2].character, isNull);
+    expect(cast.last.job, 'Director');
   });
 }

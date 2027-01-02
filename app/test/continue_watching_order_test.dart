@@ -1,7 +1,8 @@
-// Continuar assistindo por atividade mais recente
-// (Leandro, 23 e 27/12/2026): assistido/progresso manda,
-// episódio novo disponível depois disso destaca a série,
-// e só adicionado não sobe pro topo.
+// Continuar assistindo pela última atualização real
+// (Leandro, 23 e 27/12/2026; regra fechada 01/01/2027):
+// assistir/progredir, entrar/editar na biblioteca e
+// episódio novo lançado esperando contam pelo carimbo
+// mais recente de cada título.
 // E só Assistindo com episódio esperando (ou progresso
 // retomável de não concluído) mora na fileira: filme Assistido
 // vazava em massa (26/12/2026) e série terminada mantida em
@@ -75,7 +76,7 @@ void main() {
     );
   });
 
-  test('ordem: atividade recente, depois adicionado/editado', () {
+  test('ordem: última atualização real primeiro', () {
     MediaItem watching(
       String title, {
       DateTime? watched,
@@ -88,10 +89,7 @@ void main() {
       libraryAt: libraryAt,
     );
     final now = DateTime(2026, 12, 27, 23);
-    ContinueWatchingEntry entry(
-      MediaItem item, {
-      DateTime? release,
-    }) => (
+    ContinueWatchingEntry entry(MediaItem item, {DateTime? release}) => (
       item: item,
       activityAt: continueWatchingActivityAt(
         item,
@@ -100,9 +98,7 @@ void main() {
       ),
     );
     final out = [
-      entry(
-        watching('Só adicionado hoje', libraryAt: DateTime(2026, 12, 27)),
-      ),
+      entry(watching('Só adicionado hoje', libraryAt: DateTime(2026, 12, 27))),
       entry(watching('Anime de ontem', watched: DateTime(2026, 12, 26))),
       entry(
         watching(
@@ -116,24 +112,26 @@ void main() {
       ),
       entry(watching('Assistindo velho sem carimbo')),
     ]..sort(compareContinueWatchingActivity);
+    // Adicionado hoje (27/12) é atualização mais recente
+    // que assistido ontem (26/12): sobe na frente dele,
+    // atrás só do episódio novo de hoje às 21h.
     expect(out.map((e) => e.item.title), [
       'Série antiga com episódio novo',
-      'Anime de ontem',
       'Só adicionado hoje',
+      'Anime de ontem',
       'Assistindo velho editado',
       'Assistindo velho sem carimbo',
     ]);
   });
 
   test('Minha Lista/Todos: adicionado/editado recente primeiro', () {
-    MediaItem lib(String title, {DateTime? watched, DateTime? at}) =>
-        MediaItem(
-          title: title,
-          endpointType: 'anime',
-          status: 'plantowatch',
-          lastWatchedAt: watched,
-          libraryAt: at,
-        );
+    MediaItem lib(String title, {DateTime? watched, DateTime? at}) => MediaItem(
+      title: title,
+      endpointType: 'anime',
+      status: 'plantowatch',
+      lastWatchedAt: watched,
+      libraryAt: at,
+    );
     final out = applyTitleListFilters(
       [
         lib('Antigo assistido', watched: DateTime(2026, 12, 20)),
@@ -160,62 +158,62 @@ void main() {
   });
 
   test('parseLibraryBucket: added_at não vira último assistido', () {
-    final out = SimklApi.parseLibraryBucket(
-      {
-        'anime': [
-          {
-            'status': 'watching',
-            'added_at': '2026-12-23T10:00:00Z',
-            'anime': {'title': 'Novo na lista', 'ids': {'simkl': 1}},
+    final out = SimklApi.parseLibraryBucket({
+      'anime': [
+        {
+          'status': 'watching',
+          'added_at': '2026-12-23T10:00:00Z',
+          'anime': {
+            'title': 'Novo na lista',
+            'ids': {'simkl': 1},
           },
-          {
-            'status': 'watching',
-            'last_watched_at': '2026-12-22T10:00:00Z',
-            'anime': {'title': 'Assistido ontem', 'ids': {'simkl': 2}},
+        },
+        {
+          'status': 'watching',
+          'last_watched_at': '2026-12-22T10:00:00Z',
+          'anime': {
+            'title': 'Assistido ontem',
+            'ids': {'simkl': 2},
           },
-        ],
-      },
-      'anime',
-    );
+        },
+      ],
+    }, 'anime');
     expect(out.first.$2.lastWatchedAt, isNull);
     expect(out.last.$2.lastWatchedAt, isNotNull);
     // added_at vira carimbo de biblioteca (ordem da Minha Lista).
     expect(out.first.$2.libraryAt, DateTime.parse('2026-12-23T10:00:00Z'));
     // Contagens e próximo episódio da entrada (all-items).
-    final counted = SimklApi.parseLibraryBucket(
-      {
-        'shows': [
-          {
-            'status': 'watching',
-            'watched_episodes_count': 12,
-            'total_episodes_count': 12,
-            'not_aired_episodes_count': 0,
-            'next_to_watch': null,
-            'show': {'title': 'Terminada', 'ids': {'simkl': 3}},
+    final counted = SimklApi.parseLibraryBucket({
+      'shows': [
+        {
+          'status': 'watching',
+          'watched_episodes_count': 12,
+          'total_episodes_count': 12,
+          'not_aired_episodes_count': 0,
+          'next_to_watch': null,
+          'show': {
+            'title': 'Terminada',
+            'ids': {'simkl': 3},
           },
-          {
-            'status': 'watching',
-            'watched_episodes_count': 5,
-            'total_episodes_count': 12,
-            'next_to_watch': {'season': 1, 'episode': 6},
-            'show': {
-              'title': 'Andando',
-              'ids': {'simkl': 4},
-              'last_aired': '2026-12-27T21:00:00Z',
-            },
+        },
+        {
+          'status': 'watching',
+          'watched_episodes_count': 5,
+          'total_episodes_count': 12,
+          'next_to_watch': {'season': 1, 'episode': 6},
+          'show': {
+            'title': 'Andando',
+            'ids': {'simkl': 4},
+            'last_aired': '2026-12-27T21:00:00Z',
           },
-        ],
-      },
-      'tv',
-    );
+        },
+      ],
+    }, 'tv');
     expect(counted.first.$2.watchedEpisodeCount, 12);
     expect(counted.first.$2.epCount, 12);
     expect(counted.first.$2.hasNextEpisode, isFalse);
     expect(
-      belongsInContinueWatching(
-        counted.first.$2,
-        hasResumableProgress: false,
-      ),
+      belongsInContinueWatching(counted.first.$2, hasResumableProgress: false),
       isFalse,
     );
     expect(counted.last.$2.hasNextEpisode, isTrue);
@@ -227,20 +225,14 @@ void main() {
       isTrue,
     );
     expect(
-      belongsInContinueWatching(
-        counted.last.$2,
-        hasResumableProgress: false,
-      ),
+      belongsInContinueWatching(counted.last.$2, hasResumableProgress: false),
       isTrue,
     );
   });
 
   test('belongsInContinueWatching: Assistido fora, terminado fora', () {
-    MediaItem byStatus(String status) => MediaItem(
-      title: status,
-      endpointType: 'movies',
-      status: status,
-    );
+    MediaItem byStatus(String status) =>
+        MediaItem(title: status, endpointType: 'movies', status: status);
     expect(
       belongsInContinueWatching(
         byStatus('completed'),
@@ -271,20 +263,16 @@ void main() {
       isFalse,
     );
     // Série/anime em Assistindo mas terminado ou em dia: fora.
-    MediaItem series({
-      int? watched,
-      int? total,
-      int? unaired,
-      bool? next,
-    }) => MediaItem(
-      title: 'Série',
-      endpointType: 'tv',
-      status: 'watching',
-      epCount: total,
-      watchedEpisodeCount: watched,
-      unairedEpisodeCount: unaired,
-      hasNextEpisode: next,
-    );
+    MediaItem series({int? watched, int? total, int? unaired, bool? next}) =>
+        MediaItem(
+          title: 'Série',
+          endpointType: 'tv',
+          status: 'watching',
+          epCount: total,
+          watchedEpisodeCount: watched,
+          unairedEpisodeCount: unaired,
+          hasNextEpisode: next,
+        );
     expect(
       belongsInContinueWatching(
         series(watched: 12, total: 12, next: false),
@@ -343,8 +331,11 @@ void main() {
       // Quero assistir começado no player.
       'progress_movies_30_filme': 600,
       'progress_movies_30_filme_dur': 3600,
-      'progress_movies_30_filme_at': DateTime(2026, 12, 26)
-          .millisecondsSinceEpoch,
+      'progress_movies_30_filme_at': DateTime(
+        2026,
+        12,
+        26,
+      ).millisecondsSinceEpoch,
       // Assistido reassistindo no meio: continua fora.
       'progress_movies_40_filme': 900,
       'progress_movies_40_filme_dur': 3600,
@@ -385,18 +376,22 @@ void main() {
     await api.setListStatus(movie(30), 'plantowatch');
     await api.setListStatus(movie(40), 'completed');
     await api.setListStatus(movie(50), 'completed');
+    // Última atualização real manda: o 60 entra em
+    // Assistindo por último, depois dos outros carimbos.
+    await Future<void>.delayed(const Duration(milliseconds: 5));
     await api.setListStatus(movie(60), 'watching');
     final history = await api.history();
-    expect(
-      history.map((e) => e.simklId).toSet(),
-      {20, 30, 60},
-      reason: 'Assistido (10, 40, 50) fora da fileira',
-    );
+    expect(history.map((e) => e.simklId).toSet(), {
+      20,
+      30,
+      60,
+    }, reason: 'Assistido (10, 40, 50) fora da fileira');
     // O começado carimba o horário do progresso pra ordem.
     final started = history.firstWhere((e) => e.simklId == 30);
     expect(started.lastWatchedAt, DateTime(2026, 12, 26));
-    // Episódio novo guardado (27/12) destaca a série 20 na
-    // frente do filme começado em 26/12.
-    expect(history.first.simklId, 20);
+    // Última atualização real primeiro: o filme 60 acabou
+    // de entrar em Assistindo (carimbo mais recente que o
+    // episódio novo guardado de 27/12 e o progresso de 26/12).
+    expect(history.first.simklId, 60);
   });
 }

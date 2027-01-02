@@ -5985,6 +5985,7 @@ Future<void> _openChannelPlayerInner(
       item: castItemForChannel(channel, source),
       warnings: castWarningsForSource(source),
       source: source,
+      fallbackSources: sources,
     );
     return;
   }

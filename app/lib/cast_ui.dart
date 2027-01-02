@@ -106,6 +106,12 @@ String castConnectFailureMessage({
 /// com a hierarquia configurada): quem chama monta, esta tela
 /// só abre e recebe a fonte escolhida. [current] é a fonte
 /// transmitindo agora, marcada na lista.
+/// Busca as fontes alternativas já ordenadas pela hierarquia
+/// configurada, pra troca automática quando a TV recusa a
+/// atual e a lista pronta ([CastDirectPage.fallbackSources])
+/// acabou ou nem veio (escolha manual).
+typedef CastFallbackLoader = Future<List<StreamSource>> Function();
+
 typedef CastSourcesPanelBuilder = Widget Function(
   BuildContext context,
   StreamSource? current,
@@ -158,6 +164,12 @@ Future<void> showCastDirectFlow(
   StreamSource? source,
   CastSourcesPanelBuilder? sourcesPanelBuilder,
   void Function(StreamSource source)? onSourceChanged,
+
+  /// Próximas fontes da hierarquia, em ordem, pra troca
+  /// automática se a TV recusar a atual (formato/codec troca
+  /// na hora; timeout tenta a mesma 3 vezes antes).
+  List<StreamSource> fallbackSources = const [],
+  CastFallbackLoader? fallbackLoader,
   ResumeAskMode resumeAskMode = ResumeAskMode.ask,
   List<CastMediaItem> upcoming = const [],
   CastNextResolver? resolveNext,
@@ -182,6 +194,8 @@ Future<void> showCastDirectFlow(
         source: source,
         sourcesPanelBuilder: sourcesPanelBuilder,
         onSourceChanged: onSourceChanged,
+        fallbackSources: fallbackSources,
+        fallbackLoader: fallbackLoader,
         resumeAskMode: resumeAskMode,
         upcoming: upcoming,
         resolveNext: resolveNext,
@@ -209,6 +223,8 @@ class CastDirectPage extends StatefulWidget {
     this.source,
     this.sourcesPanelBuilder,
     this.onSourceChanged,
+    this.fallbackSources = const [],
+    this.fallbackLoader,
     this.resumeAskMode = ResumeAskMode.ask,
     this.upcoming = const [],
     this.resolveNext,
@@ -232,6 +248,10 @@ class CastDirectPage extends StatefulWidget {
   final StreamSource? source;
   final CastSourcesPanelBuilder? sourcesPanelBuilder;
   final void Function(StreamSource source)? onSourceChanged;
+
+  /// Fila de reserva da hierarquia pra troca automática.
+  final List<StreamSource> fallbackSources;
+  final CastFallbackLoader? fallbackLoader;
   final ResumeAskMode resumeAskMode;
 
   /// Próximos já resolvidos (ex.: próximos episódios com
@@ -294,12 +314,23 @@ class _CastDirectPageState extends State<CastDirectPage> {
   bool _switchingSource = false;
   String? _switchFailure;
 
+  /// Troca automática: próximas fontes da hierarquia (HTTP,
+  /// sem repetir tentada), loader de reserva uma vez só e
+  /// trava pra recusa assíncrona não disparar duas trocas.
+  final List<StreamSource> _fallbackQueue = [];
+  final Set<String> _triedSourceKeys = {};
+  bool _fallbackLoadTried = false;
+  bool _autoSwitching = false;
+  String? _handledAsyncErrorKey;
+  Timer? _bufferingWatchdog;
+
   @override
   void initState() {
     super.initState();
     _item = widget.item;
     _warnings = widget.warnings;
     _source = widget.source;
+    _enqueueFallbacks(widget.fallbackSources);
     _initialPositionMs = castInitialPositionMs(
       markerMs: widget.startPositionMs,
       mode: widget.resumeAskMode,
@@ -367,29 +398,34 @@ class _CastDirectPageState extends State<CastDirectPage> {
       _startDiscoveryKeepingFailure();
       return;
     }
-    var ok = false;
-    try {
-      ok = await CastSession.instance
-          .connect(
-            deviceId: '',
-            item: _item,
-            upcoming: widget.upcoming,
-            positionMs: _initialPositionMs,
-            resolveNext: widget.resolveNext,
-            onAddManualMedia: widget.onAddManualMedia,
-            onProgress: _sessionProgress,
-            onItemChanged: widget.onItemChanged,
-          )
-          .timeout(const Duration(seconds: 30));
-    } on TimeoutException {
-      ok = false;
-    }
+    // Recusa da TV desce a hierarquia sozinha (avisando);
+    // timeout tenta a mesma fonte até a 3ª vez.
+    final ok = await _attemptWithFallback(() async {
+      try {
+        final loaded = await CastSession.instance
+            .connect(
+              deviceId: '',
+              item: _item,
+              upcoming: widget.upcoming,
+              positionMs: _initialPositionMs,
+              resolveNext: widget.resolveNext,
+              onAddManualMedia: widget.onAddManualMedia,
+              onProgress: _sessionProgress,
+              onItemChanged: widget.onItemChanged,
+            )
+            .timeout(const Duration(seconds: 30));
+        return (ok: loaded, timedOut: false, error: null);
+      } on TimeoutException {
+        return (ok: _state.connected, timedOut: !_state.connected, error: null);
+      }
+    });
     if (!mounted) return;
     if (ok) {
+      if (_source != null) widget.onSourceChanged?.call(_source!);
       setState(() => _phase = _CastPhase.controls);
     } else {
-      // Sessão caiu/recusou: volta pra escolha de aparelho
-      // com o motivo, sem fingir que carregou.
+      // Sessão caiu/recusou tudo: volta pra escolha de
+      // aparelho com o motivo, sem fingir que carregou.
       setState(() {
         _phase = _CastPhase.discovering;
         _failure = castConnectFailureMessage(
@@ -435,6 +471,7 @@ class _CastDirectPageState extends State<CastDirectPage> {
   @override
   void dispose() {
     _pollTimer?.cancel();
+    _bufferingWatchdog?.cancel();
     CastSession.instance.removeListener(_onSessionChanged);
     unawaited(_stateSub?.cancel());
     // Sair da tela não encerra a transmissão (fechar mantém
@@ -458,6 +495,242 @@ class _CastDirectPageState extends State<CastDirectPage> {
     if (state.connected && _phase == _CastPhase.connecting) {
       setState(() => _phase = _CastPhase.controls);
       _stopPolling();
+    }
+    _watchCastHealth(state);
+  }
+
+  /// Saúde da fonte na TV depois que o load voltou "ok": o
+  /// receiver pode recusar depois (onMediaError -> idle com
+  /// erro) ou ficar carregando pra sempre. Os dois entram na
+  /// mesma troca automática — recusa troca na hora, lentidão
+  /// tenta a mesma fonte até a 3ª vez. Reabrir controle e
+  /// item de fila que não é desta tela não mexem em fonte.
+  void _watchCastHealth(CastPlaybackState state) {
+    if (state.playerState == 'playing') {
+      _handledAsyncErrorKey = null;
+      _bufferingWatchdog?.cancel();
+      _bufferingWatchdog = null;
+      return;
+    }
+    final canRecover =
+        state.connected &&
+        _phase == _CastPhase.controls &&
+        _source != null &&
+        _sourcesForCurrentItem &&
+        !widget.reopenExisting &&
+        !_autoSwitching &&
+        !_switchingSource;
+    if (!canRecover) {
+      if (state.playerState != 'buffering') {
+        _bufferingWatchdog?.cancel();
+        _bufferingWatchdog = null;
+      }
+      return;
+    }
+    if (state.playerState == 'buffering') {
+      _bufferingWatchdog ??= Timer(const Duration(seconds: 30), () {
+        _bufferingWatchdog = null;
+        if (!mounted ||
+            _state.playerState != 'buffering' ||
+            !_state.connected) {
+          return;
+        }
+        unawaited(_recoverFromCastFailure(timedOut: true));
+      });
+      return;
+    }
+    _bufferingWatchdog?.cancel();
+    _bufferingWatchdog = null;
+    final error = state.error?.trim() ?? '';
+    if (state.playerState == 'idle' && error.isNotEmpty) {
+      final key = '${_sourceKey(_source!)}|$error';
+      if (_handledAsyncErrorKey == key) return;
+      _handledAsyncErrorKey = key;
+      unawaited(_recoverFromCastFailure(error: error));
+    }
+  }
+
+  /// Recusa/lentidão que chegou pelo estado (load já tinha
+  /// voltado ok): a primeira "tentativa" do laço é a falha
+  /// que já aconteceu — formato troca sem repetir a fonte,
+  /// timeout recarrega a mesma na posição conhecida.
+  Future<void> _recoverFromCastFailure({
+    String? error,
+    bool timedOut = false,
+  }) async {
+    if (_autoSwitching || _source == null) return;
+    final positionMs = _item.live
+        ? 0
+        : castSwitchPositionMs(
+            receiverPositionMs: _state.positionMs,
+            lastKnownPositionMs: _lastKnownPositionMs,
+          );
+    var first = true;
+    final ok = await _attemptWithFallback(() async {
+      if (first) {
+        first = false;
+        return (ok: false, timedOut: timedOut, error: error);
+      }
+      try {
+        final loaded = await CastService.instance
+            .loadSource(item: _item, positionMs: positionMs)
+            .timeout(const Duration(seconds: 30));
+        return (ok: loaded, timedOut: false, error: null);
+      } on TimeoutException {
+        return (ok: false, timedOut: true, error: null);
+      }
+    });
+    if (!mounted) return;
+    if (ok) {
+      CastSession.instance.replaceCurrent(_item);
+      if (_source != null) widget.onSourceChanged?.call(_source!);
+      setState(() => _phase = _CastPhase.controls);
+    }
+  }
+
+  String _sourceKey(StreamSource source) =>
+      '${source.addonId}|${source.url}|${source.infoHash}';
+
+  void _enqueueFallbacks(Iterable<StreamSource> sources) {
+    final queued = _fallbackQueue.map(_sourceKey).toSet();
+    for (final source in sources) {
+      final key = _sourceKey(source);
+      if (source.isP2p || (source.url ?? '').isEmpty) continue;
+      if (_triedSourceKeys.contains(key) || queued.contains(key)) continue;
+      if (_source != null && key == _sourceKey(_source!)) continue;
+      _fallbackQueue.add(source);
+      queued.add(key);
+    }
+  }
+
+  /// Próxima fonte da hierarquia ainda não tentada; fila
+  /// vazia busca uma vez pelo loader (escolha manual ou
+  /// lista pronta curta). Null = acabou a hierarquia.
+  Future<StreamSource?> _nextFallback() async {
+    while (_fallbackQueue.isNotEmpty) {
+      final next = _fallbackQueue.removeAt(0);
+      if (!_triedSourceKeys.contains(_sourceKey(next))) return next;
+    }
+    final loader = widget.fallbackLoader;
+    if (loader == null || _fallbackLoadTried) return null;
+    _fallbackLoadTried = true;
+    try {
+      _enqueueFallbacks(await loader().timeout(const Duration(seconds: 30)));
+    } catch (_) {
+      return null;
+    }
+    if (!mounted) return null;
+    while (_fallbackQueue.isNotEmpty) {
+      final next = _fallbackQueue.removeAt(0);
+      if (!_triedSourceKeys.contains(_sourceKey(next))) return next;
+    }
+    return null;
+  }
+
+  /// Adota [source] como atual (mesmo título/poster, posição
+  /// é de quem carrega) e avisa honestamente a troca.
+  void _adoptSource(StreamSource source, {String? notice}) {
+    _source = source;
+    _item = castItemForSource(
+      source: source,
+      title: _item.title,
+      subtitle: _item.live
+          ? '${source.addonName} · Ao vivo'
+          : '${source.addonName} · ${source.quality.label}',
+      posterUrl: _item.posterUrl,
+      live: _item.live,
+    );
+    _warnings = castWarningsForSource(source);
+    _sourcesForCurrentItem = true;
+    _handledAsyncErrorKey = null;
+    if (notice != null) _switchFailure = notice;
+    if (mounted) setState(() {});
+  }
+
+  /// Laço da troca automática em volta de uma tentativa de
+  /// carregar a fonte atual ([attempt] lê [_item] a cada
+  /// chamada): formato/codec desce a hierarquia sem repetir,
+  /// timeout/lentidão tenta a mesma até a 3ª vez, falha de
+  /// sessão para na hora. Cada troca é avisada na tela.
+  Future<bool> _attemptWithFallback(
+    Future<({bool ok, bool timedOut, String? error})> Function() attempt,
+  ) async {
+    if (_autoSwitching) return false;
+    _autoSwitching = true;
+    var switched = false;
+    try {
+      var attemptCount = 0;
+      while (true) {
+        attemptCount++;
+        if (_source != null) _triedSourceKeys.add(_sourceKey(_source!));
+        final result = await attempt();
+        if (!mounted) return result.ok;
+        if (result.ok) {
+          if (switched) {
+            setState(
+              () => _switchFailure =
+                  '${_switchFailure ?? ''} A nova fonte entrou na TV.'.trim(),
+            );
+          }
+          return true;
+        }
+        final error =
+            result.error ??
+            CastService.instance.lastConnectError ??
+            _state.error;
+        final kind = castFailureKind(error, timedOut: result.timedOut);
+        final hasNext =
+            _fallbackQueue.isNotEmpty ||
+            (widget.fallbackLoader != null && !_fallbackLoadTried);
+        final action = castFallbackAction(
+          kind: kind,
+          attempt: attemptCount,
+          hasNext: hasNext,
+        );
+        if (action == CastFallbackAction.retrySame) {
+          setState(
+            () => _switchFailure =
+                'A TV demorou pra responder nesta fonte — '
+                'tentativa ${attemptCount + 1} de '
+                '$castTimeoutMaxAttempts na mesma fonte…',
+          );
+          continue;
+        }
+        if (action == CastFallbackAction.giveUp) {
+          if (kind != CastFailureKind.session &&
+              (switched || attemptCount > 1)) {
+            setState(
+              () => _switchFailure =
+                  'A TV recusou esta fonte e não há outra na '
+                  'hierarquia pra tentar — toque em Fontes pra '
+                  'escolher manualmente, sem desconectar.',
+            );
+          }
+          return false;
+        }
+        final next = await _nextFallback();
+        if (!mounted) return false;
+        if (next == null) {
+          setState(
+            () => _switchFailure =
+                'A TV recusou esta fonte e não há outra na '
+                'hierarquia pra tentar — toque em Fontes pra '
+                'escolher manualmente, sem desconectar.',
+          );
+          return false;
+        }
+        switched = true;
+        _adoptSource(
+          next,
+          notice: castAutoSwitchNotice(
+            kind: kind,
+            nextLabel: '${next.addonName} · ${next.quality.label}',
+          ),
+        );
+        attemptCount = 0;
+      }
+    } finally {
+      _autoSwitching = false;
     }
   }
 
@@ -483,6 +756,12 @@ class _CastDirectPageState extends State<CastDirectPage> {
         _warnings = const [];
         _sourcesForCurrentItem = false;
         _lastKnownPositionMs = 0;
+        // Reserva/loader eram do item anterior: fonte do
+        // episódio errado nunca entra por troca automática.
+        _fallbackQueue.clear();
+        _fallbackLoadTried = true;
+        _bufferingWatchdog?.cancel();
+        _bufferingWatchdog = null;
       }
     });
   }
@@ -565,45 +844,34 @@ class _CastDirectPageState extends State<CastDirectPage> {
       _failure = null;
     });
     _stopPolling();
-    var ok = false;
-    try {
-      // Sem timeout, receptor desativado pendura a tela pra
-      // sempre: 30 s e o erro vira honesto. Se a sessão abrir
-      // depois disso, o estado ao vivo leva pros controles e
-      // o registro na sessão global acontece do mesmo jeito
-      // (o connect continua por baixo do timeout) — barra
-      // minimizada e fila valem mesmo fechando esta tela.
-      // Fila = atual + próximos já resolvidos, no receiver.
-      ok = await CastSession.instance
-          .connect(
-            deviceId: device.id,
-            item: _item,
-            upcoming: widget.upcoming,
-            positionMs: _initialPositionMs,
-            resolveNext: widget.resolveNext,
-            onAddManualMedia: widget.onAddManualMedia,
-            onProgress: _sessionProgress,
-            onItemChanged: widget.onItemChanged,
-          )
-          .timeout(const Duration(seconds: 30));
-    } on TimeoutException {
-      ok = _state.connected;
-      if (!ok && mounted) {
-        setState(() {
-          _phase = _CastPhase.discovering;
-          _failure =
-              'O aparelho não respondeu em 30 segundos. '
-              'Confira se o Google Cast/Chromecast built-in e o '
-              'Google Play Services da TV estão ativos e se ela '
-              'está no mesmo Wi-Fi — receptor desativado no '
-              'debloat não aparece nem responde.';
-        });
-        _startDiscoveryKeepingFailure();
-        return;
+    // Sem timeout, receptor desativado pendura a tela pra
+    // sempre: 30 s por tentativa. Timeout/lentidão ganha 2ª
+    // e 3ª tentativa na mesma fonte; recusa de formato/codec
+    // troca na hora pra próxima da hierarquia, avisando —
+    // nunca repete a recusada (Leandro, 01/01/2027). Fila =
+    // atual + próximos já resolvidos, no receiver.
+    final ok = await _attemptWithFallback(() async {
+      try {
+        final loaded = await CastSession.instance
+            .connect(
+              deviceId: device.id,
+              item: _item,
+              upcoming: widget.upcoming,
+              positionMs: _initialPositionMs,
+              resolveNext: widget.resolveNext,
+              onAddManualMedia: widget.onAddManualMedia,
+              onProgress: _sessionProgress,
+              onItemChanged: widget.onItemChanged,
+            )
+            .timeout(const Duration(seconds: 30));
+        return (ok: loaded, timedOut: false, error: null);
+      } on TimeoutException {
+        return (ok: _state.connected, timedOut: !_state.connected, error: null);
       }
-    }
+    });
     if (!mounted) return;
     if (ok) {
+      if (_source != null) widget.onSourceChanged?.call(_source!);
       setState(() => _phase = _CastPhase.controls);
     } else {
       setState(() {
@@ -659,21 +927,16 @@ class _CastDirectPageState extends State<CastDirectPage> {
       );
       return;
     }
-    final item = castItemForSource(
-      source: source,
-      title: _item.title,
-      subtitle: '${source.addonName} · ${source.quality.label}',
-      posterUrl: _item.posterUrl,
-    );
-    final warnings = castWarningsForSource(source);
+    // A fonte que a pessoa deixou pra trás não volta pela
+    // troca automática; a escolhida sai da fila de reserva.
+    if (_source != null) _triedSourceKeys.add(_sourceKey(_source!));
+    _fallbackQueue.removeWhere((s) => _sourceKey(s) == _sourceKey(source));
     if (!_state.connected) {
       // Ainda escolhendo aparelho (ou conexão falhou): troca
       // a fonte pendente; conectar usa a nova, na posição da
       // primeira abertura já decidida, sem nova pergunta.
+      _adoptSource(source);
       setState(() {
-        _source = source;
-        _item = item;
-        _warnings = warnings;
         _switchFailure = null;
         _failure = null;
       });
@@ -682,57 +945,46 @@ class _CastDirectPageState extends State<CastDirectPage> {
     }
     // Conectado: continuação pura — posição do receptor (ou
     // última conhecida se ele zerou no erro), sem pergunta
-    // continuar/começar e sem encerrar a sessão.
-    final positionMs = castSwitchPositionMs(
-      receiverPositionMs: _state.positionMs,
-      lastKnownPositionMs: _lastKnownPositionMs,
-    );
+    // continuar/começar e sem encerrar a sessão. Se a TV
+    // recusar a escolhida, desce a hierarquia avisando.
+    final positionMs = _item.live
+        ? 0
+        : castSwitchPositionMs(
+            receiverPositionMs: _state.positionMs,
+            lastKnownPositionMs: _lastKnownPositionMs,
+          );
+    _adoptSource(source);
     setState(() {
       _switchingSource = true;
       _switchFailure = null;
     });
-    var ok = false;
-    try {
-      ok = await CastService.instance
-          .loadSource(item: item, positionMs: positionMs)
-          .timeout(const Duration(seconds: 30));
-    } on TimeoutException {
-      ok = false;
-    }
+    final ok = await _attemptWithFallback(() async {
+      try {
+        final loaded = await CastService.instance
+            .loadSource(item: _item, positionMs: positionMs)
+            .timeout(const Duration(seconds: 30));
+        return (ok: loaded, timedOut: false, error: null);
+      } on TimeoutException {
+        return (ok: false, timedOut: true, error: null);
+      }
+    });
     if (!mounted) return;
-    setState(() => _switchingSource = false);
-    if (ok) {
-      setState(() {
-        _source = source;
-        _item = item;
-        _warnings = warnings;
-        _sourcesForCurrentItem = true;
-        _lastKnownPositionMs = positionMs;
-        _phase = _CastPhase.controls;
-      });
-      // Sessão acompanha a troca sem perder a fila: próximos
-      // continuam enfileirados localmente.
-      CastSession.instance.replaceCurrent(item);
-      widget.onSourceChanged?.call(source);
-    } else {
-      // Recusou de novo: sessão continua de pé, posição
-      // ancorada e Fontes continua a um toque pra pular pra
-      // próxima — nunca precisa desconectar pra tentar outra.
-      setState(() {
-        _source = source;
-        _item = item;
-        _warnings = warnings;
-        _sourcesForCurrentItem = true;
+    setState(() {
+      _switchingSource = false;
+      _lastKnownPositionMs = positionMs;
+      _phase = _CastPhase.controls;
+      if (!ok && _switchFailure == null) {
         _switchFailure =
             CastService.instance.lastConnectError ??
             'A TV recusou esta fonte também. Toque em Fontes '
                 'pra pular pra outra — continua de '
                 '${castClockLabel(positionMs)}, sem desconectar.';
-        _phase = _CastPhase.controls;
-      });
-      CastSession.instance.replaceCurrent(item);
-      widget.onSourceChanged?.call(source);
-    }
+      }
+    });
+    // Sessão acompanha a troca sem perder a fila: próximos
+    // continuam enfileirados localmente.
+    CastSession.instance.replaceCurrent(_item);
+    if (_source != null) widget.onSourceChanged?.call(_source!);
   }
 
   /// Volta a procurar sem apagar o erro que a pessoa precisa

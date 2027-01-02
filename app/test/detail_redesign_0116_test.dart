@@ -144,11 +144,15 @@ void main() {
         expect(title.left, greaterThan(poster.right));
         // Bloco esquerdo desce inteiro e colado
         // (28/12/2026): topo da capa na mesma linha do
-        // título, botões e pill do próximo descem junto
-        // com os mesmos respiros, sem encolher o pôster.
+        // título, galeria embaixo da capa e botões/pill
+        // descem junto, sem encolher o pôster.
         expect(poster.top, closeTo(title.top, 1));
         expect(actions.left, closeTo(poster.left, 2));
-        expect(actions.top, closeTo(poster.bottom + 16, 1));
+        final gallery = tester.getRect(
+          find.byKey(const ValueKey('detail-gallery')),
+        );
+        expect(gallery.top, closeTo(poster.bottom + 12, 1));
+        expect(actions.top, closeTo(gallery.bottom + 16, 1));
         expect(actions.bottom, lessThan(h));
         final nextPill = tester.getRect(
           find.byKey(const ValueKey('detail-next-pill')),
@@ -159,33 +163,36 @@ void main() {
         expect(nextPill.top, closeTo(leftActions.bottom + 16, 1));
         expect(nextPill.bottom, lessThan(h));
         expect(find.byTooltip('Fontes'), findsOneWidget);
-        expect(find.byTooltip('Trailer'), findsOneWidget);
+        // Trailer sem botão separado: item da galeria.
+        expect(
+          find.byKey(const ValueKey('detail-gallery-trailer')),
+          findsOneWidget,
+        );
         expect(find.byType(DetailEpisodeColumn), findsOneWidget);
       }
       if (w < 600) {
         expect(poster.center.dx, closeTo(w / 2, 1));
         // Celular (print Leandro, 25/12/2026): Fontes +
-        // Trailer + Assistindo somados ocupam exatamente a
-        // largura do Continuar — mesma borda esquerda e
-        // direita, vãos iguais entre eles.
+        // Assistindo somados ocupam exatamente a largura
+        // do Continuar — mesma borda esquerda e direita.
+        // Trailer mora na galeria, sem botão na fileira.
         final play = tester.getRect(
           find.byKey(const ValueKey('detail-action-play')),
         );
         final sources = tester.getRect(
           find.byKey(const ValueKey('detail-action-sources')),
         );
-        final trailer = tester.getRect(
-          find.byKey(const ValueKey('detail-action-trailer')),
+        expect(
+          find.byKey(const ValueKey('detail-gallery-trailer')),
+          findsOneWidget,
         );
         final list = tester.getRect(
           find.byKey(const ValueKey('detail-action-list')),
         );
         expect(sources.left, closeTo(play.left, 1));
         expect(list.right, closeTo(play.right, 1));
-        expect(trailer.left - sources.right, closeTo(8, 1));
-        expect(list.left - trailer.right, closeTo(8, 1));
-        expect(sources.top, closeTo(trailer.top, 1));
-        expect(trailer.top, closeTo(list.top, 1));
+        expect(list.left - sources.right, closeTo(8, 1));
+        expect(sources.top, closeTo(list.top, 1));
         expect(sources.height, closeTo(list.height, 1));
         // Ilha do celular só com ícones (nome na legenda e na
         // semântica), igual ao Shell.
@@ -193,7 +200,7 @@ void main() {
       }
       expect(find.text('Continuar'), findsOneWidget);
       if (w < 900) {
-        for (final label in ['Fontes', 'Trailer', 'Adicionar']) {
+        for (final label in ['Fontes', 'Adicionar']) {
           expect(find.text(label), findsOneWidget, reason: label);
         }
       }

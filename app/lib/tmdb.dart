@@ -5,20 +5,58 @@ import 'app_version.dart';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
-/// Um ator do elenco (TMDB credits).
+/// Uma pessoa dos créditos (TMDB credits / AniList):
+/// elenco traz [character] (papel na obra), equipe traz
+/// [job] (direção, roteiro, produção...). Os dois nunca
+/// se misturam no mesmo card — a hierarquia do Detalhe
+/// (media_merge.dart) separa por isso.
 class CastMember {
   const CastMember({
     required this.name,
     this.id,
     this.character,
+    this.job,
     this.profilePath,
     this.photoUrlOverride,
   });
   final String name;
   final int? id; // id da pessoa no TMDB (filmografia)
   final String? character;
+  final String? job; // função da equipe (Director, Writer...)
   final String? profilePath;
   final String? photoUrlOverride; // foto de outra fonte (AniList)
+
+  /// Rótulo do card: equipe mostra a função (traduzida:
+  /// o TMDB entrega "Director"/"Producer" em inglês e o
+  /// card é pt-BR), elenco mostra "como X" (papel), sem
+  /// papel não mostra nada.
+  String? get roleLabel {
+    final j = job?.trim();
+    if (j != null && j.isNotEmpty) {
+      const translated = {
+        'director': 'Diretor',
+        'series director': 'Diretor',
+        'creator': 'Criação',
+        'original creator': 'Criação',
+        'writer': 'Roteirista',
+        'screenplay': 'Roteirista',
+        'teleplay': 'Roteirista',
+        'story': 'Roteirista',
+        'novel': 'Autor da obra',
+        'producer': 'Produtor',
+        'executive producer': 'Produtor executivo',
+        'director of photography': 'Diretor de fotografia',
+        'cinematography': 'Diretor de fotografia',
+        'editor': 'Editor',
+        'original music composer': 'Compositor',
+        'music': 'Compositor',
+      };
+      return translated[j.toLowerCase()] ?? j;
+    }
+    final c = character?.trim();
+    if (c != null && c.isNotEmpty) return 'como $c';
+    return null;
+  }
 
   /// Foto pequena (w185) por leveza na TV de 1 GB.
   String? get photoUrl =>
@@ -27,12 +65,22 @@ class CastMember {
           ? null
           : 'https://image.tmdb.org/t/p/w185$profilePath');
 
-  factory CastMember.fromTmdb(Map<String, dynamic> j) => CastMember(
-    name: j['name']?.toString() ?? '',
-    id: j['id'] is num ? (j['id'] as num).toInt() : int.tryParse('${j['id']}'),
-    character: j['character']?.toString(),
-    profilePath: j['profile_path']?.toString(),
-  );
+  factory CastMember.fromTmdb(Map<String, dynamic> j) {
+    String? text(dynamic v) {
+      final t = v?.toString().trim() ?? '';
+      return t.isEmpty ? null : t;
+    }
+
+    return CastMember(
+      name: j['name']?.toString() ?? '',
+      id: j['id'] is num
+          ? (j['id'] as num).toInt()
+          : int.tryParse('${j['id']}'),
+      character: text(j['character']),
+      job: text(j['job']),
+      profilePath: j['profile_path']?.toString(),
+    );
+  }
 }
 
 /// Referência nomeada do TMDB (pessoa, empresa/estúdio, emissora,
@@ -163,6 +211,8 @@ class TmdbExtras {
   const TmdbExtras({
     this.overview,
     this.cast = const [],
+    this.crew = const [],
+    this.galleryUrls = const [],
     this.networks = const [],
     this.providersBr = const [],
     this.creators = const [],
@@ -190,6 +240,15 @@ class TmdbExtras {
   });
   final String? overview;
   final List<CastMember> cast;
+
+  /// Equipe principal (direção/roteiro/produção/fotografia/
+  /// montagem/trilha) — a hierarquia e os tetos por grupo
+  /// moram em media_merge.dart (`hierarchicalCredits`).
+  final List<CastMember> crew;
+
+  /// Artes da galeria do Detalhe (TMDB images: backdrops
+  /// depois pôsteres, melhores votadas primeiro).
+  final List<String> galleryUrls;
   final List<String> networks;
 
   /// Só o que o Simkl não entrega (sem repetir): onde assistir
@@ -351,8 +410,12 @@ class TmdbApi {
       queryParameters: {
         'language': language,
         'append_to_response':
-            'credits,watch/providers,keywords,alternative_titles,'
+            'credits,watch/providers,keywords,alternative_titles,images,'
             '${kind == 'movie' ? 'release_dates' : 'content_ratings'}',
+        // Galeria: arte no idioma da pessoa + inglês + sem
+        // texto (null) — sem isto o TMDB filtra as images
+        // pelo language e a galeria vem quase vazia.
+        'include_image_language': '${language.split('-').first},en,null',
         if (!isBearer) 'api_key': apiKey,
       },
     );
@@ -1399,17 +1462,74 @@ class TmdbApi {
         if (TmdbRef.fromTmdb(e.cast<String, dynamic>()) != null)
           TmdbRef.fromTmdb(e.cast<String, dynamic>())!,
     ];
-    final crew = ((credits['crew'] as List?) ?? const [])
+    final crewMaps = ((credits['crew'] as List?) ?? const [])
         .whereType<Map>()
         .map((e) => e.cast<String, dynamic>())
-        .where((e) => e['job'] == 'Director')
         .toList();
+    final crew = crewMaps.where((e) => e['job'] == 'Director').toList();
+    // Equipe da hierarquia do Detalhe: só as funções que
+    // ganham grupo (direção/roteiro/produção/fotografia/
+    // montagem/trilha), sem repetir pessoa+função. Tetos
+    // por grupo são do agrupamento (media_merge.dart).
+    const crewJobs = {
+      'Director',
+      'Series Director',
+      'Writer',
+      'Screenplay',
+      'Story',
+      'Teleplay',
+      'Novel',
+      'Producer',
+      'Executive Producer',
+      'Co-Producer',
+      'Director of Photography',
+      'Editor',
+      'Original Music Composer',
+      'Music',
+    };
+    final seenCrew = <String>{};
+    final crewMembers = <CastMember>[
+      for (final e in crewMaps)
+        if (crewJobs.contains(e['job']) &&
+            seenCrew.add('${e['id'] ?? e['name']}|${e['job']}'.toLowerCase()))
+          CastMember.fromTmdb(e),
+    ].where((c) => c.name.isNotEmpty).toList();
+    // Galeria (images): backdrops e pôsteres melhores
+    // votados primeiro; decode é limitado na tela
+    // (cacheWidth), aqui só a URL no tamanho de exibição.
+    List<String> galleryOf(String key, String size, int take) {
+      final images =
+          (((j['images'] as Map?)?[key]) as List?)?.whereType<Map>().toList() ??
+          <Map>[];
+      images.sort((a, b) {
+        double vote(Map m) => m['vote_average'] is num
+            ? (m['vote_average'] as num).toDouble()
+            : 0;
+        final byVote = vote(b).compareTo(vote(a));
+        if (byVote != 0) return byVote;
+        int count(Map m) =>
+            m['vote_count'] is num ? (m['vote_count'] as num).toInt() : 0;
+        return count(b).compareTo(count(a));
+      });
+      return [
+        for (final e in images.take(take))
+          if (e['file_path'] != null)
+            'https://image.tmdb.org/t/p/$size${e['file_path']}',
+      ];
+    }
+
+    final galleryUrls = [
+      ...galleryOf('backdrops', 'w780', 8),
+      ...galleryOf('posters', 'w500', 8),
+    ];
     final collectionMap = (j['belongs_to_collection'] as Map?)
         ?.cast<String, dynamic>();
     final localized = (j['title'] ?? j['name'])?.toString().trim();
     return TmdbExtras(
       overview: (overview == null || overview.isEmpty) ? null : overview,
       cast: cast,
+      crew: crewMembers,
+      galleryUrls: galleryUrls,
       networks: names(j['networks']).isNotEmpty
           ? names(j['networks'])
           : names(j['production_companies']).take(3).toList(),
